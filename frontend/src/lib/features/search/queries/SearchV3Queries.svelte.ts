@@ -15,9 +15,7 @@ import {
 import { PROVIDER } from '$lib/queries/persistedCache';
 import { STALE_SLOW } from '$lib/queries/staleTime';
 
-export type SearchResponseV3 = components['schemas']['SearchResponse'];
 export type SearchBucketResponseV3 = components['schemas']['SearchBucketResponse'];
-export type SuggestResponseV3 = components['schemas']['SuggestResponse'];
 export type EnrichmentBatchRequestV3 = components['schemas']['EnrichmentBatchRequest'];
 export type EnrichmentResponseV3 = components['schemas']['EnrichmentResponse'];
 

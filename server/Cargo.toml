@@ -8,20 +8,31 @@ edition = "2024"
 rust-version = "1.100"
 license = "AGPL-3.0-or-later"
 
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+disallowed_methods = "deny"
+undocumented_unsafe_blocks = "deny"
+
 [workspace.dependencies]
 droppedneedle-acquire = { path = "acquire", version = "3.5.0" }
 droppedneedle-auth = { path = "auth", version = "3.5.0" }
 droppedneedle-catalog = { path = "catalog", version = "3.5.0" }
 droppedneedle-compat = { path = "compat", version = "3.5.0" }
 droppedneedle-kernel = { path = "kernel", version = "3.5.0" }
-droppedneedle-library = { path = "library", version = "3.5.0" }
+droppedneedle-library = { path = "library", version = "3.5.0", default-features = false }
 droppedneedle-media = { path = "media", version = "3.5.0" }
 droppedneedle-plugins = { path = "plugins", version = "3.5.0" }
 droppedneedle-providers = { path = "providers", version = "3.5.0" }
 droppedneedle-sound = { path = "sound", version = "3.5.0" }
+droppedneedle-testkit = { path = "testkit", version = "3.5.0" }
 droppedneedle-tool = { path = "tool", version = "3.5.0" }
 argon2 = { version = "0.6", features = ["alloc"] }
-axum = { version = "0.8", features = ["json", "query", "http1", "matched-path", "multipart"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "matched-path", "multipart", "original-uri", "query", "tokio"] }
 base64 = "0.22"
 bcrypt = "0.19"
 caseless = "0.2"
@@ -38,7 +49,9 @@ ipnet = "2"
 libc = "0.2"
 lofty = "0.25"
 md5 = "0.7"
-reqwest = { version = "0.12", default-features = false, features = ["multipart", "rustls-tls"] }
+# Both root sets: the bundled public roots, plus the system store, which reads
+# SSL_CERT_FILE and SSL_CERT_DIR, so a private CA can be trusted.
+reqwest = { version = "0.12", default-features = false, features = ["multipart", "rustls-tls", "rustls-tls-native-roots"] }
 ring = "0.17"
 sha1 = "0.11"
 rubato = { version = "0.16", default-features = false }
@@ -48,11 +61,11 @@ percent-encoding = "2"
 rusqlite = { version = "0.43", features = ["bundled", "backup", "hooks", "fallible_uint"] }
 rusty-chromaprint = "0.3"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 socket2 = "0.6"
 sha2 = "0.11"
 subtle = "2"
-symphonia = { version = "0.6", features = ["aac", "alac", "isomp4", "mp3"] }
+symphonia = { version = "0.6", default-features = false, features = ["opt-simd", "all-meta", "aac", "adpcm", "alac", "flac", "isomp4", "mp3", "ogg", "pcm", "vorbis", "wav"] }
 symphonia-adapter-libopus = "0.3"
 thiserror = "2"
 # Sound analysis runs its two small ONNX models on this pure-Rust runtime.
@@ -60,6 +73,8 @@ tract-onnx = { version = "0.23.10", default-features = false }
 unicode-normalization = "0.1"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = "0.7"
+# Tests only: the TLS server the outbound clients are checked against.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["cors", "compression-br", "compression-gzip", "fs"] }
 tracing = "0.1"
@@ -74,7 +89,7 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 aes = "0.9"
 cbc = { version = "0.2", features = ["alloc"] }
 hmac = "0.13"
-toml = "1"
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
 time = { version = "0.3", default-features = false, features = ["std", "formatting", "macros", "parsing"] }
 # Daily scans run at local time in the server's time zone. Reads IANA zones
 # from the system database (the image ships tzdata) and handles
@@ -93,10 +108,8 @@ quick-xml = { version = "0.42", default-features = false }
 # 2026-11-18), and 2.2.0 relaxed quoted-scalar indentation defaults in
 # granit-parser 2.2.0 unless `strict_indentation: true` is passed.
 serde-saphyr = { version = "=2.2.0", default-features = false, features = ["deserialize"] }
-# Unicode script classes for Picard's "is this name in Latin script" test
-# when translating artist names. Already in the tree under tracing's
-# env-filter (regex-automata, regex-syntax).
-regex = { version = "1.13.1", default-features = false, features = ["std", "unicode-gencat", "unicode-script"] }
+# Regular expressions for tests and source gates (dev-dependencies only).
+regex = "1.13.1"
 # Joins the parts of a declared SQL statement at compile time, so a
 # statement built from a column list is still one `&'static str` the schema
 # test can prepare. Zlib. It brings three small crates of the same author
@@ -115,13 +128,16 @@ license.workspace = true
 [lib]
 doctest = false
 
+[lints]
+workspace = true
+
 [dependencies]
 droppedneedle-acquire.workspace = true
 droppedneedle-auth.workspace = true
 droppedneedle-catalog.workspace = true
 droppedneedle-compat.workspace = true
 droppedneedle-kernel.workspace = true
-droppedneedle-library.workspace = true
+droppedneedle-library = { workspace = true, features = ["spectral-forensics"] }
 droppedneedle-media.workspace = true
 droppedneedle-plugins.workspace = true
 droppedneedle-providers.workspace = true
@@ -167,15 +183,15 @@ test-support = [
 
 [dev-dependencies]
 droppedneedle = { path = ".", features = ["test-support"] }
-droppedneedle-testkit = { path = "testkit", version = "0.1.0" }
+droppedneedle-testkit.workspace = true
 droppedneedle-tool = { workspace = true, features = ["test-support"] }
-tokio = { version = "1", features = ["test-util"] }
+tokio = { workspace = true, features = ["test-util"] }
 flate2.workspace = true
 hex.workspace = true
 image.workspace = true
 md5.workspace = true
 lofty.workspace = true
-regex = { workspace = true, features = ["default"] }
+regex.workspace = true
 ring.workspace = true
 toml.workspace = true
 tracing-subscriber.workspace = true
@@ -258,9 +274,6 @@ opt-level = "s"
 [profile.release.package.symphonia-format-isomp4]
 opt-level = "s"
 
-[profile.release.package.symphonia-format-mkv]
-opt-level = "s"
-
 [profile.release.package.symphonia-format-ogg]
 opt-level = "s"
 
@@ -268,6 +281,42 @@ opt-level = "s"
 opt-level = "s"
 
 [profile.release.package.symphonia-metadata]
+opt-level = "s"
+
+[profile.release.package.regex-automata]
+opt-level = "s"
+
+[profile.release.package.image]
+opt-level = "s"
+
+[profile.release.package.image-webp]
+opt-level = "s"
+
+[profile.release.package.png]
+opt-level = "s"
+
+[profile.release.package.zune-jpeg]
+opt-level = "s"
+
+[profile.release.package.utoipa-axum]
+opt-level = "s"
+
+[profile.release.package.reqwest]
+opt-level = "s"
+
+[profile.release.package.quick-xml]
+opt-level = "s"
+
+[profile.release.package.serde-saphyr]
+opt-level = "s"
+
+[profile.release.package.toml]
+opt-level = "s"
+
+[profile.release.package.zip]
+opt-level = "s"
+
+[profile.release.package.jiff]
 opt-level = "s"
 
 # The release profile under its own name, so its output folder stays apart

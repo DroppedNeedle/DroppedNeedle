@@ -5,8 +5,6 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::reidentify::models::ReidentificationCandidate;
-
 /// A closed set of stored names, declared with its spelling through the
 /// kernel's `spelled!`.
 macro_rules! named {
@@ -31,8 +29,9 @@ named! {
         /// matches against MusicBrainz and offer to detach the ones that
         /// fail.
         ExistingMatches => "existing_matches",
-        /// Identity preparation: make sure every album Library Management
-        /// may touch has an exact release with each file placed on it.
+        /// Retired read-only historical variant (formerly identity
+        /// preparation for Library Management). Kept for schema CHECK and
+        /// historical snapshot decoding; never executed.
         ManagementReadiness => "management_readiness",
         /// Catalog cleanup after an upgrade: retire empty album shells and
         /// fold albums an imported identity split off back together.
@@ -40,16 +39,6 @@ named! {
         /// File plays that name no track under the track they were plays
         /// of.
         PlayHistoryFiling => "play_history_filing",
-    }
-}
-
-impl Purpose {
-    /// The finding Apply acts on.
-    pub fn apply_finding(self) -> FindingCode {
-        match self {
-            Self::ManagementReadiness => FindingCode::MappingReady,
-            _ => FindingCode::SafeDetach,
-        }
     }
 }
 
@@ -68,14 +57,15 @@ named! {
         Unverifiable => "unverifiable",
         /// The album changed or went before it was checked.
         Stale => "stale",
-        /// Every file is placed on its exact release.
+        /// Retired readiness verdict; kept for historical finding decoding.
         Ready => "ready",
-        /// Apply can place every file on the release.
+        /// Retired readiness verdict; kept for historical finding decoding.
         MappingReady => "mapping_ready",
+        /// Retired readiness verdict; kept for historical finding decoding.
         ExactReleaseRequired => "exact_release_required",
-        /// Apply can choose the suggested edition.
+        /// Retired readiness verdict; kept for historical finding decoding.
         ExactReleaseSuggested => "exact_release_suggested",
-        /// The check chose the suggested edition by itself.
+        /// Retired readiness verdict; kept for historical finding decoding.
         ExactReleaseAutoAccepted => "exact_release_auto_accepted",
     }
 }
@@ -127,9 +117,6 @@ named! {
 
 /// Matcher version a repair records when the caller names none.
 pub const REPAIR_TARGET_VERSION: &str = "quiet-reconfirm-v1";
-/// Version of the readiness rules; a report made under older rules must be
-/// refreshed before it is applied.
-pub const MANAGEMENT_MAPPING_VERSION: &str = "management-edition-readiness-v6";
 /// Version of the catalog cleanup rules.
 pub const HYGIENE_VERSION: &str = "catalog-identity-hygiene-v1";
 
@@ -157,17 +144,7 @@ pub struct Guard {
     pub identity_revision: String,
 }
 
-/// One file placed on a track of the album's release.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Mapping {
-    pub local_track_id: String,
-    pub recording_mbid: String,
-    pub release_track_mbid: String,
-    pub medium_position: u32,
-    pub release_track_position: u32,
-}
-
-/// A suggested exact edition, as the readiness report shows it.
+/// A suggested exact edition decoded from historical readiness findings.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct EditionSummary {
     pub title: String,
@@ -177,10 +154,7 @@ pub struct EditionSummary {
     pub track_count: u32,
     /// How many editions fit the files; more than one means a choice.
     pub competing_count: u32,
-    /// With automatic edition acceptance on: `AUTO_ACCEPT`, or why the
-    /// suggestion waits for a person (`BELOW_MIN_SCORE`, `TIE`,
-    /// `MARGIN_TOO_NARROW`, `NON_QUALIFYING_REASON`, or `PERSON_DECLINED`
-    /// when a person turned automatic matching down for the album).
+    /// Historical automatic edition acceptance gate result, if recorded.
     #[serde(default)]
     pub auto_gate: Option<String>,
 }
@@ -191,15 +165,8 @@ pub struct EditionSummary {
 #[serde(default)]
 pub struct FindingPayload {
     pub guard: Option<Guard>,
-    /// For `mapping_ready`: the release and where each file lands.
-    pub release_mbid: Option<String>,
-    pub mapping: Vec<Mapping>,
-    /// For `exact_release_suggested`: the edition and how it scored.
+    /// Decoded from historical readiness findings if present.
     pub summary: Option<EditionSummary>,
-    pub candidate: Option<ReidentificationCandidate>,
-    /// The suggestion passed the automatic acceptance gate: the check
-    /// applies it at once, as an unconfirmed automatic edition.
-    pub auto_accept: bool,
 }
 
 /// One album's verdict, before it is stored.
@@ -223,11 +190,6 @@ impl Verdict {
 
     pub fn eligible(mut self) -> Self {
         self.apply_eligible = true;
-        self
-    }
-
-    pub fn with(mut self, payload: FindingPayload) -> Self {
-        self.payload = payload;
         self
     }
 }

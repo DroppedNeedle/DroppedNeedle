@@ -2,10 +2,6 @@
 //! out from it, their taste build and who is due one, and their candidate
 //! pool with what it is built from.
 
-// `sql!` joins one token per part, so a part built by a definition macro
-// is written in parentheses.
-#![allow(unused_parens, clippy::double_parens)]
-
 use droppedneedle_kernel::db::time::Millis;
 use droppedneedle_media::history::HistoryImportState;
 
@@ -543,7 +539,6 @@ droppedneedle_kernel::sql! {
          UNION ALL SELECT MIN(played_at) FROM library_play_history WHERE user_id = ?1)";
 
     // -- the lists Discover keeps for a person's apps ---------------------------
-
 
     // -- the weekly set ----------------------------------------------------------
 

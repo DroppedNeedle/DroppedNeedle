@@ -83,9 +83,30 @@ pub(crate) fn evaluate_smart_playlist_summary(
             mode,
             residual_json,
             complement,
+            sound_tag,
         } => {
-            let (matched_total, matched_seconds) = if let Some(comp_arm) =
-                complement.as_ref().filter(|_| seen.is_everything())
+            let (matched_total, matched_seconds) = if let Some((is_match, version, slug)) =
+                sound_tag.as_ref()
+                && (*is_match || seen.is_everything())
+            {
+                let tag_values = [Value::Integer(*version), Value::Text(slug.clone())];
+                let counted = kept_rows(
+                    conn,
+                    seen,
+                    sql::smart_playlist_sound_tag_count,
+                    &tag_values,
+                    sql::SmartPlaylistCount::read,
+                )?;
+                let (matched, matched_secs) = counted.first().map_or((0, 0), |row| {
+                    (unsigned(row.track_count), unsigned(row.seconds))
+                });
+                if *is_match {
+                    (matched, Some(matched_secs))
+                } else {
+                    let live_total: i64 = scalar(conn, base_sql::TRACK_TOTAL.text(), &[])?;
+                    (unsigned(live_total).saturating_sub(matched), None)
+                }
+            } else if let Some(comp_arm) = complement.as_ref().filter(|_| seen.is_everything())
                 && probe_arm(conn, user_id, comp_arm)? <= SEED_CAP
             {
                 let live_total: i64 = scalar(conn, base_sql::TRACK_TOTAL.text(), &[])?;

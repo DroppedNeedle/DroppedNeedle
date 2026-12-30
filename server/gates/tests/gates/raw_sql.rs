@@ -32,49 +32,6 @@ const ALLOWED_LITERALS: &[AllowedLiteral] = &[
               at the first ANALYZE, so the schema it would be prepared against has none",
     },
     AllowedLiteral {
-        path: "compat/src/jellyfin/router.rs",
-        starts_with: "DELETE",
-        whole: true,
-        why: "the HTTP method's name in the Jellyfin route table, not a statement",
-    },
-    AllowedLiteral {
-        path: "compat/src/shared/ratelimit.rs",
-        starts_with: "DELETE",
-        whole: true,
-        why: "the HTTP method's name when classing a request as a mutation, not a statement",
-    },
-    AllowedLiteral {
-        path: "plugins/src/manifest.rs",
-        starts_with: "DELETE",
-        whole: true,
-        why: "the HTTP method's name in a plugin's route list, not a statement",
-    },
-    AllowedLiteral {
-        path: "plugins/src/capabilities/routes.rs",
-        starts_with: "DELETE",
-        whole: true,
-        why: "an HTTP method a plugin route may declare, not a statement",
-    },
-    AllowedLiteral {
-        path: "kernel/src/runtime_config/sections/custom_cards.rs",
-        starts_with: "DELETE",
-        whole: true,
-        why: "the HTTP method's name in a plugin card route key, not a statement",
-    },
-    AllowedLiteral {
-        path: "kernel/src/data_dirs.rs",
-        starts_with: "PRAGMA ",
-        whole: false,
-        why: "the stamp probe reads a file's version before the runtime opens it, and its \
-              tests put a probed file in WAL mode; a pragma prepares only in kernel/src/db/",
-    },
-    AllowedLiteral {
-        path: "kernel/src/data_dirs.rs",
-        starts_with: "CREATE TABLE ",
-        whole: false,
-        why: "the stamp probe's tests build a small file of each kind it tells apart",
-    },
-    AllowedLiteral {
         path: "tool/src/export/sql.rs",
         starts_with: "PRAGMA wal_checkpoint(TRUNCATE)",
         whole: true,
@@ -116,8 +73,19 @@ fn exempt(source: &Source) -> bool {
 /// `db::statement::quoted_identifier`.
 #[test]
 fn raw_sql_stays_in_sql_files() {
-    let verb = Regex::new(r"^\s*(?:SELECT|INSERT|UPDATE|DELETE|REPLACE|WITH|CREATE|DROP|ALTER)\b")
-        .unwrap();
+    let verb = Regex::new(
+        r"^\s*(?:SELECT|INSERT|UPDATE|DELETE|REPLACE|WITH|CREATE|DROP|ALTER)(?:\s+\S|/\*|--)",
+    )
+    .unwrap();
+    assert!(!verb.is_match("DELETE"), "bare HTTP verb is not SQL");
+    assert!(
+        verb.is_match("DELETE/*x*/FROM local_tracks"),
+        "block-comment-glued SQL verb is caught"
+    );
+    assert!(
+        verb.is_match("DELETE--x\nFROM local_tracks"),
+        "line-comment-glued SQL verb is caught"
+    );
     let fragment = Regex::new(r"(?:^|\s)(?:FROM|JOIN|WHERE|VALUES|ORDER\s+BY)(?:\s|$)").unwrap();
     let control =
         Regex::new(r"^\s*(?:PRAGMA|ANALYZE|VACUUM|BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE)\b")
@@ -129,7 +97,7 @@ fn raw_sql_stays_in_sql_files() {
         if exempt(source) {
             continue;
         }
-        for (line, value) in split_literals(&source.text).1 {
+        for (line, value) in split_literals(&source.shipping_code()).1 {
             let raw = if control.is_match(&value) {
                 !source.path.starts_with("kernel/src/db/")
             } else {

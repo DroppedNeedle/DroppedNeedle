@@ -7,7 +7,6 @@ import {
 	Bell,
 	Eye,
 	History,
-	Radio,
 	Share2,
 	Smartphone,
 	Star,
@@ -15,6 +14,7 @@ import {
 	CalendarDays,
 	Code,
 	Compass,
+	Disc3,
 	Flame,
 	Library,
 	Link2,
@@ -26,12 +26,13 @@ import {
 	MonitorSmartphone,
 	PanelLeft,
 	RadioTower,
-	Sparkles,
 	SunMoon,
 	UserRound,
 	Waypoints
 } from 'lucide-svelte';
 import JellyfinIcon from '$lib/media/icons/JellyfinIcon.svelte';
+import LastFmIcon from '$lib/media/icons/LastFmIcon.svelte';
+import ListenBrainzIcon from '$lib/media/icons/ListenBrainzIcon.svelte';
 import NavidromeIcon from '$lib/media/icons/NavidromeIcon.svelte';
 import PlexIcon from '$lib/media/icons/PlexIcon.svelte';
 import SpotifyIcon from '$lib/media/icons/SpotifyIcon.svelte';
@@ -93,7 +94,8 @@ const SEARCH: Record<ProfileBlockId, SearchBlock> = {
 			['Use my CSS'],
 			['Live preview'],
 			['Save as theme', 'css themes presets saved'],
-			['Shared themes', 'share unshare fork']
+			['Shared themes', 'share unshare fork'],
+			['Theme packages', 'export import package json']
 		]
 	},
 	'discover-sections': {
@@ -109,7 +111,7 @@ const SEARCH: Record<ProfileBlockId, SearchBlock> = {
 	},
 	'weekly-mix': {
 		label: 'Your Weekly Mix',
-		icon: Sparkles,
+		icon: Disc3,
 		words: 'personal mix playlist listenbrainz refresh',
 		settings: [['Request missing music', 'auto request'], ['Refresh my mix']]
 	},
@@ -125,13 +127,13 @@ const SEARCH: Record<ProfileBlockId, SearchBlock> = {
 	},
 	'my-listenbrainz': {
 		label: 'ListenBrainz',
-		icon: RadioTower,
+		icon: ListenBrainzIcon,
 		words: 'scrobble scrobbling link token account recommendations',
 		settings: [['Scrobble to ListenBrainz'], ['User token'], ['Also import my listening history']]
 	},
 	'my-lastfm': {
 		label: 'Last.fm',
-		icon: Radio,
+		icon: LastFmIcon,
 		words: 'scrobble scrobbling link account now playing lastfm',
 		settings: [['Scrobble to Last.fm'], ['Last.fm API key', 'shared secret']]
 	},
@@ -143,7 +145,7 @@ const SEARCH: Record<ProfileBlockId, SearchBlock> = {
 	},
 	'navidrome-scrobbles': {
 		label: 'Navidrome sends them',
-		icon: AudioLines,
+		icon: NavidromeIcon,
 		words: 'navidrome scrobbles external twice handle'
 	},
 	'now-playing': {

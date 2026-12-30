@@ -1,8 +1,27 @@
 <script lang="ts" module>
 	import DOMPurify from 'dompurify';
-	import { marked } from 'marked';
 
 	import { PROSE_LINK_URL, WEB_URL } from './outsideLink';
+
+	type MarkedParse = (src: string, options: { async: false }) => string;
+	let cachedMarkedParse: MarkedParse | null = null;
+	let markedPromise: Promise<MarkedParse> | null = null;
+
+	function loadMarkedParse(): Promise<MarkedParse> {
+		if (cachedMarkedParse) return Promise.resolve(cachedMarkedParse);
+		if (!markedPromise) {
+			markedPromise = import('marked')
+				.then((mod) => {
+					cachedMarkedParse = (src, options) => mod.marked.parse(src, options) as string;
+					return cachedMarkedParse;
+				})
+				.catch((error: unknown) => {
+					markedPromise = null;
+					throw error;
+				});
+		}
+		return markedPromise;
+	}
 
 	// The only place a string becomes markup. Everything not written in this
 	// codebase (provider notes, release notes, plugin text) is rendered here.
@@ -75,14 +94,30 @@
 
 	let { class: className = '', html, markdown }: Props = $props();
 
+	let parseMarkdown = $state.raw<MarkedParse | null>(cachedMarkedParse);
+
+	$effect(() => {
+		if (markdown === undefined || parseMarkdown) return;
+		let cancelled = false;
+		void loadMarkedParse()
+			.then((parse) => {
+				if (!cancelled) parseMarkdown = parse;
+			})
+			.catch(() => undefined);
+		return () => {
+			cancelled = true;
+		};
+	});
+
 	// Markdown may carry inline HTML, so its output is sanitized like any other.
 	// This sits in the root layout through the release notes modal, so text
 	// that fails to parse renders as nothing instead of breaking the page.
 	const safe = $derived.by(() => {
 		try {
-			return markdown !== undefined
-				? sanitize(marked.parse(markdown, { async: false }), true)
-				: sanitize(html ?? '', false);
+			if (markdown !== undefined) {
+				return parseMarkdown ? sanitize(parseMarkdown(markdown, { async: false }), true) : '';
+			}
+			return sanitize(html ?? '', false);
 		} catch {
 			return '';
 		}

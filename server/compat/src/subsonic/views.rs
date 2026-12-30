@@ -287,6 +287,8 @@ pub struct ViewTrack {
     pub replaygain_album_peak: Option<f64>,
     /// The cover version of its album's cover id.
     pub cover_version: Option<String>,
+    /// Curated acoustic moods hydrated from `library_track_sound_tags` when sound analysis is on.
+    pub moods: Vec<String>,
 }
 
 /// Genre row seen by the converters.
@@ -574,7 +576,7 @@ pub fn to_child(view: &ViewTrack, transcode_hint: Option<(&str, &str)>) -> SChil
         name: None,
         songCount: None,
         releaseSongCount: None,
-        unreadTags: Some(UnreadTags::default()),
+        unreadTags: Some(UnreadTags::with_moods(view.moods.clone())),
     }
 }
 
@@ -634,5 +636,26 @@ pub fn to_genre(view: &ViewGenre) -> SGenre {
         value: view.name.clone(),
         songCount: view.song_count,
         albumCount: view.album_count,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn to_child_projects_curated_sound_moods_and_defaults_empty() {
+        let mut track = ViewTrack {
+            file_id: "t1".to_owned(),
+            title: "Night Drive".to_owned(),
+            artist_name: "Artist".to_owned(),
+            ..ViewTrack::default()
+        };
+        let empty = serde_json::to_value(to_child(&track, None)).unwrap();
+        assert_eq!(empty["moods"], serde_json::json!([]));
+
+        track.moods = vec!["Chill".to_owned(), "Electronic".to_owned()];
+        let filled = serde_json::to_value(to_child(&track, None)).unwrap();
+        assert_eq!(filled["moods"], serde_json::json!(["Chill", "Electronic"]));
     }
 }

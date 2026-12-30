@@ -58,4 +58,24 @@ describe('AudioQualityBadge', () => {
 		expect(container.textContent).toBe('');
 		expect(container.children.length).toBe(0);
 	});
+
+	it('formats 6 channels as 5.1, 8 channels as 7.1, and recognizes aif/dsf as lossless', async () => {
+		const { rerender } = await render(AudioQualityBadge, {
+			codec: 'aif',
+			sampleRate: 96000,
+			audioChannels: 6,
+			compact: false
+		});
+		await expect.element(page.getByTitle('Lossless')).toHaveTextContent('aif');
+		await expect.element(page.getByText('5.1')).toBeVisible();
+
+		await rerender({
+			codec: 'dsf',
+			sampleRate: 2822400,
+			audioChannels: 8,
+			compact: false
+		});
+		await expect.element(page.getByTitle('Lossless')).toHaveTextContent('dsf');
+		await expect.element(page.getByText('7.1')).toBeVisible();
+	});
 });

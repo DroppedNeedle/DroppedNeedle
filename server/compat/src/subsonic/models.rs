@@ -210,7 +210,7 @@ pub struct SAlbumID3 {
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct UnreadAlbumTags {
     recordLabels: [String; 0],
-    moods: [String; 0],
+    pub moods: Vec<String>,
     explicitStatus: &'static str,
     version: &'static str,
 }
@@ -409,11 +409,22 @@ pub struct UnreadTags {
     bpm: i64,
     comment: &'static str,
     isrc: [String; 0],
-    moods: [String; 0],
+    pub moods: Vec<String>,
     contributors: [String; 0],
     displayComposer: &'static str,
     explicitStatus: &'static str,
     groupings: [String; 0],
+}
+
+impl UnreadTags {
+    /// Construct default unread tags with hydrated acoustic `moods`.
+    #[must_use]
+    pub fn with_moods(moods: Vec<String>) -> Self {
+        Self {
+            moods,
+            ..Self::default()
+        }
+    }
 }
 
 /// getNowPlaying entry: a song child plus session attribution.

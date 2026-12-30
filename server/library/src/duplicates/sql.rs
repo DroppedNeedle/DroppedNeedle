@@ -1,10 +1,7 @@
 //! The duplicate album list's statement.
 
-// `sql!` joins one token per part, so a part built by a definition macro
-// is written in parentheses.
-#![allow(unused_parens, clippy::double_parens)]
-
 use crate::identity::DecisionSource;
+use crate::tags::forensics::AlbumIntegrityStatus;
 
 droppedneedle_kernel::sql! {
     /// Albums the library holds more than once, one row per copy: every
@@ -49,8 +46,15 @@ droppedneedle_kernel::sql! {
            album_stats AS ( \
            SELECT t.local_album_id AS album_id, COUNT(*) AS track_count, \
            COALESCE(SUM(t.file_size_bytes), 0) AS total_size_bytes, \
-           GROUP_CONCAT(DISTINCT t.file_format) AS formats \
+           GROUP_CONCAT(DISTINCT t.file_format) AS formats, \
+           AVG(CASE WHEN lm.measure_version >= 3 AND lm.outcome = 'measured' THEN lm.dr_score END) AS dr_score, \
+           MIN(CASE WHEN lm.measure_version >= 3 AND lm.outcome = 'measured' THEN lm.dr_score END) AS dr_min, \
+           MAX(CASE WHEN lm.measure_version >= 3 AND lm.outcome = 'measured' THEN lm.dr_score END) AS dr_max, "
+        + (crate::album_integrity_sql!())
+        + " AS integrity_status \
            FROM local_tracks t \
+           LEFT JOIN library_loudness_measurements lm \
+           ON lm.local_track_id = t.id AND lm.stat_revision = t.stat_revision \
            WHERE t.local_album_id IN (SELECT album_id FROM copies) \
            AND t.availability = 'indexed' \
            GROUP BY t.local_album_id), \
@@ -66,8 +70,9 @@ droppedneedle_kernel::sql! {
            COALESCE(an.display_name, a.album_artist_name, '') AS artist_name, \
            s.track_count AS track_count, s.total_size_bytes AS total_size_bytes, \
            s.formats AS formats, \
+           s.dr_score AS dr_score, s.dr_min AS dr_min, s.dr_max AS dr_max, s.integrity_status AS integrity_status, \
            EXISTS (SELECT 1 FROM local_album_artwork w WHERE w.local_album_id = a.id \
-           AND w.source IN ('folder', 'embedded')) AS cover_available, \
+           AND w.source IN ('folder', 'embedded', 'manual')) AS cover_available, \
            r.release_mbid AS release_mbid, r.decision_source AS decision_source, \
            r.album_id IS NOT NULL AS stored_match, c.by_names AS by_names, "
         + (crate::named_group_guess!("a.id"))
@@ -88,6 +93,10 @@ droppedneedle_kernel::sql! {
         track_count: u64,
         total_size_bytes: u64,
         formats: Option<String>,
+        dr_score: Option<f64>,
+        dr_min: Option<f64>,
+        dr_max: Option<f64>,
+        integrity_status: Option<AlbumIntegrityStatus>,
         cover_available: bool,
         release_mbid: Option<String>,
         decision_source: Option<DecisionSource>,
@@ -129,10 +138,15 @@ droppedneedle_kernel::sql! {
         album_stats AS MATERIALIZED ( \
         SELECT ca.album_id, COUNT(*) AS track_count, \
         COALESCE(SUM(t.file_size_bytes), 0) AS total_size_bytes, \
-        GROUP_CONCAT(DISTINCT t.file_format) AS formats \
+        GROUP_CONCAT(DISTINCT t.file_format) AS formats, \
+        AVG(CASE WHEN lm.measure_version >= 3 AND lm.outcome = 'measured' THEN lm.dr_score END) AS dr_score, "
+        + (crate::album_integrity_sql!())
+        + " AS integrity_status \
         FROM (SELECT DISTINCT album_id FROM copies) ca \
         CROSS JOIN local_tracks t INDEXED BY idx_local_tracks_album_availability \
         ON t.local_album_id = ca.album_id AND t.availability = 'indexed' \
+        LEFT JOIN library_loudness_measurements lm \
+        ON lm.local_track_id = t.id AND lm.stat_revision = t.stat_revision \
         GROUP BY ca.album_id) \
         SELECT c.recording_mbid AS recording_mbid, \
         rep.title AS track_title, \
@@ -142,14 +156,18 @@ droppedneedle_kernel::sql! {
         COALESCE(an.display_name, a.album_artist_name, '') AS artist_name, \
         s.track_count AS track_count, s.total_size_bytes AS total_size_bytes, \
         s.formats AS formats, \
+        CASE WHEN rlm.measure_version >= 3 AND rlm.outcome = 'measured' THEN rlm.dr_score END AS dr_score, \
+        s.integrity_status AS integrity_status, \
         EXISTS (SELECT 1 FROM local_album_artwork w WHERE w.local_album_id = a.id \
-        AND w.source IN ('folder', 'embedded')) AS cover_available, \
+        AND w.source IN ('folder', 'embedded', 'manual')) AS cover_available, \
         lower(ae.release_mbid) AS release_mbid, \
         NULLIF(trim(lower(ae.release_group_mbid)), '') AS release_group_mbid, \
         ae.decision_source AS decision_source \
         FROM copies c \
         CROSS JOIN local_albums a ON a.id = c.album_id \
         CROSS JOIN local_tracks rep ON rep.id = c.first_track_id \
+        LEFT JOIN library_loudness_measurements rlm \
+        ON rlm.local_track_id = rep.id AND rlm.stat_revision = rep.stat_revision \
         LEFT JOIN local_artists an ON an.id = a.album_artist_id \
         CROSS JOIN album_stats s ON s.album_id = a.id \
         CROSS JOIN local_album_external_identities ae \
@@ -166,6 +184,8 @@ droppedneedle_kernel::sql! {
         track_count: u64,
         total_size_bytes: u64,
         formats: Option<String>,
+        dr_score: Option<f64>,
+        integrity_status: Option<AlbumIntegrityStatus>,
         cover_available: bool,
         release_mbid: Option<String>,
         release_group_mbid: Option<String>,

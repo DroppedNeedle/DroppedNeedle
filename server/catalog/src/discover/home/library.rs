@@ -182,6 +182,79 @@ impl HomeLibrary {
         Ok(rows.into_iter().map(album).collect())
     }
 
+    /// Deterministic per-user daily crate shuffle across `view`'s library,
+    /// excluding albums in `exclude_ids` whenever other albums exist.
+    /// Small libraries whose entire collection is already in `exclude_ids`
+    /// gracefully fall back to the daily-shuffled full set so the shelf stays
+    /// ordered deterministically for the day without going blank.
+    pub async fn crate_albums(
+        &self,
+        view: &LibraryView,
+        utc_day: i64,
+        exclude_ids: &HashSet<String>,
+        limit: usize,
+    ) -> Result<Vec<HomeAlbum>, String> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let all_ids: Vec<String> = read_mine(
+            &self.db,
+            "discover.home.crate_album_ids",
+            view,
+            sql::crate_album_ids,
+            Vec::new(),
+            |row| row.get::<_, String>(0),
+        )
+        .await
+        .map_err(|error| format!("crate album ids read: {error}"))?;
+        if all_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let has_other = all_ids.iter().any(|id| !exclude_ids.contains(id.as_str()));
+        let pool: Vec<String> = if has_other {
+            all_ids
+                .into_iter()
+                .filter(|id| !exclude_ids.contains(id.as_str()))
+                .collect()
+        } else {
+            all_ids
+        };
+        let seed = daily_crate_seed(view.user_id(), utc_day);
+        let mut ranked: Vec<(u64, String)> = pool
+            .into_iter()
+            .map(|id| (crate_rank(seed, &id), id))
+            .collect();
+        if ranked.len() > limit {
+            ranked.select_nth_unstable_by(limit, |a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            ranked.truncate(limit);
+        }
+        ranked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        let chosen: Vec<String> = ranked.into_iter().map(|(_, id)| id).collect();
+        let ids_json = serde_json::to_string(&chosen)
+            .map_err(|error| format!("crate album ids json: {error}"))?;
+        let rows = read_mine(
+            &self.db,
+            "discover.home.crate_albums",
+            view,
+            sql::home_albums_by_ids,
+            vec![Value::Text(ids_json)],
+            sql::HomeAlbumColumns::read,
+        )
+        .await
+        .map_err(|error| format!("crate albums read: {error}"))?;
+        let mut by_id: HashMap<String, HomeAlbum> = rows
+            .into_iter()
+            .map(|row| {
+                let item = album(row);
+                (item.local_id.clone(), item)
+            })
+            .collect();
+        Ok(chosen
+            .into_iter()
+            .filter_map(|id| by_id.remove(&id))
+            .collect())
+    }
+
     /// Dated albums of `view`'s library, newest original release first.
     pub async fn latest_release_albums(
         &self,
@@ -400,6 +473,7 @@ impl HomeLibrary {
         known: HashSet<(String, String, i64)>,
     ) -> Result<(HashMap<String, i64>, String, Vec<GenreCandidates>), String> {
         let view = view.clone();
+        let manual_covers_dir = droppedneedle_kernel::db::manual_covers::beside(self.db.path());
         let asked: Vec<String> = folded.to_vec();
         let values: Vec<Value> = folded.iter().cloned().map(Value::Text).collect();
         self.db
@@ -430,7 +504,7 @@ impl HomeLibrary {
                 let candidates = if missing.is_empty() {
                     Vec::new()
                 } else {
-                    art_candidates_on_conn(conn, &seen, &missing)?
+                    art_candidates_on_conn(conn, &seen, &missing, &manual_covers_dir)?
                 };
                 Ok((revisions, key, candidates))
             })
@@ -457,10 +531,16 @@ impl HomeLibrary {
             return Ok(Vec::new());
         }
         let view = view.clone();
+        let manual_covers_dir = droppedneedle_kernel::db::manual_covers::beside(self.db.path());
         self.db
             .read("discover.home.art_candidates", move |conn| {
                 let seen = Seen::rule_in(conn, &view)?;
-                Ok::<_, DbError>(art_candidates_on_conn(conn, &seen, &folded)?)
+                Ok::<_, DbError>(art_candidates_on_conn(
+                    conn,
+                    &seen,
+                    &folded,
+                    &manual_covers_dir,
+                )?)
             })
             .await
             .map_err(|error| format!("genre artwork read: {error}"))
@@ -471,6 +551,7 @@ fn art_candidates_on_conn(
     conn: &Connection,
     seen: &Seen,
     folded: &[String],
+    manual_covers_dir: &Path,
 ) -> rusqlite::Result<Vec<GenreCandidates>> {
     if folded.is_empty() {
         return Ok(Vec::new());
@@ -518,7 +599,20 @@ fn art_candidates_on_conn(
         else {
             continue;
         };
-        let root = library_folder(Path::new(&path), row.tracks.as_deref()).map(|(root, _)| root);
+        let (path, root) = if source == "manual" {
+            if droppedneedle_kernel::db::manual_covers::parse_locator(&path).is_none() {
+                continue;
+            }
+            let full = manual_covers_dir.join(&path);
+            (
+                full.to_string_lossy().into_owned(),
+                Some(manual_covers_dir.to_path_buf()),
+            )
+        } else {
+            let root =
+                library_folder(Path::new(&path), row.tracks.as_deref()).map(|(root, _)| root);
+            (path, root)
+        };
         last.candidates.push(ArtCandidate {
             album_id,
             album_title,
@@ -533,4 +627,31 @@ fn art_candidates_on_conn(
         });
     }
     Ok(out)
+}
+
+fn fnv1a64(mut hash: u64, bytes: &[u8]) -> u64 {
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x1000_0000_01b3);
+    }
+    hash
+}
+
+fn splitmix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+fn daily_crate_seed(user_id: &str, utc_day: i64) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    hash = fnv1a64(hash, user_id.as_bytes());
+    hash = fnv1a64(hash, b":daily_crate:");
+    hash = fnv1a64(hash, &utc_day.to_le_bytes());
+    splitmix64(hash)
+}
+
+fn crate_rank(seed: u64, album_id: &str) -> u64 {
+    splitmix64(fnv1a64(seed, album_id.as_bytes()))
 }

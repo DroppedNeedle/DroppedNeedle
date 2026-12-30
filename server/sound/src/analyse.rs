@@ -38,10 +38,16 @@ pub struct Analyser<'a> {
 impl<'a> Analyser<'a> {
     /// An analyser for a stream at `rate`.
     pub fn new(models: &'a Models, rate: u32) -> Result<Self, FrontError> {
-        Ok(Self {
+        Ok(Self::with_resample(models, Resample::new(rate)?))
+    }
+
+    /// An analyser reusing a previously constructed (and reset) [`Resample`].
+    pub(crate) fn with_resample(models: &'a Models, resample: Resample) -> Self {
+        let rate = resample.rate();
+        Self {
             models,
             rate,
-            resample: Resample::new(rate)?,
+            resample,
             mel: MelStream::new(),
             resampled: Vec::new(),
             sums: vec![0.0; EMBEDDING],
@@ -49,7 +55,12 @@ impl<'a> Analyser<'a> {
             patches: 0,
             frames: 0,
             failed: None,
-        })
+        }
+    }
+
+    /// Reclaim the underlying [`Resample`] without finishing (e.g. on early stop).
+    pub(crate) fn into_resample(self) -> Resample {
+        self.resample
     }
 
     /// The stream's rate.
@@ -110,7 +121,20 @@ impl<'a> Analyser<'a> {
 
     /// The stream ended: the resampler's tail, then the result. A stream
     /// shorter than one patch is [`Unanalysed::TooShort`].
-    pub fn finish(mut self) -> Result<TrackSound, Unanalysed> {
+    pub fn finish(self) -> Result<TrackSound, Unanalysed> {
+        self.finish_returning_resample().0
+    }
+
+    /// Like [`Self::finish`], returning the [`Resample`] for reuse on the next
+    /// file at the same sample rate.
+    pub(crate) fn finish_returning_resample(
+        mut self,
+    ) -> (Result<TrackSound, Unanalysed>, Resample) {
+        let result = self.finish_inner();
+        (result, self.resample)
+    }
+
+    fn finish_inner(&mut self) -> Result<TrackSound, Unanalysed> {
         self.resampled.clear();
         self.resample
             .finish(&mut self.resampled)
@@ -169,6 +193,20 @@ pub fn analyse_file(
     deadline: Instant,
     stop: &dyn Fn() -> bool,
 ) -> Result<TrackSound, Unanalysed> {
+    let mut unused = None;
+    analyse_file_reusing(at, models, &mut unused, deadline, stop)
+}
+
+/// Like [`analyse_file`], reusing `cached` whenever the file's sample rate
+/// matches and returning the resampler into `cached` afterward (even on early
+/// error or stop).
+pub(crate) fn analyse_file_reusing(
+    at: TrackFile<'_>,
+    models: &Models,
+    cached: &mut Option<Resample>,
+    deadline: Instant,
+    stop: &dyn Fn() -> bool,
+) -> Result<TrackSound, Unanalysed> {
     let format = format_for_path(at.path()).map_err(|_| Unanalysed::Undecodable)?;
     let mut analyser: Option<Analyser<'_>> = None;
     let mut ended: Option<Unanalysed> = None;
@@ -177,13 +215,22 @@ pub fn analyse_file(
     let decoded = decode_stream(at, format, |rate, channels, block| {
         let current = match analyser.as_mut() {
             Some(current) => current,
-            None => match Analyser::new(models, rate) {
-                Ok(started) => analyser.insert(started),
-                Err(error) => {
-                    ended = Some(front_failed(error));
-                    return false;
+            None => {
+                let resample = match cached.take() {
+                    Some(mut existing) if existing.rate() == rate => {
+                        existing.reset();
+                        Ok(existing)
+                    }
+                    _ => Resample::new(rate),
+                };
+                match resample {
+                    Ok(resample) => analyser.insert(Analyser::with_resample(models, resample)),
+                    Err(error) => {
+                        ended = Some(front_failed(error));
+                        return false;
+                    }
                 }
-            },
+            }
         };
         if current.rate() != rate {
             ended = Some(Unanalysed::Undecodable);
@@ -214,10 +261,21 @@ pub fn analyse_file(
         !current.full()
     });
     if let Some(ended) = ended {
+        if let Some(analyser) = analyser {
+            *cached = Some(analyser.into_resample());
+        }
         return Err(ended);
     }
     match (decoded, analyser) {
-        (Ok(end), Some(analyser)) if !end.cut_short && !end.wobbled => analyser.finish(),
-        _ => Err(Unanalysed::Undecodable),
+        (Ok(end), Some(analyser)) if !end.cut_short && !end.wobbled => {
+            let (result, resample) = analyser.finish_returning_resample();
+            *cached = Some(resample);
+            result
+        }
+        (_, Some(analyser)) => {
+            *cached = Some(analyser.into_resample());
+            Err(Unanalysed::Undecodable)
+        }
+        (_, None) => Err(Unanalysed::Undecodable),
     }
 }

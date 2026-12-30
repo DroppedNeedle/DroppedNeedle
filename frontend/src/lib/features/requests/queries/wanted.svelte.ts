@@ -12,10 +12,6 @@ import { applyEffects, createAppMutation, wantedChanged } from '$lib/queries/eff
 // `musicbrainz_id`.
 export type WantedWatchItem = components['schemas']['WantedItem'];
 export type WantedRetryingItem = components['schemas']['WantedRetryingItem'];
-export type WantedWatchesResponse = components['schemas']['WantedResponse'];
-export type WantedActionResponse = components['schemas']['WantedActionResponse'];
-
-export type WantedState = WantedWatchItem['state'];
 
 // Watch rows change only when the background sweep runs; SSE wanted_* events
 // invalidate for those. The read-only "still hunting" rows move on the retry
@@ -49,8 +45,8 @@ export const createStopWatchMutation = () =>
 				type: 'info'
 			});
 		},
-		onError: (_err, { albumTitle }) => {
-			toastStore.show({ message: `Couldn't stop watching ${albumTitle}.`, type: 'error' });
+		onError: (err, { albumTitle }) => {
+			toastStore.fromError(err, `Couldn't stop watching ${albumTitle}.`);
 			void applyEffects(...wanted());
 		},
 		effects: wanted
@@ -68,8 +64,8 @@ export const createResumeWatchMutation = () =>
 				type: 'success'
 			});
 		},
-		onError: (_err, { albumTitle }) => {
-			toastStore.show({ message: `Couldn't resume watching ${albumTitle}.`, type: 'error' });
+		onError: (err, { albumTitle }) => {
+			toastStore.fromError(err, `Couldn't resume watching ${albumTitle}.`);
 			void applyEffects(...wanted());
 		},
 		effects: wanted

@@ -31,6 +31,7 @@
 		return {
 			title: da.title,
 			artist: da.artist_name ?? null,
+			artist_id: da.artist_id ?? null,
 			year: da.year ?? null,
 			musicbrainz_id: da.musicbrainz_id ?? '',
 			in_library: da.in_library,

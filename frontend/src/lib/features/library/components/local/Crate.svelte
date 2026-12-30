@@ -5,7 +5,7 @@
 	import { flip, fly } from '$lib/ui/motion';
 	import { crateCoverUrl, type SpinAlbum } from '$lib/features/library/queries/LocalV3Adapters';
 	import {
-		Sparkles,
+		AudioWaveform,
 		RotateCcw,
 		Dices,
 		Clock,
@@ -19,11 +19,8 @@
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
-	import ContextMenu, {
-		menuTrigger,
-		type MenuItem,
-		type MenuPoint
-	} from '$lib/ui/ContextMenu.svelte';
+	import ContextMenu, { type MenuItem } from '$lib/ui/ContextMenu.svelte';
+	import { menuTrigger, type MenuPoint } from '$lib/ui/menuTrigger';
 
 	interface Props {
 		tracks: CrateTrack[];
@@ -36,6 +33,8 @@
 		// auto-scroll is timed to finish just before this cadence
 		refreshIntervalMs?: number;
 		upcomingCount?: number;
+		/** Playing track title shown quietly under "In the crate" when By-ear rows are present. */
+		tunedTo?: string | null;
 		onRefresh: () => void;
 		onPlay: (t: CrateTrack) => void;
 		onQueue: (t: CrateTrack) => void;
@@ -52,6 +51,7 @@
 		refreshNonce = 0,
 		refreshIntervalMs = 35_000,
 		upcomingCount = 0,
+		tunedTo = null,
 		onRefresh,
 		onPlay,
 		onQueue,
@@ -137,13 +137,16 @@
 
 	const REASONS: Record<
 		CrateReason,
-		{ label: string; icon: typeof Sparkles; tone: 'action' | 'neutral' }
+		{ label: string; icon: typeof Clock; tone: 'action' | 'neutral' | 'sound' }
 	> = {
-		recent: { label: 'Recently Added', icon: Sparkles, tone: 'action' },
+		recent: { label: 'Recently Added', icon: Clock, tone: 'action' },
 		rediscover: { label: 'Rediscover', icon: RotateCcw, tone: 'neutral' },
 		surprise: { label: 'Surprise', icon: Dices, tone: 'neutral' },
-		same_era: { label: 'Same era', icon: Clock, tone: 'neutral' }
+		same_era: { label: 'Same era', icon: Clock, tone: 'neutral' },
+		by_ear: { label: 'By ear', icon: AudioWaveform, tone: 'sound' }
 	};
+
+	const hasByEar = $derived(tracks.some((t) => t.reason === 'by_ear'));
 
 	const totalSeconds = $derived(Math.max(1, Math.ceil(refreshIntervalMs / 1000)));
 	let secondsLeft = $state(35);
@@ -229,7 +232,12 @@
 
 <section class="lr-panel">
 	<header class="lr-panel__head">
-		<h2 class="lr-panel__title">In the crate</h2>
+		<div class="min-w-0">
+			<h2 class="lr-panel__title">In the crate</h2>
+			{#if hasByEar && tunedTo}
+				<p class="crate-tuned truncate" title="Tuned to {tunedTo}">Tuned to {tunedTo}</p>
+			{/if}
+		</div>
 		<div class="flex items-center gap-2">
 			<span class="crate-countdown" aria-hidden="true">Refresh in {secondsLeft}s</span>
 			<div class="relative grid size-8 place-items-center" title="Next mix loads automatically">
@@ -316,7 +324,7 @@
 									className="h-full w-full"
 								/>
 							{:else}
-								<CoverPlaceholder name={t.album_name} />
+								<CoverPlaceholder id={t.album_id} name={t.album_name} />
 							{/if}
 						</div>
 						<div class="min-w-0 flex-1">
@@ -362,7 +370,7 @@
 		ondrop={onQueueDrop}
 	>
 		<div class="upnext-zone__icon">
-			<ArrowDownToLine class="size-4 {dragOverQueue || reducedMotion ? '' : 'animate-float'}" />
+			<ArrowDownToLine class="size-4" aria-hidden="true" />
 		</div>
 		<div class="min-w-0 text-left">
 			<p class="upnext-zone__title">Up Next</p>
@@ -387,9 +395,17 @@
 {/if}
 
 <style>
+	.crate-tuned {
+		margin-top: 0.25rem;
+		font-family: var(--font-mono);
+		font-size: 0.75rem;
+		line-height: 1.2;
+		color: var(--color-muted);
+	}
+
 	.crate-countdown {
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-weight: 600;
 		letter-spacing: 0.1em;
 		text-transform: uppercase;

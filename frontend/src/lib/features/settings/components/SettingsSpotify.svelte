@@ -65,6 +65,11 @@
 			return false;
 		}
 	});
+
+	const hasCredentials = $derived(
+		Boolean(section.draft?.client_id.trim() && section.draft?.client_secret.trim())
+	);
+	const enableLocked = $derived(!hasCredentials && !section.draft?.enabled);
 </script>
 
 <QueryBoundary query={section} what="the Spotify settings">
@@ -148,7 +153,12 @@
 			>
 				<ExternalLink class="size-3" aria-hidden="true" /> Create a Spotify app for a Client ID and secret
 			</a>
-			<ToggleRow label="Use Spotify" bind:checked={draft.enabled} />
+			<ToggleRow
+				label="Use Spotify"
+				description={enableLocked ? 'Add the Client ID and secret first.' : undefined}
+				disabled={enableLocked}
+				bind:checked={draft.enabled}
+			/>
 			<SaveBar {...section.bar} />
 		</div>
 	{/snippet}

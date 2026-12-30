@@ -121,7 +121,7 @@ pub enum RouteAuth {
 
 /// Plugin names reserved for built-in `/api/v3/plugins/*` routes so a plugin
 /// can never shadow or collide with them.
-const RESERVED_PLUGIN_NAMES: &[&str] = &["card-routes", "sources", "install"];
+pub(crate) const RESERVED_PLUGIN_NAMES: &[&str] = &["card-routes", "ext", "install", "sources"];
 
 /// Plugin and source name rule: `^[a-z0-9][a-z0-9-]{0,31}$` and not reserved.
 pub fn valid_plugin_name(name: &str) -> bool {
@@ -491,18 +491,52 @@ fn describe(text: &str, error: &toml::de::Error) -> String {
 // Validation
 // ---------------------------------------------------------------------------
 
-/// Reproduce v2's localhost check for `http://` panel URLs exactly: split
-/// off the path, strip userinfo, take the pre-colon host, strip brackets.
-fn http_loopback_host(url: &str) -> String {
-    let after_scheme = url
-        .strip_prefix("http://")
-        .unwrap_or("")
-        .split('/')
-        .next()
-        .unwrap_or("");
-    let no_userinfo = after_scheme.rsplit('@').next().unwrap_or("");
-    let host = no_userinfo.split(':').next().unwrap_or("");
-    host.trim_matches(['[', ']']).to_owned()
+/// Validate `[plugin_ui] external_url` and return its canonical URL string.
+/// Accepts `https://` with a host (no credentials) or `http://` to loopback
+/// (`localhost`, IPv4 loopback, IPv6 `::1`) without credentials.
+fn validate_external_url(name: &str, raw: &str) -> Result<String, ManifestError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    let invalid = || {
+        ManifestError(format!(
+            "{name}: [plugin_ui] external_url must be a valid https:// URL without credentials (http:// only for localhost/loopback)"
+        ))
+    };
+    if trimmed.chars().any(char::is_control) {
+        return Err(invalid());
+    }
+    let parsed = url::Url::parse(trimmed).map_err(|_| invalid())?;
+    let has_userinfo_marker = trimmed
+        .split_once("://")
+        .and_then(|(_, rest)| rest.split(['/', '\\', '?', '#']).next())
+        .is_some_and(|authority| authority.contains('@'));
+    if !parsed.username().is_empty() || parsed.password().is_some() || has_userinfo_marker {
+        return Err(invalid());
+    }
+    match parsed.scheme() {
+        "https" => {
+            if parsed.host().is_none() || parsed.host_str().unwrap_or_default().is_empty() {
+                return Err(invalid());
+            }
+        }
+        "http" => {
+            let loopback = match parsed.host() {
+                Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+                Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+                Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+                None => false,
+            };
+            if !loopback {
+                return Err(ManifestError(format!(
+                    "{name}: [plugin_ui] external_url http is only for localhost/loopback"
+                )));
+            }
+        }
+        _ => return Err(invalid()),
+    }
+    Ok(String::from(parsed))
 }
 
 /// Load and validate the manifest in one plugin directory.
@@ -854,23 +888,7 @@ fn validate_ui(name: &str, table: RawUi) -> Result<(String, Vec<String>, String)
             "{name}: [plugin_ui] pages allows a single page id"
         )));
     }
-    let external_url = table.external_url;
-    if !external_url.is_empty() {
-        if external_url.starts_with("https://") {
-            // Allowed anywhere.
-        } else if external_url.starts_with("http://") {
-            let host = http_loopback_host(&external_url);
-            if host != "localhost" && !host.starts_with("127.") && host != "::1" {
-                return Err(ManifestError(format!(
-                    "{name}: [plugin_ui] external_url http is only for localhost/loopback"
-                )));
-            }
-        } else {
-            return Err(ManifestError(format!(
-                "{name}: [plugin_ui] external_url must be https:// (http only for localhost/loopback)"
-            )));
-        }
-    }
+    let external_url = validate_external_url(name, &table.external_url)?;
     if !external_url.is_empty() && (!entry.is_empty() || !pages.is_empty()) {
         return Err(ManifestError(format!(
             "{name}: [plugin_ui] entry/pages and external_url are mutually exclusive"
@@ -1051,7 +1069,7 @@ mod tests {
         .unwrap_err();
         assert!(err.0.contains("control characters"), "{err}");
 
-        for reserved in ["card-routes", "sources", "install"] {
+        for reserved in ["card-routes", "ext", "install", "sources"] {
             let err = parse(&format!(
                 "[plugin]\n\
                  name = \"{reserved}\"\n\
@@ -1077,5 +1095,104 @@ mod tests {
             .unwrap_err();
             assert!(err.0.contains("cards = true"), "{bad_card_path}: {err}");
         }
+    }
+
+    #[test]
+    fn external_url_allows_ipv6_loopback_blocks_spoof_and_creds() {
+        let with_url = |url: &str| {
+            let escaped = serde_json::to_string(url).unwrap();
+            format!(
+                "[plugin]\n\
+                 name = \"toy\"\n\
+                 api_version = 2\n\
+                 entrypoint = \"plugin:Toy\"\n\
+                 capabilities = [\"subscriber\"]\n\
+                 [plugin_ui]\n\
+                 external_url = {escaped}\n"
+            )
+        };
+
+        for (raw, expected) in [
+            ("https://acme.test/setup", "https://acme.test/setup"),
+            (
+                "https://acme.test/@artist/setup",
+                "https://acme.test/@artist/setup",
+            ),
+            ("  https://acme.test/setup  ", "https://acme.test/setup"),
+            ("http://localhost:8080/ui", "http://localhost:8080/ui"),
+            ("http://LOCALHOST:3000/", "http://localhost:3000/"),
+            ("http://127.0.0.1:8080/", "http://127.0.0.1:8080/"),
+            ("http://127.0.0.2:9000/", "http://127.0.0.2:9000/"),
+            ("http://[::1]:8080/setup", "http://[::1]:8080/setup"),
+            ("http://[::1]/", "http://[::1]/"),
+            ("http://[0:0:0:0:0:0:0:1]:8080/", "http://[::1]:8080/"),
+            ("   ", ""),
+        ] {
+            let manifest = parse(&with_url(raw))
+                .unwrap_or_else(|err| panic!("expected '{raw}' to be accepted, got: {err}"));
+            assert_eq!(
+                manifest.ui_external_url, expected,
+                "canonical form for '{raw}'"
+            );
+        }
+
+        for rejected in [
+            "http://127.attacker.com/phish",
+            "http://localhost.attacker.com/",
+            "http://sub.localhost/",
+            "http://0.0.0.0:8080/",
+            "http://[::]:8080/",
+            "http://[::ffff:127.0.0.1]:8080/",
+            "https://user:pass@acme.test/",
+            "https://user@acme.test/",
+            "https://:pass@acme.test/",
+            "https://:@acme.test/",
+            "https://@acme.test/",
+            "http://user:pass@localhost:8080/",
+            "http://@localhost:8080/",
+            "https://",
+            "https://:443/",
+            "https://acme.test:99999/",
+            "https://acme.test/a\nb",
+            "https://acme.test/a\tb",
+            "https://acme.test/a\rb",
+            "ftp://localhost/",
+            "javascript:alert(1)",
+        ] {
+            assert!(
+                parse(&with_url(rejected)).is_err(),
+                "expected '{rejected}' to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn reserved_names_cover_all_static_plugin_routes() {
+        let doc = crate::handlers::plugin_routes::<crate::handlers::PluginsDeps>().openapi();
+        let static_segments: std::collections::BTreeSet<String> = doc
+            .paths
+            .paths
+            .keys()
+            .filter_map(|path| path.strip_prefix("/api/v3/plugins/"))
+            .filter_map(|rest| rest.split('/').next())
+            .filter(|seg| !seg.is_empty() && !seg.starts_with('{'))
+            .map(str::to_owned)
+            .collect();
+        assert!(!static_segments.is_empty());
+        for segment in &static_segments {
+            assert!(
+                RESERVED_PLUGIN_NAMES.contains(&segment.as_str()),
+                "static route segment '{segment}' under /api/v3/plugins/ must be in RESERVED_PLUGIN_NAMES"
+            );
+            assert!(
+                !valid_plugin_name(segment),
+                "reserved '{segment}' must be rejected"
+            );
+        }
+        let reserved: std::collections::BTreeSet<String> = RESERVED_PLUGIN_NAMES
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        assert_eq!(reserved, static_segments);
     }
 }

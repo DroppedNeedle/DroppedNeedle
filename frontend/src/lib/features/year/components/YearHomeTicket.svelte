@@ -54,7 +54,6 @@
 
 {#if ready && target}
 	<div class="yr-ticket-wrap {className}">
-		<div class="yr-ticket-glow" aria-hidden="true"></div>
 		<div class="yr-ticket-stage">
 			<a href={withBasePath(target.path)} class="yr-ticket">
 				<span class="yr-ticket__year">{target.year}</span>
@@ -86,69 +85,10 @@
 {/if}
 
 <style>
-	@keyframes yr-ticket-float {
-		0%,
-		100% {
-			translate: 0 0;
-			rotate: 2.5deg;
-		}
-		50% {
-			translate: 0 -6px;
-			rotate: 1.4deg;
-		}
-	}
-
-	@keyframes yr-ticket-glow-breathe {
-		0%,
-		100% {
-			opacity: 0.62;
-			transform: scale(0.96);
-		}
-		50% {
-			opacity: 0.95;
-			transform: scale(1.06);
-		}
-	}
-
-	@keyframes yr-ticket-strip-glow {
-		0%,
-		100% {
-			opacity: 0.5;
-		}
-		50% {
-			opacity: 0.85;
-		}
-	}
-
 	.yr-ticket-wrap {
 		position: relative;
 		isolation: isolate;
 		width: 100%;
-	}
-
-	.yr-ticket-glow {
-		position: absolute;
-		inset: -0.375rem;
-		z-index: 0;
-		border-radius: 0.625rem;
-		background: radial-gradient(
-			ellipse at center,
-			color-mix(in oklab, var(--dn-action) 55%, transparent) 0%,
-			color-mix(in oklab, var(--dn-action) 20%, transparent) 52%,
-			transparent 74%
-		);
-		filter: blur(10px);
-		pointer-events: none;
-		animation: yr-ticket-strip-glow 3.8s ease-in-out infinite;
-	}
-
-	:global([data-theme='light']) .yr-ticket-glow {
-		background: radial-gradient(
-			ellipse at center,
-			color-mix(in oklab, var(--dn-action) 90%, transparent) 0%,
-			color-mix(in oklab, var(--dn-action) 42%, transparent) 52%,
-			transparent 76%
-		);
 	}
 
 	.yr-ticket-stage {
@@ -163,19 +103,17 @@
 		align-items: center;
 		column-gap: 0.5rem;
 		row-gap: 0.1875rem;
-		padding: 0.625rem 2.75rem 0.625rem 0.75rem;
+		padding: 0.625rem 3.5rem 0.625rem 0.75rem;
 		border: 1.5px solid var(--dn-action-edge);
 		border-radius: 0.25rem;
 		background-color: var(--dn-paper);
 		color: var(--dn-paper-content);
 		text-decoration: none;
-		box-shadow: 0 0 16px -4px color-mix(in oklab, var(--dn-action) 45%, transparent);
+		box-shadow: 0 8px 18px -12px rgb(0 0 0 / 0.55);
 	}
 
 	:global([data-theme='light']) .yr-ticket {
-		box-shadow:
-			0 0 22px -2px color-mix(in oklab, var(--dn-action) 85%, transparent),
-			0 10px 20px -10px color-mix(in oklab, var(--dn-paper-content) 35%, transparent);
+		box-shadow: 0 8px 18px -12px color-mix(in oklab, var(--dn-paper-content) 30%, transparent);
 	}
 
 	.yr-ticket__year {
@@ -193,16 +131,16 @@
 		grid-column: 2;
 		grid-row: 1;
 		justify-self: start;
-		padding: 0.15rem 0.3125rem;
+		padding: 0.125rem 0.3125rem;
 		border: 1px solid var(--dn-action-edge);
 		border-radius: 2px;
 		background-color: var(--dn-action);
 		color: var(--dn-action-content);
 		font-family: var(--font-mono);
-		font-size: 0.5625rem;
+		font-size: 0.75rem;
 		font-weight: 700;
 		line-height: 1;
-		letter-spacing: 0.12em;
+		letter-spacing: 0.06em;
 		text-transform: uppercase;
 	}
 
@@ -211,9 +149,9 @@
 		grid-row: 1;
 		min-width: 0;
 		font-family: var(--font-mono);
-		font-size: 0.625rem;
+		font-size: 0.75rem;
 		font-weight: 700;
-		letter-spacing: 0.12em;
+		letter-spacing: 0.06em;
 		text-transform: uppercase;
 		white-space: nowrap;
 	}
@@ -243,9 +181,9 @@
 		gap: 0.25rem;
 		color: var(--dn-paper-content);
 		font-family: var(--font-mono);
-		font-size: 0.625rem;
+		font-size: 0.75rem;
 		font-weight: 700;
-		letter-spacing: 0.1em;
+		letter-spacing: 0.06em;
 		text-transform: uppercase;
 		white-space: nowrap;
 	}
@@ -264,13 +202,13 @@
 		right: 0.5rem;
 		z-index: 2;
 		transform: translateY(-50%);
-		width: 1.5rem;
-		height: 1.5rem;
-		min-height: 1.5rem;
+		width: 2rem;
+		height: 2rem;
+		min-height: 2rem;
 		padding: 0;
-		border: 1px solid color-mix(in oklab, var(--dn-paper-content) 28%, transparent);
-		color: color-mix(in oklab, var(--dn-paper-content) 75%, transparent);
-		--btn-fg: color-mix(in oklab, var(--dn-paper-content) 75%, transparent);
+		border: 1px solid var(--dn-paper-border);
+		color: var(--dn-paper-content);
+		--btn-fg: var(--dn-paper-content);
 	}
 
 	.yr-ticket-stage :global(.yr-ticket__dismiss:hover),
@@ -287,47 +225,28 @@
 			flex-shrink: 0;
 		}
 
-		.yr-ticket-glow {
-			inset: -0.75rem -1rem;
-			border-radius: 1.125rem;
-			background: radial-gradient(
-				ellipse at center,
-				color-mix(in oklab, var(--dn-action) 58%, transparent) 0%,
-				color-mix(in oklab, var(--dn-action) 22%, transparent) 48%,
-				transparent 74%
-			);
-			filter: blur(14px);
-			animation: yr-ticket-glow-breathe 3.8s ease-in-out infinite;
-		}
-
 		.yr-ticket-stage {
-			rotate: 2.5deg;
+			rotate: 2deg;
 			translate: 0 0;
 			transition:
-				rotate 200ms ease,
-				translate 200ms ease;
-		}
-
-		.yr-ticket-wrap:not(:hover):not(:focus-within) .yr-ticket-stage {
-			animation: yr-ticket-float 4.2s ease-in-out infinite;
+				rotate 160ms ease,
+				translate 160ms ease;
 		}
 
 		.yr-ticket-wrap:hover .yr-ticket-stage,
 		.yr-ticket-wrap:focus-within .yr-ticket-stage {
 			rotate: 0deg;
-			translate: 0 -4px;
+			translate: 0 -1px;
 		}
 
 		.yr-ticket {
-			width: 12rem;
+			width: 13.5rem;
 			grid-template-columns: auto minmax(0, 1fr);
 			grid-template-rows: auto auto auto;
 			column-gap: 0.4375rem;
 			row-gap: 0.25rem;
 			padding: 0.6875rem 0.8125rem 0.625rem;
-			box-shadow:
-				0 0 22px -4px color-mix(in oklab, var(--dn-action) 48%, transparent),
-				0 10px 24px -10px rgb(0 0 0 / 0.75);
+			box-shadow: 0 10px 22px -12px rgb(0 0 0 / 0.65);
 		}
 
 		.yr-ticket__year {
@@ -341,7 +260,7 @@
 			grid-column: 2;
 			grid-row: 1;
 			align-self: center;
-			margin-right: 1.5rem;
+			margin-right: 2rem;
 		}
 
 		.yr-ticket__copy {
@@ -357,7 +276,7 @@
 			gap: 0.5rem;
 			margin-top: 0.1875rem;
 			padding-top: 0.4375rem;
-			border-top: 1px dashed color-mix(in oklab, var(--dn-paper-content) 35%, transparent);
+			border-top: 1px dashed var(--dn-paper-border);
 		}
 
 		.yr-ticket__bars {
@@ -365,23 +284,26 @@
 		}
 
 		.yr-ticket-stage :global(.yr-ticket__dismiss) {
-			top: 0.4375rem;
-			right: 0.4375rem;
+			top: 0.375rem;
+			right: 0.375rem;
 			transform: none;
-			width: 1.375rem;
-			height: 1.375rem;
-			min-height: 1.375rem;
+			width: 1.75rem;
+			height: 1.75rem;
+			min-height: 1.75rem;
 		}
 	}
 
-	@media (prefers-reduced-motion: reduce) {
-		.yr-ticket-stage,
-		.yr-ticket-glow {
-			animation: none;
+	@media (pointer: coarse) {
+		.yr-ticket-stage :global(.yr-ticket__dismiss) {
+			width: 2.75rem;
+			height: 2.75rem;
+			min-height: 2.75rem;
 		}
+	}
 
-		.yr-ticket-glow {
-			opacity: 0.7;
+	@media (min-width: 768px) and (pointer: coarse) {
+		.yr-ticket__pill {
+			margin-right: 2.75rem;
 		}
 	}
 </style>

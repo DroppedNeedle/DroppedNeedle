@@ -139,7 +139,7 @@
 	</p>
 	<h3 class="mt-1 font-semibold">These look like one album retagged outside DroppedNeedle</h3>
 
-	<div class="mt-2 space-y-2 text-sm text-base-content/80">
+	<div class="mt-2 space-y-2 text-sm text-base-content">
 		{#if pair.reason === 'tracks_elsewhere'}
 			<p>
 				Some tracks of {@render album(oldAlbum)} were moved to another album earlier, and the rest were

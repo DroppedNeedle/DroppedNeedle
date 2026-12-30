@@ -50,42 +50,48 @@ pub struct ArchiveEntry {
 /// Read every file of an install archive: a zip of stored and deflated
 /// entries (what GitHub serves). The caps apply while reading, so an
 /// archive at the download cap cannot balloon past the unpacked budget.
-pub fn unpack_zip(bytes: &[u8]) -> Result<Vec<ArchiveEntry>, String> {
+pub fn unpack_zip(bytes: &[u8]) -> Result<Vec<ArchiveEntry>, InstallError> {
     use std::io::Read as _;
 
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
-        .map_err(|error| format!("plugin archive is not a readable zip: {error}"))?;
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|error| {
+        tracing::warn!(%error, "plugin archive is not a readable zip");
+        InstallError::ArchiveUnreadable(error.to_string())
+    })?;
     if archive.len() > MAX_PLUGIN_ZIP_ENTRIES {
-        return Err(format!(
-            "plugin archive holds {} entries; the cap is {MAX_PLUGIN_ZIP_ENTRIES}",
-            archive.len(),
-        ));
+        return Err(InstallError::TooManyFiles);
     }
     let mut entries = Vec::new();
     let mut total: u64 = 0;
     for index in 0..archive.len() {
-        let file = archive
-            .by_index(index)
-            .map_err(|error| format!("plugin archive entry {index} is unreadable: {error}"))?;
+        let file = archive.by_index(index).map_err(|error| {
+            tracing::warn!(index, %error, "plugin archive entry is unreadable");
+            InstallError::ArchiveUnreadable(error.to_string())
+        })?;
         if file.is_dir() {
             continue;
         }
         match file.compression() {
             zip::CompressionMethod::Stored | zip::CompressionMethod::Deflated => {}
             method => {
-                return Err(format!(
-                    "plugin archive uses {method:?} compression; only stored and deflated entries install"
-                ));
+                tracing::warn!(
+                    index,
+                    ?method,
+                    "plugin archive uses unsupported compression"
+                );
+                return Err(InstallError::ArchiveUnreadable(format!(
+                    "unsupported compression method: {method:?}"
+                )));
             }
         }
         let name = file
             .name()
             .map_err(|error| {
-                format!("plugin archive entry {index} has an unreadable name: {error}")
+                tracing::warn!(index, %error, "plugin archive entry has an unreadable name");
+                InstallError::ArchiveUnreadable(error.to_string())
             })?
             .into_owned();
         if file.enclosed_name().is_none() {
-            return Err(format!("plugin archive entry {name:?} escapes its root"));
+            return Err(InstallError::UnsafePaths);
         }
         let is_symlink = file
             .unix_mode()
@@ -93,15 +99,16 @@ pub fn unpack_zip(bytes: &[u8]) -> Result<Vec<ArchiveEntry>, String> {
         let mut data = Vec::new();
         file.take(MAX_PLUGIN_ZIP_FILE_BYTES as u64 + 1)
             .read_to_end(&mut data)
-            .map_err(|error| format!("plugin archive entry is unreadable: {error}"))?;
+            .map_err(|error| {
+                tracing::warn!(index, %error, "plugin archive entry read failed");
+                InstallError::ArchiveUnreadable(error.to_string())
+            })?;
         if data.len() > MAX_PLUGIN_ZIP_FILE_BYTES {
-            return Err(format!(
-                "plugin archive entry {name:?} tops the per-file cap"
-            ));
+            return Err(InstallError::OversizedFile);
         }
         total += data.len() as u64;
         if total > MAX_PLUGIN_ZIP_DECOMPRESSED_BYTES as u64 {
-            return Err("plugin archive unpacks past the total cap".to_owned());
+            return Err(InstallError::TooLarge);
         }
         entries.push(ArchiveEntry {
             path: name,
@@ -190,9 +197,9 @@ impl std::fmt::Display for InstallError {
             Self::NoManifest => f.write_str(
                 "No plugin.toml at the repository root, so this is not a DroppedNeedle plugin",
             ),
-            Self::InvalidManifest(reason) | Self::ArchiveUnreadable(reason) | Self::Io(reason) => {
-                f.write_str(reason)
-            }
+            Self::InvalidManifest(reason) => f.write_str(reason),
+            Self::ArchiveUnreadable(_) => f.write_str("The plugin archive could not be read."),
+            Self::Io(_) => f.write_str("The plugin files could not be written."),
             Self::NoSource => f.write_str(
                 "This plugin was not installed from GitHub, so there is nothing to update from",
             ),
@@ -635,7 +642,7 @@ pub async fn stage(
     if archive.len() > MAX_PLUGIN_ZIP_BYTES {
         return Err(InstallError::TooLarge);
     }
-    let entries = unpack_zip(&archive).map_err(InstallError::ArchiveUnreadable)?;
+    let entries = unpack_zip(&archive)?;
     let root = check_entries(&entries)?;
     let manifest = manifest_from_entries(&entries, &root)?;
     Ok(StagedPlugin {
@@ -760,8 +767,7 @@ impl PluginHost {
 
     /// Where one installed plugin came from, when it came from GitHub.
     pub fn install_record(&self, name: &str) -> Option<InstallRecord> {
-        let plugin = self.get(name)?;
-        InstallRecord::read(Path::new(&plugin.directory))
+        self.get(name)?.install_record
     }
 
     /// Fill in the repository id on a record written before ids were
@@ -772,11 +778,15 @@ impl PluginHost {
         };
         let dir = Path::new(&plugin.directory);
         match InstallRecord::read(dir) {
-            Some(record) if record.repository_id.is_none() => InstallRecord {
-                repository_id: Some(repository_id),
-                ..record
+            Some(record) if record.repository_id.is_none() => {
+                let updated = InstallRecord {
+                    repository_id: Some(repository_id),
+                    ..record
+                };
+                updated.write(dir)?;
+                self.set_install_record(name, Some(updated));
+                Ok(())
             }
-            .write(dir),
             _ => Ok(()),
         }
     }
@@ -910,7 +920,9 @@ mod tests {
         let entries = unpack_zip(&bytes).unwrap();
         assert_eq!(entries[0].path, "root/plugin.toml");
         assert_eq!(entries[0].data, b"[plugin]");
-        assert!(unpack_zip(b"not a zip").is_err());
+        let bad = unpack_zip(b"not a zip").unwrap_err();
+        assert!(matches!(bad, InstallError::ArchiveUnreadable(_)));
+        assert_eq!(bad.to_string(), "The plugin archive could not be read.");
 
         let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         writer
@@ -918,6 +930,6 @@ mod tests {
             .unwrap();
         writer.write_all(b"[plugin]").unwrap();
         let bytes = writer.finish().unwrap().into_inner();
-        assert!(unpack_zip(&bytes).is_err());
+        assert_eq!(unpack_zip(&bytes).unwrap_err(), InstallError::UnsafePaths);
     }
 }

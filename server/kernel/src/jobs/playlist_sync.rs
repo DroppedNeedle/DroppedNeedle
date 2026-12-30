@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use super::BoxFuture;
+use super::playlist_export::M3uPlaylistExporter;
 use super::schedule::Schedule;
 use super::supervisor::{AlreadyRunning, FnTick, Next, Supervisor, TickError};
 use crate::runtime_config::Live;
@@ -61,12 +61,6 @@ pub fn sync_config(connection: &Live<NavidromeConnection>) -> Option<PlaylistSyn
     })
 }
 
-/// The exporter that writes playlist files behind a seam.
-pub trait PlaylistExporter: Clone + Send + Sync + 'static {
-    /// Sync playlists into the configured directory and report what moved.
-    fn sync(&self, config: PlaylistSyncConfig) -> BoxFuture<'_, PlaylistSyncResult>;
-}
-
 /// Sync report, field for field with the v2 result shape.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct PlaylistSyncResult {
@@ -105,13 +99,10 @@ pub fn default_schedule() -> Schedule {
 /// (sync off) and clean syncs reset failures; only exporter-reported failure
 /// counts. Removal failures log loud but do not count: the files stay and the
 /// next cycle retries them.
-pub async fn run_once<E>(
+pub async fn run_once(
     connection: &Live<NavidromeConnection>,
-    exporter: &E,
-) -> Result<(), TickError>
-where
-    E: PlaylistExporter,
-{
+    exporter: &M3uPlaylistExporter,
+) -> Result<(), TickError> {
     let Some(config) = sync_config(connection) else {
         return Ok(());
     };
@@ -140,15 +131,12 @@ pub const FAILED: &str = "PLAYLIST_EXPORT_FAILED";
 
 /// Start the loop. The first cycle waits out one interval (v2 sleeps before
 /// its first sync too); failures back off and never end it.
-pub fn spawn_on<E>(
+pub fn spawn_on(
     supervisor: &Supervisor,
     connection: Live<NavidromeConnection>,
-    exporter: E,
+    exporter: M3uPlaylistExporter,
     schedule: Schedule,
-) -> Result<(), AlreadyRunning>
-where
-    E: PlaylistExporter,
-{
+) -> Result<(), AlreadyRunning> {
     let connection = Arc::new(connection);
     let exporter = Arc::new(exporter);
     supervisor.periodic(

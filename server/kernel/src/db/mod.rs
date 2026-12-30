@@ -88,6 +88,7 @@ pub mod fs;
 pub mod handle;
 #[cfg(test)]
 mod lane_tests;
+pub mod manual_covers;
 pub mod migrate;
 pub mod read_pool;
 pub mod restore_report;
@@ -125,6 +126,7 @@ pub use fs::{
     reject_symlink, same_filesystem,
 };
 pub use handle::{Db, HealthFault};
+pub use manual_covers::ManualCoversDir;
 pub use migrate::{Chain, Migration, Plan, SchemaError, Stamp, migrate, migrate_file};
 pub use read_pool::{LONG_READERS, OldestRead, ReadActivity};
 pub use savepoint::savepoint;
@@ -140,3 +142,20 @@ pub use writer::{
     WAIT_BUCKET_BOUNDS_MS, WATCH_TICK, WaitTimes, WalHold, apply_connection_pragmas, decide_lane,
     open_connection,
 };
+
+/// Shared post-commit database wakeup topic names for [`Db::topic`] and
+/// [`notify_on_commit`].
+pub mod topics {
+    /// Fired on commit whenever the catalog revision moves.
+    pub const CATALOG: &str = "catalog";
+    /// Fired on commit whenever playlists, playlist tracks, or smart playlists
+    /// change.
+    pub const PLAYLISTS: &str = "playlists";
+    /// Fired on commit whenever sound analyses or curated sound tags change.
+    pub const SOUND: &str = "sound";
+}
+
+/// Read SQLite's `PRAGMA user_version` stamp from an open connection.
+pub fn read_user_version(conn: &rusqlite::Connection) -> rusqlite::Result<i64> {
+    conn.query_row("PRAGMA user_version", [], |row| row.get(0))
+}

@@ -5,26 +5,34 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use rusqlite::{Connection, OptionalExtension, Params, params};
 
 use super::ports::{
-    ImportFailure, ImportReceipt, ImportRequest, LandingLibrary, LocalOnlyAlbum, OwnedCopy,
-    OwnedTracks, VersionRow,
+    ImportFailure, ImportReceipt, ImportRequest, JournalReadError, LandingLibrary, LocalOnlyAlbum,
+    OwnedAlbumHit, OwnedCopy, OwnedTracks, VersionRow,
 };
 use super::sql;
 use crate::downloads::plan::PlannedAlbum;
+use crate::edition::EditionBasis;
 use crate::usenet::policy::QualityTier;
 use droppedneedle_kernel::db::{Db, DbError};
+use droppedneedle_kernel::jobs::CancellationToken;
 use droppedneedle_library::identify::sources::{
-    HeardFiles, Prioritised, ReleaseHit, ReleaseSource, SourceError, group_editions,
+    AcoustIdKeyState, HeardFiles, HeardFilesDetailed, HeardFilesFull, Prioritised, ReleaseHit,
+    ReleaseSource, SourceError, StopCheck, group_editions,
 };
 use droppedneedle_library::import::{DownloadImport, ImportError, ImportSource, Imports};
+use droppedneedle_library::loudness::{
+    Loudness, LoudnessError, LoudnessOutcome, MeasuredTrackSummary,
+};
 use droppedneedle_library::management::service::Management;
 use droppedneedle_library::matching::Release;
 use droppedneedle_library::publish::paths::{ResolvedRoot, left_out};
 use droppedneedle_library::scan::EffectivePolicy;
+use droppedneedle_library::tags::forensics::FlacMd5Status;
 use droppedneedle_library::wiring::LibrarySetup;
 use droppedneedle_providers::RequestPriority;
 
@@ -43,6 +51,10 @@ pub struct GroupCopy {
     pub format: String,
     pub bitrate: Option<i64>,
     pub depth: Option<i64>,
+    pub dr_score: Option<f64>,
+    pub loudness_outcome: Option<LoudnessOutcome>,
+    pub flac_md5_status: Option<FlacMd5Status>,
+    pub has_v3_forensics: bool,
 }
 
 impl GroupCopy {
@@ -57,6 +69,10 @@ impl GroupCopy {
             format: row.get(6)?,
             bitrate: row.get(7)?,
             depth: row.get(8)?,
+            dr_score: row.get(9)?,
+            loudness_outcome: row.get(10)?,
+            flac_md5_status: row.get(11)?,
+            has_v3_forensics: row.get::<_, i64>(12)? != 0,
         })
     }
 }
@@ -74,7 +90,8 @@ fn read_rows<T>(
 }
 
 /// One row of `sql::VERSION_ROW`: availability, format, bitrate, depth,
-/// on the planned album, an alias, on the release, and the album.
+/// on the planned album, an alias, on the release, the album, and cached v3
+/// loudness/DR metadata.
 type TrackVersion = (
     String,
     String,
@@ -84,6 +101,10 @@ type TrackVersion = (
     bool,
     bool,
     String,
+    Option<f64>,
+    Option<LoudnessOutcome>,
+    Option<FlacMd5Status>,
+    bool,
 );
 
 /// The copies an upgrade of one release track replaces. Only the local
@@ -190,6 +211,7 @@ pub(crate) async fn held_tier_for_group(
 /// The library as the landing sees it in production.
 pub struct LibraryLanding {
     library: Imports,
+    loudness: Loudness,
     management: Management,
     releases: Prioritised<Arc<dyn ReleaseSource>>,
     /// The scan runs, which the import folder waits out.
@@ -203,6 +225,7 @@ impl LibraryLanding {
     pub fn new(library: &LibrarySetup, releases: Prioritised<Arc<dyn ReleaseSource>>) -> Self {
         Self {
             library: library.imports.clone(),
+            loudness: library.loudness.clone(),
             management: Management::new(library),
             releases,
             scans: library.coordinator.clone(),
@@ -250,10 +273,9 @@ impl LibraryLanding {
                 Some(folders) => super::confine::open_beneath(folders, path),
                 None => std::fs::File::open(path),
             };
-            match (&local, &beneath) {
-                (Some(local), _) => library.import_local(&import, local, &open, &sidecars),
-                (None, Some(_)) => library.import_with_sidecars(&import, join, &open, &sidecars),
-                (None, None) => library.import_download_joined(&import, join),
+            match &local {
+                Some(local) => library.import_local(&import, local, &open, &sidecars),
+                None => library.import_with_sidecars(&import, join, &open, &sidecars),
             }
         })
         .await
@@ -360,6 +382,29 @@ impl LandingLibrary for LibraryLanding {
         })
     }
 
+    fn has_corrupt_owned<'a>(
+        &'a self,
+        release_group_mbid: &'a str,
+        album: Option<&'a str>,
+    ) -> BoxFuture<'a, bool> {
+        let values = (
+            release_group_mbid.to_ascii_lowercase(),
+            album.map(str::to_owned),
+        );
+        Box::pin(async move {
+            self.library
+                .db
+                .read("landing.has_corrupt_owned", move |conn| {
+                    conn.query_row(sql::HAS_CORRUPT_OWNED.text(), values, |row| {
+                        Ok(row.get::<_, i64>(0)? != 0)
+                    })
+                    .map_err(DbError::from)
+                })
+                .await
+                .unwrap_or(false)
+        })
+    }
+
     fn owned_copies<'a>(
         &'a self,
         release_group_mbid: &'a str,
@@ -426,6 +471,10 @@ impl LandingLibrary for LibraryLanding {
                     release_mbid: row.album_release_mbid.clone(),
                     tier: tier_of(&row.format, row.bitrate, row.depth),
                     replace_refused,
+                    dr_score: row.dr_score,
+                    loudness_outcome: row.loudness_outcome,
+                    flac_md5_status: row.flac_md5_status,
+                    has_v3_forensics: row.has_v3_forensics,
                 });
             }
             Ok(copies)
@@ -470,6 +519,10 @@ impl LandingLibrary for LibraryLanding {
                                 row.get(5)?,
                                 row.get(6)?,
                                 row.get(7)?,
+                                row.get(8)?,
+                                row.get(9)?,
+                                row.get(10)?,
+                                row.get::<_, i64>(11)? != 0,
                             ))
                         },
                     )
@@ -478,8 +531,20 @@ impl LandingLibrary for LibraryLanding {
                 })
                 .await;
             let row: Option<TrackVersion> = read?;
-            let Some((availability, format, bitrate, depth, on_planned, alias, on_release, album)) =
-                row
+            let Some((
+                availability,
+                format,
+                bitrate,
+                depth,
+                on_planned,
+                alias,
+                on_release,
+                album,
+                dr_score,
+                loudness_outcome,
+                flac_md5_status,
+                has_v3_forensics,
+            )) = row
             else {
                 return Ok(None);
             };
@@ -493,6 +558,10 @@ impl LandingLibrary for LibraryLanding {
                 on_release,
                 held,
                 tier: tier_of(&format, bitrate, depth),
+                dr_score,
+                loudness_outcome,
+                flac_md5_status,
+                has_v3_forensics,
             }))
         })
     }
@@ -506,6 +575,19 @@ impl LandingLibrary for LibraryLanding {
             self.library
                 .fingerprints
                 .identify_files(&files, priority)
+                .await
+        })
+    }
+
+    fn fingerprints_detailed(
+        &self,
+        files: Vec<(String, PathBuf)>,
+        priority: RequestPriority,
+    ) -> BoxFuture<'_, HeardFilesDetailed> {
+        Box::pin(async move {
+            self.library
+                .fingerprints
+                .identify_files_detailed(&files, priority)
                 .await
         })
     }
@@ -542,6 +624,128 @@ impl LandingLibrary for LibraryLanding {
                 .fingerprints
                 .identify_file_releases(&files, priority)
                 .await
+        })
+    }
+
+    fn acoustid_configured(&self) -> bool {
+        self.library.fingerprints.is_configured()
+    }
+
+    fn acoustid_key_state(&self) -> AcoustIdKeyState {
+        self.library.fingerprints.key_state()
+    }
+
+    fn fingerprints_full(
+        &self,
+        files: Vec<(String, PathBuf)>,
+        priority: RequestPriority,
+        cancel: CancellationToken,
+        stop: StopCheck,
+    ) -> BoxFuture<'_, HeardFilesFull> {
+        Box::pin(async move {
+            let scans = self.scans.clone();
+            let combined =
+                StopCheck::new(move || stop.should_stop() || !scans.current().is_empty());
+            self.library
+                .fingerprints
+                .identify_files_full(&files, priority, &cancel, &combined)
+                .await
+        })
+    }
+
+    fn owned_albums_for<'a>(
+        &'a self,
+        release_mbids: &'a [String],
+        recording_mbids: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<OwnedAlbumHit>, DbError>> {
+        let mut rel_ids: Vec<String> = release_mbids
+            .iter()
+            .map(|id| id.trim().to_ascii_lowercase())
+            .filter(|id| !id.is_empty())
+            .collect();
+        rel_ids.sort_unstable();
+        rel_ids.dedup();
+        let mut rec_ids: Vec<String> = recording_mbids
+            .iter()
+            .map(|id| id.trim().to_ascii_lowercase())
+            .filter(|id| !id.is_empty())
+            .collect();
+        rec_ids.sort_unstable();
+        rec_ids.dedup();
+        Box::pin(async move {
+            if rel_ids.is_empty() && rec_ids.is_empty() {
+                return Ok(Vec::new());
+            }
+            // One WAL snapshot across both queries through `library::identity::reads`.
+            self.library
+                .db
+                .read("landing.owned_albums_for", move |conn| {
+                    let rows = droppedneedle_library::identity::reads::owned_albums_for(
+                        conn, &rel_ids, &rec_ids,
+                    )
+                    .map_err(DbError::from)?;
+                    Ok(rows
+                        .into_iter()
+                        .map(|row| OwnedAlbumHit {
+                            release_mbid: row.release_mbid,
+                            release_group_mbid: row.release_group_mbid,
+                            basis: if row.decision_source.is_persons_choice() {
+                                EditionBasis::Manual
+                            } else {
+                                EditionBasis::BestFit
+                            },
+                        })
+                        .collect())
+                })
+                .await
+        })
+    }
+
+    fn stored_release<'a>(
+        &'a self,
+        release_mbid: &'a str,
+    ) -> BoxFuture<'a, Result<Option<Release>, DbError>> {
+        let mbid = release_mbid.trim().to_ascii_lowercase();
+        Box::pin(async move {
+            if mbid.is_empty() {
+                return Ok(None);
+            }
+            self.library
+                .db
+                .read("landing.stored_release", move |conn| {
+                    droppedneedle_library::identity::reads::stored_release(conn, &mbid, 0.0)
+                        .map_err(DbError::from)
+                })
+                .await
+        })
+    }
+
+    fn lookup_fingerprints_detailed(
+        &self,
+        prints: Vec<(String, droppedneedle_library::tags::Fingerprint)>,
+        priority: RequestPriority,
+    ) -> BoxFuture<'_, HeardFilesDetailed> {
+        Box::pin(async move {
+            self.library
+                .fingerprints
+                .lookup_fingerprints_detailed(&prints, priority)
+                .await
+        })
+    }
+
+    fn measure_owned_track<'a>(
+        &'a self,
+        track_id: &'a str,
+        timeout: Duration,
+    ) -> BoxFuture<'a, Result<Option<MeasuredTrackSummary>, LoudnessError>> {
+        Box::pin(async move {
+            let loudness = self.loudness.clone();
+            let id = track_id.to_owned();
+            tokio::task::spawn_blocking(move || loudness.measure_and_keep_track(&id, timeout))
+                .await
+                .map_err(|error| {
+                    LoudnessError::Unavailable(format!("owned track measurement failed: {error}"))
+                })?
         })
     }
 
@@ -616,29 +820,17 @@ impl LandingLibrary for LibraryLanding {
     fn placed_sources<'a>(
         &'a self,
         staging: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, String>> {
+    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, JournalReadError>> {
         Box::pin(async move {
-            if !self.publish_settled(staging).await? {
-                return Ok(None);
-            }
-            // An import stages under `<hidden prefix>import/<name>/` below
-            // the library root (the held list's names need no escaping) and
-            // records the hash of each file it copied in as the row's
-            // source hash.
-            let folder = format!(
-                "{}import/{staging}/",
-                droppedneedle_library::publish::HIDDEN_PREFIX
-            );
-            let hashes: Vec<String> = self
-                .library
-                .db
-                .read("landing.placed_sources", move |conn| {
-                    read_rows(conn, sql::PLACED_SOURCES.text(), [folder], |row| row.get(0))
-                        .map_err(DbError::from)
-                })
+            self.management
+                .placed_import_sources(staging)
                 .await
-                .map_err(|error| format!("publish journal unreadable: {error}"))?;
-            Ok(Some(hashes.into_iter().collect()))
+                .map_err(|error| match error {
+                    droppedneedle_library::management::models::ManagementError::Busy(cause) => {
+                        JournalReadError::Busy(cause)
+                    }
+                    other => JournalReadError::Failed(other.to_string()),
+                })
         })
     }
 }

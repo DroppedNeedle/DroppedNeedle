@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { browser } from '$app/environment';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import {
@@ -13,17 +14,9 @@
 	import { createPlaylistV3Mutation } from '$lib/features/playlists/queries/PlaylistV3Mutations.svelte';
 	import { toPageList } from '$lib/features/playlists/queries/playlistV3Adapter';
 	import { withBasePath } from '$lib/utils/basePath';
-	import {
-		ChevronRight,
-		FileJson,
-		FileText,
-		FolderPlus,
-		Plus,
-		RefreshCw,
-		Search,
-		TriangleAlert,
-		Upload
-	} from 'lucide-svelte';
+	import { ChevronRight, FileText, FolderPlus, Plus, Search, Upload } from 'lucide-svelte';
+	import ListenBrainzIcon from '$lib/media/icons/ListenBrainzIcon.svelte';
+	import NavidromeIcon from '$lib/media/icons/NavidromeIcon.svelte';
 	import SpotifyIcon from '$lib/media/icons/SpotifyIcon.svelte';
 	import MadeForYouShelf from '$lib/features/playlists/components/MadeForYouShelf.svelte';
 	import SmartPlaylistShelf from '$lib/features/playlists/components/SmartPlaylistShelf.svelte';
@@ -59,13 +52,15 @@
 	import ListPageHeader from '$lib/ui/ListPageHeader.svelte';
 	import SectionHead from '$lib/ui/SectionHead.svelte';
 	import SegmentedChoice from '$lib/ui/SegmentedChoice.svelte';
+	import ServiceErrorState from '$lib/ui/ServiceErrorState.svelte';
 
 	type Sort = 'recent' | 'name';
 
 	const connectionsQuery = getConnectionsQuery();
-	const spotifyLinked = $derived(
-		connectionsQuery.data?.connections.some((c) => c.service === 'spotify') ?? false
-	);
+	const linked = (service: string) =>
+		connectionsQuery.data?.connections.some((c) => c.service === service && c.enabled) ?? false;
+	const spotifyLinked = $derived(linked('spotify'));
+	const listenBrainzLinked = $derived(linked('listenbrainz'));
 
 	const query = getPlaylistListV3Query(() => authStore.isAuthenticated);
 	const createMutation = createPlaylistV3Mutation();
@@ -161,20 +156,18 @@
 				await moveFolder.mutateAsync({ id: item.id, parentId: target });
 			}
 			toastStore.show({ message: `Moved "${item.name}" to ${label}`, type: 'success' });
-		} catch (_e) {
-			toastStore.show({ message: `Couldn't move "${item.name}"`, type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, `Couldn't move "${item.name}"`);
 		}
 	}
 
 	// An open folder needs the folders read too, or the page would show the top.
 	let loading = $derived(query.isLoading || (openId !== null && foldersQuery.isPending));
-	let errorMessage = $derived(
+	let loadError = $derived(
 		query.isError
-			? query.error instanceof Error
-				? query.error.message
-				: "Couldn't load playlists"
+			? { error: query.error, what: 'Playlists' }
 			: openId !== null && foldersQuery.isError
-				? "Couldn't load your folders"
+				? { error: foldersQuery.error, what: 'Your folders' }
 				: null
 	);
 	function retry() {
@@ -182,13 +175,34 @@
 		if (foldersQuery.isError) void foldersQuery.refetch();
 	}
 
-	let search = $state('');
-	let searchOpen = $state(false);
-	let sort = $state<Sort>('recent');
+	let search = $state(page.url.searchParams.get('q') ?? '');
+	let searchOpen = $state(Boolean(page.url.searchParams.get('q')));
+	let sort = $state<Sort>(page.url.searchParams.get('sort') === 'name' ? 'name' : 'recent');
 	const SORTS: { value: Sort; label: string }[] = [
 		{ value: 'recent', label: 'Recent' },
 		{ value: 'name', label: 'A-Z' }
 	];
+
+	function syncListUrl(patch: Record<string, string | null>) {
+		if (!browser) return;
+		const url = new URL(window.location.href);
+		if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
+		for (const [key, value] of Object.entries(patch)) {
+			if (!value) url.searchParams.delete(key);
+			else url.searchParams.set(key, value);
+		}
+		window.history.replaceState(window.history.state, '', url);
+	}
+
+	function setSearch(next: string) {
+		search = next;
+		syncListUrl({ q: next.trim() || null });
+	}
+
+	function setSort(next: Sort) {
+		sort = next;
+		syncListUrl({ sort: next === 'recent' ? null : next });
+	}
 
 	let searching = $derived(search.trim() !== '');
 	let shownPlaylists = $derived.by(() => {
@@ -211,13 +225,22 @@
 	let nspImport = $state<ReturnType<typeof NspImport> | null>(null);
 	let importItems = $derived<MenuItem[]>([
 		{ label: 'From a file', icon: FileText, onclick: () => (importOpen = true) },
-		{ label: 'Navidrome smart playlist', icon: FileJson, onclick: () => nspImport?.pick() },
+		{ label: 'Navidrome smart playlist', icon: NavidromeIcon, onclick: () => nspImport?.pick() },
 		...(spotifyLinked
 			? [
 					{
 						label: 'From Spotify',
 						icon: SpotifyIcon,
 						onclick: () => void goto(withBasePath('/playlists/spotify'))
+					}
+				]
+			: []),
+		...(listenBrainzLinked
+			? [
+					{
+						label: 'From ListenBrainz',
+						icon: ListenBrainzIcon,
+						onclick: () => void goto(withBasePath('/playlists/listenbrainz'))
 					}
 				]
 			: [])
@@ -246,8 +269,8 @@
 			newName = '';
 			showNewInput = false;
 			await goto(withBasePath(`/playlists/${created.id}`));
-		} catch (_e) {
-			toastStore.show({ message: "Couldn't create the playlist", type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't create the playlist");
 		}
 	}
 
@@ -269,7 +292,12 @@
 	<ListPageHeader title="Playlists" ticket="DN / CC 3.2">
 		{#snippet actions()}
 			<div class="pl-actions">
-				<Button variant="primary" size="display" icon={Plus} onclick={() => (showNewInput = true)}>
+				<Button
+					variant={showNewInput ? 'outline' : 'primary'}
+					size="display"
+					icon={Plus}
+					onclick={() => (showNewInput = true)}
+				>
 					New playlist
 				</Button>
 				<ContextMenu items={importItems} trigger="text" label="Import" textIcon={Upload} />
@@ -311,15 +339,8 @@
 					<PlaylistRowSkeleton />
 				{/each}
 			</div>
-		{:else if errorMessage}
-			<div
-				role="alert"
-				class="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-box border border-error/60 bg-error/8 px-4 py-3"
-			>
-				<TriangleAlert class="size-5 shrink-0 text-error" aria-hidden="true" />
-				<p class="min-w-0 flex-1 basis-56 text-sm">{errorMessage}</p>
-				<Button variant="outline" size="display-sm" icon={RefreshCw} onclick={retry}>Retry</Button>
-			</div>
+		{:else if loadError}
+			<ServiceErrorState error={loadError.error} what={loadError.what} onretry={retry} />
 		{:else if openFolder}
 			<nav aria-label="Folder" class="pl-trail">
 				<a href={folderHref(null)} {@attach dropInto(null, 'the top level')}>Your playlists</a>
@@ -383,7 +404,7 @@
 										label="Find a playlist"
 										placeholder="Find a playlist"
 										icon={Search}
-										bind:value={search}
+										bind:value={() => search, setSearch}
 									/>
 								</div>
 								<SegmentedChoice
@@ -391,7 +412,7 @@
 									look="caps"
 									size="sm"
 									options={SORTS}
-									bind:value={sort}
+									bind:value={() => sort, setSort}
 								/>
 							{/if}
 						</div>
@@ -406,7 +427,7 @@
 							placeholder="Find a playlist"
 							icon={Search}
 							class="w-full"
-							bind:value={search}
+							bind:value={() => search, setSearch}
 						/>
 					</div>
 				{/if}
@@ -415,7 +436,6 @@
 						<span class="pl-create__plus" aria-hidden="true"><Plus class="size-5" /></span>
 						<span class="min-w-0">
 							<span class="pl-create__title">Create your first playlist</span>
-							<span class="pl-create__sub">No playlists yet</span>
 						</span>
 					</button>
 				{:else}
@@ -564,8 +584,9 @@
 
 	.pl-count {
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-weight: 700;
+		font-variant-numeric: tabular-nums;
 		letter-spacing: 0.12em;
 		color: var(--dn-muted);
 	}
@@ -642,15 +663,5 @@
 		display: block;
 		font-size: 0.9375rem;
 		font-weight: 600;
-	}
-	.pl-create__sub {
-		display: block;
-		margin-top: 0.25rem;
-		font-family: var(--font-mono);
-		font-size: 0.625rem;
-		font-weight: 700;
-		letter-spacing: 0.12em;
-		text-transform: uppercase;
-		color: var(--dn-muted);
 	}
 </style>

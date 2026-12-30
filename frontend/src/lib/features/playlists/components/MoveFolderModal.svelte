@@ -58,8 +58,8 @@
 		try {
 			await update.mutateAsync({ id: folder.id, parentId: chosen === TOP ? null : chosen });
 			open = false;
-		} catch (_e) {
-			toastStore.show({ message: "Couldn't move the folder", type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't move the folder");
 		}
 	}
 </script>
@@ -77,6 +77,6 @@
 		<Button variant="ghost" disabled={update.isPending} onclick={() => (open = false)}>
 			Cancel
 		</Button>
-		<Button variant="accent" loading={update.isPending} onclick={() => void save()}>Move</Button>
+		<Button variant="primary" loading={update.isPending} onclick={() => void save()}>Move</Button>
 	{/snippet}
 </Modal>

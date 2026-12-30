@@ -12,6 +12,7 @@
 		UserRound
 	} from 'lucide-svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
+	import ArtistImage from '$lib/media/ArtistImage.svelte';
 	import MediaTile from '$lib/media/MediaTile.svelte';
 	import MediaTileSkeleton from '$lib/media/MediaTileSkeleton.svelte';
 	import SpotifyIcon from '$lib/media/icons/SpotifyIcon.svelte';
@@ -23,16 +24,39 @@
 	import {
 		getSpotifyPlaylistsQuery,
 		createImportLikedSongsMutation,
+		createImportFollowedArtistsMutation,
+		createImportSavedAlbumsMutation,
 		createImportSpotifyPlaylistMutation
 	} from '$lib/features/playlists/queries/spotify.svelte';
 	import { createConnectSpotifyMutation } from '$lib/features/profile/queries/ConnectionsMutations.svelte';
 	import { ApiError } from '$lib/api/errors';
+	import type { components } from '$lib/api/v3/openapi';
 	import { withBasePath } from '$lib/utils/basePath';
 	import { providerUnavailableMessage } from '$lib/utils/serviceError';
+
+	type ImportFailureReason = components['schemas']['ImportFailureReason'];
+
+	function importFailureMessage(reason: ImportFailureReason): string {
+		switch (reason) {
+			case 'not_linked':
+				return 'Spotify link expired. Reconnect and try again.';
+			case 'rate_limited':
+				return 'Spotify asked us to slow down. Try again shortly.';
+			case 'unavailable':
+			case 'forbidden':
+				return "Couldn't reach Spotify. Try again.";
+			case 'save_failed':
+			case 'other':
+			default:
+				return 'Import failed. Try again.';
+		}
+	}
 
 	const playlistsQuery = getSpotifyPlaylistsQuery();
 	const importMutation = createImportSpotifyPlaylistMutation();
 	const likedMutation = createImportLikedSongsMutation();
+	const savedMutation = createImportSavedAlbumsMutation();
+	const artistsMutation = createImportFollowedArtistsMutation();
 	const reconnectMutation = createConnectSpotifyMutation();
 
 	/** The Liked Songs tile's id while its import starts. */
@@ -46,10 +70,45 @@
 			toastStore.show({ message: 'Liked Songs is importing in the background', type: 'success' });
 			await goto(withBasePath(`/playlists/${result.playlist_id}`));
 		} catch (error) {
+			toastStore.fromError(error, "Couldn't import Liked Songs");
+		} finally {
+			importing = null;
+		}
+	}
+
+	/** The saved albums tile's id while its import starts. */
+	const SAVED = 'saved-albums';
+
+	async function handleImportSaved() {
+		if (importing || importingAll) return;
+		importing = SAVED;
+		try {
+			await savedMutation.mutateAsync();
 			toastStore.show({
-				message: providerUnavailableMessage(error) ?? "Couldn't import Liked Songs",
-				type: 'error'
+				message: 'Saved albums are importing in the background',
+				type: 'success'
 			});
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't import saved albums");
+		} finally {
+			importing = null;
+		}
+	}
+
+	/** The followed artists tile's id while its import starts. */
+	const ARTISTS = 'followed-artists';
+
+	async function handleImportArtists() {
+		if (importing || importingAll) return;
+		importing = ARTISTS;
+		try {
+			await artistsMutation.mutateAsync();
+			toastStore.show({
+				message: 'Followed artists are importing in the background',
+				type: 'success'
+			});
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't import followed artists");
 		} finally {
 			importing = null;
 		}
@@ -58,8 +117,8 @@
 	async function reconnect() {
 		try {
 			await reconnectMutation.mutateAsync();
-		} catch {
-			toastStore.show({ message: "Couldn't start Spotify sign-in", type: 'error' });
+		} catch (err) {
+			toastStore.fromError(err, "Couldn't start Spotify sign-in");
 		}
 	}
 
@@ -78,10 +137,7 @@
 			});
 			await goto(withBasePath(`/playlists/${result.playlist_id}`));
 		} catch (error) {
-			toastStore.show({
-				message: providerUnavailableMessage(error) ?? `Failed to import "${playlist.name}"`,
-				type: 'error'
-			});
+			toastStore.fromError(error, `Failed to import "${playlist.name}"`);
 		} finally {
 			importing = null;
 		}
@@ -127,6 +183,8 @@
 
 	const playlistList = $derived(playlistsQuery.data?.playlists ?? []);
 	const liked = $derived(playlistsQuery.data?.liked_songs ?? null);
+	const saved = $derived(playlistsQuery.data?.saved_albums ?? null);
+	const artists = $derived(playlistsQuery.data?.followed_artists ?? null);
 	const importedCount = $derived(playlistList.length - unimportedCount);
 	const notConnected = $derived(
 		playlistsQuery.error instanceof ApiError &&
@@ -134,6 +192,104 @@
 			playlistsQuery.error.code === 'IMPORT_NOT_CONFIGURED'
 	);
 </script>
+
+<!-- A part of the Spotify library imported in the background: saved albums or followed artists. -->
+{#snippet libraryTile(tile: {
+	id: string;
+	title: string;
+	what: string;
+	artKind: 'album' | 'artist';
+	access: 'ready' | 'needs_reconnect';
+	running: boolean;
+	pending: boolean;
+	failure: ImportFailureReason | null;
+	count: string | null;
+	onimport: () => Promise<void>;
+})}
+	{@const isImporting = importing === tile.id || tile.pending || tile.running}
+	{@const failed = !isImporting ? tile.failure : null}
+	<MediaTile title={tile.title}>
+		{#snippet art()}
+			{#if tile.artKind === 'artist'}
+				<ArtistImage
+					mbid=""
+					alt={tile.title}
+					size="full"
+					requestSize={250}
+					rounded="full"
+					artMissing
+					className="h-full w-full"
+				/>
+			{:else}
+				<AlbumImage
+					customUrl={null}
+					alt={tile.title}
+					size="full"
+					requestSize={250}
+					rounded="lg"
+					className="h-full w-full"
+				/>
+			{/if}
+		{/snippet}
+		{#snippet meta()}
+			{#if tile.access === 'needs_reconnect'}
+				Reconnect Spotify to import {tile.what}.
+			{:else if isImporting}
+				Importing...
+			{:else if failed}
+				{@const message = importFailureMessage(failed)}
+				<span class="flex min-w-0 items-center gap-1 text-error" title={message}>
+					<TriangleAlert class="size-3.5 shrink-0" aria-hidden="true" />
+					<span class="min-w-0 truncate">{message}</span>
+				</span>
+			{:else}
+				{tile.count ?? `Your ${tile.what}`}
+			{/if}
+		{/snippet}
+		{#snippet overlay()}
+			{#if tile.access === 'needs_reconnect' || failed === 'not_linked'}
+				<div class="sp-cover-actions" class:is-busy={failed === 'not_linked'}>
+					<Button
+						variant="spotify"
+						size="display-sm"
+						loading={reconnectMutation.isPending}
+						onclick={() => void reconnect()}
+					>
+						Reconnect
+					</Button>
+				</div>
+			{:else if failed}
+				<div class="sp-cover-actions is-busy">
+					<Button
+						variant="outline"
+						size="sm"
+						icon={RefreshCw}
+						onclick={() => void tile.onimport()}
+						disabled={!!importing}
+					>
+						Retry
+					</Button>
+				</div>
+			{:else}
+				<button
+					type="button"
+					class="sp-cover-actions sp-cover-actions--import"
+					class:is-busy={isImporting}
+					aria-label="Import {tile.what}"
+					onclick={() => void tile.onimport()}
+					disabled={!!importing || isImporting}
+				>
+					{#if isImporting}
+						<LoaderCircle class="size-8 animate-spin motion-keep" aria-hidden="true" />
+					{:else}
+						<SpotifyIcon class="size-8 text-spotify" />
+						<span class="sp-import-label">Import</span>
+					{/if}
+				</button>
+			{/if}
+		{/snippet}
+	</MediaTile>
+{/snippet}
 
 <svelte:head>
 	<title>Import from Spotify - DroppedNeedle</title>
@@ -243,14 +399,19 @@
 				<MediaTileSkeleton />
 			{/each}
 		</div>
-	{:else if playlistsQuery.isSuccess && playlistList.length === 0 && !liked}
+	{:else if playlistsQuery.isSuccess && playlistList.length === 0 && !liked && !saved && !artists}
 		<p class="py-12 text-center text-muted">No Spotify playlists found.</p>
-	{:else if playlistList.length > 0 || liked}
+	{:else if playlistList.length > 0 || liked || saved || artists}
 		<section aria-label="Spotify playlists">
 			<div class="dn-list-grid">
 				{#if liked}
 					{@const isImporting = importing === LIKED}
-					<MediaTile title="Liked Songs">
+					<MediaTile
+						title="Liked Songs"
+						href={liked.imported_playlist_id
+							? withBasePath(`/playlists/${liked.imported_playlist_id}`)
+							: undefined}
+					>
 						{#snippet art()}
 							<AlbumImage
 								customUrl={null}
@@ -285,7 +446,7 @@
 							{:else if liked.imported_playlist_id}
 								<div class="sp-cover-actions">
 									<Button
-										variant="primary"
+										variant="neutral"
 										size="display-sm"
 										href={withBasePath(`/playlists/${liked.imported_playlist_id}`)}
 									>
@@ -326,10 +487,49 @@
 						{/snippet}
 					</MediaTile>
 				{/if}
+				{#if saved}
+					{@render libraryTile({
+						id: SAVED,
+						title: 'Saved albums',
+						what: 'saved albums',
+						artKind: 'album',
+						access: saved.access,
+						running: saved.importing,
+						pending: savedMutation.isPending,
+						failure: saved.failure ?? null,
+						count:
+							saved.album_count == null
+								? null
+								: `${saved.album_count} ${saved.album_count === 1 ? 'album' : 'albums'}`,
+						onimport: handleImportSaved
+					})}
+				{/if}
+				{#if artists}
+					{@render libraryTile({
+						id: ARTISTS,
+						title: 'Followed artists',
+						what: 'followed artists',
+						artKind: 'artist',
+						access: artists.access,
+						running: artists.importing,
+						pending: artistsMutation.isPending,
+						failure: artists.failure ?? null,
+						count:
+							artists.artist_count == null
+								? null
+								: `${artists.artist_count} ${artists.artist_count === 1 ? 'artist' : 'artists'}`,
+						onimport: handleImportArtists
+					})}
+				{/if}
 				{#each playlistList as playlist (playlist.id)}
 					{@const isImporting = importing === playlist.id}
 					{@const alreadyImported = !!playlist.imported_playlist_id}
-					<MediaTile title={playlist.name}>
+					<MediaTile
+						title={playlist.name}
+						href={playlist.imported_playlist_id
+							? withBasePath(`/playlists/${playlist.imported_playlist_id}`)
+							: undefined}
+					>
 						{#snippet art()}
 							<AlbumImage
 								customUrl={playlist.cover_url ?? null}
@@ -352,7 +552,7 @@
 								{/if}
 								<div class="sp-cover-actions">
 									<Button
-										variant="primary"
+										variant="neutral"
 										size="display-sm"
 										href={withBasePath(`/playlists/${playlist.imported_playlist_id}`)}
 									>
@@ -548,7 +748,7 @@
 		gap: 0.5rem;
 		border-radius: 0.5rem;
 		background-color: rgb(0 0 0 / 0.62);
-		color: #fff;
+		color: var(--dn-paper-tile-content);
 		opacity: 0;
 		transition: opacity 150ms;
 	}
@@ -576,11 +776,20 @@
 	}
 
 	@media (hover: none) {
+		.sp-cover-actions {
+			inset: auto 0 0 0;
+			padding: 0.5rem;
+			border-radius: 0 0 0.5rem 0.5rem;
+			background: linear-gradient(transparent, rgb(0 0 0 / 0.78) 28%);
+			opacity: 1;
+		}
 		.sp-cover-actions--import {
 			inset: auto 0.5rem 0.5rem auto;
+			padding: 0;
 			width: 2.75rem;
 			height: 2.75rem;
 			border-radius: 9999px;
+			background: rgb(0 0 0 / 0.62);
 			opacity: 1;
 		}
 		.sp-cover-actions--import .sp-import-label {

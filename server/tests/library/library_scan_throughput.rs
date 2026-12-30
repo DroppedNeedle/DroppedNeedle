@@ -71,7 +71,8 @@ fn replace(bytes: &mut [u8], from: &str, to: &str) {
 /// track, and the artist lists that line up with the artist ids.
 fn generate(root: &Path, files: usize, one_artist: bool) -> u64 {
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
 
     let template = std::fs::read(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/library/flac_full_01.flac"),
@@ -118,6 +119,7 @@ fn generate(root: &Path, files: usize, one_artist: bool) -> u64 {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "scan throughput measurement; run explicitly with --profile local: cargo test --profile local --test library full_scan_throughput -- --ignored --nocapture"]
+#[allow(clippy::disallowed_methods)] // Ignored benchmark reads DN_SCAN_* env vars directly.
 async fn full_scan_throughput() {
     let files = match std::env::var(FILES_ENV) {
         Ok(value) => value.parse().expect("DN_SCAN_FILES is a file count"),

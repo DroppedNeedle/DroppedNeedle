@@ -17,14 +17,29 @@ use std::sync::OnceLock;
 use lofty::file::AudioFile as _;
 use symphonia::core::audio::GenericAudioBufferRef;
 use symphonia::core::codecs::CodecParameters;
-use symphonia::core::codecs::audio::well_known::CODEC_ID_ALAC;
-use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoderOptions};
+use symphonia::core::codecs::audio::well_known::{
+    CODEC_ID_ALAC, CODEC_ID_FLAC, CODEC_ID_PCM_F32BE, CODEC_ID_PCM_F32BE_PLANAR,
+    CODEC_ID_PCM_F32LE, CODEC_ID_PCM_F32LE_PLANAR, CODEC_ID_PCM_F64BE, CODEC_ID_PCM_F64BE_PLANAR,
+    CODEC_ID_PCM_F64LE, CODEC_ID_PCM_F64LE_PLANAR, CODEC_ID_PCM_S8, CODEC_ID_PCM_S8_PLANAR,
+    CODEC_ID_PCM_S16BE, CODEC_ID_PCM_S16BE_PLANAR, CODEC_ID_PCM_S16LE, CODEC_ID_PCM_S16LE_PLANAR,
+    CODEC_ID_PCM_S24BE, CODEC_ID_PCM_S24BE_PLANAR, CODEC_ID_PCM_S24LE, CODEC_ID_PCM_S24LE_PLANAR,
+    CODEC_ID_PCM_S32BE, CODEC_ID_PCM_S32BE_PLANAR, CODEC_ID_PCM_S32LE, CODEC_ID_PCM_S32LE_PLANAR,
+    CODEC_ID_PCM_U8, CODEC_ID_PCM_U8_PLANAR, CODEC_ID_PCM_U16BE, CODEC_ID_PCM_U16BE_PLANAR,
+    CODEC_ID_PCM_U16LE, CODEC_ID_PCM_U16LE_PLANAR, CODEC_ID_PCM_U24BE, CODEC_ID_PCM_U24BE_PLANAR,
+    CODEC_ID_PCM_U24LE, CODEC_ID_PCM_U24LE_PLANAR, CODEC_ID_PCM_U32BE, CODEC_ID_PCM_U32BE_PLANAR,
+    CODEC_ID_PCM_U32LE, CODEC_ID_PCM_U32LE_PLANAR,
+};
+use symphonia::core::codecs::audio::{
+    AudioCodecId, AudioCodecParameters, AudioDecoder, AudioDecoderOptions,
+};
 use symphonia::core::codecs::registry::CodecRegistry;
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
+use symphonia::core::packet::Packet;
+use symphonia::core::units::{Duration as SymphoniaDuration, Timestamp};
 use symphonia_adapter_libopus::OpusDecoder;
 
 use super::{AudioFormat, TagsError, TrackFile, format_for_path};
@@ -43,11 +58,8 @@ pub struct AudioInfo {
     pub bit_depth: Option<u8>,
 }
 
-/// Interleaved s16 PCM plus the stream layout it was decoded with.
-pub(crate) struct DecodedPcm {
-    pub samples: Vec<i16>,
-    pub sample_rate: u32,
-    pub channels: u32,
+/// Outcome of a streamed s16 PCM decode.
+pub(crate) struct StreamS16End {
     /// True when a mid-stream error was tolerated.
     pub partial: bool,
 }
@@ -75,14 +87,23 @@ pub fn probe(at: TrackFile<'_>) -> Result<AudioInfo, TagsError> {
 
     let opened = open_reader(at, format)?;
     let file_size_bytes = opened.size;
-    let is_alac = opened.params.codec == CODEC_ID_ALAC;
+    let is_lossless_m4a = matches!(opened.params.codec, CODEC_ID_ALAC | CODEC_ID_FLAC);
+    let fallback_bps = resolved_bits_per_sample(&opened.params);
     let (duration_seconds, sample_rate) = decode_count_duration(opened.reader, opened.params)
         .map_err(|reason| TagsError::Probe {
             path: path.display().to_string(),
             reason,
         })?;
     let bitrate = average_bitrate(file_size_bytes, duration_seconds);
-    let bit_depth = bit_depth_for(at, format, is_alac);
+    let bit_depth = bit_depth_for(at, format, is_lossless_m4a).or_else(|| {
+        let lossless_container = matches!(format, AudioFormat::Flac | AudioFormat::Wav)
+            || (format == AudioFormat::M4a && is_lossless_m4a);
+        lossless_container
+            .then_some(fallback_bps)
+            .flatten()
+            .and_then(|bps| u8::try_from(bps).ok())
+            .filter(|&bps| bps > 0)
+    });
     Ok(AudioInfo {
         duration_seconds,
         bitrate,
@@ -278,25 +299,416 @@ fn decode_count_duration(
     Ok((frames as f64 / f64::from(sample_rate), sample_rate))
 }
 
+/// Technical metadata of an opened audio stream before decoding begins.
+#[derive(Debug, Clone)]
+pub struct StreamMeta {
+    pub format: AudioFormat,
+    pub codec: AudioCodecId,
+    pub extra_data: Option<Box<[u8]>>,
+    pub bits_per_sample: Option<u32>,
+    pub sample_rate: u32,
+    pub channels: u32,
+    pub expected_frames: Option<u64>,
+    pub file_size: u64,
+}
+
+impl StreamMeta {
+    /// True for lossless codecs (FLAC, ALAC, and uncompressed linear PCM).
+    #[must_use]
+    pub fn is_lossless(&self) -> bool {
+        is_lossless_codec(self.codec)
+    }
+
+    /// True when the decoded stream is uncompressed integer PCM or lossless
+    /// integer codec (excludes float PCM and lossy codecs).
+    #[must_use]
+    pub fn is_integer_lossless(&self) -> bool {
+        self.is_lossless()
+            && !matches!(
+                self.codec,
+                CODEC_ID_PCM_F32LE
+                    | CODEC_ID_PCM_F32LE_PLANAR
+                    | CODEC_ID_PCM_F32BE
+                    | CODEC_ID_PCM_F32BE_PLANAR
+                    | CODEC_ID_PCM_F64LE
+                    | CODEC_ID_PCM_F64LE_PLANAR
+                    | CODEC_ID_PCM_F64BE
+                    | CODEC_ID_PCM_F64BE_PLANAR
+            )
+    }
+}
+
+/// Whether `codec` is a lossless codec (FLAC, ALAC, or linear PCM).
+#[must_use]
+pub fn is_lossless_codec(codec: AudioCodecId) -> bool {
+    matches!(
+        codec,
+        CODEC_ID_FLAC
+            | CODEC_ID_ALAC
+            | CODEC_ID_PCM_S32LE
+            | CODEC_ID_PCM_S32LE_PLANAR
+            | CODEC_ID_PCM_S32BE
+            | CODEC_ID_PCM_S32BE_PLANAR
+            | CODEC_ID_PCM_S24LE
+            | CODEC_ID_PCM_S24LE_PLANAR
+            | CODEC_ID_PCM_S24BE
+            | CODEC_ID_PCM_S24BE_PLANAR
+            | CODEC_ID_PCM_S16LE
+            | CODEC_ID_PCM_S16LE_PLANAR
+            | CODEC_ID_PCM_S16BE
+            | CODEC_ID_PCM_S16BE_PLANAR
+            | CODEC_ID_PCM_S8
+            | CODEC_ID_PCM_S8_PLANAR
+            | CODEC_ID_PCM_U32LE
+            | CODEC_ID_PCM_U32LE_PLANAR
+            | CODEC_ID_PCM_U32BE
+            | CODEC_ID_PCM_U32BE_PLANAR
+            | CODEC_ID_PCM_U24LE
+            | CODEC_ID_PCM_U24LE_PLANAR
+            | CODEC_ID_PCM_U24BE
+            | CODEC_ID_PCM_U24BE_PLANAR
+            | CODEC_ID_PCM_U16LE
+            | CODEC_ID_PCM_U16LE_PLANAR
+            | CODEC_ID_PCM_U16BE
+            | CODEC_ID_PCM_U16BE_PLANAR
+            | CODEC_ID_PCM_U8
+            | CODEC_ID_PCM_U8_PLANAR
+            | CODEC_ID_PCM_F32LE
+            | CODEC_ID_PCM_F32LE_PLANAR
+            | CODEC_ID_PCM_F32BE
+            | CODEC_ID_PCM_F32BE_PLANAR
+            | CODEC_ID_PCM_F64LE
+            | CODEC_ID_PCM_F64LE_PLANAR
+            | CODEC_ID_PCM_F64BE
+            | CODEC_ID_PCM_F64BE_PLANAR
+    )
+}
+
 /// How a streamed decode ended, short of a hard error.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct StreamEnd {
-    /// A read stopped before the stream's end: the file is shorter than
-    /// it says, or reading it failed on the way.
+    /// A read stopped before the stream's end: either truncated or hit a
+    /// transient I/O error (`truncated || transient_io`).
     pub cut_short: bool,
-    /// A packet did not decode.
+    /// The file ended early (unexpected EOF or fewer frames than declared
+    /// beyond the container tolerance).
+    pub truncated: bool,
+    /// A transient OS I/O error (`EIO`, `EACCES`, `ETIMEDOUT`, etc.) stopped
+    /// the read mid-stream.
+    pub transient_io: bool,
+    /// A packet did not decode or contained non-finite float samples.
     pub wobbled: bool,
+    /// Total frames decoded across all packets.
+    pub heard_frames: u64,
+    /// Largest packet frame count decoded.
+    pub largest_packet_frames: u64,
+    /// True when the sink returned `false` to stop early.
+    pub stopped_early: bool,
 }
 
-/// Decode a file one packet at a time, handing each block of interleaved
-/// samples (scaled to -1..1) to `sink` with the sample rate and channel
-/// count. Nothing larger than one packet is held. `sink` answers false to
-/// stop early.
-pub fn decode_stream(
+/// Parse ALAC `bitDepth` from the `ALACSpecificConfig` magic cookie in
+/// `extra_data`, skipping optional leading `frma`/`alac` atom headers or
+/// 4-byte version/flags prefixes.
+pub(crate) fn parse_alac_bit_depth(extra: &[u8]) -> Option<u32> {
+    let mut slice = extra;
+    // Skip optional leading `frma` atom (size + "frma" + 4-byte format).
+    if slice.len() >= 12 && &slice[4..8] == b"frma" {
+        let atom_len = u32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]) as usize;
+        let skip = if atom_len >= 12 && atom_len <= slice.len() {
+            atom_len
+        } else {
+            12
+        };
+        slice = &slice[skip..];
+    }
+    // Skip optional leading `alac` FullBox header (4-byte size + "alac" + 4-byte version/flags).
+    if slice.len() >= 36 && &slice[4..8] == b"alac" {
+        slice = &slice[12..];
+    } else if slice.len() >= 28 && slice[0..4] == [0, 0, 0, 0] {
+        // Optional 4-byte FullBox version/flags prefix without box size/type.
+        slice = &slice[4..];
+    }
+    if slice.len() < 24 {
+        return None;
+    }
+    let bps = slice[5];
+    matches!(bps, 16 | 20 | 24 | 32).then_some(u32::from(bps))
+}
+
+/// Extract the 34-byte FLAC `STREAMINFO` payload from Symphonia `extra_data`,
+/// stripping the 4-byte metadata block header (`dfLa` in MP4) when present.
+pub(crate) fn flac_streaminfo(extra: &[u8]) -> Option<&[u8; 34]> {
+    let slice = if extra.len() >= 38 && (extra[0] & 0x7F) == 0 {
+        let block_len =
+            (usize::from(extra[1]) << 16) | (usize::from(extra[2]) << 8) | usize::from(extra[3]);
+        if block_len == 34 {
+            &extra[4..38]
+        } else {
+            &extra[..34]
+        }
+    } else if extra.len() >= 34 {
+        &extra[..34]
+    } else {
+        return None;
+    };
+    slice.try_into().ok()
+}
+
+/// Parse FLAC `bits_per_sample` from a 34-byte `STREAMINFO` block (raw or
+/// prefixed with its 4-byte metadata block header, as seen in FLAC-in-MP4).
+pub(crate) fn parse_flac_bit_depth(extra: &[u8]) -> Option<u32> {
+    let info = flac_streaminfo(extra)?;
+    let packed = u64::from_be_bytes(info[10..18].try_into().ok()?);
+    let bps = (((packed >> 36) & 0x1F) + 1) as u32;
+    (1..=32).contains(&bps).then_some(bps)
+}
+
+/// Resolve container bit depth from Symphonia codec parameters, falling back to
+/// ALAC magic-cookie and FLAC STREAMINFO parsing when Symphonia omits it.
+fn resolved_bits_per_sample(params: &AudioCodecParameters) -> Option<u32> {
+    params
+        .bits_per_sample
+        .or(params.bits_per_coded_sample)
+        .filter(|&bps| bps > 0)
+        .or_else(|| {
+            let extra = params.extra_data.as_deref()?;
+            if params.codec == CODEC_ID_ALAC {
+                parse_alac_bit_depth(extra)
+            } else if params.codec == CODEC_ID_FLAC {
+                parse_flac_bit_depth(extra)
+            } else {
+                None
+            }
+        })
+}
+
+/// Recognize trailing metadata or stale tagger bytes that may legally follow a
+/// complete final FLAC frame without indicating truncated audio.
+fn tail_is_recognized_trailing(tail: &[u8]) -> bool {
+    if tail.is_empty() {
+        return false;
+    }
+    if tail.len() == 128 && tail.starts_with(b"TAG") {
+        return true;
+    }
+    if tail.starts_with(b"APETAGEX") || tail.starts_with(b"LYRICSBEGIN") {
+        return true;
+    }
+    if tail.iter().all(|&b| b == 0) {
+        return true;
+    }
+    // Stale copy of an earlier FLAC frame left behind by a tagger.
+    if tail.len() >= 2 && tail[0] == 0xFF && (tail[1] == 0xF8 || tail[1] == 0xF9) {
+        return true;
+    }
+    false
+}
+
+/// Verify whether a FLAC file that stopped with <= 1 block left actually
+/// contains a complete, Symphonia-decodable final FLAC frame reaching
+/// `expected_frames`, immediately followed by recognized trailing bytes
+/// (ID3v1, APEv2, Lyrics3, zero padding, or a stale tagger frame copy).
+/// Genuine 1-block or mid-block truncations fail this check and report
+/// `Truncated`.
+fn flac_has_complete_final_frame_before_trailing(
+    at: TrackFile<'_>,
+    decoder: &mut dyn AudioDecoder,
+    track_id: u32,
+    heard_frames: u64,
+    expected_frames: u64,
+    block_size: u64,
+) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let remaining_frames = expected_frames.saturating_sub(heard_frames);
+    if remaining_frames == 0 {
+        return true;
+    }
+    let Ok(mut file) = at.open() else {
+        return false;
+    };
+    let Ok(len) = file.metadata().map(|m| m.len()) else {
+        return false;
+    };
+    if len < 16 {
+        return false;
+    }
+    let read_len = len.min(65_536) as usize;
+    if file.seek(SeekFrom::Start(len - read_len as u64)).is_err() {
+        return false;
+    }
+    let mut buf = vec![0u8; read_len];
+    if file.read_exact(&mut buf).is_err() {
+        return false;
+    }
+    let mut i = 0usize;
+    while i + 8 < buf.len() {
+        if buf[i] != 0xFF || (buf[i + 1] != 0xF8 && buf[i + 1] != 0xF9) {
+            i += 1;
+            continue;
+        }
+        let variable = (buf[i + 1] & 1) != 0;
+        let bs_code = buf[i + 2] >> 4;
+        let sr_code = buf[i + 2] & 0x0F;
+        if bs_code == 0 || sr_code == 0x0F || (buf[i + 3] & 1) != 0 {
+            i += 1;
+            continue;
+        }
+        let Some((coded_num, num_len)) = decode_flac_utf8(&buf[i + 4..]) else {
+            i += 1;
+            continue;
+        };
+        let bs_extra = match bs_code {
+            6 => 1,
+            7 => 2,
+            _ => 0,
+        };
+        let sr_extra = match sr_code {
+            12 => 1,
+            13 | 14 => 2,
+            _ => 0,
+        };
+        let crc8_at = i + 4 + num_len + bs_extra + sr_extra;
+        if crc8_at >= buf.len() {
+            i += 1;
+            continue;
+        }
+        if flac_crc8(&buf[i..crc8_at]) != buf[crc8_at] {
+            i += 1;
+            continue;
+        }
+        let start_sample = if variable {
+            coded_num
+        } else {
+            coded_num.saturating_mul(block_size)
+        };
+        if start_sample != heard_frames {
+            i += 1;
+            continue;
+        }
+        // Scan for a CRC-16 == 0 boundary strictly before EOF where the bytes
+        // after it are recognized trailing metadata/padding AND Symphonia's
+        // FLAC decoder decodes the candidate frame to the exact remaining
+        // frame count.
+        let mut crc = 0u16;
+        let min_end = crc8_at + 4;
+        for (pos, &byte) in buf[i..buf.len() - 1].iter().enumerate() {
+            crc = flac_crc16_byte(crc, byte);
+            let frame_end = i + pos + 1;
+            if frame_end >= min_end && crc == 0 && tail_is_recognized_trailing(&buf[frame_end..]) {
+                decoder.reset();
+                let candidate = Packet::new(
+                    track_id,
+                    Timestamp::ZERO,
+                    SymphoniaDuration::ZERO,
+                    &buf[i..frame_end],
+                );
+                if let Ok(decoded) = decoder.decode(&candidate)
+                    && decoded.frames() as u64 == remaining_frames
+                {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+fn decode_flac_utf8(bytes: &[u8]) -> Option<(u64, usize)> {
+    let first = *bytes.first()?;
+    if first & 0x80 == 0 {
+        return Some((u64::from(first), 1));
+    }
+    let leading = first.leading_ones() as usize;
+    if !(2..=7).contains(&leading) || bytes.len() < leading {
+        return None;
+    }
+    let mask = if leading == 7 {
+        0u8
+    } else {
+        (1u8 << (7 - leading)) - 1
+    };
+    let mut val = u64::from(first & mask);
+    for &b in &bytes[1..leading] {
+        if b & 0xC0 != 0x80 {
+            return None;
+        }
+        val = (val << 6) | u64::from(b & 0x3F);
+    }
+    Some((val, leading))
+}
+
+fn flac_crc8(data: &[u8]) -> u8 {
+    let mut crc = 0u8;
+    for &b in data {
+        crc ^= b;
+        for _ in 0..8 {
+            crc = if (crc & 0x80) != 0 {
+                (crc << 1) ^ 0x07
+            } else {
+                crc << 1
+            };
+        }
+    }
+    crc
+}
+
+fn flac_crc16_byte(mut crc: u16, byte: u8) -> u16 {
+    crc ^= u16::from(byte) << 8;
+    for _ in 0..8 {
+        crc = if (crc & 0x8000) != 0 {
+            (crc << 1) ^ 0x8005
+        } else {
+            crc << 1
+        };
+    }
+    crc
+}
+
+/// True only when Symphonia's `track.num_frames` represents an exact container
+/// sample count rather than a bitrate-based estimate (ADTS, headerless VBR MP3,
+/// or lossy MP4 with edit lists / HE-AAC).
+fn has_exact_frame_count(
     at: TrackFile<'_>,
     format: AudioFormat,
-    mut sink: impl FnMut(u32, u32, &[f32]) -> bool,
-) -> Result<StreamEnd, TagsError> {
+    codec: AudioCodecId,
+    frames: Option<u64>,
+) -> bool {
+    if !frames.is_some_and(|f| f > 0) {
+        return false;
+    }
+    match format {
+        AudioFormat::Flac | AudioFormat::Wav | AudioFormat::Ogg | AudioFormat::Opus => true,
+        AudioFormat::M4a => matches!(codec, CODEC_ID_ALAC | CODEC_ID_FLAC),
+        AudioFormat::Mp3 => super::mpeg_length::length_measured(at).unwrap_or(false),
+        AudioFormat::Aac => false,
+    }
+}
+
+/// Decode a file one packet at a time, first handing `StreamMeta` to `on_open`,
+/// then handing each packet's raw [`GenericAudioBufferRef`] and contiguous
+/// planar `f32` scratch slices (`&[Vec<f32>]`, one `Vec<f32>` per channel) to
+/// `sink`. Nothing larger than one packet is held. `sink` answers `false` to
+/// stop early.
+pub fn decode_stream_raw<S>(
+    at: TrackFile<'_>,
+    format: AudioFormat,
+    on_open: impl FnOnce(&StreamMeta) -> S,
+    sink: impl FnMut(&mut S, u32, u32, &GenericAudioBufferRef<'_>, &[Vec<f32>]) -> bool,
+) -> Result<(S, StreamEnd), TagsError> {
+    decode_stream_raw_opts(at, format, true, on_open, sink)
+}
+
+/// Variant of [`decode_stream_raw`] allowing callers that only inspect raw
+/// decoded integer buffers (such as FLAC MD5-only verification) to skip the
+/// `f32` planar conversion pass.
+pub fn decode_stream_raw_opts<S>(
+    at: TrackFile<'_>,
+    format: AudioFormat,
+    need_planar_f32: bool,
+    on_open: impl FnOnce(&StreamMeta) -> S,
+    mut sink: impl FnMut(&mut S, u32, u32, &GenericAudioBufferRef<'_>, &[Vec<f32>]) -> bool,
+) -> Result<(S, StreamEnd), TagsError> {
     let path = at.path();
     let opened = open_reader(at, format).map_err(|error| match error {
         TagsError::Probe { reason, .. } => TagsError::Decode {
@@ -305,6 +717,20 @@ pub fn decode_stream(
         },
         other => other,
     })?;
+    let exact_frames = has_exact_frame_count(at, format, opened.params.codec, opened.frames);
+    let meta = StreamMeta {
+        format,
+        codec: opened.params.codec,
+        extra_data: opened.params.extra_data.clone(),
+        bits_per_sample: resolved_bits_per_sample(&opened.params),
+        sample_rate: opened.sample_rate,
+        channels: opened.channels,
+        expected_frames: opened.frames,
+        file_size: opened.size,
+    };
+    let is_lossless = meta.is_lossless();
+    let mut state = on_open(&meta);
+
     let mut decoder = codec_registry()
         .make_audio_decoder(&opened.params, &AudioDecoderOptions::default())
         .map_err(|error| TagsError::Decode {
@@ -312,25 +738,98 @@ pub fn decode_stream(
             reason: error.to_string(),
         })?;
     let mut reader = opened.reader;
-    let mut block: Vec<f32> = Vec::new();
+    let mut planar: Vec<Vec<f32>> = Vec::new();
     let mut end = StreamEnd::default();
     let mut any = false;
-    let mut heard = 0u64;
-    let mut largest = 0u64;
+    let mut effective_rate = opened.sample_rate;
     loop {
         let packet = match reader.next_packet() {
             Ok(Some(packet)) => packet,
-            // The readers end a stream with `Ok(None)`.
-            Ok(None) => break,
-            // A read error is a file that stopped early, not its end.
-            // Unless, in any format whose stream states its length, no
-            // more than one block is missing: bytes after the last frame
-            // (an ID3v1 tag, stale data) fail its check, and the FLAC
-            // reader drops it.
+            Ok(None) => {
+                if exact_frames && let Some(expected) = opened.frames.filter(|&f| f > 0) {
+                    let trunc_tolerance = if is_lossless {
+                        end.largest_packet_frames.max(4096)
+                    } else {
+                        end.largest_packet_frames
+                            .saturating_mul(2)
+                            .max(u64::from(effective_rate.max(1)))
+                    };
+                    if expected.saturating_sub(end.heard_frames) > trunc_tolerance {
+                        end.truncated = true;
+                        end.cut_short = true;
+                    }
+                }
+                break;
+            }
+            Err(SymphoniaError::IoError(err)) => {
+                match err.kind() {
+                    std::io::ErrorKind::UnexpectedEof => {
+                        // Never mask a genuine 1-block or mid-block truncation.
+                        // Only forgive `UnexpectedEof` when all expected frames
+                        // were already decoded, OR when a FLAC has a verified
+                        // Symphonia-decodable final frame immediately followed
+                        // by recognized trailing bytes (ID3v1, APEv2, Lyrics3,
+                        // zero padding, or stale tagger frame copy).
+                        let all_frames_decoded = exact_frames
+                            && opened
+                                .frames
+                                .is_some_and(|frames| frames > 0 && end.heard_frames >= frames);
+                        let trailing_after_complete_flac = format == AudioFormat::Flac
+                            && opened.frames.is_some_and(|frames| {
+                                frames > 0
+                                    && frames > end.heard_frames
+                                    && frames.saturating_sub(end.heard_frames)
+                                        <= end.largest_packet_frames
+                                    && flac_has_complete_final_frame_before_trailing(
+                                        at,
+                                        &mut *decoder,
+                                        opened.track_id,
+                                        end.heard_frames,
+                                        frames,
+                                        end.largest_packet_frames,
+                                    )
+                            });
+                        if !(all_frames_decoded || trailing_after_complete_flac) {
+                            end.truncated = true;
+                            end.cut_short = true;
+                        }
+                    }
+                    std::io::ErrorKind::InvalidData => {
+                        end.wobbled = true;
+                    }
+                    _ => {
+                        end.transient_io = true;
+                        end.cut_short = true;
+                    }
+                }
+                break;
+            }
+            // A non-IO demux error is a truncated stream unless all expected
+            // frames were already decoded or a FLAC file has a verified
+            // complete final frame before recognized trailing bytes.
             Err(_) => {
-                end.cut_short = opened
-                    .frames
-                    .is_none_or(|frames| frames.saturating_sub(heard) > largest);
+                let all_frames_decoded = exact_frames
+                    && opened
+                        .frames
+                        .is_some_and(|frames| frames > 0 && end.heard_frames >= frames);
+                let trailing_after_complete_flac = format == AudioFormat::Flac
+                    && opened.frames.is_some_and(|frames| {
+                        frames > 0
+                            && frames > end.heard_frames
+                            && frames.saturating_sub(end.heard_frames) <= end.largest_packet_frames
+                            && flac_has_complete_final_frame_before_trailing(
+                                at,
+                                &mut *decoder,
+                                opened.track_id,
+                                end.heard_frames,
+                                frames,
+                                end.largest_packet_frames,
+                            )
+                    });
+                if !(all_frames_decoded || trailing_after_complete_flac) {
+                    end.truncated = true;
+                    end.cut_short = true;
+                }
                 break;
             }
         };
@@ -339,8 +838,6 @@ pub fn decode_stream(
         }
         match decoder.decode(&packet) {
             Ok(decoded) => {
-                // Straight to f32: peaks and 24-bit sources keep their
-                // precision (an i16 detour would clip and round them).
                 let spec = decoded.spec();
                 let rate = match spec.rate() {
                     0 => opened.sample_rate,
@@ -352,22 +849,70 @@ pub fn decode_stream(
                         reason: "stream has sample rate 0".to_owned(),
                     });
                 }
-                let channels = spec.channels().count() as u32;
-                heard += decoded.frames() as u64;
-                largest = largest.max(decoded.frames() as u64);
-                block.clear();
-                block.resize(decoded.frames() * channels as usize, 0.0);
-                decoded.copy_to_slice_interleaved(&mut block);
-                any |= !block.is_empty();
-                if !sink(rate, channels.max(1), &block) {
+                effective_rate = rate;
+                let channels = spec.channels().count().max(1);
+                let frames = decoded.frames();
+                end.heard_frames += frames as u64;
+                end.largest_packet_frames = end.largest_packet_frames.max(frames as u64);
+                if frames == 0 {
+                    continue;
+                }
+                if need_planar_f32 {
+                    if planar.len() != channels {
+                        planar.resize_with(channels, Vec::new);
+                    }
+                    for plane in &mut planar {
+                        plane.clear();
+                        plane.resize(frames, 0.0);
+                    }
+                    decoded.copy_to_slice_planar(&mut planar);
+                    if matches!(
+                        decoded,
+                        GenericAudioBufferRef::F32(_) | GenericAudioBufferRef::F64(_)
+                    ) && planar
+                        .iter()
+                        .any(|plane| plane.iter().any(|sample| !sample.is_finite()))
+                    {
+                        end.wobbled = true;
+                        break;
+                    }
+                }
+                any = true;
+                if !sink(&mut state, rate, channels as u32, &decoded, &planar) {
+                    end.stopped_early = true;
                     break;
                 }
             }
             Err(SymphoniaError::DecodeError(_)) | Err(SymphoniaError::ResetRequired) => {
-                end.wobbled = true;
+                let all_frames_decoded = exact_frames
+                    && opened
+                        .frames
+                        .is_some_and(|frames| frames > 0 && end.heard_frames >= frames);
+                if !all_frames_decoded {
+                    end.wobbled = true;
+                }
+                break;
             }
-            Err(SymphoniaError::IoError(_)) => {
-                end.cut_short = true;
+            Err(SymphoniaError::IoError(err)) => {
+                match err.kind() {
+                    std::io::ErrorKind::UnexpectedEof => {
+                        let all_frames_decoded = exact_frames
+                            && opened
+                                .frames
+                                .is_some_and(|frames| frames > 0 && end.heard_frames >= frames);
+                        if !all_frames_decoded {
+                            end.truncated = true;
+                            end.cut_short = true;
+                        }
+                    }
+                    std::io::ErrorKind::InvalidData => {
+                        end.wobbled = true;
+                    }
+                    _ => {
+                        end.transient_io = true;
+                        end.cut_short = true;
+                    }
+                }
                 break;
             }
             Err(_) => {
@@ -376,23 +921,57 @@ pub fn decode_stream(
             }
         }
     }
-    if !any {
+    if !any && !end.transient_io {
         return Err(TagsError::Decode {
             path: path.display().to_string(),
             reason: "decoder produced no samples".to_owned(),
         });
     }
+    Ok((state, end))
+}
+
+/// Decode a file one packet at a time, handing each block of interleaved
+/// samples (scaled to -1..1) to `sink` with the sample rate and channel
+/// count. Nothing larger than one packet is held. `sink` answers false to
+/// stop early.
+pub fn decode_stream(
+    at: TrackFile<'_>,
+    format: AudioFormat,
+    mut sink: impl FnMut(u32, u32, &[f32]) -> bool,
+) -> Result<StreamEnd, TagsError> {
+    let mut block: Vec<f32> = Vec::new();
+    let ((), end) = decode_stream_raw(
+        at,
+        format,
+        |_| {},
+        |_, rate, channels, _, planar| {
+            let frames = planar.first().map_or(0, Vec::len);
+            let ch = channels as usize;
+            block.clear();
+            block.resize(frames * ch, 0.0);
+            for (c, plane) in planar.iter().enumerate() {
+                for (f, &sample) in plane.iter().enumerate() {
+                    block[f * ch + c] = sample;
+                }
+            }
+            sink(rate, channels, &block)
+        },
+    )?;
     Ok(end)
 }
 
-/// Decode to interleaved s16, stopping after `max_seconds` of audio when
-/// set. Tolerates mid-stream errors with the partial flag; a
-/// decode that yields nothing at all is a hard error.
-pub(crate) fn decode_pcm_s16(
+/// Decode one packet at a time into a reusable interleaved s16 scratch buffer,
+/// stopping after `max_seconds` of audio or when `sink` returns `Ok(false)`.
+/// Tolerates mid-stream `DecodeError` / `ResetRequired` with `partial = true`
+/// and continues to subsequent packets; a decode that yields nothing at all is
+/// a hard error.
+pub(crate) fn stream_pcm_s16<S>(
     at: TrackFile<'_>,
     format: AudioFormat,
     max_seconds: Option<f64>,
-) -> Result<DecodedPcm, TagsError> {
+    mut on_open: impl FnMut(u32, u32) -> Result<S, TagsError>,
+    mut sink: impl FnMut(&mut S, &[i16]) -> Result<bool, TagsError>,
+) -> Result<(S, StreamS16End), TagsError> {
     let path = at.path();
     let opened = open_reader(at, format).map_err(|error| match error {
         TagsError::Probe { reason, .. } => TagsError::Decode {
@@ -416,7 +995,9 @@ pub(crate) fn decode_pcm_s16(
         .or((opened.sample_rate > 0).then_some(opened.sample_rate));
     let mut sample_cap = sample_rate
         .and_then(|rate| max_seconds.map(|seconds| (seconds * f64::from(rate)).ceil() as usize));
-    let mut samples = Vec::new();
+    let mut chunk: Vec<i16> = Vec::new();
+    let mut state: Option<S> = None;
+    let mut total_frames: usize = 0;
     let mut partial = false;
     loop {
         let packet = match reader.next_packet() {
@@ -433,19 +1014,45 @@ pub(crate) fn decode_pcm_s16(
         }
         match decoder.decode(&packet) {
             Ok(decoded) => {
-                if sample_rate.is_none() {
-                    let rate = decoded.spec().rate();
-                    if rate == 0 {
-                        return Err(TagsError::Decode {
-                            path: path.display().to_string(),
-                            reason: "stream has sample rate 0".to_owned(),
-                        });
+                let rate = match sample_rate {
+                    Some(rate) => rate,
+                    None => {
+                        let rate = decoded.spec().rate();
+                        if rate == 0 {
+                            return Err(TagsError::Decode {
+                                path: path.display().to_string(),
+                                reason: "stream has sample rate 0".to_owned(),
+                            });
+                        }
+                        sample_rate = Some(rate);
+                        sample_cap =
+                            max_seconds.map(|seconds| (seconds * f64::from(rate)).ceil() as usize);
+                        rate
                     }
-                    sample_rate = Some(rate);
-                    sample_cap =
-                        max_seconds.map(|seconds| (seconds * f64::from(rate)).ceil() as usize);
+                };
+                let frames = decoded.frames();
+                if frames == 0 {
+                    continue;
                 }
-                append_interleaved(&mut samples, &decoded);
+                let channels = decoded.spec().channels().count().max(1);
+                let required = frames * channels;
+                chunk.resize(required, 0);
+                decoded.copy_to_slice_interleaved(&mut chunk);
+                let keep_frames = match sample_cap {
+                    Some(cap) => frames.min(cap.saturating_sub(total_frames)),
+                    None => frames,
+                };
+                if keep_frames > 0 {
+                    let s = match state.as_mut() {
+                        Some(existing) => existing,
+                        None => state.insert(on_open(rate, opened.channels)?),
+                    };
+                    let keep_going = sink(s, &chunk[..keep_frames * channels])?;
+                    total_frames += keep_frames;
+                    if !keep_going {
+                        break;
+                    }
+                }
             }
             Err(SymphoniaError::DecodeError(_)) | Err(SymphoniaError::ResetRequired) => {
                 partial = true;
@@ -456,36 +1063,21 @@ pub(crate) fn decode_pcm_s16(
                 break;
             }
         }
-        if sample_cap.is_some_and(|cap| samples.len() / opened.channels as usize >= cap) {
+        if sample_cap.is_some_and(|cap| total_frames >= cap) {
             break;
         }
     }
-    if samples.is_empty() {
+    let Some(state) = state.filter(|_| total_frames > 0) else {
         return Err(TagsError::Decode {
             path: path.display().to_string(),
             reason: "decoder produced no samples".to_owned(),
         });
-    }
-    let sample_rate = sample_rate.ok_or_else(|| TagsError::Decode {
+    };
+    let _ = sample_rate.ok_or_else(|| TagsError::Decode {
         path: path.display().to_string(),
         reason: "stream has sample rate 0".to_owned(),
     })?;
-    if let Some(cap) = sample_cap {
-        samples.truncate(cap * opened.channels as usize);
-    }
-    Ok(DecodedPcm {
-        samples,
-        sample_rate,
-        channels: opened.channels,
-        partial,
-    })
-}
-
-fn append_interleaved(out: &mut Vec<i16>, decoded: &GenericAudioBufferRef) {
-    let channels = decoded.spec().channels().count();
-    let mut chunk = vec![0i16; decoded.frames() * channels];
-    decoded.copy_to_slice_interleaved(&mut chunk);
-    out.extend_from_slice(&chunk);
+    Ok((state, StreamS16End { partial }))
 }
 
 /// Container-average bitrate. Packet-byte tallying is not available:

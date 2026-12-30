@@ -18,11 +18,7 @@ use droppedneedle_providers::Providers;
 
 use crate::common::Probe;
 use crate::common::auth::AuthRig;
-use crate::discover_pool::id;
-use crate::discover_queue::{Script, discover_deps, insert, own};
-
-const USERS: &str = "INSERT INTO auth_users (id, display_name, role, created_at) \
-     VALUES ('user-1', 'Ada', 'user', 0), ('user-2', 'Bob', 'user', 0);";
+use crate::discover_common::{Script, USERS, discover_deps, id, insert, own};
 
 fn request(title: &str, artist: &str) -> LaterRequest {
     LaterRequest {

@@ -816,3 +816,128 @@ fn export_reads_the_database_immutable() {
         std::fs::set_permissions(&wal, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
 }
+
+/// Upgrading a v2 database with dangling user references and an absent/empty
+/// `-wal` must never mutate the preserved v2 rollback backup, and must
+/// normalize legacy 0x1F Soulseek quarantine identities while deduplicating
+/// normalized twins and leaving Usenet 0x1F identities intact.
+#[tokio::test]
+async fn orphan_cleanup_never_mutates_empty_wal_backup_and_normalizes_0x1f() {
+    use droppedneedle::bootstrap::data_dirs::DataDirs;
+    use droppedneedle_kernel::config::AppConfig;
+    use droppedneedle_tool::tooling::upgrade;
+
+    for (label, enable_wal) in [("no-wal", false), ("empty-wal", true)] {
+        let scratch = crate::common::ScratchDir::new(&format!("v2-backup-immut-{label}"));
+        let root = scratch.join("data");
+        droppedneedle_tool::test_support::fixture::build_v2_fixture(&root)
+            .expect("v2 fixture builds");
+
+        // Ensure contact_email is configured so upgrade does not stop on callbacks/email.
+        let config_path = root.join("config").join("config.json");
+        let mut config: Value =
+            serde_json::from_slice(&std::fs::read(&config_path).expect("config reads"))
+                .expect("config parses");
+        config["contact_email"] = "ops@example.org".into();
+        std::fs::write(&config_path, config.to_string()).expect("config writes");
+
+        let v2_db_path = root.join("cache").join("library.db");
+        {
+            let conn = Connection::open(&v2_db_path).expect("open v2 db");
+            // Seed Soulseek 0x1F + '/' colliding twins and a Usenet 0x1F identity.
+            conn.execute(
+                "INSERT INTO download_quarantine (source, identity, release_group_mbid, reason, quarantined_at) \
+                 VALUES ('soulseek', ?1, 'rg-twin', 'corrupt', 1700000000.0)",
+                ["alice\u{1f}Music\\Album\\01.flac"],
+            )
+            .expect("insert 0x1f soulseek quarantine");
+            conn.execute(
+                "INSERT INTO download_quarantine (source, identity, release_group_mbid, reason, quarantined_at) \
+                 VALUES ('soulseek', ?1, 'rg-twin', 'verify_failed', 1700000010.0)",
+                ["alice/Music\\Album\\01.flac"],
+            )
+            .expect("insert slash soulseek quarantine twin");
+            conn.execute(
+                "INSERT INTO download_quarantine (source, identity, release_group_mbid, reason, quarantined_at) \
+                 VALUES ('usenet', ?1, 'rg-usenet', 'corrupt', 1700000020.0)",
+                ["Release Title\u{1f}450"],
+            )
+            .expect("insert usenet 0x1f quarantine");
+
+            if enable_wal {
+                let mode: String = conn
+                    .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+                    .expect("wal mode");
+                assert_eq!(mode, "wal");
+                conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+                    .expect("truncate wal");
+            }
+        }
+        // For the empty-wal case, also leave an explicit 0-byte -wal file to exercise WalState::Empty.
+        if enable_wal {
+            std::fs::write(root.join("cache").join("library.db-wal"), []).expect("empty wal");
+        }
+
+        let original_bytes = std::fs::read(&v2_db_path).expect("read original v2 db");
+        let dirs = DataDirs::from_config(&AppConfig::with_root(0, &root));
+        let req = upgrade::UpgradeRequest {
+            dirs: dirs.clone(),
+            keep_backup: true,
+            v2_commit: None,
+            base_path: String::new(),
+            callbacks_changed: false,
+            fault: None,
+        };
+        let mut orphans_removed = 0;
+        let _upgraded = upgrade::run(&req, &mut |step| {
+            if let upgrade::Step::OrphansRemoved(count) = step {
+                orphans_removed = count;
+            }
+        })
+        .await
+        .unwrap_or_else(|err| panic!("case {label}: upgrade failed: {err}"));
+        assert!(
+            orphans_removed > 0,
+            "case {label}: fixture must trigger DANGLING_USER_REF repair"
+        );
+
+        let backup_bytes =
+            std::fs::read(dirs.cache_backup().join("library.db")).expect("read v2 backup db");
+        assert!(
+            backup_bytes == original_bytes,
+            "case {label}: v2 rollback backup must be byte-for-byte untouched after orphan repair"
+        );
+
+        // Verify v3 download_quarantine normalized Soulseek 0x1F -> '/', deduped twins,
+        // and kept Usenet 0x1F untouched.
+        let v3_conn = Connection::open(&dirs.db_path).expect("open v3 db");
+        let mut stmt = v3_conn
+            .prepare(
+                "SELECT source, identity, release_group_mbid FROM download_quarantine \
+                 WHERE release_group_mbid IN ('rg-twin', 'rg-usenet') \
+                 ORDER BY release_group_mbid, identity",
+            )
+            .expect("prepare quarantine query");
+        let rows: Vec<(String, String, String)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .expect("query quarantine")
+            .collect::<Result<_, _>>()
+            .expect("collect quarantine");
+        assert_eq!(
+            rows,
+            vec![
+                (
+                    "soulseek".to_owned(),
+                    "alice/Music\\Album\\01.flac".to_owned(),
+                    "rg-twin".to_owned(),
+                ),
+                (
+                    "usenet".to_owned(),
+                    "Release Title\u{1f}450".to_owned(),
+                    "rg-usenet".to_owned(),
+                ),
+            ],
+            "case {label}: Soulseek 0x1F must normalize and deduplicate while Usenet keeps 0x1F"
+        );
+    }
+}

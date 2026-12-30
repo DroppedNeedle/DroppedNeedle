@@ -1,23 +1,9 @@
 import { page } from 'vitest/browser';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { fakeApi, type RouteData } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
-import { authStore } from '$lib/stores/authStore.svelte';
-import { toAuthUser } from '$lib/features/auth/queries/types';
-
-const invalidated = vi.hoisted(() => vi.fn());
-vi.mock('$lib/queries/QueryClient', async (importOriginal) => {
-	const actual = await importOriginal<typeof import('$lib/queries/QueryClient')>();
-	return {
-		...actual,
-		invalidateQueriesWithPersister: (...args: unknown[]) => {
-			invalidated(...args);
-			return actual.invalidateQueriesWithPersister(
-				...(args as Parameters<typeof actual.invalidateQueriesWithPersister>)
-			);
-		}
-	};
-});
+import { queryClient } from '$lib/queries/QueryClient';
 
 import ApprovalBatchCard from './ApprovalBatchCard.svelte';
 
@@ -46,18 +32,7 @@ const CARD: Card = {
 
 beforeEach(() => {
 	localStorage.clear();
-	invalidated.mockClear();
-	authStore.setUser(
-		toAuthUser({
-			id: 'admin-1',
-			display_name: 'Admin',
-			role: 'admin',
-			email: null,
-			avatar_url: null,
-			username: 'admin',
-			username_display: 'Admin'
-		})
-	);
+	signInAs('admin', { id: 'admin-1' });
 });
 
 describe('an approval card', () => {
@@ -109,6 +84,15 @@ describe('an approval card', () => {
 		expect(call?.body).toEqual({ approve: [] });
 	});
 
+	it('labels an import approval card as Import', async () => {
+		fakeApi({});
+		await renderWithQuery(ApprovalBatchCard, {
+			card: { ...CARD, source: 'import', name: 'Spotify Saved Albums' }
+		});
+		await expect.element(page.getByText('Import', { exact: true })).toBeVisible();
+		await expect.element(page.getByText('Spotify Saved Albums')).toBeVisible();
+	});
+
 	it("decides a person's asks from the server by local album id, unticked ones declined", async () => {
 		const api = fakeApi({
 			'POST /api/v3/requests/approvals/library-adds/{user_id}/decide': {
@@ -131,13 +115,14 @@ describe('an approval card', () => {
 				requester_name: 'Mo',
 				created_at: '2026-12-16T10:00:00Z',
 				waiting: 2,
-				items: [ask('album-1', 'Winter Psalms'), ask('album-2', 'Salt and Static')]
+				items: [{ ...ask('album-1', 'Winter Psalms'), songs: 3 }, ask('album-2', 'Salt and Static')]
 			}
 		});
 
 		await expect.element(page.getByText('Add from the server')).toBeVisible();
 		await expect.element(page.getByText('Asked by Mo')).toBeVisible();
 		await page.getByRole('button', { name: 'Show the 2 albums' }).click();
+		await expect.element(page.getByText('3 songs of Winter Psalms')).toBeVisible();
 		await page.getByRole('checkbox', { name: 'Approve Salt and Static' }).click();
 		await page.getByRole('button', { name: 'Approve 1' }).click();
 
@@ -189,7 +174,9 @@ describe('an approval card', () => {
 				}
 			]
 		};
-		await renderWithQuery(ApprovalBatchCard, { card: trackCard });
+		const invalidated = vi.spyOn(queryClient, 'invalidateQueries');
+		onTestFinished(() => invalidated.mockRestore());
+		await renderWithQuery(ApprovalBatchCard, { card: trackCard }, { client: queryClient });
 
 		await expect.element(page.getByText('2 songs', { exact: true })).toBeVisible();
 		await page.getByRole('button', { name: 'Show the 2 songs' }).click();

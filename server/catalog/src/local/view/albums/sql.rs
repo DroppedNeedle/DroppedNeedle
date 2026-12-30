@@ -44,7 +44,7 @@ droppedneedle_kernel::sql! {
 droppedneedle_kernel::sql_choice! {
     /// Album sorts without a covering sort index that high-share views serve
     /// by over-fetching the top catalog rows before filtering by the view.
-    pub(crate) enum ViewOverfetchAlbumSort {
+    pub enum ViewOverfetchAlbumSort {
         Artist,
         Random,
     }
@@ -61,7 +61,7 @@ impl ViewOverfetchAlbumSort {
 
 droppedneedle_kernel::sql_choice! {
     /// Album sorts supported by lean favorite album pages.
-    pub(crate) enum ViewFavAlbumSort {
+    pub enum ViewFavAlbumSort {
         Name,
         DateAdded,
         Year,
@@ -71,7 +71,7 @@ droppedneedle_kernel::sql_choice! {
 }
 
 impl ViewFavAlbumSort {
-    pub(crate) fn from_sort(sort: AlbumSort) -> Option<Self> {
+    pub fn from_sort(sort: AlbumSort) -> Option<Self> {
         match sort {
             AlbumSort::Name => Some(Self::Name),
             AlbumSort::DateAdded | AlbumSort::Rediscover => Some(Self::DateAdded),
@@ -95,7 +95,7 @@ impl ViewFavAlbumSort {
 
 droppedneedle_kernel::sql_choice! {
     /// Album sorts backed by a sort index for lean narrowed pages.
-    pub(crate) enum ViewAlbumSort {
+    pub enum ViewAlbumSort {
         Name,
         DateAdded,
         Year,
@@ -103,7 +103,7 @@ droppedneedle_kernel::sql_choice! {
 }
 
 impl ViewAlbumSort {
-    pub(crate) fn from_sort(sort: AlbumSort) -> Option<Self> {
+    pub fn from_sort(sort: AlbumSort) -> Option<Self> {
         match sort {
             AlbumSort::Name => Some(Self::Name),
             AlbumSort::DateAdded | AlbumSort::Rediscover => Some(Self::DateAdded),
@@ -126,14 +126,14 @@ impl ViewAlbumSort {
 
 droppedneedle_kernel::sql_choice! {
     /// Album sorts that carry a letter index (`Name` or `Artist`).
-    pub(crate) enum ViewAlbumLetterSort {
+    pub enum ViewAlbumLetterSort {
         Name,
         Artist,
     }
 }
 
 impl ViewAlbumLetterSort {
-    pub(crate) fn from_sort(sort: AlbumSort) -> Option<Self> {
+    pub fn from_sort(sort: AlbumSort) -> Option<Self> {
         match sort {
             AlbumSort::Name => Some(Self::Name),
             AlbumSort::Artist => Some(Self::Artist),
@@ -164,11 +164,7 @@ fn album_walk_from(sort: ViewAlbumSort, descending: bool, lead: ViewPageLead) ->
 
 /// Lean unfiltered narrowed album page: pins the sort index on walk leads
 /// so SQLite keeps the early-exit index walk with or without planner stats.
-pub(crate) fn view_album_page(
-    sort: ViewAlbumSort,
-    shape: ViewPageShape,
-    lead: ViewPageLead,
-) -> String {
+pub fn view_album_page(sort: ViewAlbumSort, shape: ViewPageShape, lead: ViewPageLead) -> String {
     let keys = album_keys(sort.sort(), shape.descending);
     let (_, view) = lead.albums();
     let from = album_walk_from(sort, shape.descending, lead);
@@ -184,7 +180,7 @@ pub(crate) fn view_album_page(
 /// Lean unfiltered narrowed album page in Artist or Random order for high-share
 /// views: finds the top `LIMIT ?` catalog albums without view probes, then
 /// filters only those winners by `rule` and returns `LIMIT ?`.
-pub(crate) fn view_album_overfetch_page(
+pub fn view_album_overfetch_page(
     sort: ViewOverfetchAlbumSort,
     shape: ViewPageShape,
     rule: ViewWalkRule,
@@ -213,7 +209,7 @@ pub(crate) fn view_album_overfetch_page(
 droppedneedle_kernel::sql_choice! {
     /// Format match predicate for [`view_album_format_page`]: single-format
     /// chips compare `a.primary_format` directly without string concatenation.
-    pub(crate) enum ViewFormatMatch {
+    pub enum ViewFormatMatch {
         Equal,
         NotEqual,
         InList,
@@ -222,7 +218,7 @@ droppedneedle_kernel::sql_choice! {
 }
 
 /// Lean format-filtered narrowed album page in Name order.
-pub(crate) fn view_album_format_page(
+pub fn view_album_format_page(
     shape: ViewPageShape,
     lead: ViewPageLead,
     matcher: ViewFormatMatch,
@@ -251,7 +247,7 @@ pub(crate) fn view_album_format_page(
 
 /// Lean missing-tracks narrowed album page driving from the JSON id list via
 /// primary-key lookups instead of scanning the catalog.
-pub(crate) fn view_album_missing_page(
+pub fn view_album_missing_page(
     sort: ViewAlbumSort,
     shape: ViewPageShape,
     rule: ViewWalkRule,
@@ -268,7 +264,7 @@ pub(crate) fn view_album_missing_page(
 }
 
 /// Lean missing-tracks narrowed album count driving from the JSON id list.
-pub(crate) fn view_album_missing_count(rule: ViewWalkRule) -> String {
+pub fn view_album_missing_count(rule: ViewWalkRule) -> String {
     format!(
         "SELECT COUNT(*) FROM local_albums a WHERE a.id IN (SELECT value FROM json_each(?)) AND {}{}",
         owned_album!("a"),
@@ -278,11 +274,7 @@ pub(crate) fn view_album_missing_count(rule: ViewWalkRule) -> String {
 
 /// Lean text-search narrowed album page: avoids the 30-bind `VIEW_ALBUM_FILTER`
 /// null checks and unused subqueries when only `q` filters the list.
-pub(crate) fn view_album_q_page(
-    sort: ViewAlbumSort,
-    shape: ViewPageShape,
-    lead: ViewPageLead,
-) -> String {
+pub fn view_album_q_page(sort: ViewAlbumSort, shape: ViewPageShape, lead: ViewPageLead) -> String {
     let keys = album_keys(sort.sort(), shape.descending);
     let (_, view) = lead.albums();
     let from = album_walk_from(sort, shape.descending, lead);
@@ -303,7 +295,7 @@ pub(crate) fn view_album_q_page(
 /// When `genre_exists` is true (small `Members`/`Removed` sets against a common
 /// genre), tests genre membership per album via `EXISTS` instead of scanning
 /// every track in `local_track_genres`.
-pub(crate) fn view_album_filtered_page(
+pub fn view_album_filtered_page(
     sort: ViewAlbumSort,
     shape: ViewPageShape,
     lead: ViewPageLead,
@@ -326,7 +318,7 @@ pub(crate) fn view_album_filtered_page(
 }
 
 /// Lean plain-toolbar filtered narrowed album count (no smart CTEs or residuals).
-pub(crate) fn view_album_filtered_count(lead: ViewPageLead, genre_exists: bool) -> String {
+pub fn view_album_filtered_count(lead: ViewPageLead, genre_exists: bool) -> String {
     let (from, view) = lead.albums();
     let filter = if genre_exists {
         VIEW_ALBUM_FILTER_EXISTS
@@ -339,7 +331,7 @@ pub(crate) fn view_album_filtered_count(lead: ViewPageLead, genre_exists: bool) 
 /// Single-statement whole-library few-removal album offset page: finds the
 /// unfiltered server key `k0` at `OFFSET ?`, counts removed albums strictly
 /// before `k0`, then reads `LIMIT ? OFFSET skipped` visible albums `>= k0`.
-pub(crate) fn view_album_few_removed_offset_page(
+pub fn view_album_few_removed_offset_page(
     sort: ViewAlbumSort,
     descending: bool,
     _lead: ViewFewRemoved,
@@ -372,7 +364,7 @@ pub(crate) fn view_album_few_removed_offset_page(
 }
 
 /// Lean favorite album page with mode-split view rule.
-pub(crate) fn view_favorite_album_page(
+pub fn view_favorite_album_page(
     sort: ViewFavAlbumSort,
     shape: ViewPageShape,
     rule: ViewWalkRule,
@@ -389,7 +381,7 @@ pub(crate) fn view_favorite_album_page(
 }
 
 /// Lean favorite album count with mode-split view rule.
-pub(crate) fn view_favorite_album_count(rule: ViewWalkRule) -> String {
+pub fn view_favorite_album_count(rule: ViewWalkRule) -> String {
     format!(
         "SELECT COUNT(*) FROM {FAVORITE_ALBUMS} WHERE {}{}",
         owned_album!("a"),
@@ -398,7 +390,7 @@ pub(crate) fn view_favorite_album_count(rule: ViewWalkRule) -> String {
 }
 
 /// Lean unfiltered narrowed album count over `Members`, `RestAlbums`, or `Removed`.
-pub(crate) fn view_album_count(lead: ViewCountLead) -> String {
+pub fn view_album_count(lead: ViewCountLead) -> String {
     let (from, view) = lead.lead().albums();
     format!(
         "SELECT COUNT(*) FROM {from} WHERE {}{view}",
@@ -408,7 +400,7 @@ pub(crate) fn view_album_count(lead: ViewCountLead) -> String {
 
 /// Lean unfiltered narrowed album letter counts over `Members`, `RestAlbums`,
 /// or `Removed`, bucketing directly without `ORDER BY`, `ALBUM_FILTER`, or smart CTEs.
-pub(crate) fn view_album_letters(sort: ViewAlbumLetterSort, lead: ViewCountLead) -> String {
+pub fn view_album_letters(sort: ViewAlbumLetterSort, lead: ViewCountLead) -> String {
     let (from, view) = lead.lead().albums();
     let col = match sort {
         ViewAlbumLetterSort::Name => "a.title_folded",

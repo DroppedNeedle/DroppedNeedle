@@ -82,11 +82,7 @@
 			onGenerated(data.track_link);
 			onQuotaUpdate(data.quota);
 		} catch (e) {
-			toastStore.show({
-				message: `Failed: ${trackName} (${e instanceof Error ? e.message : 'Unknown error'})`,
-				type: 'error',
-				duration: TOAST_DURATION
-			});
+			toastStore.fromError(e, `Failed to link ${trackName}`, { duration: TOAST_DURATION });
 		} finally {
 			generating = false;
 		}

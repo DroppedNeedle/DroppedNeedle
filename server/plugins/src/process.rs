@@ -164,6 +164,8 @@ fn plugin_env(spec: &LaunchSpec, sdk_dir: &Path) -> Vec<(String, String)> {
     let mut env = vec![
         (
             "PATH".to_owned(),
+            // Passes PATH through to the plugin child process.
+            #[allow(clippy::disallowed_methods)]
             std::env::var("PATH").unwrap_or_else(|_| "/usr/local/bin:/usr/bin:/bin".to_owned()),
         ),
         ("HOME".to_owned(), path_text(&spec.data_dir)),
@@ -203,6 +205,8 @@ fn plugin_env(spec: &LaunchSpec, sdk_dir: &Path) -> Vec<(String, String)> {
         "SSL_CERT_DIR",
         "REQUESTS_CA_BUNDLE",
     ] {
+        // Passes allowlisted timezone/proxy/CA variables through to the plugin child process.
+        #[allow(clippy::disallowed_methods)]
         if let Ok(value) = std::env::var(key) {
             env.push((key.to_owned(), value));
         }
@@ -217,8 +221,10 @@ fn path_text(path: &Path) -> String {
 impl PluginLauncher for ProcessLauncher {
     fn launch(&self, spec: LaunchSpec) -> Result<Arc<dyn PluginConnection>, String> {
         let command = plugin_command(&spec.manifest, &spec.plugin_dir, &self.python)?;
-        std::fs::create_dir_all(spec.data_dir.join("tmp"))
-            .map_err(|error| format!("cannot create the plugin data folder: {error}"))?;
+        std::fs::create_dir_all(spec.data_dir.join("tmp")).map_err(|error| {
+            tracing::warn!(plugin = %spec.manifest.name, %error, "cannot create plugin data folder");
+            "The plugin data folder could not be created.".to_owned()
+        })?;
         tokio::runtime::Handle::try_current()
             .map_err(|_| "plugins start only inside the server runtime".to_owned())?;
         let env = plugin_env(&spec, &self.sdk_dir);
@@ -231,10 +237,13 @@ impl PluginLauncher for ProcessLauncher {
                 last_error: None,
                 implemented: Vec::new(),
             }),
-            session: Mutex::new(None),
+            live: Mutex::new(LiveState {
+                session: None,
+                settings: spec.settings.clone(),
+                settings_revision: 0,
+            }),
             changed: state_tx,
             stop: self.supervisor.token().child_token(),
-            settings: Mutex::new(spec.settings.clone()),
             health: Mutex::new(None),
         });
         let child = ChildSpec {
@@ -280,18 +289,25 @@ struct ChildSpec {
     services: Arc<HostRequests>,
 }
 
+/// Active session and latest settings, locked together so settings saves
+/// during startup handshake cannot be lost or delivered out of order.
+struct LiveState {
+    session: Option<Arc<Session>>,
+    settings: HashMap<String, String>,
+    settings_revision: u64,
+}
+
 /// State shared by the connection handle and its supervisor.
 struct Shared {
     name: String,
     status: Mutex<RuntimeStatus>,
-    session: Mutex<Option<Arc<Session>>>,
+    /// Active session plus latest settings and revision counter.
+    live: Mutex<LiveState>,
     /// Bumped on every state change so waiting calls re-check.
     changed: watch::Sender<u64>,
     /// Cancelled to stop the plugin for good: the host's stop, a dropped
     /// handle, a replacement or the server's shutdown.
     stop: CancellationToken,
-    /// Latest settings, sent again in `initialize` after a restart.
-    settings: Mutex<HashMap<String, String>>,
     /// The current run's last health answer.
     health: Mutex<Option<CheckedHealth>>,
 }
@@ -329,7 +345,7 @@ impl Shared {
     }
 
     fn current_session(&self) -> Option<Arc<Session>> {
-        self.session.lock().ok().and_then(|guard| guard.clone())
+        self.live.lock().ok().and_then(|live| live.session.clone())
     }
 }
 
@@ -535,18 +551,31 @@ impl PluginConnection for ProcessConnection {
     }
 
     fn notify(&self, method: &str, params: Value) {
-        if method == methods::SETTINGS_UPDATE
-            && let Some(settings) = params.get("settings")
-            && let Ok(map) = serde_json::from_value::<HashMap<String, String>>(settings.clone())
-            && let Ok(mut stored) = self.shared.settings.lock()
-        {
-            *stored = map;
+        if method == methods::SETTINGS_UPDATE {
+            let parsed = params.get("settings").and_then(|value| {
+                serde_json::from_value::<HashMap<String, String>>(value.clone()).ok()
+            });
+            let notify_health = if let Ok(mut live) = self.shared.live.lock() {
+                if let Some(map) = parsed {
+                    live.settings = map;
+                    live.settings_revision = live.settings_revision.wrapping_add(1);
+                }
+                if let Some(session) = &live.session {
+                    session.send(protocol::notification_line(method, &params));
+                    Some(Arc::clone(session))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some(session) = notify_health {
+                session.health_wanted.notify_one();
+            }
+            return;
         }
         if let Some(session) = self.shared.current_session() {
             session.send(protocol::notification_line(method, &params));
-            if method == methods::SETTINGS_UPDATE {
-                session.health_wanted.notify_one();
-            }
         }
     }
 
@@ -628,10 +657,10 @@ async fn supervise(shared: Arc<Shared>, spec: ChildSpec) -> Result<(), TickError
         let started = Instant::now();
         let end = run_child(&shared, &spec).await;
         if let Some(session) = shared
-            .session
+            .live
             .lock()
             .ok()
-            .and_then(|mut guard| guard.take())
+            .and_then(|mut live| live.session.take())
         {
             session.fail_pending();
         }
@@ -716,7 +745,13 @@ async fn run_child(shared: &Arc<Shared>, spec: &ChildSpec) -> RunEnd {
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
-            return RunEnd::Crashed(format!("could not start {}: {error}", spec.command.program));
+            tracing::warn!(
+                plugin = %shared.name,
+                program = %spec.command.program,
+                %error,
+                "plugin process could not be started"
+            );
+            return RunEnd::Crashed("The plugin process could not be started.".to_owned());
         }
     };
     // Kills the group if this run is dropped before it reaps the child (the
@@ -742,14 +777,14 @@ async fn run_child(shared: &Arc<Shared>, spec: &ChildSpec) -> RunEnd {
 
     let handshake = tokio::select! {
         answer = handshake(shared, spec, &session) => answer,
-        ended = &mut reader => Err(RunEnd::Crashed(format!(
-            "plugin exited during the handshake ({})",
-            ended.unwrap_or_else(|error| error.to_string())
-        ))),
+        ended = &mut reader => {
+            tracing::warn!(plugin = %shared.name, ?ended, "plugin exited during startup handshake");
+            Err(RunEnd::Crashed("The plugin exited during startup.".to_owned()))
+        }
         () = shared.stop.cancelled() => Err(RunEnd::Stopped),
     };
-    let implemented = match handshake {
-        Ok(implemented) => implemented,
+    let (implemented, sent_rev) = match handshake {
+        Ok(result) => result,
         Err(end) => {
             reader.abort();
             kill_group(&mut child, &mut group).await;
@@ -782,8 +817,15 @@ async fn run_child(shared: &Arc<Shared>, spec: &ChildSpec) -> RunEnd {
             );
         }
     }
-    if let Ok(mut slot) = shared.session.lock() {
-        *slot = Some(Arc::clone(&session));
+    if let Ok(mut live) = shared.live.lock() {
+        live.session = Some(Arc::clone(&session));
+        if live.settings_revision != sent_rev {
+            let line = protocol::notification_line(
+                methods::SETTINGS_UPDATE,
+                &serde_json::json!({ "settings": &live.settings }),
+            );
+            session.send(line);
+        }
     }
     if let Ok(mut status) = shared.status.lock() {
         status.implemented = implemented;
@@ -802,15 +844,25 @@ async fn run_child(shared: &Arc<Shared>, spec: &ChildSpec) -> RunEnd {
                 // cap): the child cannot be talked to any more, so it goes now.
                 // Never wait on it unbounded; a child that closed stdout but
                 // keeps running would wedge the supervisor.
-                let reason = ended.unwrap_or_else(|error| error.to_string());
-                let status = match tokio::time::timeout(SHUTDOWN_GRACE, child.wait()).await {
-                    Ok(Ok(status)) => status.to_string(),
-                    _ => {
-                        kill_group(&mut child, &mut group).await;
-                        "killed".to_owned()
+                let reason = match ended {
+                    Ok(reason) => reason,
+                    Err(error) => {
+                        tracing::warn!(plugin = %shared.name, %error, "plugin output reader task failed");
+                        "The plugin stopped unexpectedly.".to_owned()
                     }
                 };
-                break RunEnd::Crashed(format!("{reason} ({status})"));
+                let status = match tokio::time::timeout(SHUTDOWN_GRACE, child.wait()).await {
+                    Ok(Ok(exit)) => {
+                        tracing::warn!(plugin = %shared.name, %exit, "plugin process exited");
+                        "exited"
+                    }
+                    _ => {
+                        kill_group(&mut child, &mut group).await;
+                        "killed"
+                    }
+                };
+                let reason = reason.trim_end_matches('.');
+                break RunEnd::Crashed(format!("{reason} ({status})."));
             }
             () = session.hung.cancelled() => {
                 break RunEnd::Crashed("plugin stopped answering".to_owned());
@@ -882,7 +934,14 @@ async fn ask_health(shared: &Shared, session: &Arc<Session>) {
         },
         Err(error) => {
             tracing::warn!(plugin = %shared.name, %error, "plugin health check failed");
-            failed(error.to_string())
+            let message = match error {
+                CallError::Timeout => "Health check timed out.",
+                CallError::NotRunning(_) => "Plugin is not running.",
+                CallError::Failed { .. } | CallError::Malformed(_) | CallError::Unsupported(_) => {
+                    "Health check failed."
+                }
+            };
+            failed(message.to_owned())
         }
     };
     if let Ok(mut slot) = shared.health.lock() {
@@ -894,16 +953,16 @@ async fn ask_health(shared: &Shared, session: &Arc<Session>) {
 }
 
 /// Send `initialize` and check the answer. Returns the implemented
-/// capabilities.
+/// capabilities and the settings revision sent in `initialize`.
 async fn handshake(
     shared: &Arc<Shared>,
     spec: &ChildSpec,
     session: &Arc<Session>,
-) -> Result<Vec<String>, RunEnd> {
-    let settings = shared
-        .settings
+) -> Result<(Vec<String>, u64), RunEnd> {
+    let (settings, sent_rev) = shared
+        .live
         .lock()
-        .map(|settings| settings.clone())
+        .map(|live| (live.settings.clone(), live.settings_revision))
         .unwrap_or_default();
     let params = InitializeParams {
         protocol_version: protocol::PROTOCOL_VERSION,
@@ -922,8 +981,10 @@ async fn handshake(
         plugin_dir: path_text(&spec.plugin_dir),
         data_dir: path_text(&spec.data_dir),
     };
-    let params = serde_json::to_value(&params)
-        .map_err(|error| RunEnd::Fatal(format!("cannot encode initialize: {error}")))?;
+    let params = serde_json::to_value(&params).map_err(|error| {
+        tracing::warn!(plugin = %shared.name, %error, "cannot encode plugin initialize payload");
+        RunEnd::Fatal("The plugin startup handshake could not be prepared.".to_owned())
+    })?;
     let id = session.next_id.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = oneshot::channel();
     if let Ok(mut pending) = session.pending.lock() {
@@ -935,10 +996,14 @@ async fn handshake(
     let answer = match tokio::time::timeout(HANDSHAKE_TIMEOUT, rx).await {
         Ok(Ok(Ok(value))) => value,
         Ok(Ok(Err(error))) => {
-            return Err(RunEnd::Fatal(format!(
-                "plugin refused initialize: {}",
-                error.message
-            )));
+            tracing::warn!(
+                plugin = %shared.name,
+                message = %error.message,
+                "plugin refused initialize"
+            );
+            return Err(RunEnd::Fatal(
+                "The plugin refused to initialize.".to_owned(),
+            ));
         }
         Ok(Err(_)) => {
             return Err(RunEnd::Crashed(
@@ -951,8 +1016,10 @@ async fn handshake(
             ));
         }
     };
-    let result: InitializeResult = serde_json::from_value(answer)
-        .map_err(|error| RunEnd::Fatal(format!("bad initialize answer: {error}")))?;
+    let result: InitializeResult = serde_json::from_value(answer).map_err(|error| {
+        tracing::warn!(plugin = %shared.name, %error, "plugin returned invalid initialize response");
+        RunEnd::Fatal("The plugin returned an invalid initialize response.".to_owned())
+    })?;
     if result.protocol_version != protocol::PROTOCOL_VERSION {
         return Err(RunEnd::Fatal(format!(
             "plugin speaks protocol {}; this server speaks {}",
@@ -960,7 +1027,7 @@ async fn handshake(
             protocol::PROTOCOL_VERSION
         )));
     }
-    Ok(result.capabilities)
+    Ok((result.capabilities, sent_rev))
 }
 
 /// Kill the child's whole process group, then reap it.
@@ -1120,7 +1187,14 @@ async fn read_output(
         match read_capped_line(&mut reader, &mut buf, protocol::MAX_MESSAGE_BYTES).await {
             Ok(true) => {}
             Ok(false) => return "plugin closed its output".to_owned(),
-            Err(error) => return error.to_string(),
+            Err(error) if error.kind() == std::io::ErrorKind::Other => {
+                tracing::warn!(plugin = %name, %error, "plugin sent an oversized message");
+                return "The plugin sent an oversized message.".to_owned();
+            }
+            Err(error) => {
+                tracing::warn!(plugin = %name, %error, "plugin output stream failed");
+                return "The plugin output stream failed.".to_owned();
+            }
         }
         if buf.iter().all(u8::is_ascii_whitespace) {
             continue;
@@ -1260,5 +1334,161 @@ mod tests {
         assert_eq!(custom.program, "/plugins/toy/bin/toy");
         manifest.command = vec!["./../escape".to_owned()];
         assert!(plugin_command(&manifest, dir, "python3").is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn settings_saved_during_handshake_reaches_child() {
+        use std::sync::atomic::AtomicU64;
+        use tokio::io::AsyncWriteExt as _;
+        use tokio::net::UnixListener;
+
+        static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+        struct TempDir(PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let seq = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+        let root =
+            TempDir(std::env::temp_dir().join(format!("dn-hs-{}-{seq}", std::process::id())));
+        std::fs::create_dir_all(&root.0).unwrap();
+
+        let script = r#"
+import json, socket, sys
+
+barrier = sys.argv[1]
+init_token = None
+settings = {}
+updates = 0
+
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    params = msg.get("params") or {}
+    if method == "initialize":
+        settings = dict(params.get("settings") or {})
+        init_token = settings.get("token")
+        if barrier:
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.connect(barrier)
+            sock.recv(1)
+            sock.close()
+        out = {"jsonrpc": "2.0", "id": req_id, "result": {"protocol_version": 1, "capabilities": ["publisher"]}}
+        sys.stdout.write(json.dumps(out) + "\n")
+        sys.stdout.flush()
+    elif method == "settings.update":
+        updates += 1
+        settings = dict(params.get("settings") or {})
+    elif method == "plugin.health":
+        out = {"jsonrpc": "2.0", "id": req_id, "result": {"status": "ok", "message": "", "configured": True}}
+        sys.stdout.write(json.dumps(out) + "\n")
+        sys.stdout.flush()
+    elif method == "echo":
+        out = {"jsonrpc": "2.0", "id": req_id, "result": {"init_token": init_token, "settings": settings, "updates": updates}}
+        sys.stdout.write(json.dumps(out) + "\n")
+        sys.stdout.flush()
+    elif method == "shutdown":
+        out = {"jsonrpc": "2.0", "id": req_id, "result": {}}
+        sys.stdout.write(json.dumps(out) + "\n")
+        sys.stdout.flush()
+        break
+"#;
+
+        let supervisor = Supervisor::new(
+            Arc::new(droppedneedle_kernel::clock::SystemClock),
+            CancellationToken::new(),
+        );
+        let launcher = ProcessLauncher::new(root.0.clone(), supervisor.clone());
+
+        // Case 1: two settings saves arrive mid-handshake; child must receive one coalesced update with v2.
+        let barrier_path = root.0.join("b.sock");
+        let listener = UnixListener::bind(&barrier_path).unwrap();
+        let mut manifest = PluginManifest {
+            name: "hs-race".to_owned(),
+            version: "1.0.0".to_owned(),
+            api_version: crate::manifest::PLUGIN_API_VERSION,
+            command: vec![
+                "python3".to_owned(),
+                "-u".to_owned(),
+                "-c".to_owned(),
+                script.to_owned(),
+                barrier_path.to_string_lossy().into_owned(),
+            ],
+            capabilities: vec![crate::manifest::Capability::Publisher],
+            ..PluginManifest::default()
+        };
+        let conn = launcher
+            .launch(LaunchSpec {
+                manifest: manifest.clone(),
+                plugin_dir: root.0.clone(),
+                data_dir: root.0.join("data-race"),
+                settings: HashMap::from([("token".to_owned(), "v0".to_owned())]),
+                services: Arc::new(HostRequests::detached()),
+            })
+            .unwrap();
+
+        let (mut peer, _) = tokio::time::timeout(Duration::from_secs(10), listener.accept())
+            .await
+            .expect("child reached initialize barrier")
+            .unwrap();
+        conn.notify(
+            methods::SETTINGS_UPDATE,
+            serde_json::json!({ "settings": { "token": "v1" } }),
+        );
+        conn.notify(
+            methods::SETTINGS_UPDATE,
+            serde_json::json!({ "settings": { "token": "v2" } }),
+        );
+        peer.write_all(b"g").await.unwrap();
+        drop(peer);
+
+        let reply = conn
+            .call("echo", Value::Null, Duration::from_secs(10))
+            .await
+            .unwrap();
+        assert_eq!(reply["init_token"], "v0");
+        assert_eq!(reply["settings"]["token"], "v2");
+        assert_eq!(
+            reply["updates"], 1,
+            "expected one coalesced catch-up update"
+        );
+
+        // Post-handshake save arrives in order as update #2.
+        conn.notify(
+            methods::SETTINGS_UPDATE,
+            serde_json::json!({ "settings": { "token": "v3" } }),
+        );
+        let after = conn
+            .call("echo", Value::Null, Duration::from_secs(10))
+            .await
+            .unwrap();
+        assert_eq!(after["settings"]["token"], "v3");
+        assert_eq!(after["updates"], 2);
+        conn.stop().await;
+
+        // Case 2: clean startup with no mid-handshake save sends zero extra settings.update.
+        manifest.name = "hs-clean".to_owned();
+        manifest.command[4] = String::new();
+        let clean = launcher
+            .launch(LaunchSpec {
+                manifest,
+                plugin_dir: root.0.clone(),
+                data_dir: root.0.join("data-clean"),
+                settings: HashMap::from([("token".to_owned(), "clean".to_owned())]),
+                services: Arc::new(HostRequests::detached()),
+            })
+            .unwrap();
+        let clean_reply = clean
+            .call("echo", Value::Null, Duration::from_secs(10))
+            .await
+            .unwrap();
+        assert_eq!(clean_reply["init_token"], "clean");
+        assert_eq!(clean_reply["settings"]["token"], "clean");
+        assert_eq!(clean_reply["updates"], 0);
+        clean.stop().await;
     }
 }

@@ -99,8 +99,8 @@
 					password.
 				</p>
 				<p class="recovery-line recovery-line--small">
-					Connect Apps passwords were not changed. Review them after signing in if you suspect that
-					someone accessed your account.
+					App-passwords were not changed. Review them after signing in if you suspect that someone
+					accessed your account.
 				</p>
 				{#snippet actions()}
 					<Button
@@ -279,6 +279,7 @@
 		align-items: center;
 		gap: 0.5rem;
 		width: fit-content;
+		min-height: 2.75rem;
 		font-size: 0.875rem;
 		font-weight: 600;
 		cursor: pointer;
@@ -298,8 +299,9 @@
 		gap: 0.75rem;
 		padding: 0.95rem 1.125rem;
 		list-style: none;
+		font-family: var(--font-mono);
 		font-size: 0.8125rem;
-		font-weight: 800;
+		font-weight: 600;
 		letter-spacing: 0.12em;
 		text-transform: uppercase;
 		cursor: pointer;

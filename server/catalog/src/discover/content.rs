@@ -10,16 +10,15 @@ use std::sync::Arc;
 
 use crate::discover::cache::{self, PageKind};
 use crate::discover::due::Due;
-use crate::discover::genre::artwork::GenreArt;
 use crate::discover::health;
-use crate::discover::home::{LiveHome, genre_names};
-use crate::discover::page::{LiveDiscover, shelves::shelf_of};
+use crate::discover::home::LiveHome;
+use crate::discover::page::LiveDiscover;
 use crate::discover::scheduler::{ArtistDetail, Feature};
 use crate::discover::sql;
 use crate::discover::{
     models::{
         DiscoverActivityResponse, DiscoverHealthResponse, DiscoverResponse, HomeResponse,
-        IntegrationStatus, SectionKey,
+        IntegrationStatus,
     },
     ports::{BoxFuture, ProviderFailure},
 };
@@ -30,7 +29,7 @@ use droppedneedle_kernel::runtime_config::{
     secret_sections::{
         JellyfinConnection, LastFmSettings, NavidromeConnection, PlexConnection, YouTubeConnection,
     },
-    sections::{ListenBrainzSettings, listenbrainz_reads_on},
+    sections::{ListenBrainzSettings, SoundAnalysisSettings, listenbrainz_reads_on},
 };
 
 /// Whether a download source is on: slskd, SABnzbd or a plugin download
@@ -62,6 +61,7 @@ pub struct IntegrationSettings {
     jellyfin: Live<JellyfinConnection>,
     navidrome: Live<NavidromeConnection>,
     plex: Live<PlexConnection>,
+    sound_analysis: Live<SoundAnalysisSettings>,
 }
 
 impl IntegrationSettings {
@@ -76,6 +76,7 @@ impl IntegrationSettings {
             jellyfin: config.live(),
             navidrome: config.live(),
             plex: config.live(),
+            sound_analysis: config.live(),
         }
     }
 
@@ -91,6 +92,7 @@ impl IntegrationSettings {
         let jellyfin = read(&self.jellyfin);
         let navidrome = read(&self.navidrome);
         let plex = read(&self.plex);
+        let sound_analysis = read(&self.sound_analysis);
         IntegrationStatus {
             listenbrainz: listenbrainz_reads_on(&self.listenbrainz),
             jellyfin: jellyfin.enabled
@@ -113,6 +115,7 @@ impl IntegrationSettings {
             // The native library and its scanner are always present.
             library: true,
             localfiles: true,
+            sound_analysis: sound_analysis.sound_analysis_enabled,
         }
     }
 }
@@ -120,24 +123,21 @@ impl IntegrationSettings {
 /// The live discover and home pages, with the real integration status.
 pub struct LiveContent {
     settings: IntegrationSettings,
-    db: Db,
-    page: LiveDiscover,
-    home: LiveHome,
-    art: Arc<GenreArt>,
+    pub(crate) db: Db,
+    pub(crate) page: LiveDiscover,
+    pub(crate) home: LiveHome,
     due: Arc<Due>,
 }
 
 impl LiveContent {
     /// Read the integration flags from `settings` and the catalog from
-    /// `db`; discover comes from `page` and home from `home`, genre tiles
-    /// take their artwork from `art`, and the demand tick queues each
-    /// person's daily work through `due`.
+    /// `db`; discover comes from `page` and home from `home`, and the demand
+    /// tick queues each person's daily work through `due`.
     pub fn new(
         settings: IntegrationSettings,
         db: Db,
         page: LiveDiscover,
         home: LiveHome,
-        art: Arc<GenreArt>,
         due: Arc<Due>,
     ) -> Self {
         Self {
@@ -145,7 +145,6 @@ impl LiveContent {
             db,
             page,
             home,
-            art,
             due,
         }
     }
@@ -163,14 +162,7 @@ impl LiveContent {
         view: &'a LibraryView,
     ) -> BoxFuture<'a, Result<DiscoverResponse, ProviderFailure>> {
         let status = self.status();
-        Box::pin(async move {
-            let mut page = self.page.page(view, status).await;
-            let names = genre_names(shelf_of(&page.sections, SectionKey::GenreList));
-            if !names.is_empty() {
-                page.genre_artwork = self.art.batch(view, &names).await;
-            }
-            Ok(page)
-        })
+        Box::pin(async move { Ok(self.page.page(view, status).await) })
     }
 
     /// Cached home shelves for the person whose library `view` is.

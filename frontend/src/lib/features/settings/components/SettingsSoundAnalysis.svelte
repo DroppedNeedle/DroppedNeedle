@@ -82,7 +82,7 @@
 			{#if running}
 				<QueryBoundary query={statusQuery} what="how far sound analysis has come">
 					{#snippet children(status)}
-						<div class="flex flex-col gap-3 rounded-box border border-edge p-4">
+						<div class="flex flex-col gap-3 rounded-box border border-line bg-base-100 p-4">
 							<div class="flex flex-wrap items-center justify-between gap-3">
 								<StatRow label="Sound analysis progress" phoneRows stats={figures(status)} />
 								<AsyncButton variant="outline" icon={paused ? Play : Pause} onclick={togglePause}>

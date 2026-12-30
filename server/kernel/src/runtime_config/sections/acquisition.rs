@@ -716,6 +716,19 @@ pub fn recipe_for_range(
     order.iter().filter_map(|tier| tier_entry(tier)).collect()
 }
 
+/// How an incoming audio verification check acts when it trips.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ForensicGateMode {
+    /// Check disabled (default).
+    #[default]
+    Off,
+    /// Hold the incoming files for a person to inspect and decide.
+    Hold,
+    /// Reject the copy automatically and try another source when available.
+    Reject,
+}
+
 /// Download policy: quality tiers, recipe v2, timeouts, retry, retention,
 /// quotas, and the upgrade scan.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -783,6 +796,16 @@ pub struct DownloadPolicy {
     /// (no candidate looks like the whole album in an accepted quality),
     /// `always`, or `off` (grab the best guess).
     pub search_review: String,
+    /// Action when lossless incoming downloads show a sharp lossy transcode cutoff.
+    pub lossless_transcode_check: ForensicGateMode,
+    /// Action when incoming FLAC files fail their STREAMINFO MD5 checksum.
+    pub flac_md5_check: ForensicGateMode,
+    /// Action when an automatic upgrade or version replacement has lower dynamic range
+    /// than the existing library copy.
+    pub protect_dynamic_range: ForensicGateMode,
+    /// Minimum dynamic range drop (in DR points, 1 to 10) required to trigger
+    /// `protect_dynamic_range`.
+    pub dynamic_range_drop_threshold: i64,
 }
 
 impl Default for DownloadPolicy {
@@ -815,6 +838,10 @@ impl Default for DownloadPolicy {
             background_upgrade_max_per_run: 3,
             quality_recipe: recipe_for_range("mp3_320", "lossless", &[]),
             search_review: "when_unsure".to_owned(),
+            lossless_transcode_check: ForensicGateMode::Off,
+            flac_md5_check: ForensicGateMode::Off,
+            protect_dynamic_range: ForensicGateMode::Off,
+            dynamic_range_drop_threshold: 3,
         }
     }
 }
@@ -991,6 +1018,13 @@ impl Section for DownloadPolicy {
                 format!("unknown choice {:?}", self.search_review),
             ));
         }
+        check_range(
+            key,
+            "dynamic_range_drop_threshold",
+            self.dynamic_range_drop_threshold,
+            1,
+            10,
+        )?;
         Ok(())
     }
 
@@ -1004,6 +1038,7 @@ impl Section for DownloadPolicy {
         ) {
             self.search_review = "when_unsure".to_owned();
         }
+        self.dynamic_range_drop_threshold = self.dynamic_range_drop_threshold.clamp(1, 10);
         for entry in &mut self.quality_recipe {
             entry.canonicalize();
         }
@@ -1105,5 +1140,29 @@ mod tests {
             ["deezer", "usenet", "soulseek"]
         );
         assert_eq!(clean(&[]), ["soulseek", "usenet", "deezer"]);
+    }
+
+    #[test]
+    fn forensics_policy_defaults_off_and_validates_dr_threshold() {
+        let policy = DownloadPolicy::default();
+        assert_eq!(policy.lossless_transcode_check, ForensicGateMode::Off);
+        assert_eq!(policy.flac_md5_check, ForensicGateMode::Off);
+        assert_eq!(policy.protect_dynamic_range, ForensicGateMode::Off);
+        assert_eq!(policy.dynamic_range_drop_threshold, 3);
+        assert!(policy.validate().is_ok());
+
+        for bad in [0, -1, 11, 99] {
+            let mut invalid = DownloadPolicy::default();
+            invalid.dynamic_range_drop_threshold = bad;
+            assert!(
+                invalid.validate().is_err(),
+                "threshold {bad} must fail validation"
+            );
+        }
+        for good in [1, 3, 10] {
+            let mut valid = DownloadPolicy::default();
+            valid.dynamic_range_drop_threshold = good;
+            assert!(valid.validate().is_ok(), "threshold {good} must pass");
+        }
     }
 }

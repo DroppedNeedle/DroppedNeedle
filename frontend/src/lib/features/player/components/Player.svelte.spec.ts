@@ -17,7 +17,7 @@ import { toAuthUser } from '$lib/features/auth/queries/types';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { HomeQueryKeyFactory } from '$lib/queries/featureKeys';
 import { queryClient, setQueryDataWithPersister } from '$lib/queries/QueryClient';
-import { fakeApi, type FakeApi } from '$lib/test/api';
+import { apiError, fakeApi, type FakeApi } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 import { dragSeekBar, expectSeekNear, playSeekableTrack, seekBar } from '$lib/test/seekBar';
 import Player from './Player.svelte';
@@ -74,46 +74,74 @@ describe("the player bar's seek bar", () => {
 				});
 			}
 		});
+		const prevWidth = window.innerWidth;
+		const prevHeight = window.innerHeight;
 		await page.viewport(390, 844);
-		await renderWithQuery(Player, {});
-		const video: QueueItem = {
-			trackSourceId: 'video',
-			trackName: 'Track',
-			artistName: 'Artist',
-			trackNumber: 1,
-			albumId: 'album',
-			albumName: 'Album',
-			coverUrl: null,
-			sourceType: 'youtube'
-		};
-		playerStore.playQueue([video, { ...video, trackSourceId: 'next' }]);
-		const mount = page.getByTestId('youtube-player-mount');
-		await expect.element(mount).toBeVisible();
-		await expect.poll(() => playerStore.isPlaying).toBe(true);
-		const original = mount.element();
-		deckFocus.set(true);
-		await expect
-			.element(page.getByRole('button', { name: 'Close player' }))
-			.not.toBeInTheDocument();
-		expect(original.isConnected).toBe(true);
-		expect(playerStore.isPlaying).toBe(true);
-		deckFocus.set(false);
-		const slider = page.getByRole('slider', { name: 'Seek' });
-		await expect.element(slider).toBeDisabled();
-		length = 200;
-		await expect.element(slider).toBeEnabled();
-		await dragSeekBar(await seekBar(), 0.75);
-		expect(seekTo).toHaveBeenCalledTimes(1);
-		expect(Math.abs(seekTo.mock.calls[0][0] - 150)).toBeLessThan(15);
-		expect(mount.element()).toBe(original);
-		playerStore.nextTrack();
-		await expect.poll(() => videoIds).toEqual(['video', 'next']);
-		await expect.poll(() => playerStore.isPlaying).toBe(true);
-		expect(mount.element()).toBe(original);
-		expect(original.isConnected).toBe(true);
-		expect(iframes[0]?.isConnected).toBe(false);
-		expect(iframes[1]?.parentElement).toBe(original);
-		expect(iframes[1]?.isConnected).toBe(true);
+		try {
+			await renderWithQuery(Player, {});
+			const video: QueueItem = {
+				trackSourceId: 'video',
+				trackName: 'Track',
+				artistName: 'Artist',
+				trackNumber: 1,
+				albumId: 'album',
+				albumName: 'Album',
+				coverUrl: null,
+				sourceType: 'youtube'
+			};
+			playerStore.playQueue([video, { ...video, trackSourceId: 'next' }]);
+			const mount = page.getByTestId('youtube-player-mount');
+			await expect.element(mount).toBeVisible();
+			await expect.poll(() => playerStore.isPlaying).toBe(true);
+			await expect.element(page.getByRole('button', { name: 'Open Now Playing' })).toBeVisible();
+			const original = mount.element();
+			deckFocus.set(true);
+			await expect
+				.element(page.getByRole('button', { name: 'Open Now Playing' }))
+				.not.toBeInTheDocument();
+			expect(original.isConnected).toBe(true);
+			expect(playerStore.isPlaying).toBe(true);
+			deckFocus.set(false);
+			await page.getByRole('button', { name: 'Open Now Playing' }).click();
+			await expect.element(page.getByRole('dialog')).toBeVisible();
+			await expect.element(mount).toBeVisible();
+			expect(mount.element()).toBe(original);
+			expect(original.isConnected).toBe(true);
+			await expect
+				.poll(() => {
+					const ytRect = page.getByTestId('youtube-player').element().getBoundingClientRect();
+					const panelEl = document.querySelector<HTMLElement>('.dn-mobile-sheet__panel');
+					const tabsEl = document.querySelector<HTMLElement>('.dn-mobile-sheet__tabs');
+					if (!panelEl || !tabsEl) return false;
+					const panelRect = panelEl.getBoundingClientRect();
+					const tabsRect = tabsEl.getBoundingClientRect();
+					return (
+						ytRect.width >= 200 &&
+						ytRect.height >= 200 &&
+						panelRect.bottom <= ytRect.top &&
+						ytRect.bottom <= tabsRect.top
+					);
+				})
+				.toBe(true);
+			const slider = page.getByRole('slider', { name: 'Seek' });
+			await expect.element(slider).toBeDisabled();
+			length = 200;
+			await expect.element(slider).toBeEnabled();
+			await dragSeekBar(await seekBar(), 0.75);
+			expect(seekTo).toHaveBeenCalledTimes(1);
+			expect(Math.abs(seekTo.mock.calls[0][0] - 150)).toBeLessThan(15);
+			expect(mount.element()).toBe(original);
+			playerStore.nextTrack();
+			await expect.poll(() => videoIds).toEqual(['video', 'next']);
+			await expect.poll(() => playerStore.isPlaying).toBe(true);
+			expect(mount.element()).toBe(original);
+			expect(original.isConnected).toBe(true);
+			expect(iframes[0]?.isConnected).toBe(false);
+			expect(iframes[1]?.parentElement).toBe(original);
+			expect(iframes[1]?.isConnected).toBe(true);
+		} finally {
+			await page.viewport(prevWidth, prevHeight);
+		}
 	});
 
 	it('seeks to where a drag lets go', async () => {
@@ -121,6 +149,48 @@ describe("the player bar's seek bar", () => {
 		await renderWithQuery(Player, {});
 		await dragSeekBar(await seekBar(), 0.75);
 		await expectSeekNear(150);
+	});
+
+	it('opens YouTube links with encodeURIComponent and noopener,noreferrer', async () => {
+		const open = vi.spyOn(window, 'open').mockReturnValue(null);
+		vi.stubGlobal('YT', {
+			Player: class {
+				constructor(
+					_target: string | HTMLElement,
+					{ events }: ConstructorParameters<typeof window.YT.Player>[1]
+				) {
+					queueMicrotask(() => events?.onReady?.({ target: this }));
+				}
+				playVideo = vi.fn();
+				pauseVideo = vi.fn();
+				setVolume = vi.fn();
+				seekTo = vi.fn();
+				getPlayerState = () => 1;
+				getCurrentTime = () => 0;
+				getDuration = () => 100;
+				destroy = vi.fn();
+			}
+		});
+		await page.viewport(1280, 800);
+		await renderWithQuery(Player, {});
+		playerStore.playQueue([
+			{
+				trackSourceId: 'abc&list=1',
+				trackName: 'Track',
+				artistName: 'Artist',
+				trackNumber: 1,
+				albumId: 'album',
+				albumName: 'Album',
+				coverUrl: null,
+				sourceType: 'youtube'
+			}
+		]);
+		await page.getByRole('button', { name: 'Open in YouTube' }).click();
+		expect(open).toHaveBeenCalledWith(
+			'https://www.youtube.com/watch?v=abc%26list%3D1',
+			'_blank',
+			'noopener,noreferrer'
+		);
 	});
 });
 
@@ -139,9 +209,11 @@ describe("the player bar's Repeat", () => {
 		);
 		await playSeekableTrack();
 		fakeApi({
+			'GET /api/v3/library/tracks/{id}/loudness': {},
 			'GET /api/v3/library/tracks/{id}/lyrics': { is_synced: false, lines: [], text: '' },
 			'GET /api/v3/me/section-prefs': { pages: {} },
 			'GET /api/v3/library/tracks': { total: 0, next: null, items: [] },
+			'GET /api/v3/library/tracks/{id}': apiError(404, 'NOT_FOUND'),
 			'PUT /api/v3/me/play-queue': { changed_at: 1 },
 			'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: {} }
 		});
@@ -230,6 +302,7 @@ describe('a station in the player bar', () => {
 			'GET /api/v3/me/section-prefs': { pages: {} },
 			'GET /api/v3/library/tracks/{id}/loudness': {},
 			'GET /api/v3/library/tracks': { total: 0, next: null, items: [] },
+			'GET /api/v3/library/tracks/{id}': apiError(404, 'NOT_FOUND'),
 			'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: {} },
 			'POST /api/v3/discover/radio/plan': { title: 'Radio', tracks: [owned(1), owned(2)] },
 			'POST /api/v3/requests/albums': {
@@ -447,6 +520,7 @@ describe('local album artwork in the player bar', () => {
 			'GET /api/v3/me/section-prefs': { pages: {} },
 			'GET /api/v3/library/tracks/{id}/loudness': {},
 			'GET /api/v3/library/tracks': { total: 0, next: null, items: [] },
+			'GET /api/v3/library/tracks/{id}': apiError(404, 'NOT_FOUND'),
 			'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: {} }
 		});
 	});
@@ -515,6 +589,7 @@ describe('the player bar opens the Listening Room', () => {
 			}
 		},
 		'GET /api/v3/library/tracks': { total: 0, next: null, items: [] },
+		'GET /api/v3/library/tracks/{id}': apiError(404, 'NOT_FOUND'),
 		'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: {} }
 	});
 
@@ -577,5 +652,96 @@ describe('the player bar opens the Listening Room', () => {
 						new URL(a.getAttribute('href') ?? '', location.origin).pathname === '/library/local'
 				);
 		await expect.poll(() => toRoom().length).toBe(0);
+	});
+});
+
+describe("the desktop player bar's genre chip", () => {
+	const longGenre = 'Experimental Post-Industrial Ambient Shoegaze';
+
+	beforeEach(async () => {
+		authStore.setUser(
+			toAuthUser({
+				id: 'user-1',
+				display_name: 'Ada',
+				role: 'user',
+				email: null,
+				avatar_url: null,
+				username: 'ada',
+				username_display: 'Ada'
+			})
+		);
+		await playSeekableTrack();
+		fakeApi({
+			'GET /api/v3/library/tracks/{id}/loudness': {},
+			'GET /api/v3/library/tracks/{id}/lyrics': { is_synced: false, lines: [], text: '' },
+			'GET /api/v3/me/section-prefs': { pages: {} },
+			'GET /api/v3/library/tracks': { total: 0, next: null, items: [] },
+			'GET /api/v3/library/tracks/{id}': {
+				id: 't1',
+				title: 'Track',
+				album_id: 'album-1',
+				album_title: 'Album',
+				artist_id: 'artist-1',
+				artist_name: 'Artist',
+				album_artist_id: 'artist-1',
+				album_artist_name: 'Artist',
+				row_revision: 1,
+				disc_number: 1,
+				track_number: 1,
+				year: 2024,
+				genre: longGenre,
+				duration_seconds: 200,
+				format: 'flac',
+				bit_rate: null,
+				sample_rate: 44100,
+				bit_depth: 16,
+				channels: 2,
+				file_size_bytes: 1024,
+				date_added: 1,
+				cover_available: true,
+				art_missing: false,
+				favorite: false,
+				place: 'yours'
+			},
+			'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: {} }
+		});
+	});
+
+	afterEach(() => {
+		playerStore.stop();
+		authStore.clear();
+		vi.restoreAllMocks();
+	});
+
+	it('hides below 1024px and truncates only the genre pill without crushing Track 1 of 1', async () => {
+		const prevWidth = window.innerWidth;
+		const prevHeight = window.innerHeight;
+		try {
+			await page.viewport(768, 800);
+			await renderWithQuery(Player, {});
+			const hiddenLink = page.getByRole('link', { name: longGenre, includeHidden: true });
+			await expect.element(hiddenLink).toBeInTheDocument();
+			await expect.element(hiddenLink).not.toBeVisible();
+
+			for (const width of [1024, 1280]) {
+				await page.viewport(width, 800);
+				const link = page.getByRole('link', { name: longGenre });
+				const queue = page.getByText('Track 1 of 1', { exact: true });
+				await expect.element(link).toBeVisible();
+				await expect.element(queue).toBeVisible();
+				await expect
+					.poll(() => {
+						const queueEl = queue.element();
+						const queueRect = queueEl.getBoundingClientRect();
+						const linkRect = link.element().getBoundingClientRect();
+						return (
+							queueEl.scrollWidth <= queueEl.clientWidth + 1 && linkRect.right <= queueRect.left + 1
+						);
+					})
+					.toBe(true);
+			}
+		} finally {
+			await page.viewport(prevWidth, prevHeight);
+		}
 	});
 });

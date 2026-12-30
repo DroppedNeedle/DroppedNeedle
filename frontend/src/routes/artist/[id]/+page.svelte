@@ -1,10 +1,16 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
+	import { getBasicArtistQuery } from '$lib/features/artist/queries/ArtistQueries.svelte';
 	import {
 		cacheCanonicalLibraryArtistDetail,
 		getLibraryArtistDetailQuery
 	} from '$lib/features/library/queries/LibraryQueries.svelte';
-	import { artistHref } from '$lib/utils/entityRoutes';
+	import {
+		artistHref,
+		isKnownLocalArtistId,
+		markKnownLocalArtistId
+	} from '$lib/utils/entityRoutes';
+	import { isValidMbid } from '$lib/utils/formatting';
 	import LocalArtistPage from '$lib/features/artist/components/LocalArtistPage.svelte';
 	import ProviderArtistPage from '$lib/features/artist/components/ProviderArtistPage.svelte';
 
@@ -16,6 +22,20 @@
 	const localQuery = getLibraryArtistDetailQuery(() => data.artistId);
 	const localArtist = $derived(localQuery.data ?? undefined);
 	const providerArtistId = $derived(localArtist?.artist_mbid ?? null);
+	$effect(() => {
+		if (localArtist && localArtist.id === data.artistId && providerArtistId !== data.artistId) {
+			markKnownLocalArtistId(data.artistId);
+		}
+	});
+	// Warm the MusicBrainz basic read in parallel with local detail for UUID ids
+	// so ProviderArtistPage hydrates straight from the shared TanStack cache.
+	getBasicArtistQuery(
+		() => data.artistId,
+		() =>
+			isValidMbid(data.artistId) &&
+			!isKnownLocalArtistId(data.artistId) &&
+			(!localArtist || providerArtistId === data.artistId)
+	);
 	const shouldRedirect = $derived(providerArtistId !== null && providerArtistId !== data.artistId);
 
 	$effect(() => {

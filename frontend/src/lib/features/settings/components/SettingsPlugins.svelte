@@ -55,7 +55,7 @@
 					</p>
 				{/snippet}
 				{#snippet children(data)}
-					<div class="flex flex-col gap-4">
+					<div class="divide-y divide-line">
 						{#each data.plugins as plugin (plugin.name)}
 							<PluginCard {plugin} />
 						{/each}

@@ -43,17 +43,23 @@
 </script>
 
 {#if bare}
-	<input
-		type="checkbox"
-		class="toggle toggle-sm toggle-primary shrink-0"
-		aria-label={label}
-		title={label}
-		{disabled}
-		bind:checked
-	/>
+	<label
+		class="dn-toggle-bare inline-flex shrink-0 items-center justify-center {disabled
+			? ''
+			: 'cursor-pointer'}"
+	>
+		<input
+			type="checkbox"
+			class="toggle toggle-sm toggle-primary shrink-0"
+			aria-label={label}
+			title={label}
+			{disabled}
+			bind:checked
+		/>
+	</label>
 {:else if leading}
 	<label
-		class="inline-flex shrink-0 items-center gap-2 text-sm font-medium {disabled
+		class="dn-toggle-leading inline-flex shrink-0 items-center gap-2 text-sm font-medium {disabled
 			? ''
 			: 'cursor-pointer'}"
 	>
@@ -66,7 +72,7 @@
 		{label}
 	</label>
 {:else}
-	<div class="grid w-full grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3">
+	<div class="dn-toggle-row grid w-full grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3">
 		<div class="col-start-1 row-start-1 min-w-0">
 			<label for={id} class="block text-sm font-medium {disabled ? '' : 'cursor-pointer'}">
 				{label}
@@ -75,14 +81,21 @@
 				<p id="{id}-description" class="mt-0.5 text-sm text-muted">{description}</p>
 			{/if}
 		</div>
-		<input
-			{id}
-			type="checkbox"
-			class="toggle toggle-sm toggle-primary col-start-2 row-start-1 shrink-0"
-			aria-describedby={description ? `${id}-description` : undefined}
-			{disabled}
-			bind:checked
-		/>
+		<label
+			for={id}
+			class="dn-toggle-bare col-start-2 row-start-1 inline-flex shrink-0 items-center justify-center {disabled
+				? ''
+				: 'cursor-pointer'}"
+		>
+			<input
+				{id}
+				type="checkbox"
+				class="toggle toggle-sm toggle-primary shrink-0"
+				aria-describedby={description ? `${id}-description` : undefined}
+				{disabled}
+				bind:checked
+			/>
+		</label>
 		{#if control || reserveControl}
 			<div
 				class="dn-toggle-row__control col-start-1 row-start-2"

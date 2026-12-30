@@ -11,7 +11,19 @@
 //! This module is pure evaluation plus retry math; the sleeping poll loop
 //! that drives it belongs to the runtime wiring.
 
+use crate::dispatch::DispatchOrigin;
+use crate::reason::Reason;
 use droppedneedle_kernel::runtime_config::sections::DownloadPolicy;
+
+/// Failure outcomes that stop after a single automatic retry instead of
+/// running the full backoff ladder. `Reason::WeakMatch` is excluded because
+/// it holds files for review rather than refusing a source.
+pub const CAPPED_RETRY_OUTCOMES: [Reason; 4] = [
+    Reason::NoSource,
+    Reason::NothingAllowed,
+    Reason::TrackNotFound,
+    Reason::AlbumReleasesExhausted,
+];
 
 /// One poll's progress sample.
 #[derive(Debug, Clone)]
@@ -185,8 +197,25 @@ impl RetryPolicy {
     }
 
     /// Configured max attempts (0 when auto-retry is off).
+    /// Use this as the coarse SQL pre-filter ceiling; per-task decisions must
+    /// use [`Self::effective_max_attempts`].
     pub fn auto_retry_max(&self) -> u32 {
         if self.enabled { self.max_attempts } else { 0 }
+    }
+
+    /// Effective auto-retry ceiling for one task given its outcome and origin.
+    /// Upgrades never auto-retry; `Wanted` dispatches and unavailable-source
+    /// outcomes cap at one retry (or zero when the configured ceiling is zero).
+    pub fn effective_max_attempts(&self, outcome: Option<Reason>, origin: DispatchOrigin) -> u32 {
+        if !self.enabled || origin == DispatchOrigin::Upgrade {
+            return 0;
+        }
+        if origin == DispatchOrigin::Wanted
+            || outcome.is_some_and(|reason| CAPPED_RETRY_OUTCOMES.contains(&reason))
+        {
+            return self.max_attempts.min(1);
+        }
+        self.max_attempts
     }
 
     /// Backoff for a task that already retried `retry_count` times.
@@ -204,10 +233,18 @@ impl RetryPolicy {
     }
 
     /// Unix time the next auto-retry is due, or `None` when the task will
-    /// not auto-retry (off, at ceiling, or already terminal-complete).
-    /// `anchor` is the task's terminal time (`completed_at`/`updated_at`).
-    pub fn next_retry_at(&self, retry_count: u32, anchor: f64, status: &str) -> Option<f64> {
-        if !self.enabled || retry_count >= self.max_attempts {
+    /// not auto-retry (off, at effective ceiling, upgrade, or already
+    /// terminal-complete). `anchor` is the task's terminal time
+    /// (`completed_at`/`updated_at`).
+    pub fn next_retry_at(
+        &self,
+        retry_count: u32,
+        anchor: f64,
+        status: &str,
+        outcome: Option<Reason>,
+        origin: DispatchOrigin,
+    ) -> Option<f64> {
+        if retry_count >= self.effective_max_attempts(outcome, origin) {
             return None;
         }
         if !matches!(status, "failed" | "partial") {

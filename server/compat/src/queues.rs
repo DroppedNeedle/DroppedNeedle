@@ -75,7 +75,7 @@ impl CompatQueues {
                     return Ok(QueueState::default());
                 };
                 let file_ids = conn
-                    .prepare(sql::QUEUE_ITEMS.text())?
+                    .prepare_cached(sql::QUEUE_ITEMS.text())?
                     .query_map([&user_id], |row| row.get(0))?
                     .collect::<rusqlite::Result<Vec<String>>>()?;
                 Ok(QueueState {
@@ -122,14 +122,14 @@ impl CompatQueues {
                 // A save that only moves on (pause, a later spot) keeps
                 // the item rows rather than rewriting up to 500 of them.
                 let stored = tx
-                    .prepare(sql::QUEUE_ITEMS.text())?
+                    .prepare_cached(sql::QUEUE_ITEMS.text())?
                     .query_map([&owner], |row| row.get::<_, String>(0))?
                     .collect::<rusqlite::Result<Vec<String>>>()?;
                 if stored == file_ids {
                     return Ok(());
                 }
                 tx.execute(sql::CLEAR_QUEUE_ITEMS.text(), params![owner])?;
-                let mut insert = tx.prepare(sql::ADD_QUEUE_ITEM.text())?;
+                let mut insert = tx.prepare_cached(sql::ADD_QUEUE_ITEM.text())?;
                 for (index, file_id) in file_ids.iter().enumerate() {
                     insert.execute(params![owner, index as i64, file_id])?;
                 }
@@ -152,7 +152,7 @@ impl CompatQueues {
         self.db
             .read("compat.bookmarks", move |conn| {
                 let rows = conn
-                    .prepare(sql::BOOKMARKS.text())?
+                    .prepare_cached(sql::BOOKMARKS.text())?
                     .query_map([&user_id], |row| {
                         let row = sql::BookmarkColumns::read(row)?;
                         Ok(BookmarkRecord {

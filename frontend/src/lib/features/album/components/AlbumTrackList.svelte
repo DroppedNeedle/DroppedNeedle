@@ -15,7 +15,7 @@
 	import { normalizeDiscNumber, getDiscTrackKey } from '$lib/features/player/playback/queueHelpers';
 	import { formatBytes, formatDuration } from '$lib/utils/formatting';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
-	import NowPlayingIndicator from '$lib/features/player/components/NowPlayingIndicator.svelte';
+	import TrackPlayCell from '$lib/media/TrackPlayCell.svelte';
 	import TrackPlayButton from '$lib/features/album/components/TrackPlayButton.svelte';
 	import SampleButton from '$lib/features/discover/components/SampleButton.svelte';
 	import TrackSourceButton from '$lib/features/album/components/TrackSourceButton.svelte';
@@ -26,6 +26,8 @@
 	import PlexIcon from '$lib/media/icons/PlexIcon.svelte';
 	import LibraryFormatBadge from '$lib/features/library/components/LibraryFormatBadge.svelte';
 	import LibraryTrackRow from '$lib/features/library/components/LibraryTrackRow.svelte';
+	import { trackAnomalyChip } from '$lib/features/library/components/audioHealthBadges';
+	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import TrackPopularityBadge from '$lib/media/TrackPopularityBadge.svelte';
 	import type { TrackPopularityTiers } from '$lib/media/trackPopularity';
 	import {
@@ -34,7 +36,8 @@
 		FileText,
 		TriangleAlert,
 		TrendingUp,
-		Check
+		Check,
+		Plus
 	} from 'lucide-svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
@@ -49,6 +52,8 @@
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { createRequestUpgradeTrackMutation } from '$lib/features/downloads/queries/UpgradeQueries.svelte';
 	import { toastStore } from '$lib/stores/toast';
+	import PlaceMark from './PlaceMark.svelte';
+	import { addLabel, addWord, mayPlay, notMine } from '$lib/features/library/state/place';
 
 	const integrations = useIntegrationStatus();
 
@@ -100,6 +105,11 @@
 			discNumber: number,
 			title: string
 		) => void;
+		/**
+		 * Add one song to the caller's library. Set on an album of theirs: a song
+		 * they lack shows in muted ink with where it stands and Add.
+		 */
+		onAddSong?: (trackId: string) => void;
 		onTrackGenerated: (link: YouTubeTrackLink) => void;
 		onQuotaUpdate: (q: YouTubeQuotaStatus) => void;
 		getTrackContextMenuItems: (
@@ -148,6 +158,7 @@
 		onRateTrack,
 		onFavoriteTrack,
 		onPlaySourceTrack,
+		onAddSong,
 		onTrackGenerated,
 		onQuotaUpdate,
 		getTrackContextMenuItems
@@ -233,10 +244,7 @@
 				toastStore.show({ message: 'Already at or above the cutoff', type: 'info' });
 			}
 		} catch (e) {
-			toastStore.show({
-				message: e instanceof Error ? e.message : "Couldn't start that upgrade",
-				type: 'error'
-			});
+			toastStore.fromError(e, "Couldn't start that upgrade");
 		}
 	}
 </script>
@@ -283,11 +291,13 @@
 				plexTrackMap,
 				plexTracks
 			)}
-			{@const isCurrentlyPlaying =
+			{@const isCurrentTrack =
+				Boolean(playerStore.nowPlaying) &&
 				playerStore.nowPlaying?.albumId === album.musicbrainz_id &&
 				(playerStore.currentQueueItem?.discNumber ?? 1) === trackDiscNumber &&
-				playerStore.currentQueueItem?.trackNumber === track.position &&
-				playerStore.isPlaying}
+				playerStore.currentQueueItem?.trackNumber === track.position}
+			{@const isCurrentlyPlaying = isCurrentTrack && playerStore.isPlaying}
+			{@const isCurrentlyPaused = isCurrentTrack && !playerStore.isPlaying}
 			{@const showJellyfinBtn = !video && jellyfinEnabled && jellyfinMatch?.found}
 			{@const showLocalBtn = !video && localfilesEnabled && localMatch?.found}
 			{@const showNavidromeBtn = !video && navidromeEnabled && navidromeMatch?.found}
@@ -328,26 +338,48 @@
 				!!upgradeRecordingId &&
 				!trackTask &&
 				integrations.current.download_client}
+			{@const songId = libMeta?.id ?? localTrack?.track_file_id}
+			{@const songPlace = libMeta?.place ?? localTrack?.place}
+			{@const lacks = Boolean(onAddSong) && !video && notMine(songPlace)}
 			{@const rateTrack = libMeta && onRateTrack ? onRateTrack : null}
+			{@const primaryPlaySource = !video
+				? showLocalBtn && localTrack && mayPlay(localTrack.place)
+					? ('local' as const)
+					: showJellyfinBtn && jellyfinTrack
+						? ('jellyfin' as const)
+						: showNavidromeBtn && navidromeTrack
+							? ('navidrome' as const)
+							: showPlexBtn && plexTrack
+								? ('plex' as const)
+								: null
+				: null}
 			<li
-				class="px-2 py-0.5 transition-colors hover:[--dn-quiet-ink:currentColor] focus-within:[--dn-quiet-ink:currentColor] sm:px-4 {isCurrentlyPlaying
+				class="group px-2 py-0.5 transition-colors hover:[--dn-quiet-ink:currentColor] focus-within:[--dn-quiet-ink:currentColor] sm:px-4 {isCurrentTrack
 					? 'bg-selected'
 					: 'hover:bg-base-content/4'} {video ? 'text-muted' : ''}"
 			>
 				<!-- One line from 640 up. Narrower, the format, length and status
 				     drop to a line under the title so the title keeps its room. -->
 				<div class="flex min-h-9 w-full flex-wrap items-center gap-x-2 sm:flex-nowrap sm:gap-x-3">
-					<div
-						class="w-6 shrink-0 text-center text-sm tabular-nums {isCurrentlyPlaying
-							? 'text-primary'
-							: 'text-muted'}"
-					>
-						{#if isCurrentlyPlaying}
-							<NowPlayingIndicator color="bg-primary" />
-						{:else}
-							{track.position}
-						{/if}
-					</div>
+					<TrackPlayCell
+						index={track.position}
+						playing={isCurrentlyPlaying}
+						paused={isCurrentlyPaused}
+						playable={isCurrentTrack || primaryPlaySource !== null}
+						label={`Play ${track.title}`}
+						pauseLabel={`Pause ${track.title}`}
+						onclick={isCurrentTrack
+							? () => playerStore.togglePlay()
+							: primaryPlaySource
+								? () =>
+										onPlaySourceTrack(
+											primaryPlaySource,
+											track.position,
+											trackDiscNumber,
+											track.title
+										)
+								: undefined}
+					/>
 					{#if popularRecordings}
 						<TrackPopularityBadge
 							tier={track.recording_id
@@ -357,9 +389,22 @@
 					{/if}
 
 					<div class="order-2 min-w-0 flex-1 py-1">
-						<div class="text-[0.9375rem] leading-snug font-semibold break-words">
-							{track.title}
+						<div class="flex flex-wrap items-center gap-1.5">
+							<div
+								class="text-[0.9375rem] leading-snug font-semibold break-words {lacks
+									? 'text-muted'
+									: ''}"
+							>
+								{track.title}
+							</div>
+							{#if trackAnomalyChip(libMeta ?? localTrack)}
+								{@const anomaly = trackAnomalyChip(libMeta ?? localTrack)!}
+								<StatusChip size="xs" tone={anomaly.tone}>{anomaly.label}</StatusChip>
+							{/if}
 						</div>
+						{#if lacks && songPlace}
+							<PlaceMark place={songPlace} quiet />
+						{/if}
 						{#if libMeta?.artist_name && libMeta.artist_name !== album.artist_name}
 							<div class="text-xs text-muted">{libMeta.artist_name}</div>
 						{/if}
@@ -421,11 +466,22 @@
 						</div>
 					{/if}
 					<div class="order-6 hidden w-16 shrink-0 text-right text-sm tabular-nums sm:block">
-						{localTrack && localTrack.size_bytes > 0 ? formatBytes(localTrack.size_bytes) : '—'}
+						{localTrack && localTrack.size_bytes > 0 ? formatBytes(localTrack.size_bytes) : '-'}
 					</div>
 
-					{#if !video && (youtubeEnabled || showPreview || showJellyfinBtn || showLocalBtn || showNavidromeBtn || showPlexBtn || showRequest || showTrackDownload || heldMeta || showUpgrade)}
+					{#if !video && (youtubeEnabled || showPreview || showJellyfinBtn || showLocalBtn || showNavidromeBtn || showPlexBtn || showRequest || showTrackDownload || heldMeta || showUpgrade || lacks)}
 						<div class="order-7 ml-auto flex shrink-0 items-center gap-1">
+							{#if lacks && songId && songPlace === 'on_server'}
+								<Button
+									variant="outline"
+									size="xs"
+									icon={Plus}
+									aria-label={addLabel(track.title)}
+									onclick={() => onAddSong?.(songId)}
+								>
+									{addWord()}
+								</Button>
+							{/if}
 							{#if showTrackDownload && trackTask}
 								<TrackDownloadStatus task={trackTask} />
 							{/if}
@@ -437,7 +493,7 @@
 									aria-expanded={heldOpen.has(row.globalIndex)}
 									title={heldMeta.file.reason_text}
 								>
-									<TriangleAlert class="size-3.5 text-warning" aria-hidden="true" /> held
+									<TriangleAlert class="size-3.5 text-warning" aria-hidden="true" /> Held
 								</Button>
 							{/if}
 							{#if showRequest && track.recording_id}
@@ -457,7 +513,7 @@
 									<span
 										class="inline-flex h-6 items-center gap-1 px-2 text-xs font-semibold text-success"
 									>
-										<Check class="h-3.5 w-3.5" /> queued
+										<Check class="h-3.5 w-3.5" aria-hidden="true" /> Queued
 									</span>
 								{:else}
 									<Button
@@ -469,7 +525,7 @@
 											void handleTrackUpgrade(upgradeRecordingId, track.title, track.length)}
 										title="Below your quality cutoff - find a better copy"
 									>
-										upgrade
+										Upgrade
 									</Button>
 								{/if}
 							{/if}
@@ -520,7 +576,7 @@
 
 							{#if showLocalBtn}
 								<TrackSourceButton
-									available={localTrack !== null}
+									available={localTrack !== null && mayPlay(localTrack.place)}
 									sourceColor="var(--color-accent)"
 									onclick={() =>
 										onPlaySourceTrack('local', track.position, trackDiscNumber, track.title)}
@@ -563,6 +619,7 @@
 							<div>
 								<ContextMenu
 									size="xs"
+									label="More actions for {track.title}"
 									items={trackMenuItems(
 										track,
 										row.globalIndex,

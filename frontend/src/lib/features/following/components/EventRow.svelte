@@ -1,7 +1,7 @@
 <!--
 	One gig, drawn as a ticket: a date stub (weekday, day, month) torn off
 	along a perforation, the artist's picture and name, the venue line, and
-	"Tickets" in acid when the listing has a link. A cancelled gig strikes
+	"Tickets" when the listing has a link. A cancelled gig strikes
 	its venue line through.
 -->
 <script lang="ts">
@@ -78,7 +78,7 @@
 
 		{#if ticketHref}
 			<Button
-				variant="primary"
+				variant="outline"
 				size="display-sm"
 				icon={ExternalLink}
 				iconPosition="end"
@@ -228,8 +228,8 @@
 		}
 		.dn-gig__weekday,
 		.dn-gig__month {
-			font-size: 0.6875rem;
-			letter-spacing: 0.14em;
+			font-size: 0.75rem;
+			letter-spacing: 0.1em;
 		}
 		.dn-gig__body {
 			display: grid;
@@ -256,8 +256,8 @@
 			white-space: normal;
 		}
 		.dn-gig__body :global(.dn-gig__tickets) {
-			--size: 2rem;
-			--btn-p: 0.75rem;
+			--size: 2.75rem;
+			--btn-p: 0.875rem;
 			--fontsize: 0.9375rem;
 			grid-column: 2;
 			justify-self: start;

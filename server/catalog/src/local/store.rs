@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use droppedneedle_kernel::db::{CancelFlag, Db, DbError};
+use droppedneedle_kernel::db::{CancelFlag, Db, DbError, topics};
 use droppedneedle_library::edition::coverage;
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension as _, Row};
@@ -27,44 +27,68 @@ use super::stores::{AlbumRecord, ArtistRecord, StoreError, TrackRecord, WindowTr
 #[derive(Clone, Debug)]
 pub struct LocalCatalog {
     db: Db,
-    totals: Arc<Mutex<Totals>>,
-    missing: Arc<watch::Sender<MissingState>>,
+    pub(crate) totals: Arc<Mutex<Totals>>,
+    sound_topic: watch::Receiver<u64>,
+    pub(crate) missing: Arc<watch::Sender<MissingState>>,
 }
 
-/// The copies the missing-tracks filter keeps, by album id, with how many
-/// tracks each is missing, and the key they were worked out at.
-#[derive(Clone, Debug)]
-pub(crate) struct MissingAlbums {
-    pub(crate) counts: Arc<HashMap<String, usize>>,
-    /// The album ids as a JSON array, the list filter's bind.
-    pub(crate) ids_json: String,
-    key: MissingKey,
-}
+pub(crate) mod internals {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
 
-impl MissingAlbums {
-    fn of(key: MissingKey, counts: HashMap<String, usize>) -> Result<Self, StoreError> {
-        let mut ids: Vec<_> = counts.keys().collect();
-        ids.sort_unstable();
-        let ids_json =
-            serde_json::to_string(&ids).map_err(|error| StoreError::Internal(error.to_string()))?;
-        Ok(Self {
-            counts: Arc::new(counts),
-            ids_json,
-            key,
-        })
+    use tokio::sync::watch;
+
+    use super::{MissingKey, StoreError, Totals};
+
+    /// The copies the missing-tracks filter keeps, by album id, with how many
+    /// tracks each is missing, and the key they were worked out at.
+    #[derive(Clone, Debug)]
+    pub struct MissingAlbums {
+        pub counts: Arc<HashMap<String, usize>>,
+        /// The album ids as a JSON array, the list filter's bind.
+        pub ids_json: String,
+        pub(super) key: MissingKey,
+    }
+
+    impl MissingAlbums {
+        pub(super) fn of(
+            key: MissingKey,
+            counts: HashMap<String, usize>,
+        ) -> Result<Self, StoreError> {
+            let mut ids: Vec<_> = counts.keys().collect();
+            ids.sort_unstable();
+            let ids_json = serde_json::to_string(&ids)
+                .map_err(|error| StoreError::Internal(error.to_string()))?;
+            Ok(Self {
+                counts: Arc::new(counts),
+                ids_json,
+                key,
+            })
+        }
+    }
+
+    /// The missing-tracks list as the store keeps it: the last one worked out,
+    /// whether a pass is working out a newer one, how many passes have started
+    /// and how the last one failed, if it did.
+    #[derive(Debug, Default)]
+    pub struct MissingState {
+        pub last: Option<MissingAlbums>,
+        pub running: bool,
+        pub passes: u64,
+        pub(super) failed: Option<StoreError>,
+    }
+
+    /// Shared handle to the per-revision memo, passed into read closures so a
+    /// single WAL snapshot can recall or populate cached counts without an extra
+    /// pooled read.
+    #[derive(Clone, Debug, Default)]
+    pub struct CatalogMemo {
+        pub(crate) totals: Arc<Mutex<Totals>>,
+        pub(super) sound_topic: Option<watch::Receiver<u64>>,
     }
 }
 
-/// The missing-tracks list as the store keeps it: the last one worked out,
-/// whether a pass is working out a newer one, how many passes have started
-/// and how the last one failed, if it did.
-#[derive(Debug, Default)]
-pub(crate) struct MissingState {
-    pub(crate) last: Option<MissingAlbums>,
-    pub(crate) running: bool,
-    pub(crate) passes: u64,
-    failed: Option<StoreError>,
-}
+pub(crate) use internals::{CatalogMemo, MissingAlbums, MissingState};
 
 /// The read the missing-tracks pass is logged under.
 const MISSING_PASS: &str = "library.albums.missing_tracks";
@@ -164,9 +188,9 @@ const WAIT_FOR_NEWER: std::time::Duration = std::time::Duration::from_secs(2);
 /// What is remembered at one catalog revision, by list, filter and view.
 /// Every catalog write moves the revision, which drops it all.
 #[derive(Debug, Default)]
-struct Totals {
+pub(crate) struct Totals {
     revision: i64,
-    counted: HashMap<String, Vec<u64>>,
+    pub(crate) counted: HashMap<String, Vec<u64>>,
     tallies: HashMap<String, Vec<Tally>>,
     genre_probes: HashMap<String, u64>,
     owned_albums: Option<Arc<[(String, String)]>>,
@@ -263,16 +287,16 @@ pub(crate) struct Tally {
     pub(crate) second: u64,
 }
 
-/// Shared handle to the per-revision memo, passed into read closures so a
-/// single WAL snapshot can recall or populate cached counts without an extra
-/// pooled read.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct CatalogMemo(Arc<Mutex<Totals>>);
-
 impl CatalogMemo {
+    /// Current `topics::SOUND` commit counter, or `None` for a standalone memo
+    /// without a database handle.
+    pub(crate) fn sound_revision(&self) -> Option<u64> {
+        self.sound_topic.as_ref().map(|rx| *rx.borrow())
+    }
+
     /// Remembered owned library albums `(album_id, group_mbid)` at `revision`.
     pub(crate) fn recall_owned_albums(&self, revision: i64) -> Option<Arc<[(String, String)]>> {
-        let memo = lock(&self.0);
+        let memo = lock(&self.totals);
         if memo.revision != revision {
             return None;
         }
@@ -281,7 +305,7 @@ impl CatalogMemo {
 
     /// Remember `owners` at `revision`, unless a later revision is already kept.
     pub(crate) fn keep_owned_albums(&self, revision: i64, owners: Arc<[(String, String)]>) {
-        let mut memo = lock(&self.0);
+        let mut memo = lock(&self.totals);
         if !memo.advance(revision) {
             return;
         }
@@ -290,28 +314,46 @@ impl CatalogMemo {
 
     /// Remembered counted vector under `key` at `revision`.
     pub(crate) fn recall_counted(&self, revision: i64, key: &str) -> Option<Vec<u64>> {
-        lock(&self.0).recall(revision, |memo| &mut memo.counted, key)
+        lock(&self.totals).recall(revision, |memo| &mut memo.counted, key)
     }
 
     /// Remember `value` under `key` at `revision`.
     pub(crate) fn keep_counted(&self, revision: i64, key: String, value: Vec<u64>) {
-        lock(&self.0).keep(revision, |memo| &mut memo.counted, TOTALS_CAP, key, value);
+        lock(&self.totals).keep(revision, |memo| &mut memo.counted, TOTALS_CAP, key, value);
+    }
+
+    /// Remember `value` under `key` at `revision`, skipping storage when
+    /// `expected_sound` is set and `topics::SOUND` has moved since the caller
+    /// captured it before opening its WAL snapshot.
+    pub(crate) fn keep_counted_if_sound(
+        &self,
+        revision: i64,
+        key: String,
+        value: Vec<u64>,
+        expected_sound: Option<u64>,
+    ) {
+        if let Some(expected) = expected_sound
+            && self.sound_revision() != Some(expected)
+        {
+            return;
+        }
+        self.keep_counted(revision, key, value);
     }
 
     /// Remembered tallies under `key` at `revision`.
     pub(crate) fn recall_tallies(&self, revision: i64, key: &str) -> Option<Vec<Tally>> {
-        lock(&self.0).recall(revision, |memo| &mut memo.tallies, key)
+        lock(&self.totals).recall(revision, |memo| &mut memo.tallies, key)
     }
 
     /// Remember `value` tallies under `key` at `revision`.
     pub(crate) fn keep_tallies(&self, revision: i64, key: String, value: Vec<Tally>) {
-        lock(&self.0).keep(revision, |memo| &mut memo.tallies, TALLIES_CAP, key, value);
+        lock(&self.totals).keep(revision, |memo| &mut memo.tallies, TALLIES_CAP, key, value);
     }
 
     /// Live track count of `folded_genre` at `revision`, from the warm genres
     /// tally if remembered, else from a previous per-genre probe at `revision`.
     pub(crate) fn genre_tracks(&self, revision: i64, folded_genre: &str) -> Option<u64> {
-        let memo = lock(&self.0);
+        let memo = lock(&self.totals);
         if memo.revision != revision {
             return None;
         }
@@ -329,7 +371,7 @@ impl CatalogMemo {
     /// Remember a per-genre track probe at `revision` in its own bounded slot,
     /// skipping storage when the full `library.genres` tally is already warm.
     pub(crate) fn keep_genre_tracks(&self, revision: i64, folded_genre: &str, tracks: u64) {
-        let mut memo = lock(&self.0);
+        let mut memo = lock(&self.totals);
         if !memo.advance(revision) {
             return;
         }
@@ -346,9 +388,11 @@ impl CatalogMemo {
 impl LocalCatalog {
     /// Reads over `db`.
     pub fn new(db: Db) -> Self {
+        let sound_topic = db.topic(topics::SOUND);
         Self {
             db,
             totals: Arc::default(),
+            sound_topic,
             missing: Arc::new(watch::channel(MissingState::default()).0),
         }
     }
@@ -469,12 +513,6 @@ impl LocalCatalog {
         }));
     }
 
-    /// The missing-tracks list as the store keeps it, to watch a pass.
-    #[cfg(test)]
-    pub(crate) fn watch_missing(&self) -> watch::Receiver<MissingState> {
-        self.missing.subscribe()
-    }
-
     /// The database, for a person's Discover answers the catalog pages
     /// filter by.
     pub(crate) fn db(&self) -> &Db {
@@ -483,7 +521,10 @@ impl LocalCatalog {
 
     /// Shared handle to the per-revision memo.
     pub(crate) fn catalog_memo(&self) -> CatalogMemo {
-        CatalogMemo(Arc::clone(&self.totals))
+        CatalogMemo {
+            totals: Arc::clone(&self.totals),
+            sound_topic: Some(self.sound_topic.clone()),
+        }
     }
 
     /// The totals `key` names at the catalog revision now: remembered from
@@ -555,22 +596,8 @@ impl LocalCatalog {
         Ok(counted)
     }
 
-    fn memo(&self) -> std::sync::MutexGuard<'_, Totals> {
+    pub(crate) fn memo(&self) -> std::sync::MutexGuard<'_, Totals> {
         lock(&self.totals)
-    }
-
-    /// Drop every remembered total, as a catalog write does: the timings
-    /// read the counts cold this way.
-    #[cfg(test)]
-    pub(crate) fn forget_totals(&self) {
-        *self.memo() = Totals::default();
-    }
-
-    /// Drop the missing-tracks counts, as a catalog write does: the timings
-    /// work them out cold this way.
-    #[cfg(test)]
-    pub(crate) fn forget_missing(&self) {
-        self.missing.send_modify(|state| state.last = None);
     }
 
     /// One pooled read named `name`. A busy database answers
@@ -695,11 +722,22 @@ pub(crate) fn album_row(row: &Row<'_>) -> rusqlite::Result<AlbumRecord> {
         date_added: row.get("date_added")?,
         contribution_id: row.get("contribution_id")?,
         contribution_state: row.get("contribution_state")?,
+        dr_score: row
+            .get::<_, Option<f64>>("dr_score")?
+            .map(|v| (v * 100.0).round() / 100.0),
+        dr_min: row
+            .get::<_, Option<f64>>("dr_min")?
+            .map(|v| (v * 100.0).round() / 100.0),
+        dr_max: row
+            .get::<_, Option<f64>>("dr_max")?
+            .map(|v| (v * 100.0).round() / 100.0),
+        integrity_status: row.get("integrity_status")?,
     })
 }
 
 /// The track projection's row.
 pub(crate) fn track_row(row: &Row<'_>) -> rusqlite::Result<TrackRecord> {
+    let round2 = |v: f64| (v * 100.0).round() / 100.0;
     Ok(TrackRecord {
         id: row.get("id")?,
         title: row.get("title")?,
@@ -728,6 +766,17 @@ pub(crate) fn track_row(row: &Row<'_>) -> rusqlite::Result<TrackRecord> {
         cover_available: row.get("cover_available")?,
         row_revision: row.get("row_revision")?,
         relative_path: row.get("relative_path")?,
+        dr_score: row.get::<_, Option<f64>>("dr_score")?.map(round2),
+        lra_lu: row.get::<_, Option<f64>>("lra_lu")?.map(round2),
+        true_peak_dbtp: row.get::<_, Option<f64>>("true_peak_dbtp")?.map(round2),
+        plr_db: row.get::<_, Option<f64>>("plr_db")?.map(round2),
+        effective_bit_depth: row
+            .get::<_, Option<i64>>("effective_bit_depth")?
+            .and_then(|v| u8::try_from(v).ok()),
+        flac_md5_status: row.get("flac_md5_status")?,
+        transcode_verdict: row.get("transcode_verdict")?,
+        spectral_cutoff_hz: row.get("spectral_cutoff_hz")?,
+        bit_depth_padded: row.get("bit_depth_padded")?,
     })
 }
 

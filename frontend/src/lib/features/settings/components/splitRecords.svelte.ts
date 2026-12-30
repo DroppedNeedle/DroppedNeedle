@@ -95,7 +95,11 @@ export const MUSIC_APPS_FIELDS: readonly ConnectAppsField[] = [
 	'transcode_max_bitrate_kbps'
 ];
 /** Sign-in and access: share links. */
-export const SHARE_FIELDS: readonly ConnectAppsField[] = ['shares_enabled', 'share_max_days'];
+export const SHARE_FIELDS: readonly ConnectAppsField[] = [
+	'shares_enabled',
+	'share_max_days',
+	'share_saves_enabled'
+];
 
 /** The Connect Apps record's form for one page's fields. Call while a component initialises. */
 export function createConnectAppsForm(fields: readonly ConnectAppsField[]) {

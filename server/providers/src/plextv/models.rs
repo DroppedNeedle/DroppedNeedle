@@ -20,11 +20,22 @@ pub struct Pin {
 }
 
 /// `GET /pins/{id}` answer; the token appears once the user approves.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(crate) struct PinPoll {
     /// Account token, `null` while pending.
     #[serde(rename = "authToken", default)]
     pub auth_token: Option<String>,
+}
+
+impl std::fmt::Debug for PinPoll {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PinPoll")
+            .field(
+                "auth_token",
+                &self.auth_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 /// `GET /user` answer, and one entry of `/home/users` or `/friends`.
@@ -116,7 +127,7 @@ impl AccountList {
 
 /// One plex.tv `/resources` device. Client devices carry no token, so
 /// every field is optional.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Resource {
     /// Device id; a server's matches its machine id.
@@ -125,6 +136,19 @@ pub struct Resource {
     pub provides: Option<String>,
     /// The account's token for this server.
     pub access_token: Option<String>,
+}
+
+impl std::fmt::Debug for Resource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Resource")
+            .field("client_identifier", &self.client_identifier)
+            .field("provides", &self.provides)
+            .field(
+                "access_token",
+                &self.access_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 impl Resource {

@@ -33,6 +33,7 @@ use std::time::Duration;
 
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::{Db, DbError, writer::Lane};
+use droppedneedle_kernel::events::{DiscoverPoolReady, EventHub, UserNotice, new_event_id};
 use droppedneedle_kernel::jobs::BoxFuture;
 use droppedneedle_kernel::jobs::queue::{JobCtx, JobError, JobHandler, JobKind, KindSpec, Outcome};
 use droppedneedle_kernel::page::{Page, PageRequest};
@@ -364,6 +365,8 @@ pub struct WeeklyInputs {
     pub due: Arc<Due>,
     /// What people told Discover, whose lapsed answers a build drops.
     pub answers: Arc<Answers>,
+    /// Live event hub for announcing ready weekly sets.
+    pub events: EventHub,
 }
 
 /// Builds each person's weekly set ([`KIND`]) and answers its routes.
@@ -376,6 +379,7 @@ pub struct WeeklySets {
     due: Arc<Due>,
     evidence: Evidence,
     answers: Arc<Answers>,
+    events: EventHub,
 }
 
 impl WeeklySets {
@@ -389,6 +393,7 @@ impl WeeklySets {
             forgets: inputs.forgets,
             due: inputs.due,
             answers: inputs.answers,
+            events: inputs.events,
         }
     }
 
@@ -677,6 +682,12 @@ impl WeeklySets {
             tracing::debug!("a weekly set outlived a forget or its account; nothing kept");
             return Ok(());
         }
+        self.events.notify(
+            user_id,
+            UserNotice::DiscoverPoolReady(DiscoverPoolReady {
+                event_id: new_event_id(),
+            }),
+        );
         tracing::info!(
             user = %user_id,
             week_start_at,
@@ -960,6 +971,9 @@ pub async fn teaser(
         return Ok(None);
     };
     let due = due_week(now_ms, context.set_day, context.last_week_at).is_some();
+    if due && context.taste.is_none() {
+        return Ok(None);
+    }
     let Some(stored) = weekly_store::latest(db, user_id).await? else {
         return Ok(None);
     };

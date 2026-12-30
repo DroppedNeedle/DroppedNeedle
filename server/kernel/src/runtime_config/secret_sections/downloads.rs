@@ -37,8 +37,13 @@ impl Section for SlskdConnection {
 impl SecretSection for SlskdConnection {
     fn secret_fields(&mut self) -> Vec<SecretField<'_>> {
         vec![SecretField {
+            field: "api_key",
             value: &mut self.api_key,
             strip: true,
+            binding: SecretBinding::Origin {
+                url: &self.url,
+                url_field: "url",
+            },
         }]
     }
 }
@@ -140,12 +145,22 @@ impl SecretSection for DownloadClients {
     fn secret_fields(&mut self) -> Vec<SecretField<'_>> {
         vec![
             SecretField {
+                field: "api_key",
                 value: &mut self.sabnzbd.api_key,
                 strip: true,
+                binding: SecretBinding::Origin {
+                    url: &self.sabnzbd.url,
+                    url_field: "sabnzbd.url",
+                },
             },
             SecretField {
+                field: "password",
                 value: &mut self.nzbget.password,
                 strip: false,
+                binding: SecretBinding::Origin {
+                    url: &self.nzbget.url,
+                    url_field: "nzbget.url",
+                },
             },
         ]
     }
@@ -237,8 +252,13 @@ impl Section for ProwlarrConnection {
 impl SecretSection for ProwlarrConnection {
     fn secret_fields(&mut self) -> Vec<SecretField<'_>> {
         vec![SecretField {
+            field: "api_key",
             value: &mut self.api_key,
             strip: true,
+            binding: SecretBinding::Origin {
+                url: &self.url,
+                url_field: "url",
+            },
         }]
     }
 }
@@ -268,8 +288,13 @@ impl Section for LidarrImportConnection {
 impl SecretSection for LidarrImportConnection {
     fn secret_fields(&mut self) -> Vec<SecretField<'_>> {
         vec![SecretField {
+            field: "api_key",
             value: &mut self.api_key,
             strip: true,
+            binding: SecretBinding::Origin {
+                url: &self.url,
+                url_field: "url",
+            },
         }]
     }
 }

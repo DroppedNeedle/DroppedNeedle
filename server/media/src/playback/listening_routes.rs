@@ -32,7 +32,9 @@ use droppedneedle_kernel::mount::{Routes, routes};
 use droppedneedle_plugins::models::StatusMessage;
 use droppedneedle_providers::listenbrainz::ListenBrainzVerifier;
 
-use super::listening::{BoxFuture, LinkSaveError, ListenBrainzLink, ListeningStore, PrefsPatch};
+use super::listening::{
+    BoxFuture, LinkSaveError, ListenBrainzLink, ListeningStore, PrefsPatch, validate_timezone,
+};
 use super::models::{
     LinkStatus, ListenBrainzConnectRequest, MixGrantState, ScrobblePreferences,
     ScrobblePreferencesUpdate, ScrobbleStatus,
@@ -63,6 +65,26 @@ pub trait MixGrants: Send + Sync {
         role: Role,
         toggle_on: bool,
     ) -> BoxFuture<'a, MixGrantState>;
+    /// The user linked or replaced their ListenBrainz credentials.
+    fn on_listenbrainz_linked<'a>(&'a self, _user_id: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+}
+
+/// Notified when a user's stored timezone changes so Discover can rebuild
+/// their time-of-day mixes without `media` depending on `catalog`.
+pub trait TimezoneHooks: Send + Sync {
+    /// Called after `user_id`'s stored timezone changed to a different value.
+    fn on_timezone_change<'a>(&'a self, user_id: &'a str) -> BoxFuture<'a, ()>;
+}
+
+/// No-op timezone hook for isolated media rigs without Discover.
+pub struct NoTimezoneHooks;
+
+impl TimezoneHooks for NoTimezoneHooks {
+    fn on_timezone_change<'a>(&'a self, _user_id: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
 }
 
 /// What the listening-settings routes need.
@@ -74,6 +96,8 @@ pub struct ListeningDeps {
     pub verifier: Arc<dyn ListenBrainzVerifier>,
     /// The personal-mix standing grant.
     pub mix: Arc<dyn MixGrants>,
+    /// Notified when a user's stored timezone changes.
+    pub timezone_hooks: Arc<dyn TimezoneHooks>,
     /// The live presence feed a saved visibility applies to.
     pub presence: PresenceRegistry,
     /// The listening history a new link imports.
@@ -162,6 +186,11 @@ async fn update_prefs(
         {
             deps.mix.on_toggle(&user_id, role, enabled).await;
         }
+        if let Some(new_tz) = &patch.timezone
+            && new_tz != &before.timezone
+        {
+            deps.timezone_hooks.on_timezone_change(&user_id).await;
+        }
         Ok(())
     });
     saved
@@ -183,6 +212,7 @@ async fn prefs_response(deps: &ListeningDeps, user_id: &str, role: Role) -> Scro
             .state(user_id, role, prefs.auto_request_personal_mix)
             .await,
         year_review_include_listens: prefs.year_review_include_listens,
+        timezone: prefs.timezone,
     }
 }
 
@@ -230,6 +260,10 @@ pub async fn update_scrobble_preferences(
     User(user): User,
     ValidJson(body): ValidJson<ScrobblePreferencesUpdate>,
 ) -> Result<Json<ScrobblePreferences>, ApiError> {
+    let timezone = match body.timezone.as_deref() {
+        None => None,
+        Some(raw) => Some(validate_timezone(raw).map_err(ApiError::invalid_input)?),
+    };
     let patch = PrefsPatch {
         scrobble_to_lastfm: body.scrobble_to_lastfm,
         scrobble_to_listenbrainz: body.scrobble_to_listenbrainz,
@@ -237,6 +271,7 @@ pub async fn update_scrobble_preferences(
         now_playing_visibility: body.now_playing_visibility,
         auto_request_personal_mix: body.auto_request_personal_mix,
         year_review_include_listens: body.year_review_include_listens,
+        timezone,
     };
     update_prefs(&deps, user.user_id(), user.role(), patch)
         .await
@@ -326,6 +361,7 @@ pub async fn connect_listenbrainz_route(
             {
                 tracing::warn!(%error, "a new link's listening history update not started");
             }
+            deps.mix.on_listenbrainz_linked(user.user_id()).await;
             Ok(Json(linked(link)))
         }
         Err(ConnectError::UsernameRequired) => Err(ApiError::invalid_input(

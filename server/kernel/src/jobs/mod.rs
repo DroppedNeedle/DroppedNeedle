@@ -58,7 +58,7 @@ pub use futures_util::future::BoxFuture;
 pub use schedule::{Schedule, SplitMix64};
 pub use supervisor::{
     AlreadyRunning, FnTick, JobState, LoopRecord, Next, Supervisor, Tick, TickCtx, TickError,
-    TickResult,
+    TickResult, Wakeups,
 };
 pub use tokio_util::sync::CancellationToken;
 

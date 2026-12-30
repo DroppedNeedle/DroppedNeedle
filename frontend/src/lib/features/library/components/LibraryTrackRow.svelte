@@ -1,8 +1,10 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
+	import { onDestroy, type Component } from 'svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import { Check, Copy, Pencil } from 'lucide-svelte';
 	import AudioQualityBadge from '$lib/features/player/components/AudioQualityBadge.svelte';
+	import MasteringSpecStamp from '$lib/features/mastering/MasteringSpecStamp.svelte';
+	import type { SpectrogramSource } from '$lib/features/mastering/SpectrogramDrawer.svelte';
 	import TagEditor from './TagEditor.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { toastStore } from '$lib/stores/toast';
@@ -19,9 +21,36 @@
 	let copied = $state(false);
 	let copyTimer: ReturnType<typeof setTimeout> | null = null;
 
+	type SpectrogramDrawerComponent = Component<{
+		open: boolean;
+		source: SpectrogramSource | null;
+		title: string;
+		subtitle?: string | null;
+		codec?: string | null;
+		bitDepth?: number | null;
+		sampleRate?: number | null;
+		onclose: () => void;
+	}>;
+	let spekOpen = $state(false);
+	let SpekDrawer = $state.raw<SpectrogramDrawerComponent | null>(null);
+
 	onDestroy(() => {
 		if (copyTimer) clearTimeout(copyTimer);
 	});
+
+	async function openSpectrogram(): Promise<void> {
+		if (SpekDrawer) {
+			spekOpen = true;
+			return;
+		}
+		try {
+			const mod = await import('$lib/features/mastering/SpectrogramDrawer.svelte');
+			SpekDrawer = mod.default;
+			spekOpen = true;
+		} catch (error) {
+			toastStore.fromError(error, 'Could not load the spectrogram inspector.');
+		}
+	}
 
 	async function copyPath(): Promise<void> {
 		const path = meta.relative_path;
@@ -42,23 +71,34 @@
 				copied = false;
 				copyTimer = null;
 			}, 1800);
-		} catch {
-			toastStore.show({
-				message: "Couldn't copy path to clipboard.",
-				type: 'error'
-			});
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't copy path to clipboard.");
 		}
 	}
+
+	const hasMasteringData = $derived(
+		Boolean(
+			meta.dr_score != null ||
+			meta.lra_lu != null ||
+			meta.true_peak_dbtp != null ||
+			meta.plr_db != null ||
+			meta.effective_bit_depth != null ||
+			meta.flac_md5_status != null ||
+			meta.transcode_verdict != null ||
+			meta.spectral_cutoff_hz != null
+		)
+	);
 </script>
 
 <div class="bg-base-100/60 px-4 py-3 text-xs">
 	<div class="mb-2 flex flex-wrap items-center gap-2">
-		<AudioQualityBadge codec={meta.format} bitrate={meta.bit_rate} />
-		{#if meta.bit_depth && meta.sample_rate}
-			<span class="badge badge-ghost badge-xs font-mono">
-				{meta.bit_depth}/{Math.round(meta.sample_rate / 1000)}k
-			</span>
-		{/if}
+		<AudioQualityBadge
+			codec={meta.format}
+			bitDepth={meta.bit_depth}
+			bitrate={meta.bit_rate}
+			sampleRate={meta.sample_rate}
+			audioChannels={meta.channels}
+		/>
 		{#if authStore.isAdmin}
 			<Button
 				variant="ghost"
@@ -71,6 +111,12 @@
 			</Button>
 		{/if}
 	</div>
+
+	{#if hasMasteringData}
+		<div class="mb-2.5">
+			<MasteringSpecStamp track={meta} onInspectSpectrogram={() => void openSpectrogram()} />
+		</div>
+	{/if}
 
 	{#if meta.relative_path}
 		<div
@@ -127,4 +173,17 @@
 
 {#if authStore.isAdmin}
 	<TagEditor track={meta} bind:open={editing} />
+{/if}
+
+{#if SpekDrawer && spekOpen}
+	<SpekDrawer
+		bind:open={spekOpen}
+		source={{ kind: 'track', trackId: meta.id }}
+		title={meta.title}
+		subtitle={`${meta.artist_name} · ${meta.album_title}`}
+		codec={meta.format}
+		bitDepth={meta.bit_depth}
+		sampleRate={meta.sample_rate}
+		onclose={() => (spekOpen = false)}
+	/>
 {/if}

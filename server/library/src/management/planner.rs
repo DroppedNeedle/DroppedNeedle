@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use droppedneedle_kernel::beneath::{RootLinks, open_file_beneath};
 use rusqlite::{Connection, OptionalExtension as _, params};
 
+use super::inspection_cache::TrackInspectionCache;
 use super::models::{
     ArtworkChoice, DesiredDocument, DesiredField, EditionPin, Eligibility, FieldMutation, ItemDiff,
     ItemFacts, ManagementError, PinnedProfile, PlannedItem, TagEditField, TagEditIntent,
@@ -210,70 +211,6 @@ pub struct PlanContext<'a> {
     /// Ancestor folder casing cache shared across a preview/import batch;
     /// per-album rename spellings reset with `begin_album()`.
     pub(crate) folders: std::sync::Mutex<crate::publish::paths::AncestorDirCache>,
-}
-
-/// Per-album cache holding one header-only [`tags::save::InspectedFile`] and
-/// its parsed [`crate::publish::TagDocument`] per track so ReplayGain,
-/// AcoustID, tag planning, `tags_kept`, and `check_file_writable` never read
-/// a track more than once.
-#[derive(Default)]
-pub(crate) struct TrackInspectionCache {
-    entries: HashMap<String, CachedTrack>,
-}
-
-struct CachedTrack {
-    inspected: Result<tags::save::InspectedFile, String>,
-    document: Option<Result<crate::publish::TagDocument, String>>,
-}
-
-impl TrackInspectionCache {
-    fn ensure(
-        &mut self,
-        track_id: &str,
-        file: TrackFile<'_>,
-        check_healing: bool,
-    ) -> &mut CachedTrack {
-        self.entries
-            .entry(track_id.to_owned())
-            .or_insert_with(|| CachedTrack {
-                inspected: tags::save::inspect_file(file, check_healing)
-                    .map_err(|error| error.to_string()),
-                document: None,
-            })
-    }
-
-    fn inspected(
-        &mut self,
-        track_id: &str,
-        file: TrackFile<'_>,
-        check_healing: bool,
-    ) -> Result<&tags::save::InspectedFile, &str> {
-        self.ensure(track_id, file, check_healing)
-            .inspected
-            .as_ref()
-            .map_err(String::as_str)
-    }
-
-    fn document(
-        &mut self,
-        track_id: &str,
-        file: TrackFile<'_>,
-        check_healing: bool,
-    ) -> Result<&crate::publish::TagDocument, &str> {
-        let entry = self.ensure(track_id, file, check_healing);
-        let inspected = &entry.inspected;
-        entry
-            .document
-            .get_or_insert_with(|| match inspected {
-                Ok(inspected) => inspected
-                    .field_document()
-                    .map(crate::publish::staging::document_from_fields)
-                    .map_err(|error| error.to_string()),
-                Err(error) => Err(error.clone()),
-            })
-            .as_ref()
-            .map_err(String::as_str)
-    }
 }
 
 /// Embedded front cover rendered once per album so every track shares the
@@ -1590,6 +1527,7 @@ fn plan_file(
         outputs,
         removals: Vec::new(),
         sealed: None,
+        source_stat_revision: None,
         normalize_tags: normalize_file,
         raw_header_restore: None,
     });
@@ -2624,7 +2562,7 @@ fn commit_claimed_bundle(
 }
 
 /// Most files one album's ReplayGain analysis covers.
-const MAX_REPLAYGAIN_TRACKS: usize = 500;
+const MAX_REPLAYGAIN_TRACKS: usize = 1000;
 
 /// Measure the album's ReplayGain when the profile writes it and some file
 /// needs it. A file with a stored measurement of its current bytes uses it;
@@ -2637,15 +2575,20 @@ fn measure_replaygain(
     ctx: &PlanContext<'_>,
     album_id: &str,
     tracks: &[CatalogTrack],
+    overrides: &[Overrides],
     whole_album: bool,
     extras: &mut super::enrich::AlbumExtras,
     inspections: &mut TrackInspectionCache,
 ) {
+    use super::profile::{
+        FieldOverride, effective_field_override, has_non_empty, replaygain_fields_needed,
+    };
     use crate::tags::loudness::{self, Unanalysed};
     use droppedneedle_kernel::runtime_config::sections::ReplayGainMode;
 
     let settings = &ctx.pinned.profile.enrichment.replaygain;
-    if !settings.enabled || settings.mode == ReplayGainMode::Preserve || tracks.is_empty() {
+    let needed = replaygain_fields_needed(settings, whole_album);
+    if needed.is_empty() || tracks.is_empty() {
         return;
     }
     let paths: Vec<(&str, Option<(&std::path::Path, std::path::PathBuf)>)> = tracks
@@ -2661,30 +2604,56 @@ fn measure_replaygain(
             )
         })
         .collect();
-    if settings.mode == ReplayGainMode::FillMissing {
-        let mut needed = vec![TagField::ReplayGainTrackGain, TagField::ReplayGainTrackPeak];
-        if settings.album_aware && whole_album {
-            needed.extend([TagField::ReplayGainAlbumGain, TagField::ReplayGainAlbumPeak]);
+    let check_healing =
+        ctx.pinned.profile.metadata.enabled && ctx.pinned.profile.metadata.normalize_tags;
+    let mut needs_track = vec![false; tracks.len()];
+    let mut needs_album_fields = false;
+    for (idx, (track_id, path)) in paths.iter().enumerate() {
+        let track_overrides = &overrides[idx];
+        let unoverridden: Vec<TagField> = needed
+            .iter()
+            .copied()
+            .filter(|field| {
+                effective_field_override(track_overrides, *field) == FieldOverride::None
+            })
+            .collect();
+        if unoverridden.is_empty() {
+            continue;
         }
-        let check_healing =
-            ctx.pinned.profile.metadata.enabled && ctx.pinned.profile.metadata.normalize_tags;
-        let complete = paths.iter().all(|(track_id, path)| {
-            path.as_ref()
-                .and_then(|(root, path)| {
-                    inspections
-                        .document(track_id, TrackFile::new(root, path), check_healing)
-                        .ok()
-                })
-                .is_some_and(|doc| {
-                    needed
-                        .iter()
-                        .all(|field| doc.managed.field(*field).is_some())
-                })
-        });
-        if complete {
-            return;
+        let doc = if settings.mode == ReplayGainMode::FillMissing {
+            path.as_ref().and_then(|(root, path)| {
+                inspections
+                    .document(track_id, TrackFile::new(root, path), check_healing)
+                    .ok()
+            })
+        } else {
+            None
+        };
+        for field in unoverridden {
+            let needs_field = settings.mode == ReplayGainMode::Replace
+                || doc
+                    .as_ref()
+                    .is_none_or(|doc| !has_non_empty(doc.managed.field(field).map(Vec::as_slice)));
+            if needs_field {
+                needs_track[idx] = true;
+                if matches!(
+                    field,
+                    TagField::ReplayGainAlbumGain | TagField::ReplayGainAlbumPeak
+                ) {
+                    needs_album_fields = true;
+                }
+            }
         }
     }
+    if !needs_track.iter().any(|needed| *needed) {
+        return;
+    }
+    let must_measure = |idx: usize| needs_album_fields || needs_track[idx];
+    let decode_count = if needs_album_fields {
+        tracks.len()
+    } else {
+        needs_track.iter().filter(|needed| **needed).count()
+    };
     // The loudness loop's measurements of the files' current bytes, so a file
     // it has measured is not decoded again. Gains come from block summaries,
     // the form those are kept in, so a stored and a fresh measurement of the
@@ -2720,7 +2689,10 @@ fn measure_replaygain(
     // the same rule the loudness loop used to accept it; a file changed since
     // is measured again.
     let mut known: HashMap<&str, (f64, loudness::BlockSummary)> = HashMap::new();
-    for (track_id, path) in &paths {
+    for (idx, (track_id, path)) in paths.iter().enumerate() {
+        if !must_measure(idx) {
+            continue;
+        }
         let (Some(row), Some((root, path))) = (stored.remove(*track_id), path) else {
             continue;
         };
@@ -2748,23 +2720,28 @@ fn measure_replaygain(
     let local_only = !ctx.live.contains(super::enrich::Source::Replaygain);
     if tracks
         .iter()
-        .any(|track| !known.contains_key(track.id.as_str()))
+        .enumerate()
+        .any(|(idx, track)| must_measure(idx) && !known.contains_key(track.id.as_str()))
     {
-        if local_only && settings.album_aware && whole_album {
-            for track in tracks {
-                extras.replaygain_deferred.insert(track.id.clone());
+        if local_only && needs_album_fields {
+            for (idx, track) in tracks.iter().enumerate() {
+                if needs_track[idx] {
+                    extras.replaygain_deferred.insert(track.id.clone());
+                }
             }
             return;
         }
-        if !local_only && tracks.len() > MAX_REPLAYGAIN_TRACKS {
+        if !local_only && decode_count > MAX_REPLAYGAIN_TRACKS {
             extras.replaygain_note = Some(format!(
                 "The album has more than {MAX_REPLAYGAIN_TRACKS} files, too many to measure."
             ));
             return;
         }
         if !local_only && std::time::Instant::now() >= ctx.analysis_until {
-            for track in tracks {
-                extras.replaygain_deferred.insert(track.id.clone());
+            for (idx, track) in tracks.iter().enumerate() {
+                if needs_track[idx] {
+                    extras.replaygain_deferred.insert(track.id.clone());
+                }
             }
             extras.replaygain_note = Some(
                 "This run's time for measuring loudness ran out, so the next run measures it."
@@ -2776,13 +2753,18 @@ fn measure_replaygain(
     let deadline = (std::time::Instant::now() + loudness::ALBUM_BUDGET).min(ctx.analysis_until);
     let mut measured = Vec::new();
     let mut whole = true;
-    for (track_id, path) in &paths {
+    for (idx, (track_id, path)) in paths.iter().enumerate() {
+        if !must_measure(idx) {
+            continue;
+        }
         if let Some(found) = known.remove(*track_id) {
             measured.push((*track_id, found));
             continue;
         }
         if local_only {
-            extras.replaygain_deferred.insert((*track_id).to_owned());
+            if needs_track[idx] {
+                extras.replaygain_deferred.insert((*track_id).to_owned());
+            }
             continue;
         }
         let result = match path {
@@ -2792,8 +2774,10 @@ fn measure_replaygain(
         match result {
             Ok(found) => measured.push((*track_id, (found.peak, found.summary()))),
             Err(Unanalysed::OutOfTime | Unanalysed::Stopped) => {
-                for track in tracks {
-                    extras.replaygain_deferred.insert(track.id.clone());
+                for (i, track) in tracks.iter().enumerate() {
+                    if needs_track[i] {
+                        extras.replaygain_deferred.insert(track.id.clone());
+                    }
                 }
                 extras.replaygain_note =
                     Some("Measuring the album took too long, so it was stopped.".to_owned());
@@ -2801,13 +2785,15 @@ fn measure_replaygain(
             }
             Err(Unanalysed::Unreadable) => {
                 whole = false;
-                extras.replaygain_deferred.insert((*track_id).to_owned());
+                if needs_track[idx] {
+                    extras.replaygain_deferred.insert((*track_id).to_owned());
+                }
                 extras.replaygain_track_notes.insert(
                     (*track_id).to_owned(),
                     "Track could not be read for ReplayGain.".to_owned(),
                 );
             }
-            Err(Unanalysed::Undecodable) => {
+            Err(Unanalysed::Undecodable | Unanalysed::Truncated | Unanalysed::Reshaped) => {
                 whole = false;
                 extras.replaygain_track_notes.insert(
                     (*track_id).to_owned(),
@@ -2816,7 +2802,7 @@ fn measure_replaygain(
             }
         }
     }
-    let album = (settings.album_aware && whole && whole_album)
+    let album = (needs_album_fields && whole)
         .then(|| {
             let mut merged = loudness::BlockSummary::default();
             for (_, (_, summary)) in &measured {
@@ -2832,7 +2818,7 @@ fn measure_replaygain(
         })
         .flatten();
     if !whole {
-        if settings.album_aware {
+        if needs_album_fields {
             extras.replaygain_note = Some(
                 "Not every file of the album could be decoded, so no album gain was written."
                     .to_owned(),
@@ -3701,19 +3687,6 @@ pub(super) fn plan_album_raw(
     extras.cover_owner = tracks.first().map(|track| track.id.clone());
     let mut inspections = TrackInspectionCache::default();
     let prepared_cover = prepare_embedded_cover(ctx, &extras);
-    // A selection of single files is not the whole album.
-    let measuring = std::time::Instant::now();
-    measure_replaygain(
-        ctx,
-        &scope.album_id,
-        tracks,
-        scope.track_ids.is_none(),
-        &mut extras,
-        &mut inspections,
-    );
-    *ctx.analysis_spent
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) += measuring.elapsed();
     let mut saved = ctx.parts.db.read_blocking("management.overrides", |conn| {
         let mut all = Vec::with_capacity(tracks.len());
         for track in tracks {
@@ -3726,6 +3699,20 @@ pub(super) fn plan_album_raw(
             *overrides = with_tag_edit(std::mem::take(overrides), edit, &track.id);
         }
     }
+    // A selection of single files is not the whole album.
+    let measuring = std::time::Instant::now();
+    measure_replaygain(
+        ctx,
+        &scope.album_id,
+        tracks,
+        &saved,
+        scope.track_ids.is_none(),
+        &mut extras,
+        &mut inspections,
+    );
+    *ctx.analysis_spent
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) += measuring.elapsed();
     let subjects: Vec<AcoustIdSubject<'_>> = tracks
         .iter()
         .zip(&saved)
@@ -3762,6 +3749,7 @@ pub(super) fn plan_album_raw(
         // would have had: it waits for AcoustID.
         if extras.automatic && extras.acoustid_waiting.contains(&track.id) {
             item.block(acoustid_unavailable());
+            inspections.evict(&track.id);
             continue;
         }
         if let Err(reason) = plan_file(
@@ -3783,6 +3771,7 @@ pub(super) fn plan_album_raw(
         ) {
             item.block(reason);
         }
+        inspections.evict(&track.id);
     }
     let album_root = compute_album_root(ctx, &scope.album_id, tracks, &items);
     plan_album_cover(ctx, &extras, tracks, &mut items, album_root.as_ref());
@@ -3858,112 +3847,6 @@ pub(super) fn finalize_album_plan(
 
 pub(super) fn path_reason_for(error: &PublishError, fallback_path: Option<&str>) -> ItemReason {
     path_reason(error, fallback_path)
-}
-
-/// Plan one file of an album on its own, without the album-wide checks
-/// (sidecars, collisions, disk space): what it would get if nothing else
-/// stood in its way. Duplicate resolution starts from this.
-pub fn plan_one(
-    ctx: &PlanContext<'_>,
-    scope: &AlbumScope,
-    track: &CatalogTrack,
-    ordinal: i64,
-) -> Result<PlannedItem, ManagementError> {
-    let mut item = base_item(track, scope, ordinal, 0);
-    if album_keeps_own_tags(ctx, std::slice::from_ref(track)) {
-        item.block(reasons::keeps_own_tags());
-        return Ok(item);
-    }
-    // Duplicate resolution is not held back by an edition being placed.
-    match album_state(ctx, &scope.album_id, false, None)? {
-        AlbumState::Blocked(reason) => item.block(reason),
-        AlbumState::Ready {
-            mut release,
-            release_mbid,
-            release_group_mbid,
-            album_identity_revision,
-            exact: _,
-        } => {
-            let overrides = ctx.parts.db.read_blocking("management.overrides", |conn| {
-                Ok::<_, ManagementError>(overrides(conn, &scope.album_id, &track.id)?)
-            })?;
-            let mut extras = super::enrich::gather(
-                &*ctx.parts.enrichment,
-                &ctx.parts.identify_store,
-                ctx.pinned,
-                &mut release,
-                false,
-                false,
-                cover_on_disk(ctx, std::slice::from_ref(track)),
-                ctx.live,
-                ctx.persist_side_effects,
-            );
-            load_local_folder_cover(
-                ctx,
-                &scope.album_id,
-                &release,
-                std::slice::from_ref(track),
-                &mut extras,
-            );
-            let mut inspections = TrackInspectionCache::default();
-            let prepared_cover = prepare_embedded_cover(ctx, &extras);
-            measure_replaygain(
-                ctx,
-                &scope.album_id,
-                std::slice::from_ref(track),
-                false,
-                &mut extras,
-                &mut inspections,
-            );
-            acoustid_values_cached(
-                ctx.parts,
-                ctx.sandbox,
-                &ctx.pinned.profile,
-                &[AcoustIdSubject {
-                    track_id: &track.id,
-                    root_id: &track.root_id,
-                    relative_path: &track.relative_path,
-                    overrides: &overrides,
-                }],
-                ctx.analysis_until,
-                false,
-                // Duplicate resolution is a person's: their priority, as
-                // the gather above.
-                false,
-                ctx.live.mode(super::enrich::Source::Acoustid),
-                &mut extras,
-                Some(&mut inspections),
-            );
-            let album_freed = collect_album_freed(ctx, std::slice::from_ref(track));
-            let single_source: HashSet<_> = [collision_key(&track.root_id, &track.relative_path)]
-                .into_iter()
-                .collect();
-            ctx.folders
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .begin_album();
-            if let Err(reason) = plan_file(
-                ctx,
-                &mut item,
-                track,
-                &release,
-                &release_mbid,
-                &release_group_mbid,
-                album_identity_revision,
-                &overrides,
-                &extras,
-                &prepared_cover,
-                &mut inspections,
-                &album_freed,
-                &single_source,
-                false,
-                false,
-            ) {
-                item.block(reason);
-            }
-        }
-    }
-    Ok(item)
 }
 
 /// Largest local folder cover read when embedding art for an unmatched album

@@ -41,6 +41,7 @@ pub async fn section(
         album_id: track.album_id,
         album_title: track.album_title,
         duration_seconds: track.duration_seconds.map(|seconds| seconds.round() as i64),
+        art_missing: track.art_missing,
     });
     Ok(Some(SectionContent::SoundBench {
         sound_bench: SoundBench {

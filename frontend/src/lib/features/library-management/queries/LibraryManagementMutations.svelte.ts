@@ -1,5 +1,6 @@
 import { v3 } from '$lib/api/v3/endpoint';
 import {
+	albumMatchesChanged,
 	catalogChanged,
 	createAppMutation,
 	libraryOperationsChanged,
@@ -51,7 +52,7 @@ import type {
 } from './types';
 
 const showActionError = (fallback: string) => (error: Error) => {
-	toastStore.show({ message: error.message || fallback, type: 'error' });
+	toastStore.fromError(error, fallback);
 };
 
 const showQueued = (message: string) => () => {
@@ -72,6 +73,13 @@ export const createPreviewLibraryManagementSettingsImpactMutation = () =>
 		effects: () => [],
 		mutationFn: (request: LibraryManagementSettingsImpactRequest) =>
 			api.v3.POST(v3('/api/v3/settings/library-management/impact'), request)
+	}));
+
+export const createClassifyLibraryManagementDriftMutation = () =>
+	createAppMutation(() => ({
+		effects: () => [],
+		mutationFn: (request: LibraryManagementSettingsImpactRequest) =>
+			api.v3.POST(v3('/api/v3/settings/library-management/classify-drift'), request)
 	}));
 
 export const createValidateLibraryManagementSettingsMutation = () =>
@@ -536,6 +544,6 @@ export const createApplyAlbumGenresMutation = () =>
 				}),
 				input.request
 			),
-		effects: catalog,
+		effects: () => [catalogChanged(authStore.user?.id), albumMatchesChanged(authStore.user?.id)],
 		onError: showActionError('Could not save album genres')
 	}));

@@ -21,13 +21,56 @@ export function dealLap(length: number, lastPlayed: number | undefined): number[
 
 let entries = 0;
 
+/** Next stable unique queue-entry id for this page session. */
+export function nextEntryId(): string {
+	return `q-${++entries}`;
+}
+
 /** The items as entries of a queue, each put there by `origin`, else by what it says itself. */
 export function stampOrigin(items: QueueItem[], origin?: QueueOrigin): QueueItem[] {
-	return items.map((item) => ({
-		...item,
-		queueOrigin: origin ?? item.queueOrigin ?? 'context',
-		entry: ++entries
-	}));
+	return items.map((item) => {
+		const entry = ++entries;
+		return {
+			...item,
+			queueOrigin: origin ?? item.queueOrigin ?? 'context',
+			entry,
+			entryId: item.entryId || `q-${entry}`
+		};
+	});
+}
+
+const stampedSharedItems = new WeakMap<QueueItem, QueueItem>();
+
+/**
+ * Stamps each item in a shared keeper's list with a unique `entryId`, reusing
+ * one stamped copy per unstamped item so unchanged songs keep object identity
+ * across `list` calls and armed preloads stay put.
+ */
+export function stampSharedList(items: QueueItem[]): QueueItem[] {
+	const reserved: Record<string, true> = Object.create(null);
+	for (const item of items) {
+		if (item.entryId) reserved[item.entryId] = true;
+		const knownId = stampedSharedItems.get(item)?.entryId;
+		if (knownId) reserved[knownId] = true;
+	}
+	const used: Record<string, true> = Object.create(null);
+	return items.map((item) => {
+		if (item.entryId && !used[item.entryId]) {
+			used[item.entryId] = true;
+			return item;
+		}
+		const known = stampedSharedItems.get(item);
+		if (known?.entryId && !used[known.entryId]) {
+			used[known.entryId] = true;
+			return known;
+		}
+		let entryId = nextEntryId();
+		while (used[entryId] || reserved[entryId]) entryId = nextEntryId();
+		const fresh = { ...item, entryId };
+		if (!known) stampedSharedItems.set(item, fresh);
+		used[entryId] = true;
+		return fresh;
+	});
 }
 
 // The listening room manages its queue inline, so its "added to queue" toasts are noise there.
@@ -53,10 +96,14 @@ export function showQueueMutationToast(action: 'queue' | 'next', count: number):
 	);
 }
 
+/** The volume this browser was left at; one that is no number would keep every song from loading. */
 export function getStoredVolume(): number {
 	try {
-		const stored = localStorage.getItem(VOLUME_STORAGE_KEY);
-		if (stored !== null) return Math.max(0, Math.min(100, Number(stored)));
+		const raw = localStorage.getItem(VOLUME_STORAGE_KEY)?.trim();
+		if (raw) {
+			const stored = Number(raw);
+			if (Number.isFinite(stored)) return Math.max(0, Math.min(100, stored));
+		}
 	} catch {
 		/* empty */
 	}
@@ -64,6 +111,7 @@ export function getStoredVolume(): number {
 }
 
 export function storeVolume(volume: number): void {
+	if (!Number.isFinite(volume)) return;
 	try {
 		localStorage.setItem(VOLUME_STORAGE_KEY, String(volume));
 	} catch {

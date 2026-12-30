@@ -13,8 +13,8 @@ import { authStore } from '$lib/stores/authStore.svelte';
 import { fakeApi, type FakeRoutes } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 import { hasUnsavedSettings } from '$lib/ui/settingsSection.svelte';
+import { baseSettings, profileId } from '$lib/test/libraryManagementTestFixtures';
 import GenresTab from './GenresTab.svelte';
-import { baseSettings, profileId } from './libraryManagementTestFixtures';
 
 vi.mock('$app/navigation', () => ({
 	beforeNavigate: vi.fn(),
@@ -224,6 +224,12 @@ describe('GenresTab', () => {
 			'GET /api/v3/settings/library-management': () => makeSettingsResponse(true),
 			'GET /api/v3/settings/edition-preferences': editionPrefs,
 			'GET /api/v3/library/management/genres/catalog': () => baseCatalog,
+			'POST /api/v3/settings/library-management/classify-drift': {
+				current_settings_revision: 'settings-1',
+				stale: false,
+				widened_root_ids: ['root-music'],
+				roots: [{ root_id: 'root-music', drift: 'widening' }]
+			},
 			'POST /api/v3/library/management/genres/preview': () => ({
 				preview: {
 					output_genres: ['Rock'],
@@ -288,6 +294,12 @@ describe('GenresTab', () => {
 			'GET /api/v3/settings/library-management': () => makeSettingsResponse(false),
 			'GET /api/v3/settings/edition-preferences': editionPrefs,
 			'GET /api/v3/library/management/genres/catalog': () => baseCatalog,
+			'POST /api/v3/settings/library-management/classify-drift': {
+				current_settings_revision: 'settings-1',
+				stale: false,
+				widened_root_ids: ['root-music'],
+				roots: [{ root_id: 'root-music', drift: 'widening' }]
+			},
 			'POST /api/v3/library/management/genres/preview': () => ({
 				preview: {
 					output_genres: ['Rock'],

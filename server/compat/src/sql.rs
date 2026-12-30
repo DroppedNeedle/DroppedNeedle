@@ -107,6 +107,22 @@ droppedneedle_kernel::sql! {
         JOIN local_album_artwork w ON w.local_album_id = a.id \
         LEFT JOIN local_tracks t ON t.id = w.source_locator AND w.source = 'embedded' \
         AND t.availability = 'indexed' \
-        WHERE (w.source = 'folder' AND w.source_locator IS NOT NULL) \
+        WHERE (w.source IN ('folder', 'manual') AND w.source_locator IS NOT NULL) \
         OR (w.source = 'embedded' AND t.file_path IS NOT NULL)";
+
+    /// Curated sound tag slugs for indexed tracks (`?2`, a JSON array) at
+    /// analysis version `?1`, matching each track's current `stat_revision`,
+    /// ordered strongest-first per track for OpenSubsonic `moods` and Jellyfin
+    /// `Tags`.
+    pub(super) TRACK_SOUND_TAGS = "SELECT st.local_track_id, st.tag_slug \
+        FROM library_track_sound_tags st \
+        JOIN local_tracks t ON t.id = st.local_track_id \
+        WHERE st.analysis_version = ?1 \
+          AND st.stat_revision = t.stat_revision \
+          AND st.local_track_id IN (SELECT value FROM json_each(?2)) \
+        ORDER BY st.local_track_id, st.score DESC, st.tag_slug ASC";
+    pub(super) row TrackSoundTagRow for [TRACK_SOUND_TAGS] {
+        local_track_id: String,
+        tag_slug: String,
+    }
 }

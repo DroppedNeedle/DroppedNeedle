@@ -1,10 +1,6 @@
 //! The statements of every auth repository: accounts, credentials,
 //! sessions, OIDC states, app passwords, recovery codes and user links.
 
-// `sql!` joins one token per part, so a part built by a definition macro
-// is written in parentheses.
-#![allow(unused_parens, clippy::double_parens)]
-
 use droppedneedle_kernel::db::statement::ListLen;
 use droppedneedle_kernel::db::time::Millis;
 
@@ -76,8 +72,59 @@ droppedneedle_kernel::sql! {
     /// Set account `?1`'s library setting.
     pub(super) UPDATE_LIBRARY = "UPDATE auth_users SET library_mode = ?2, \
         adds_need_approval = ?3 WHERE id = ?1";
-    /// Delete an account; its own rows cascade.
+    /// Delete an account; its remaining rows cascade.
     pub(super) DELETE_USER = "DELETE FROM auth_users WHERE id = ?1";
+    /// Revoke every live app password of account `?1` during account deletion lockout.
+    pub(super) REVOKE_ALL_USER_APP_PASSWORDS = "UPDATE auth_app_passwords SET revoked = 1 \
+        WHERE user_id = ?1 AND revoked = 0";
+    /// Drop every sign-in provider binding of account `?1` during account deletion lockout.
+    pub(super) DELETE_USER_PROVIDERS = "DELETE FROM auth_providers WHERE user_id = ?1";
+    /// Tombstone account `?1` immediately before chunked child drain: clears
+    /// username/email, hides from the public directory, and demotes `role` so
+    /// an interrupted delete never inflates `admin_count`.
+    pub(super) LOCK_OUT_USER_FOR_DELETE = "UPDATE auth_users \
+        SET username = NULL, username_display = NULL, email = NULL, \
+            role = 'user', display_name_chosen = 0 \
+        WHERE id = ?1";
+    /// Pre-drain up to 500 imported listens of account `?1` during deletion.
+    pub(super) DRAIN_USER_IMPORTED_LISTENS_CHUNK = "DELETE FROM media_imported_listens \
+        WHERE rowid IN (SELECT rowid FROM media_imported_listens WHERE user_id = ?1 LIMIT 500)";
+    /// Pre-drain up to 500 playback events of account `?1` during deletion.
+    pub(super) DRAIN_USER_PLAYBACK_EVENTS_CHUNK = "DELETE FROM media_playback_events \
+        WHERE rowid IN (SELECT rowid FROM media_playback_events WHERE user_id = ?1 LIMIT 500)";
+    /// Pre-drain up to 250 play-history rows of account `?1` during deletion
+    /// (smaller chunk bounds `trg_user_album_plays_refresh` trigger work).
+    pub(super) DRAIN_USER_PLAY_HISTORY_CHUNK = "DELETE FROM library_play_history \
+        WHERE rowid IN (SELECT rowid FROM library_play_history WHERE user_id = ?1 LIMIT 250)";
+    /// Pre-drain up to 500 download tasks of account `?1` during account
+    /// removal (cascading their import decisions, idempotency keys, and
+    /// edition-acquire rows).
+    pub(super) DRAIN_USER_DOWNLOAD_TASKS_CHUNK = "DELETE FROM download_tasks \
+        WHERE rowid IN (SELECT rowid FROM download_tasks WHERE user_id = ?1 LIMIT 500)";
+    /// Pre-drain up to 500 favorites of account `?1` during deletion.
+    pub(super) DRAIN_USER_FAVORITES_CHUNK = "DELETE FROM catalog_user_favorites \
+        WHERE rowid IN (SELECT rowid FROM catalog_user_favorites WHERE user_id = ?1 LIMIT 500)";
+    /// Pre-drain up to 500 play marks of account `?1` during deletion.
+    pub(super) DRAIN_USER_PLAY_MARKS_CHUNK = "DELETE FROM catalog_user_play_marks \
+        WHERE rowid IN (SELECT rowid FROM catalog_user_play_marks WHERE user_id = ?1 LIMIT 500)";
+    /// Pre-drain up to 500 known release groups of account `?1` during deletion.
+    pub(super) DRAIN_USER_KNOWN_RELEASE_GROUPS_CHUNK = "DELETE FROM catalog_known_release_groups \
+        WHERE rowid IN (SELECT rowid FROM catalog_known_release_groups WHERE user_id = ?1 LIMIT 500)";
+    /// Pre-drain up to 500 Discover candidate paths of account `?1` before
+    /// draining `catalog_discover_candidates`.
+    pub(super) DRAIN_USER_DISCOVER_CANDIDATE_PATHS_CHUNK = "DELETE FROM catalog_discover_candidate_paths \
+        WHERE rowid IN (SELECT rowid FROM catalog_discover_candidate_paths WHERE user_id = ?1 LIMIT 500)";
+    /// Pre-drain up to 500 Discover candidates of account `?1` during deletion.
+    pub(super) DRAIN_USER_DISCOVER_CANDIDATES_CHUNK = "DELETE FROM catalog_discover_candidates \
+        WHERE rowid IN (SELECT rowid FROM catalog_discover_candidates WHERE user_id = ?1 LIMIT 500)";
+    /// Pre-null `request_history.user_id` (`ON DELETE SET NULL`) in 500-row
+    /// chunks without deleting request history rows.
+    pub(super) NULL_REQUEST_HISTORY_USER_CHUNK = "UPDATE request_history SET user_id = NULL \
+        WHERE rowid IN (SELECT rowid FROM request_history WHERE user_id = ?1 LIMIT 500)";
+    /// Pre-null `request_history.reviewed_by_id` (`ON DELETE SET NULL`) in
+    /// 500-row chunks without deleting request history rows.
+    pub(super) NULL_REQUEST_HISTORY_REVIEWER_CHUNK = "UPDATE request_history SET reviewed_by_id = NULL \
+        WHERE rowid IN (SELECT rowid FROM request_history WHERE reviewed_by_id = ?1 LIMIT 500)";
     /// Whether an artist reconciliation dismissal names the account.
     pub(super) HELD_BY_RECONCILIATION_DISMISSALS = "SELECT 1 FROM \
         library_artist_reconciliation_dismissals WHERE dismissed_by_user_id = ?1 LIMIT 1";
@@ -448,6 +495,6 @@ droppedneedle_kernel::sql! {
 pub(super) fn users_by_ids(len: ListLen) -> String {
     format!(
         "SELECT {USER_COLUMNS} FROM auth_users WHERE id IN ({})",
-        vec!["?"; len.get()].join(", ")
+        len.marks()
     )
 }

@@ -34,6 +34,7 @@
 	import Modal from '$lib/ui/Modal.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import TextAreaField from '$lib/ui/TextAreaField.svelte';
+	import { saveBlob } from '$lib/utils/blobDownload';
 
 	interface Props {
 		shareProfile: LibraryManagementProfile | null;
@@ -58,17 +59,17 @@
 	const importProfile = createImportLibraryManagementProfileMutation();
 
 	let shareOpen = $state(false);
-	let shareResult = $state<LibraryManagementProfileExportResponse | null>(null);
+	let shareResult = $state.raw<LibraryManagementProfileExportResponse | null>(null);
 	let shareError = $state('');
 	let shareCopied = $state(false);
-	let openedShareId = $state<string | null>(null);
+	let openedShareId: string | null = null;
 
 	let importShown = $state(false);
 	let fileInput = $state<HTMLInputElement>();
-	let openedImport = $state(false);
+	let openedImport = false;
 	let importContent = $state('');
 	let importFilename = $state('');
-	let importPreview = $state<LibraryManagementProfileImportPreviewResponse | null>(null);
+	let importPreview = $state.raw<LibraryManagementProfileImportPreviewResponse | null>(null);
 	let importName = $state('');
 	let importError = $state('');
 	let dragging = $state(false);
@@ -116,13 +117,10 @@
 
 	function downloadProfile(): void {
 		if (!shareResult) return;
-		const blob = new Blob([shareResult.document], { type: shareResult.mime_type });
-		const url = URL.createObjectURL(blob);
-		const link = document.createElement('a');
-		link.href = url;
-		link.download = shareResult.filename;
-		link.click();
-		URL.revokeObjectURL(url);
+		saveBlob(
+			new Blob([shareResult.document], { type: shareResult.mime_type }),
+			shareResult.filename
+		);
 		toastStore.show({ message: 'Rule set download started', type: 'success' });
 	}
 
@@ -132,11 +130,8 @@
 			await navigator.clipboard.writeText(shareResult.share_code);
 			shareCopied = true;
 			toastStore.show({ message: 'Rule set code copied', type: 'success' });
-		} catch {
-			toastStore.show({
-				message: 'Could not copy automatically. Select the code below instead.',
-				type: 'error'
-			});
+		} catch (error) {
+			toastStore.fromError(error, 'Could not copy automatically. Select the code below instead.');
 		}
 	}
 

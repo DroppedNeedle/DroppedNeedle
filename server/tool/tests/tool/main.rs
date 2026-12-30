@@ -1,5 +1,7 @@
 //! Integration tests for `droppedneedle-tool`: export, import, migration and the CLI.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 #[path = "../../../tests/common/mod.rs"]
 mod common;
 mod import_support;

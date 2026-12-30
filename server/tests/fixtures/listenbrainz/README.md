@@ -37,7 +37,7 @@ holds a key, token or personal data. Names, tags and links are catalogue data.
   `GET /1/stats/sitewide/release-groups` with `count=5`.
 
 Account answers, 2026-11-03, for `DroppedNeedle` (listen count 28, three loved
-recordings, no releases, similar users or recommended playlists yet):
+recordings, no releases or recommended playlists yet):
 
 - `listen_count_account.json`: HTTP 200 to `GET /1/user/DroppedNeedle/listen-count`.
 - `listens_account.json`: HTTP 200 to `GET /1/user/DroppedNeedle/listens?count=3`.
@@ -45,8 +45,6 @@ recordings, no releases, similar users or recommended playlists yet):
 - `feedback_account.json`: HTTP 200 to
   `GET /1/feedback/user/DroppedNeedle/get-feedback?score=1&count=5`. Three rows,
   each with `track_metadata` null: this request asks for no metadata.
-- `similar_users_account.json`: HTTP 200 to `GET /1/user/DroppedNeedle/similar-users`.
-  An empty list.
 - `recommendation_playlists_account.json`: HTTP 200 to
   `GET /1/user/DroppedNeedle/playlists/recommendations`. An empty list.
 
@@ -160,8 +158,7 @@ Not recorded yet:
 - The 200 answers of the user `artists`, `release-groups` and `recordings`
   stats. On 2026-11-07 a public account's answers to these, with `range` and
   `offset`, were checked against the models and decoded, but not kept.
-- A row of `similar-users` or `playlists/recommendations`: the account's
-  lists are empty.
+- A row of `playlists/recommendations`: the account's list is empty.
 - `/1/playlist/{id}`: the account has no recommended playlist to take an id from.
 - The answer to a good token at `/1/validate-token`: only a made-up token is
   recorded.

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { tick } from 'svelte';
 import { userEvent } from 'vitest/browser';
 
 import { setAudioDecks } from '$lib/features/player/playback/audioElement';
@@ -101,6 +102,7 @@ describe('the next track on the second deck', () => {
 	});
 
 	afterEach(() => {
+		vi.useRealTimers();
 		playerStore.stop();
 		for (let i = 0; i < 3 && playerStore.repeatMode !== 'off'; i++) playerStore.cycleRepeat();
 		crossfade.setSeconds(0);
@@ -200,12 +202,17 @@ describe('the next track on the second deck', () => {
 	it('starts nothing early while the current track is paused, even sought to its end', async () => {
 		await playUntilPreloaded([track('one', 'album', 1), track('two', 'album', 2)]);
 
-		playerStore.pause();
-		a.at(199.99);
-		// A start would be armed for at once; give it the chance.
-		await new Promise((resolve) => setTimeout(resolve, 50));
-		expect(b.plays).toEqual([]);
-		expect(playerStore.nowPlaying?.trackName).toBe('one');
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		try {
+			playerStore.pause();
+			a.at(199.99);
+			// A start would be armed for at once; advance virtual timers to prove nothing fires.
+			await vi.advanceTimersByTimeAsync(100);
+			expect(b.plays).toEqual([]);
+			expect(playerStore.nowPlaying?.trackName).toBe('one');
+		} finally {
+			vi.useRealTimers();
+		}
 
 		playerStore.play();
 		a.at(199.99);
@@ -351,7 +358,8 @@ describe('the next track on the second deck', () => {
 		playerStore.playQueue([local('one', 'first')]);
 
 		await expect.poll(() => events).toContain('load');
-		await new Promise((resolve) => setTimeout(resolve, 20));
+		await expect.poll(() => a.element.readyState).toBe(4);
+		await tick();
 		expect(events).toEqual(['load']);
 		answer();
 		await expect.poll(() => playerStore.playbackState).toBe('playing');
@@ -391,9 +399,14 @@ describe('the next track on the second deck', () => {
 
 		/** Nothing starts at `early`; the next song starts at `starts`. */
 		async function startsAt(early: number, starts: number): Promise<void> {
-			a.at(early);
-			await new Promise((resolve) => setTimeout(resolve, 50));
-			expect(b.plays).toEqual([]);
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+			try {
+				a.at(early);
+				await vi.advanceTimersByTimeAsync(50);
+				expect(b.plays).toEqual([]);
+			} finally {
+				vi.useRealTimers();
+			}
 			a.at(starts);
 			await expect.poll(() => b.plays).toEqual(['/api/v3/stream/local/two']);
 		}

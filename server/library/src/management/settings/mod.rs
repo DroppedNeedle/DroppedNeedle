@@ -54,7 +54,7 @@ pub use bundle::{
 };
 pub use impact::{
     ChangeImpact, DriftKind, active_automatic, classify, classify_assignment_drift, classify_drift,
-    classify_overrides_drift, scope_payload,
+    classify_overrides_drift, classify_roots_drift, scope_payload,
 };
 pub use presets::{
     COMPLETE_LIBRARY_ORGANIZER_PROFILE_ID, EVERYTHING_PROFILE_ID, LEGACY_DEFAULT_SIDECAR_PATTERNS,
@@ -63,9 +63,9 @@ pub use presets::{
     PICARD_MULTI_DISC_NAMING_SCRIPT_ID, PICARD_MULTI_DISC_NAMING_SOURCE, PICARD_NAMING_SCRIPT_ID,
     PICARD_ORGANIZER_PRESET_VERSION, PICARD_ORGANIZER_PROFILE_ID, PICARD_STANDARD_NAMING_SOURCE,
     PRESET_CATALOG_VERSION, PRESET_DIFF_GROUPS, PresetDiff, TAG_FILES_ONLY_PROFILE_ID,
-    complete_library_organizer_profile, current_picard_preset_scripts, everything_profile,
-    initial_settings, legacy_template_to_script, managed_field, migrate_presets,
-    names_and_folders_profile, names_folders_and_missing_tags_profile,
+    builtin_preset_catalog, complete_library_organizer_profile, current_picard_preset_scripts,
+    everything_profile, initial_settings, legacy_template_to_script, managed_field,
+    migrate_presets, names_and_folders_profile, names_folders_and_missing_tags_profile,
     picard_style_organizer_profile, preset_diff, preset_profile_for_origin,
     sidecar_default_history, tag_files_only_profile, unique_preset_name,
 };

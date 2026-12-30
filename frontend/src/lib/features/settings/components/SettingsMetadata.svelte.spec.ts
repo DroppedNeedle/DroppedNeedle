@@ -18,7 +18,9 @@ const ADVANCED: Advanced = {
 	ignored_releases_retention_days: 365,
 	prefer_local_cover_art: true,
 	request_history_retention_days: 180,
-	store_prune_interval_hours: 6
+	store_prune_interval_hours: 6,
+	unheld_songs_auto_recycle_enabled: false,
+	unheld_songs_retention_days: 30
 };
 
 const LOADING = () => new Promise<never>(() => {});

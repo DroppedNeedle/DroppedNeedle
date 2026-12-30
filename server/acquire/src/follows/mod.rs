@@ -48,6 +48,7 @@ use droppedneedle_catalog::collections::service::follow_status;
 use droppedneedle_catalog::collections::store::FollowStore;
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::statement::ListLen;
+use droppedneedle_kernel::events::EventHub;
 
 pub use self::http::routes;
 
@@ -161,13 +162,19 @@ pub struct Follows {
     db: AcquireDb,
     /// The collections read of one follow's status, over the same rows.
     reads: FollowStore,
+    /// Event hub for announcing approval queue changes to admins.
+    events: EventHub,
 }
 
 impl Follows {
     /// Follows over the application database.
-    pub fn new(db: AcquireDb) -> Self {
+    pub fn new(db: AcquireDb, events: EventHub) -> Self {
         let reads = FollowStore::new(CollectionsDb::new(db.db().clone(), db.clock().clone()));
-        Self { db, reads }
+        Self { db, reads, events }
+    }
+
+    fn notify_approvals_changed(&self) {
+        self.events.approvals_changed();
     }
 
     /// Shared acquire database handle.
@@ -256,6 +263,9 @@ impl Follows {
                 RequestsError::NotFound
             });
         }
+        if !self_approves {
+            self.notify_approvals_changed();
+        }
         self.status(caller.user_id(), artist_mbid).await
     }
 
@@ -307,6 +317,7 @@ impl Follows {
             .await
             .map_err(|error| lane_error("follows.decide", error))?;
         Ok(if decided {
+            self.notify_approvals_changed();
             ActionResponse {
                 success: true,
                 message: format!("Auto-download {}", verdict.as_str()),
@@ -358,6 +369,7 @@ impl Follows {
                 message: "No matching batch found".to_owned(),
             }
         } else {
+            self.notify_approvals_changed();
             ActionResponse {
                 success: true,
                 message: format!("Auto-download {} for {rows} artists", verdict.as_str()),
@@ -465,7 +477,9 @@ impl Follows {
                         .is_some();
                     if known {
                         already_following += 1;
-                    } else if artist.monitors_new {
+                        continue;
+                    }
+                    if artist.monitors_new {
                         armed.push(artist);
                     }
                     upsert_follow(tx, &user, &artist.mbid, &artist.name, now)?;

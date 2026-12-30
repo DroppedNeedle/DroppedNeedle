@@ -6,7 +6,7 @@
 	server's mask until it is typed over.
 -->
 <script lang="ts">
-	import { CircleAlert, ExternalLink, RefreshCw, Trash2 } from 'lucide-svelte';
+	import { CircleAlert, ExternalLink, RefreshCw, Trash2, TriangleAlert } from 'lucide-svelte';
 	import { outsideLink } from '$lib/ui/outsideLink';
 	import {
 		createUninstallPluginMutation,
@@ -17,13 +17,14 @@
 	import { SECRET_MASK } from '$lib/ui/secretMask';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import Button from '$lib/ui/Button.svelte';
-	import Card from '$lib/ui/Card.svelte';
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import SecretField from '$lib/ui/SecretField.svelte';
+	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import TextField from '$lib/ui/TextField.svelte';
 	import { createSettingsSection } from '$lib/ui/settingsSection.svelte';
+	import { humanizeWireValue } from './diagnosticsDisplay';
 	import PluginHealthBadge from './PluginHealthBadge.svelte';
 	import PluginLibraryFiles from './PluginLibraryFiles.svelte';
 	import PluginPanel from './PluginPanel.svelte';
@@ -78,13 +79,13 @@
 
 {#if section.draft}
 	{@const draft = section.draft}
-	<Card variant="bordered" padding="md">
+	<article class="py-4 first:pt-0 last:pb-0">
 		<div>
 			<div class="flex flex-wrap items-start justify-between gap-3">
 				<div class="min-w-0">
 					<div class="flex items-center gap-2">
-						<h3 class="font-semibold">{plugin.display_name}</h3>
-						<span class="text-xs text-muted">v{plugin.version}</span>
+						<h4 class="font-semibold">{plugin.display_name}</h4>
+						<span class="font-mono text-xs tabular-nums text-muted">v{plugin.version}</span>
 						{#if outsideLink(plugin.homepage)}
 							<a
 								href={outsideLink(plugin.homepage)}
@@ -111,21 +112,20 @@
 					{#if plugin.description}
 						<p class="mt-0.5 text-xs text-muted">{plugin.description}</p>
 					{/if}
-					<div class="mt-1.5 flex flex-wrap gap-1">
+					<div class="mt-1.5 flex flex-wrap gap-1.5">
 						{#each plugin.capabilities ?? [] as capability (capability)}
-							<span
-								class="badge badge-sm {(plugin.active_capabilities ?? []).includes(capability)
-									? 'badge-primary badge-outline'
-									: 'badge-ghost'}"
+							<StatusChip
+								size="xs"
+								tone={(plugin.active_capabilities ?? []).includes(capability) ? 'info' : 'neutral'}
 							>
-								{capability}
-							</span>
+								{humanizeWireValue(capability)}
+							</StatusChip>
 						{/each}
 						{#each plugin.sources ?? [] as source (source)}
-							<span class="badge badge-sm badge-info badge-outline">src:{source}</span>
+							<StatusChip size="xs" tone="info">Source: {humanizeWireValue(source)}</StatusChip>
 						{/each}
 						{#each plugin.targets ?? [] as target (target)}
-							<span class="badge badge-sm badge-success badge-outline">dst:{target}</span>
+							<StatusChip size="xs" tone="success">Target: {humanizeWireValue(target)}</StatusChip>
 						{/each}
 					</div>
 				</div>
@@ -133,21 +133,20 @@
 			</div>
 
 			{#if plugin.runtime}
-				<p class="mt-2 text-xs text-muted">
+				<p class="mt-2 text-xs tabular-nums text-muted">
 					Process: {runtimeLabels[plugin.runtime.state] ?? plugin.runtime.state}
-					{#if plugin.runtime.restarts > 0}
-						· restarted {plugin.runtime.restarts}×
-					{/if}
-					{#if (plugin.runtime.dropped_events ?? 0) > 0}
-						· {plugin.runtime.dropped_events} events skipped while busy
-					{/if}
+					{#if plugin.runtime.restarts > 0}<span aria-hidden="true">&nbsp;·&nbsp;</span>restarted {plugin
+							.runtime.restarts}×{/if}
+					{#if (plugin.runtime.dropped_events ?? 0) > 0}<span aria-hidden="true">
+							&nbsp;·&nbsp;
+						</span>{plugin.runtime.dropped_events} events skipped while busy{/if}
 				</p>
 				{#if plugin.runtime.state === 'running'}
 					{@const health = plugin.runtime.health}
 					<div class="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">
 						<PluginHealthBadge health={health?.status ?? 'unknown'} />
 						{#if health && !health.configured}
-							<span class="badge badge-ghost badge-sm">Not configured</span>
+							<StatusChip size="xs" tone="neutral">Not configured</StatusChip>
 						{/if}
 						{#if health?.message}
 							<span class="min-w-0 break-words text-muted">{health.message}</span>
@@ -155,16 +154,15 @@
 					</div>
 				{/if}
 				{#if plugin.runtime.library_refusal}
-					<p class="mt-1 text-xs break-words text-warning">
-						Library write refused: {plugin.runtime.library_refusal}
+					<p class="mt-1 flex items-start gap-1.5 text-xs break-words text-warning">
+						<TriangleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+						<span>Library write refused: {plugin.runtime.library_refusal}</span>
 					</p>
 				{/if}
 				{#if plugin.runtime.last_error && plugin.runtime.state !== 'running'}
-					<div
-						class="mt-1 flex items-center gap-2 rounded-lg bg-error/10 px-3 py-2 text-xs text-error"
-					>
+					<div class="alert alert-error mt-2 py-2 text-xs" role="alert">
 						<CircleAlert class="h-4 w-4 shrink-0" aria-hidden="true" />
-						{plugin.runtime.last_error}
+						<span>{plugin.runtime.last_error}</span>
 					</div>
 				{/if}
 			{/if}
@@ -173,17 +171,16 @@
 					From {plugin.install.repository}
 					{plugin.install.ref_kind === 'branch' && plugin.install.reference === 'HEAD'
 						? '(default branch)'
-						: `${plugin.install.ref_kind} ${plugin.install.reference}`}
-					· commit <code>{plugin.install.commit.slice(0, 12)}</code>
+						: `${plugin.install.ref_kind} ${plugin.install.reference}`}<span aria-hidden="true">
+						&nbsp;·&nbsp;
+					</span>commit <code>{plugin.install.commit.slice(0, 12)}</code>
 				</p>
 			{/if}
 
 			{#if plugin.error}
-				<div
-					class="mt-2 flex items-center gap-2 rounded-lg bg-error/10 px-3 py-2 text-xs text-error"
-				>
+				<div class="alert alert-error mt-2 py-2 text-xs" role="alert">
 					<CircleAlert class="h-4 w-4 shrink-0" aria-hidden="true" />
-					{plugin.error}
+					<span>{plugin.error}</span>
 				</div>
 			{/if}
 
@@ -208,8 +205,8 @@
 				</div>
 			{/if}
 			{#if authStore.isAdmin && plugin.enabled && plugin.ui_entry && !plugin.error}
-				<details class="mt-3 rounded-xl border border-base-content/10 p-3">
-					<summary class="cursor-pointer text-xs font-semibold text-muted"> Plugin panel </summary>
+				<details class="dn-set-details mt-3">
+					<summary>Plugin panel</summary>
 					<div class="mt-2">
 						<PluginPanel pluginName={plugin.name} displayName={plugin.display_name} />
 					</div>
@@ -218,10 +215,10 @@
 
 			{#if authStore.isAdmin && plugin.capabilities?.includes('library_writer')}
 				<details
-					class="mt-3 rounded-xl border border-base-content/10 p-3"
+					class="dn-set-details mt-3"
 					ontoggle={(event) => (filesOpen = event.currentTarget.open)}
 				>
-					<summary class="cursor-pointer text-xs font-semibold text-muted"> Library files </summary>
+					<summary>Library files</summary>
 					{#if filesOpen}
 						<div class="mt-2">
 							<PluginLibraryFiles pluginName={plugin.name} />
@@ -258,7 +255,7 @@
 				{/if}
 			</div>
 		</div>
-	</Card>
+	</article>
 {/if}
 
 <ConfirmDialog

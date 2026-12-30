@@ -46,7 +46,7 @@ fn release_scan_memory() {
     // malloc_trim is glibc-only; other targets keep their pages.
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
-        // malloc_trim only releases fully-free top pages; retained live
+        // SAFETY: malloc_trim only releases fully-free top pages; retained live
         // blocks stay mapped, so this never moves live data.
         unsafe {
             libc::malloc_trim(0);

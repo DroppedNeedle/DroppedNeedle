@@ -170,11 +170,13 @@ pub(super) fn whole_feed(rule: MineRule) -> String {
     };
     let followed = "EXISTS (SELECT 1 FROM acquire_followed_artists u \
          WHERE u.user_id = :view_user AND u.artist_mbid_lower = f.artist_mbid_lower)";
-    let kept = credited(&rule.on("c", "local_album_id"));
+    let kept = credited(&rule.walk().on_credit("c", false));
     let theirs = match rule {
         MineRule::Everything => String::new(),
-        MineRule::WalkWhole => format!(" AND ({followed} OR {kept} OR NOT {})", credited("")),
-        MineRule::WalkOwn => format!(" AND ({followed} OR {kept})"),
+        MineRule::WalkWhole | MineRule::WalkWholeSongs => {
+            format!(" AND ({followed} OR {kept} OR NOT {})", credited(""))
+        }
+        MineRule::WalkOwn | MineRule::WalkOwnSongs => format!(" AND ({followed} OR {kept})"),
     };
     rule.text(format!(
         "{WHOLE_FEED_HEAD}{theirs} ORDER BY f.local_date ASC, f.event_name ASC"

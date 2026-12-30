@@ -4,8 +4,7 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use super::BoxFuture;
-use super::playlist_sync::{PlaylistExporter, PlaylistSyncConfig, PlaylistSyncResult};
+use super::playlist_sync::{PlaylistSyncConfig, PlaylistSyncResult};
 use super::sql;
 use crate::db::{Db, DbError};
 use crate::playlist_files::{
@@ -42,16 +41,6 @@ struct ExportEntry {
     file_path: Option<String>,
 }
 
-impl PlaylistExporter for M3uPlaylistExporter {
-    fn sync(&self, config: PlaylistSyncConfig) -> BoxFuture<'_, PlaylistSyncResult> {
-        Box::pin(async move {
-            // The route's Sync Now and the loop must not interleave.
-            let _guard = self.lock.lock().await;
-            self.sync_locked(config).await
-        })
-    }
-}
-
 impl M3uPlaylistExporter {
     /// An exporter over the database.
     pub fn new(db: Db) -> Self {
@@ -59,6 +48,13 @@ impl M3uPlaylistExporter {
             db,
             lock: Arc::new(tokio::sync::Mutex::new(())),
         }
+    }
+
+    /// Sync playlists into the configured directory and report what moved.
+    pub async fn sync(&self, config: PlaylistSyncConfig) -> PlaylistSyncResult {
+        // The route's Sync Now and the loop must not interleave.
+        let _guard = self.lock.lock().await;
+        self.sync_locked(config).await
     }
 
     async fn sync_locked(&self, config: PlaylistSyncConfig) -> PlaylistSyncResult {

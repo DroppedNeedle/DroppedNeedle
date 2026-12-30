@@ -103,7 +103,7 @@
 		if (!made) return;
 		navigator.share({ files: [made.file] }).catch((error: unknown) => {
 			if (error instanceof DOMException && error.name === 'AbortError') return;
-			toastStore.notify('The image could not be shared.', 'error');
+			toastStore.fromError(error, 'The image could not be shared.');
 		});
 	}
 </script>

@@ -45,13 +45,22 @@ pub const SETUP_CODE_REFUSED: &str = "That code did not work";
 
 /// Login/setup success body: the authenticated user, plus the raw session
 /// token only in Bearer mode (cookie mode carries it in `Set-Cookie`).
-#[derive(Debug, Clone, Serialize, ToSchema)]
+#[derive(Clone, Serialize, ToSchema)]
 pub struct AuthSessionBody {
     /// Authenticated user.
     pub user: UserResponse,
     /// Raw session token; present only in Bearer mode.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
+}
+
+impl std::fmt::Debug for AuthSessionBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthSessionBody")
+            .field("user", &self.user)
+            .field("token", &self.token.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
 }
 
 /// State for the native auth routes. The login service owns local login,

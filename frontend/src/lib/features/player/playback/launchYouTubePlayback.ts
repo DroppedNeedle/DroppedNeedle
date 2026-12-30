@@ -1,6 +1,9 @@
 import { tick } from 'svelte';
 import { playerStore } from '$lib/features/player/state/player.svelte';
-import { createPlaybackSource } from '$lib/features/player/playback/createSource';
+import {
+	createPlaybackSource,
+	ensureSourceModule
+} from '$lib/features/player/playback/createSource';
 import { getCoverUrl } from '$lib/utils/errorHandling';
 
 export type YouTubePlaybackPayload = {
@@ -25,6 +28,7 @@ export async function launchYouTubePlayback(
 	const { stopOnError = true, onLoadError } = options;
 	const normalizedCoverUrl = getCoverUrl(payload.coverUrl ?? null, payload.albumId);
 
+	await ensureSourceModule('youtube');
 	const source = createPlaybackSource('youtube');
 	const plays = playerStore.playAlbum(source, {
 		albumId: payload.albumId,

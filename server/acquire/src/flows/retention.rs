@@ -1,15 +1,18 @@
 //! Daily operational retention sweeps for closed acquire history tables.
 //!
-//! Prunes terminal, non-held rows older than [`RETENTION_DAYS`] plus any
-//! orphaned `complete` download attempts, in bounded 500-row
-//! [`Lane::Background`] chunks.
+//! Pre-reads candidate primary keys on `read_long_async` and skips the writer
+//! lane completely when zero candidates exist, then deletes eligible rows by
+//! primary key in bounded 500-row [`Lane::Background`] chunks while
+//! re-verifying every eligibility guard.
 
 use droppedneedle_kernel::db::{DbError, Lane};
 use rusqlite::params;
 
 use super::sql;
 use crate::db::AcquireDb;
-use crate::downloads::sql::PRUNE_ORPHANED_COMPLETE_ATTEMPTS_CHUNK;
+use crate::downloads::sql::{
+    DELETE_ORPHANED_COMPLETE_ATTEMPTS_BY_IDS, ORPHANED_COMPLETE_ATTEMPT_CANDIDATES,
+};
 
 /// Age after which closed acquire feed and drop-import history is pruned.
 pub const RETENTION_DAYS: i64 = 180;
@@ -31,31 +34,61 @@ pub struct AcquireRetention {
 
 /// Delete orphaned `complete` download attempts and closed acquire operational
 /// history older than [`RETENTION_DAYS`] before `now_secs` (unix seconds), in
-/// 500-row [`Lane::Background`] chunks.
+/// 500-row [`Lane::Background`] chunks. Takes zero writer locks when nothing
+/// qualifies.
 pub async fn prune_operational_history(
     db: &AcquireDb,
     now_secs: i64,
 ) -> Result<AcquireRetention, DbError> {
     let now_ms = now_secs.saturating_mul(1_000);
     let cutoff_ms = now_ms.saturating_sub(RETENTION_DAYS * DAY_MS);
-    let orphaned_download_attempts = drain_chunks_no_params(
+    let orphaned_download_attempts = prune_by_ids(
         db,
+        "acquire.retention.download_attempts.candidates",
         "acquire.retention.download_attempts",
-        PRUNE_ORPHANED_COMPLETE_ATTEMPTS_CHUNK.text(),
+        |conn| {
+            conn.prepare_cached(ORPHANED_COMPLETE_ATTEMPT_CANDIDATES.text())?
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect()
+        },
+        |tx, ids_json| {
+            tx.prepare_cached(DELETE_ORPHANED_COMPLETE_ATTEMPTS_BY_IDS.text())?
+                .execute(params![ids_json])
+        },
     )
     .await?;
-    let new_release_feed = drain_chunks_ms(
+    let today = crate::requests::service::today_utc(now_secs);
+    let today_read = today.clone();
+    let new_release_feed = prune_by_ids(
         db,
+        "acquire.retention.new_release_feed.candidates",
         "acquire.retention.new_release_feed",
-        sql::PRUNE_NEW_RELEASE_FEED_CHUNK.text(),
-        cutoff_ms,
+        move |conn| {
+            conn.prepare_cached(sql::NEW_RELEASE_FEED_CANDIDATES.text())?
+                .query_map(params![cutoff_ms, &today_read], |row| {
+                    row.get::<_, String>(0)
+                })?
+                .collect()
+        },
+        move |tx, ids_json| {
+            tx.prepare_cached(sql::DELETE_NEW_RELEASE_FEED_BY_IDS.text())?
+                .execute(params![ids_json, cutoff_ms, &today])
+        },
     )
     .await?;
-    let drop_import_jobs = drain_chunks_ms(
+    let drop_import_jobs = prune_by_ids(
         db,
+        "acquire.retention.drop_import_jobs.candidates",
         "acquire.retention.drop_import_jobs",
-        sql::PRUNE_DROP_IMPORT_JOBS_CHUNK.text(),
-        cutoff_ms,
+        move |conn| {
+            conn.prepare_cached(sql::DROP_IMPORT_JOB_CANDIDATES.text())?
+                .query_map(params![cutoff_ms], |row| row.get::<_, String>(0))?
+                .collect()
+        },
+        move |tx, ids_json| {
+            tx.prepare_cached(sql::DELETE_DROP_IMPORT_JOBS_BY_IDS.text())?
+                .execute(params![ids_json, cutoff_ms])
+        },
     )
     .await?;
     Ok(AcquireRetention {
@@ -65,42 +98,40 @@ pub async fn prune_operational_history(
     })
 }
 
-async fn drain_chunks_no_params(
+async fn prune_by_ids<R, W>(
     db: &AcquireDb,
-    op: &'static str,
-    sql: &'static str,
-) -> Result<u64, DbError> {
+    read_op: &'static str,
+    write_op: &'static str,
+    read_candidates: R,
+    delete_by_ids: W,
+) -> Result<u64, DbError>
+where
+    R: Fn(&rusqlite::Connection) -> rusqlite::Result<Vec<String>> + Clone + Send + 'static,
+    W: Fn(&rusqlite::Transaction<'_>, &str) -> rusqlite::Result<usize> + Clone + Send + 'static,
+{
     let mut total = 0u64;
     loop {
-        let deleted = db
+        let read_fn = read_candidates.clone();
+        let ids = db
             .db()
-            .write(Lane::Background, op, move |tx| {
-                Ok::<_, DbError>(tx.prepare_cached(sql)?.execute([])?)
-            })
+            .read_long_async(read_op, move |conn| Ok::<_, DbError>(read_fn(conn)?))
             .await?;
-        total += deleted as u64;
-        if deleted < CHUNK_LIMIT {
+        if ids.is_empty() {
             return Ok(total);
         }
-    }
-}
-
-async fn drain_chunks_ms(
-    db: &AcquireDb,
-    op: &'static str,
-    sql: &'static str,
-    cutoff_ms: i64,
-) -> Result<u64, DbError> {
-    let mut total = 0u64;
-    loop {
+        let fetched = ids.len();
+        let ids_json = serde_json::to_string(&ids).map_err(|error| {
+            DbError::from(rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
+        })?;
+        let delete_fn = delete_by_ids.clone();
         let deleted = db
             .db()
-            .write(Lane::Background, op, move |tx| {
-                Ok::<_, DbError>(tx.prepare_cached(sql)?.execute(params![cutoff_ms])?)
+            .write(Lane::Background, write_op, move |tx| {
+                Ok::<_, DbError>(delete_fn(tx, &ids_json)?)
             })
             .await?;
         total += deleted as u64;
-        if deleted < CHUNK_LIMIT {
+        if fetched < CHUNK_LIMIT || deleted == 0 {
             return Ok(total);
         }
     }

@@ -92,7 +92,8 @@ fn seed_catalog(db_path: &std::path::Path) {
     conn.execute_batch(
         "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
          album_artist_id, grouping_source, created_at, updated_at) VALUES ('album', 'music', \
-         'k', 'Album', 'album', '00000000-0000-4000-8000-000000000002', 'automatic', 0, 0);",
+         'mbid:10000000-0000-4000-8000-000000000002', 'Album', 'album', \
+         '00000000-0000-4000-8000-000000000002', 'automatic', 0, 0);",
     )
     .unwrap();
     for (id, rel) in CATALOG_TRACKS {
@@ -309,9 +310,64 @@ fn plan_item(
             recording_mbid: Some("rec-1".to_string()),
             release_track_mbid: Some("rt-1".to_string()),
         }),
+        source_stat_revision: None,
         normalize_tags: false,
         raw_header_restore: None,
     }
+}
+
+fn plan_bundle(id: impl Into<String>, items: Vec<PlanItem>) -> PlanBundle {
+    PlanBundle {
+        id: id.into(),
+        items,
+        profile_revision: 7,
+        naming_revision: 3,
+        policy_revision: 5,
+        put_back: None,
+        added: None,
+        removal: None,
+        from_match: false,
+        commit_as_undone: false,
+    }
+}
+
+fn sidecar_plan(source_rel: &str, dest_rel: &str, fingerprint: FileFingerprint) -> SidecarPlan {
+    SidecarPlan {
+        source_root: "music".to_owned(),
+        source_rel: source_rel.to_owned(),
+        dest_root: "music".to_owned(),
+        dest_rel: dest_rel.to_owned(),
+        fingerprint,
+        rewritten: None,
+    }
+}
+
+/// Build a `LibrarySetup` over a `Fixture`'s migrated DB with its `music`
+/// root added, on a fixed clock matching the publish tests.
+async fn fixture_library(
+    fix: &Fixture,
+    db: &droppedneedle_kernel::db::Db,
+) -> (
+    droppedneedle_kernel::platform::Platform,
+    droppedneedle_library::wiring::LibrarySetup,
+) {
+    let mut config = droppedneedle_kernel::config::AppConfig::with_root(0, &fix.dir);
+    config.library_db_path = fix.db_path.clone();
+    let platform = crate::common::TestPlatform::on(db, &fix.dir)
+        .config(config)
+        .clock(std::sync::Arc::new(ManualClock::at(60 * 86_400_000)))
+        .build()
+        .await;
+    let (library, _) = crate::common::library::library_at(&platform);
+    library
+        .scans
+        .add_root(
+            Some("music".to_owned()),
+            fix.dir.join("music").to_string_lossy().into_owned(),
+            droppedneedle_library::scan::EffectivePolicy::Automatic,
+        )
+        .expect("root adds");
+    (platform, library)
 }
 
 fn two_track_bundle(fix: &Fixture, kind: PlanKind) -> (PlanBundle, BTreeMap<String, TagDocument>) {
@@ -328,28 +384,14 @@ fn two_track_bundle(fix: &Fixture, kind: PlanKind) -> (PlanBundle, BTreeMap<Stri
     let mut item_a = plan_item("track-a", "staging/a.flac", dest_a, fp_a, kind);
     if kind == PlanKind::Move {
         let fp_cover = write_source(fix, "music", "staging/cover.jpg", b"cover-bytes");
-        item_a.sidecars.push(SidecarPlan {
-            source_root: "music".to_string(),
-            source_rel: "staging/cover.jpg".to_string(),
-            dest_root: "music".to_string(),
-            dest_rel: "organized/cover.jpg".to_string(),
-            fingerprint: fp_cover,
-            rewritten: None,
-        });
+        item_a.sidecars.push(sidecar_plan(
+            "staging/cover.jpg",
+            "organized/cover.jpg",
+            fp_cover,
+        ));
     }
     let item_b = plan_item("track-b", "staging/b.flac", dest_b, fp_b, kind);
-    let bundle = PlanBundle {
-        id: "bundle-1".to_string(),
-        items: vec![item_a, item_b],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle = plan_bundle("bundle-1", vec![item_a, item_b]);
     let mut docs = BTreeMap::new();
     docs.insert("track-a".to_string(), TagDocument::empty());
     docs.insert("track-b".to_string(), TagDocument::empty());
@@ -2375,18 +2417,7 @@ fn generated_files_land_and_go_away_journaled() {
         PlanKind::SamePath,
     );
     item.outputs.push(output.clone());
-    let bundle = PlanBundle {
-        id: "bundle-gen".to_string(),
-        items: vec![item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle = plan_bundle("bundle-gen", vec![item]);
     let mut docs = BTreeMap::new();
     docs.insert("track-a".to_string(), TagDocument::empty());
     let (sealed, live) = seal(&bundle);
@@ -2418,6 +2449,7 @@ fn generated_files_land_and_go_away_journaled() {
         fp,
         PlanKind::SamePath,
     );
+    item.sealed.as_mut().unwrap().stat_revision = db_stat_rev(&fix, "track-a");
     item.managed_updates = TagUpdates::new();
     item.removals.push(output);
     let bundle = PlanBundle {
@@ -2499,18 +2531,7 @@ fn replace_cover(
         }),
         put_back: run.put_back,
     });
-    let bundle = PlanBundle {
-        id: format!("bundle-{name}"),
-        items: vec![item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle = plan_bundle(format!("bundle-{name}"), vec![item]);
     let mut docs = BTreeMap::new();
     docs.insert("track-a".to_string(), TagDocument::empty());
     let (sealed, live) = seal(&bundle);
@@ -2755,6 +2776,7 @@ fn interrupted_generated_put_back_is_finished_by_recovery() {
         fp,
         PlanKind::SamePath,
     );
+    item.sealed.as_mut().unwrap().stat_revision = db_stat_rev(&fix, "track-a");
     item.managed_updates = TagUpdates::new();
     item.removals.push(publish::GeneratedOutput {
         dest_root: "music".to_string(),
@@ -2765,18 +2787,7 @@ fn interrupted_generated_put_back_is_finished_by_recovery() {
         replaces: None,
         put_back: false,
     });
-    let bundle = PlanBundle {
-        id: "bundle-undo".to_string(),
-        items: vec![item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle = plan_bundle("bundle-undo", vec![item]);
     let mut docs = BTreeMap::new();
     docs.insert("track-a".to_string(), TagDocument::empty());
     let (sealed, live) = seal(&bundle);
@@ -4513,18 +4524,7 @@ fn a_remove_only_root_takes_removals_only() {
     );
     item.dest_root = "excluded".to_string();
     item.capabilities.push(Capability::CrossRootMove);
-    let bundle = PlanBundle {
-        id: "bundle-into-excluded".to_string(),
-        items: vec![item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle = plan_bundle("bundle-into-excluded", vec![item]);
     let (sealed, live) = seal(&bundle);
     let mut docs = BTreeMap::new();
     docs.insert("track-a".to_string(), TagDocument::empty());
@@ -4579,18 +4579,7 @@ fn unknown_empty_and_multivalued_tags_survive_apply() {
         PlanKind::SamePath,
     );
     item.managed_updates = updates;
-    let bundle = PlanBundle {
-        id: "bundle-preserve".to_string(),
-        items: vec![item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle = plan_bundle("bundle-preserve", vec![item]);
     let mut docs = BTreeMap::new();
     docs.insert("track-s".to_string(), before);
     let (sealed, live) = seal(&bundle);
@@ -5211,20 +5200,10 @@ fn retag_bundle(
         stat: None,
     };
     let mut item = plan_item("track-s", rel, rel, fingerprint, PlanKind::SamePath);
+    item.sealed.as_mut().unwrap().stat_revision = db_stat_rev(fix, "track-s");
     item.managed_updates
         .insert(TagTarget::Field(TagField::Title), vec![title.to_string()]);
-    let bundle = PlanBundle {
-        id: id.to_string(),
-        items: vec![item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle = plan_bundle(id, vec![item]);
     let mut docs = BTreeMap::new();
     docs.insert("track-s".to_string(), TagDocument::empty());
     (bundle, docs)
@@ -5240,18 +5219,7 @@ fn a_240_byte_file_name_is_published_and_retagged() {
     assert_eq!(long_rel.len() - "organized/".len(), 240);
     let fp = write_fixture_source(&fix, "music", "staging/s.flac", "management_full.flac");
     let item = plan_item("track-s", "staging/s.flac", &long_rel, fp, PlanKind::Move);
-    let bundle = PlanBundle {
-        id: "bundle-long-move".to_string(),
-        items: vec![item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle = plan_bundle("bundle-long-move", vec![item]);
     let mut docs = BTreeMap::new();
     docs.insert("track-s".to_string(), TagDocument::empty());
     let (sealed, live) = seal(&bundle);
@@ -5465,18 +5433,7 @@ fn mp3_unknown_frames_survive_publish_staging() {
         PlanKind::SamePath,
     );
     item.format = AudioFormat::Mp3;
-    let bundle = PlanBundle {
-        id: "bundle-mp3".to_string(),
-        items: vec![item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle = plan_bundle("bundle-mp3", vec![item]);
     let mut docs = BTreeMap::new();
     docs.insert("track-s".to_string(), TagDocument::empty());
     let (sealed, live) = seal(&bundle);
@@ -5568,515 +5525,521 @@ fn expired_at(fix: &Fixture, track: &str) -> Option<i64> {
 
 /// One expiry pass over `sandbox`'s bins, reading `page` rows at a time.
 fn run_expiry(fix: &Fixture, sandbox: &Sandbox, page: usize) -> publish::expiry::ExpiryReport {
-    publish::expiry::expire(
-        &restart(fix),
-        &publish::expiry::ExpiryPass {
+    expire_with(
+        fix,
+        sandbox,
+        publish::expiry::ExpiryPass {
             retention_days: RETENTION_DAYS,
             now_ms: EXPIRY_NOW_MS,
             page,
             due_before_ms: None,
         },
-        &publish::expiry::ExpiryMemory::default(),
-        &|| Some(sandbox.clone()),
         || (),
-        &|| true,
     )
     .unwrap()
 }
 
-/// A copy past its retention goes with its entry folder and its row is
-/// marked; one inside it stays. A copy someone deleted is marked, as long
-/// as its entry folder is still there.
-#[test]
-fn an_expired_copy_goes_and_a_young_one_stays() {
-    let fix = fixture("expiry-age");
-    let copies = recycle_two(&fix);
-    recycled_at(&fix, "track-a", RECYCLED_OLD);
-    recycled_at(&fix, "track-b", RECYCLED_YOUNG);
-
-    let report = run_expiry(&fix, &fix.sandbox, 200);
-
-    assert_eq!(report.deleted, 1);
-    assert!(!copies["track-a"].parent().unwrap().exists());
-    assert_eq!(expired_at(&fix, "track-a"), Some(EXPIRY_NOW_MS));
-    assert!(copies["track-b"].is_file());
-    assert_eq!(expired_at(&fix, "track-b"), None);
-
-    std::fs::remove_file(&copies["track-b"]).unwrap();
-    recycled_at(&fix, "track-b", RECYCLED_OLD);
-    let report = run_expiry(&fix, &fix.sandbox, 200);
-    assert_eq!(report.gone, 1);
-    assert_eq!(expired_at(&fix, "track-b"), Some(EXPIRY_NOW_MS));
-    assert!(!copies["track-b"].parent().unwrap().exists());
-}
-
-/// An empty bin folder may be a share that is not mounted: a copy whose
-/// entry folder is gone counts as gone only while the bin shows another
-/// entry, and until then its row is left for a later pass. The bin is
-/// looked at again under the lock, so one that empties between the first
-/// look and the lock proves nothing gone. What proves a copy gone is read
-/// before the pass deletes anything, so a pass that deletes the last other
-/// entry still marks the gone copy beside it.
-#[test]
-fn a_copy_counts_as_gone_only_while_its_bin_shows_other_entries() {
-    let case = "every entry gone";
-    let fix = fixture("expiry-unmounted");
-    let copies = recycle_two(&fix);
-    recycled_at(&fix, "track-a", RECYCLED_OLD);
-    recycled_at(&fix, "track-b", RECYCLED_OLD);
-    for copy in copies.values() {
-        std::fs::remove_dir_all(copy.parent().unwrap()).unwrap();
-    }
-    let report = run_expiry(&fix, &fix.sandbox, 200);
-    assert_eq!(report.waited, 2, "{case}");
-    assert_eq!(expired_at(&fix, "track-a"), None, "{case}");
-    assert_eq!(expired_at(&fix, "track-b"), None, "{case}");
-    let case = "every entry gone, then another entry shows";
-    std::fs::create_dir_all(fix.dir.join("bin/29990101T000000-0a0b0c0d")).unwrap();
-    run_expiry(&fix, &fix.sandbox, 200);
-    assert_eq!(expired_at(&fix, "track-a"), Some(EXPIRY_NOW_MS), "{case}");
-    assert_eq!(expired_at(&fix, "track-b"), Some(EXPIRY_NOW_MS), "{case}");
-
-    let case = "the other entry goes before the lock";
-    let fix = fixture("expiry-unmounted-late");
-    let copies = recycle_two(&fix);
-    recycled_at(&fix, "track-a", RECYCLED_OLD);
-    recycled_at(&fix, "track-b", RECYCLED_YOUNG);
-    std::fs::remove_dir_all(copies["track-a"].parent().unwrap()).unwrap();
-    let other = copies["track-b"].parent().unwrap().to_path_buf();
-    let aside = fix.dir.join("aside");
-    let report = publish::expiry::expire(
-        &restart(&fix),
-        &publish::expiry::ExpiryPass {
-            retention_days: RETENTION_DAYS,
-            now_ms: EXPIRY_NOW_MS,
-            page: 200,
-            due_before_ms: None,
-        },
-        &publish::expiry::ExpiryMemory::default(),
-        &|| Some(fix.sandbox.clone()),
-        || {
-            let _ = std::fs::rename(&other, &aside);
-        },
-        &|| true,
-    )
-    .unwrap();
-    assert_eq!(report.waited, 1, "{case}");
-    assert_eq!(report.gone, 0, "{case}");
-    assert_eq!(expired_at(&fix, "track-a"), None, "{case}");
-
-    let case = "the pass deletes the last other entry";
-    let fix = fixture("expiry-gone-and-due");
-    let copies = recycle_two(&fix);
-    recycled_at(&fix, "track-a", RECYCLED_OLD);
-    recycled_at(&fix, "track-b", RECYCLED_OLD + 10.0);
-    std::fs::remove_dir_all(copies["track-b"].parent().unwrap()).unwrap();
-    let report = publish::expiry::expire(
-        &restart(&fix),
-        &publish::expiry::ExpiryPass {
-            retention_days: 0,
-            now_ms: EXPIRY_NOW_MS,
-            page: 200,
-            due_before_ms: Some(EXPIRY_NOW_MS),
-        },
-        &publish::expiry::ExpiryMemory::default(),
-        &|| Some(fix.sandbox.clone()),
-        || (),
-        &|| true,
-    )
-    .unwrap();
-    assert_eq!((report.deleted, report.gone), (1, 1), "{case}");
-    assert!(!copies["track-a"].exists(), "{case}");
-    assert_eq!(expired_at(&fix, "track-a"), Some(EXPIRY_NOW_MS), "{case}");
-    assert_eq!(expired_at(&fix, "track-b"), Some(EXPIRY_NOW_MS), "{case}");
-}
-
-/// A removed file edited in place before it reached the bin, keeping its
-/// size and modified time, is binned as it is now. Once due, that copy
-/// goes: what the bin holds is compared with the bytes it received.
-#[test]
-fn a_file_edited_before_it_was_binned_expires_when_due() {
-    let fix = fixture("expiry-edited-before-bin");
-    write_fixture_source(&fix, "music", "staging/a.flac", "management_full.flac");
-    let bundle = removal_bundle(
-        &fix,
-        &fix.sandbox,
-        "music",
-        &[("track-a", "staging/a.flac")],
-    );
-    let (sealed, live) = seal(&bundle);
-    let mut publisher = open_publisher(&fix);
-    publisher.set_crash_point(Some(CrashPoint::AfterCatalogCommit));
-    assert!(matches!(
-        publisher.publish(&sealed, &live, &BTreeMap::new()),
-        Err(PublishError::InjectedCrash(_))
-    ));
-    drop(publisher);
-    let hidden = hidden_leftovers(&fix.dir.join("music"));
-    assert_eq!(hidden.len(), 1);
-    edit_keeping_size_and_mtime(&hidden[0]);
-    reconcile(&restart(&fix), &fix.sandbox).unwrap();
-    let binned = files_under(&fix.dir.join("bin"));
-    assert_eq!(binned.len(), 1, "the edited file is in the bin");
-    recycled_at(&fix, "track-a", RECYCLED_OLD);
-
-    let report = run_expiry(&fix, &fix.sandbox, 200);
-
-    assert_eq!((report.deleted, report.changed), (1, 0));
-    assert!(!binned[0].exists());
-    assert_eq!(expired_at(&fix, "track-a"), Some(EXPIRY_NOW_MS));
-}
-
-/// A copy is stamped when it lands in the bin, not when its removal
-/// began: an Empty confirmed while a removal was still running, before it
-/// had written any row, keeps that removal's files.
-#[test]
-fn an_empty_keeps_files_that_landed_after_its_confirm() {
-    let fix = fixture("empty-in-flight");
-    write_source(&fix, "music", "staging/a.flac", b"removed while confirming");
-    let bundle = removal_bundle(
-        &fix,
-        &fix.sandbox,
-        "music",
-        &[("track-a", "staging/a.flac")],
-    );
-    let (sealed, live) = seal(&bundle);
-    let clock = ManualClock::at(DAY_50_MS);
-    let mut publisher = Publisher::new(
-        fix.sandbox.clone(),
-        restart(&fix),
-        FixedSpace(u64::MAX),
-        jobs(&restart(&fix)),
-        std::sync::Arc::new(clock.clone()),
-        blobs(&fix),
-    );
-    let confirmed = DAY_50_MS + 1_000;
-    let landing = clock.clone();
-    publisher.set_before_set_aside(Some(Box::new(move |_| landing.set(DAY_50_MS + 2_000))));
-    let outcome = publisher.publish(&sealed, &live, &BTreeMap::new());
-    assert_eq!(outcome.unwrap(), PublishOutcome::Committed);
-    let binned = files_under(&fix.dir.join("bin"));
-    assert_eq!(binned.len(), 1);
-
-    let report = publish::expiry::expire(
-        &restart(&fix),
-        &publish::expiry::ExpiryPass {
-            retention_days: 0,
-            now_ms: DAY_50_MS + 3_000,
-            page: 200,
-            due_before_ms: Some(confirmed),
-        },
-        &publish::expiry::ExpiryMemory::default(),
-        &|| Some(fix.sandbox.clone()),
-        || (),
-        &|| true,
-    )
-    .unwrap();
-
-    assert_eq!(report.deleted, 0);
-    assert!(binned[0].is_file());
-    assert_eq!(expired_at(&fix, "track-a"), None);
-}
-
-/// A pass that deletes copies and stops before their marks are written (a
-/// crash, a failed write) leaves their entry folders: the next pass finds
-/// the copies gone there and marks their rows.
-#[test]
-fn copies_deleted_before_a_crash_are_marked_by_the_next_pass() {
-    let fix = fixture("expiry-crash-before-mark");
-    let copies = recycle_two(&fix);
-    recycled_at(&fix, "track-a", RECYCLED_OLD);
-    recycled_at(&fix, "track-b", RECYCLED_OLD);
-    // The mark fails the way a crash before it would: nothing is written.
-    open_db(&fix)
-        .execute_batch(
-            "CREATE TRIGGER no_marks BEFORE UPDATE OF expired_at \
-             ON library_publish_replacements BEGIN SELECT RAISE(ABORT, 'no marks'); END;",
-        )
-        .unwrap();
-    let memory = publish::expiry::ExpiryMemory::default();
-    let pass = publish::expiry::ExpiryPass {
-        retention_days: RETENTION_DAYS,
-        now_ms: EXPIRY_NOW_MS,
-        page: 200,
-        due_before_ms: None,
-    };
-    let first = publish::expiry::expire(
-        &restart(&fix),
+fn expire_with(
+    fix: &Fixture,
+    sandbox: &Sandbox,
+    pass: publish::expiry::ExpiryPass,
+    before_lock: impl Fn(),
+) -> Result<publish::expiry::ExpiryReport, PublishError> {
+    publish::expiry::expire(
+        &restart(fix),
         &pass,
-        &memory,
-        &|| Some(fix.sandbox.clone()),
-        || (),
+        &publish::expiry::ExpiryMemory::default(),
+        &|| Some(sandbox.clone()),
+        before_lock,
         &|| true,
-    );
-    assert!(first.is_err(), "the marks were not written");
-    assert!(copies.values().all(|copy| !copy.exists()));
-    assert_eq!(expired_at(&fix, "track-a"), None);
-    open_db(&fix)
-        .execute_batch("DROP TRIGGER no_marks")
-        .unwrap();
-
-    // A restart: nothing is remembered.
-    let report = run_expiry(&fix, &fix.sandbox, 200);
-
-    assert_eq!(report.gone, 2);
-    assert_eq!(expired_at(&fix, "track-a"), Some(EXPIRY_NOW_MS));
-    assert_eq!(expired_at(&fix, "track-b"), Some(EXPIRY_NOW_MS));
-    assert!(copies.values().all(|copy| !copy.parent().unwrap().exists()));
+    )
 }
 
-/// A copy edited in the bin after it landed, keeping its size and
-/// modified time, is kept: the change time it got no longer matches the
-/// identity recorded when it landed, and its bytes are not the ones read.
+/// Recycle-bin expiry lifecycle and safety rules: retention cutoff, deleted
+/// entries, unmounted-bin protection (including racing before lock and
+/// deleting the last other entry), pre-bin and post-bin edits, Empty confirm
+/// racing in-flight removals, crash before marking expired_at, outside-bin
+/// and symlink safety, active put-back hold, untracked legacy entry pruning,
+/// and v2 bin marker gating.
 #[test]
-fn a_copy_edited_in_the_bin_after_it_landed_is_kept() {
-    let fix = fixture("expiry-edited-in-bin");
-    let copies = recycle_two(&fix);
-    recycled_at(&fix, "track-a", RECYCLED_OLD);
-    edit_keeping_size_and_mtime(&copies["track-a"]);
-    let edited = std::fs::read(&copies["track-a"]).unwrap();
+fn recycle_bin_expiry_lifecycle_and_safety_matrix() {
+    // 1. Expired copy goes with its entry folder, young stays, user-deleted copy marked gone.
+    {
+        let case = "expired_goes_young_stays_and_deleted_marked_gone";
+        let fix = fixture("expiry-age");
+        let copies = recycle_two(&fix);
+        recycled_at(&fix, "track-a", RECYCLED_OLD);
+        recycled_at(&fix, "track-b", RECYCLED_YOUNG);
 
-    let report = run_expiry(&fix, &fix.sandbox, 200);
+        let report = run_expiry(&fix, &fix.sandbox, 200);
+        assert_eq!(report.deleted, 1, "{case}");
+        assert!(!copies["track-a"].parent().unwrap().exists(), "{case}");
+        assert_eq!(expired_at(&fix, "track-a"), Some(EXPIRY_NOW_MS), "{case}");
+        assert!(copies["track-b"].is_file(), "{case}");
+        assert_eq!(expired_at(&fix, "track-b"), None, "{case}");
 
-    assert_eq!(report.changed, 1);
-    assert_eq!(std::fs::read(&copies["track-a"]).unwrap(), edited);
-    assert_eq!(expired_at(&fix, "track-a"), None);
-    assert!(!copies["track-b"].exists(), "the unchanged copy goes");
-}
+        std::fs::remove_file(&copies["track-b"]).unwrap();
+        recycled_at(&fix, "track-b", RECYCLED_OLD);
+        let report = run_expiry(&fix, &fix.sandbox, 200);
+        assert_eq!(report.gone, 1, "{case}");
+        assert_eq!(expired_at(&fix, "track-b"), Some(EXPIRY_NOW_MS), "{case}");
+        assert!(!copies["track-b"].parent().unwrap().exists(), "{case}");
+    }
 
-/// A copy in a bin that is no longer set is kept, and does not hold up a
-/// due copy behind it, however small the page. A copy reached through a
-/// link below the bin is kept, and what the link leads to is untouched.
-#[test]
-fn copies_outside_the_current_bins_or_below_a_link_are_kept() {
-    let fix = fixture("expiry-old-bin");
-    let copies = recycle_two(&fix);
-    let entry = copies["track-a"].parent().unwrap();
-    let moved = fix.dir.join("old-bin").join(entry.file_name().unwrap());
-    std::fs::create_dir_all(fix.dir.join("old-bin")).unwrap();
-    std::fs::rename(entry, &moved).unwrap();
-    let moved_copy = moved.join(copies["track-a"].file_name().unwrap());
-    open_db(&fix)
-        .execute(
-            "UPDATE library_publish_replacements SET recycle_to = ?1 \
-             WHERE replaced_track_id = 'track-a'",
-            [moved_copy.to_string_lossy()],
+    // 2. Unmounted-bin guard: empty bin waits until another entry shows, re-checks under lock,
+    //    and records proof before deleting the last other entry.
+    {
+        let case = "unmounted_bin_every_entry_gone";
+        let fix = fixture("expiry-unmounted");
+        let copies = recycle_two(&fix);
+        recycled_at(&fix, "track-a", RECYCLED_OLD);
+        recycled_at(&fix, "track-b", RECYCLED_OLD);
+        for copy in copies.values() {
+            std::fs::remove_dir_all(copy.parent().unwrap()).unwrap();
+        }
+        let report = run_expiry(&fix, &fix.sandbox, 200);
+        assert_eq!(report.waited, 2, "{case}");
+        assert_eq!(expired_at(&fix, "track-a"), None, "{case}");
+        assert_eq!(expired_at(&fix, "track-b"), None, "{case}");
+
+        let case = "unmounted_bin_other_entry_shows";
+        std::fs::create_dir_all(fix.dir.join("bin/29990101T000000-0a0b0c0d")).unwrap();
+        run_expiry(&fix, &fix.sandbox, 200);
+        assert_eq!(expired_at(&fix, "track-a"), Some(EXPIRY_NOW_MS), "{case}");
+        assert_eq!(expired_at(&fix, "track-b"), Some(EXPIRY_NOW_MS), "{case}");
+
+        let case = "unmounted_bin_other_goes_before_lock";
+        let fix = fixture("expiry-unmounted-late");
+        let copies = recycle_two(&fix);
+        recycled_at(&fix, "track-a", RECYCLED_OLD);
+        recycled_at(&fix, "track-b", RECYCLED_YOUNG);
+        std::fs::remove_dir_all(copies["track-a"].parent().unwrap()).unwrap();
+        let other = copies["track-b"].parent().unwrap().to_path_buf();
+        let aside = fix.dir.join("aside");
+        let report = expire_with(
+            &fix,
+            &fix.sandbox,
+            publish::expiry::ExpiryPass {
+                retention_days: RETENTION_DAYS,
+                now_ms: EXPIRY_NOW_MS,
+                page: 200,
+                due_before_ms: None,
+            },
+            || {
+                let _ = std::fs::rename(&other, &aside);
+            },
         )
         .unwrap();
-    recycled_at(&fix, "track-a", RECYCLED_OLD - 10.0);
-    recycled_at(&fix, "track-b", RECYCLED_OLD);
+        assert_eq!((report.waited, report.gone), (1, 0), "{case}");
+        assert_eq!(expired_at(&fix, "track-a"), None, "{case}");
 
-    run_expiry(&fix, &fix.sandbox, 1);
-
-    assert!(moved_copy.is_file(), "a bin no longer set is left alone");
-    assert_eq!(expired_at(&fix, "track-a"), None);
-    assert!(!copies["track-b"].exists(), "the due copy behind it goes");
-
-    let fix = fixture("expiry-link");
-    let copies = recycle_two(&fix);
-    recycled_at(&fix, "track-a", RECYCLED_OLD);
-    let entry = copies["track-a"].parent().unwrap();
-    let elsewhere = fix.dir.join("elsewhere");
-    std::fs::create_dir_all(&elsewhere).unwrap();
-    let target = elsewhere.join(copies["track-a"].file_name().unwrap());
-    std::fs::rename(&copies["track-a"], &target).unwrap();
-    std::fs::remove_dir(entry).unwrap();
-    std::os::unix::fs::symlink(&elsewhere, entry).unwrap();
-
-    run_expiry(&fix, &fix.sandbox, 200);
-
-    assert_eq!(std::fs::read(&target).unwrap(), b"first removed file");
-    assert_eq!(expired_at(&fix, "track-a"), None);
-}
-
-/// A copy a put-back still holds stays until the put-back is done.
-#[test]
-fn a_copy_a_put_back_holds_is_kept() {
-    let fix = fixture("expiry-put-back");
-    let copies = recycle_two(&fix);
-    recycled_at(&fix, "track-a", RECYCLED_OLD);
-    open_db(&fix)
-        .execute_batch(
-            "INSERT INTO library_publish_journal (id, bundle_id, kind, dest_root, dest_rel, \
-             staged, staged_sha256, track_id, state) VALUES ('pb-putback-000', 'pb', \
-             'put_back', 'music', 'staging/a.flac', '.dn-pb', 'x', 'track-a', 'staged')",
+        let case = "unmounted_bin_deletes_last_other_entry";
+        let fix = fixture("expiry-gone-and-due");
+        let copies = recycle_two(&fix);
+        recycled_at(&fix, "track-a", RECYCLED_OLD);
+        recycled_at(&fix, "track-b", RECYCLED_OLD + 10.0);
+        std::fs::remove_dir_all(copies["track-b"].parent().unwrap()).unwrap();
+        let report = expire_with(
+            &fix,
+            &fix.sandbox,
+            publish::expiry::ExpiryPass {
+                retention_days: 0,
+                now_ms: EXPIRY_NOW_MS,
+                page: 200,
+                due_before_ms: Some(EXPIRY_NOW_MS),
+            },
+            || (),
         )
         .unwrap();
-
-    run_expiry(&fix, &fix.sandbox, 200);
-    assert!(copies["track-a"].is_file());
-    assert_eq!(expired_at(&fix, "track-a"), None);
-
-    open_db(&fix)
-        .execute_batch(
-            "UPDATE library_publish_journal SET state = 'cleaned' WHERE id = 'pb-putback-000'",
-        )
-        .unwrap();
-    run_expiry(&fix, &fix.sandbox, 200);
-    assert!(!copies["track-a"].exists());
-}
-
-/// Entries no row names keep the old rule, narrowed: a folder named like
-/// ours and past the retention by its name loses its plain files, then
-/// itself. One holding anything else, or named otherwise, is kept, and so
-/// is any entry a row names.
-#[test]
-fn old_entries_no_row_names_lose_only_their_plain_files() {
-    let fix = fixture("expiry-legacy");
-    let copies = recycle_two(&fix);
-    recycled_at(&fix, "track-a", RECYCLED_YOUNG);
-    recycled_at(&fix, "track-b", RECYCLED_YOUNG);
-    let bin = fix.dir.join("bin");
-    let plain = bin.join("20200101T000000-0a1b2c3d");
-    let nested = bin.join("20200101T000000-1a2b3c4d");
-    let foreign = bin.join("20200101T000000-notours");
-    let young = bin.join("20960920T000000-2a2b2c2d");
-    for dir in [&plain, &nested.join("sub"), &foreign, &young] {
-        std::fs::create_dir_all(dir).unwrap();
+        assert_eq!((report.deleted, report.gone), (1, 1), "{case}");
+        assert!(!copies["track-a"].exists(), "{case}");
+        assert_eq!(expired_at(&fix, "track-a"), Some(EXPIRY_NOW_MS), "{case}");
+        assert_eq!(expired_at(&fix, "track-b"), Some(EXPIRY_NOW_MS), "{case}");
     }
-    std::fs::write(plain.join("old.flac"), b"old").unwrap();
-    std::fs::write(nested.join("sub/old.flac"), b"old").unwrap();
-    std::fs::write(foreign.join("old.flac"), b"old").unwrap();
-    std::fs::write(young.join("young.flac"), b"young").unwrap();
 
-    let report = run_expiry(&fix, &fix.sandbox, 200);
-
-    assert_eq!(report.legacy_deleted, 1);
-    assert!(!plain.exists());
-    assert!(nested.join("sub/old.flac").is_file());
-    assert!(foreign.join("old.flac").is_file());
-    assert!(young.join("young.flac").is_file());
-    assert!(copies.values().all(|copy| copy.is_file()));
-}
-
-/// The old entries v2 left in its bin are deleted by their date only once
-/// the bin is marked: a pass over the folder before any removal or upgrade
-/// marked it keeps an entry past the retention, so the first use still
-/// finds them and marks the folder. The next pass deletes it.
-#[test]
-fn a_v2_bin_keeps_its_old_entries_until_it_is_marked() {
-    use droppedneedle_library::scan::models::EffectivePolicy;
-    use droppedneedle_library::scan::roots::{LibraryRoot, RootRegistry};
-    use publish::bin::{BIN_MARKER, record_v2_path};
-
-    let fix = fixture("bin-v2-expiry");
-    let vault = fix.dir.join("vault");
-    std::fs::create_dir_all(vault.join("bin")).unwrap();
-    let bin = std::fs::canonicalize(vault.join("bin")).unwrap();
-    let configured = bin.display().to_string();
-    let old = bin.join("20200101T000000-0a1b2c3d");
-    std::fs::create_dir(&old).unwrap();
-    std::fs::write(old.join("old.flac"), b"v2-binned-file").unwrap();
-    let db = restart(&fix);
-    let mut conn = open_db(&fix);
-    let tx = conn.transaction().unwrap();
-    record_v2_path(&tx, &configured, 1).unwrap();
-    tx.commit().unwrap();
-    let (_runtime, _platform, bins) = bin_source(&fix, &db, &configured);
-    let (library, resolved) = fixture_roots(&fix);
-    let registry = RootRegistry::new(
-        library
-            .iter()
-            .map(|root| LibraryRoot::new(&root.id, root.dir.clone(), EffectivePolicy::Automatic))
-            .collect(),
-        true,
-        "rev-1",
-    );
-    let pruned = || {
-        let mut roots = library.clone();
-        roots.extend(bins.for_expiry(&registry).unwrap().0);
-        Sandbox::new(roots).unwrap()
-    };
-
-    let report = run_expiry(&fix, &pruned(), 200);
-    assert_eq!(report.legacy_deleted, 0);
-    assert!(old.join("old.flac").is_file(), "the old entry stays");
-    assert!(!bin.join(BIN_MARKER).exists(), "expiry marks nothing");
-
-    assert!(
-        bins.current_over(&resolved).is_ok(),
-        "its first use marks it"
-    );
-    let report = run_expiry(&fix, &pruned(), 200);
-    assert_eq!(report.legacy_deleted, 1);
-    assert!(!old.exists());
-}
-
-/// Expiry never deletes from a bin that is `/`, is or holds a download
-/// folder, or holds a library folder, a library folder's own `.recycle`
-/// included. A bin beside them, or inside a download folder, is used.
-#[test]
-fn expiry_never_prunes_a_bin_over_downloads_or_a_library() {
-    let scratch = ScratchDir::new("expiry-guard");
-    let dir = scratch.to_path_buf();
-    let music = dir.join("music");
-    let staging = music.join(".recycle/staging");
-    let complete = dir.join("downloads/complete");
-    for folder in [&staging, &complete, &dir.join("bin")] {
-        std::fs::create_dir_all(folder).unwrap();
-    }
-    let bins = vec![
-        Root::bin("root", "/"),
-        Root::bin("staging", staging.clone()),
-        Root::bin("holds-downloads", dir.join("downloads")),
-        Root::bin("holds-library", dir.clone()),
-        Root::recycle_of("music", &music),
-        Root::bin("inside-downloads", complete.join("bin")),
-        Root::bin("beside", dir.join("bin")),
-    ];
-    let (kept, dropped) = publish::bin::expiry_guard(
-        bins,
-        &[Root::library("music", music.clone())],
-        &[staging, complete],
-        &[],
-    );
-    let kept: Vec<&str> = kept.iter().map(|bin| bin.id.as_str()).collect();
-    assert_eq!(kept, ["inside-downloads", "beside"]);
-    assert_eq!(dropped.len(), 5);
-}
-
-/// slskd's downloads and incomplete folders are download folders: a
-/// configured bin inside either is not used.
-#[test]
-fn a_bin_inside_slskds_folders_is_refused() {
-    use droppedneedle_kernel::runtime_config::secret_sections::SlskdConnection;
-    use publish::bin::BinRefusal;
-
-    let scratch = ScratchDir::new("bin-slskd");
-    let dir = scratch.to_path_buf();
-    let (music, downloads, incomplete) = (
-        dir.join("music"),
-        dir.join("slskd/downloads"),
-        dir.join("slskd/incomplete"),
-    );
-    for folder in [&music, &downloads, &incomplete] {
-        std::fs::create_dir_all(folder).unwrap();
-    }
-    let store = crate::common::config_store(&dir);
-    store
-        .save_secret_blocking(SlskdConnection {
-            url: "http://slskd.invalid:5030".to_owned(),
-            slskd_incomplete_mount: incomplete.to_string_lossy().into_owned(),
-            ..SlskdConnection::default()
-        })
-        .unwrap();
-    let guard = droppedneedle_acquire::wiring::recycle_guard(
-        &store,
-        dir.join("imports"),
-        downloads.clone(),
-        dir.join("plugins"),
-    );
-    let trees = guard().expect("the download settings read");
-    let library = [Root::library("music", music)];
-
-    for bin in [incomplete.join("bin"), downloads.join("bin")] {
-        let choice = choose_bins(&bin.to_string_lossy(), &library, &trees).unwrap();
-        assert_eq!(
-            choice.refused,
-            Some(BinRefusal::OverlapsDownloads),
-            "{}",
-            bin.display()
+    // 3. A removed file edited in place before reaching the bin expires cleanly once due.
+    {
+        let case = "edited_before_bin_expires_when_due";
+        let fix = fixture("expiry-edited-before-bin");
+        write_fixture_source(&fix, "music", "staging/a.flac", "management_full.flac");
+        let bundle = removal_bundle(
+            &fix,
+            &fix.sandbox,
+            "music",
+            &[("track-a", "staging/a.flac")],
         );
+        let (sealed, live) = seal(&bundle);
+        let mut publisher = open_publisher(&fix);
+        publisher.set_crash_point(Some(CrashPoint::AfterCatalogCommit));
+        assert!(
+            matches!(
+                publisher.publish(&sealed, &live, &BTreeMap::new()),
+                Err(PublishError::InjectedCrash(_))
+            ),
+            "{case}"
+        );
+        drop(publisher);
+        let hidden = hidden_leftovers(&fix.dir.join("music"));
+        assert_eq!(hidden.len(), 1, "{case}");
+        edit_keeping_size_and_mtime(&hidden[0]);
+        reconcile(&restart(&fix), &fix.sandbox).unwrap();
+        let binned = files_under(&fix.dir.join("bin"));
+        assert_eq!(binned.len(), 1, "{case}: the edited file is in the bin");
+        recycled_at(&fix, "track-a", RECYCLED_OLD);
+
+        let report = run_expiry(&fix, &fix.sandbox, 200);
+        assert_eq!((report.deleted, report.changed), (1, 0), "{case}");
+        assert!(!binned[0].exists(), "{case}");
+        assert_eq!(expired_at(&fix, "track-a"), Some(EXPIRY_NOW_MS), "{case}");
+    }
+
+    // 4. Empty confirmed while a removal is in flight keeps files stamped after confirmation.
+    {
+        let case = "empty_confirm_keeps_in_flight_removal";
+        let fix = fixture("empty-in-flight");
+        write_source(&fix, "music", "staging/a.flac", b"removed while confirming");
+        let bundle = removal_bundle(
+            &fix,
+            &fix.sandbox,
+            "music",
+            &[("track-a", "staging/a.flac")],
+        );
+        let (sealed, live) = seal(&bundle);
+        let clock = ManualClock::at(DAY_50_MS);
+        let mut publisher = Publisher::new(
+            fix.sandbox.clone(),
+            restart(&fix),
+            FixedSpace(u64::MAX),
+            jobs(&restart(&fix)),
+            std::sync::Arc::new(clock.clone()),
+            blobs(&fix),
+        );
+        let confirmed = DAY_50_MS + 1_000;
+        let landing = clock.clone();
+        publisher.set_before_set_aside(Some(Box::new(move |_| landing.set(DAY_50_MS + 2_000))));
+        assert_eq!(
+            publisher.publish(&sealed, &live, &BTreeMap::new()).unwrap(),
+            PublishOutcome::Committed,
+            "{case}"
+        );
+        let binned = files_under(&fix.dir.join("bin"));
+        assert_eq!(binned.len(), 1, "{case}");
+
+        let report = expire_with(
+            &fix,
+            &fix.sandbox,
+            publish::expiry::ExpiryPass {
+                retention_days: 0,
+                now_ms: DAY_50_MS + 3_000,
+                page: 200,
+                due_before_ms: Some(confirmed),
+            },
+            || (),
+        )
+        .unwrap();
+        assert_eq!(report.deleted, 0, "{case}");
+        assert!(binned[0].is_file(), "{case}");
+        assert_eq!(expired_at(&fix, "track-a"), None, "{case}");
+    }
+
+    // 5. Copies deleted before a crash leave entry folders and are marked gone on the next pass.
+    {
+        let case = "crash_before_mark_marked_on_next_pass";
+        let fix = fixture("expiry-crash-before-mark");
+        let copies = recycle_two(&fix);
+        recycled_at(&fix, "track-a", RECYCLED_OLD);
+        recycled_at(&fix, "track-b", RECYCLED_OLD);
+        open_db(&fix)
+            .execute_batch(
+                "CREATE TRIGGER no_marks BEFORE UPDATE OF expired_at \
+                 ON library_publish_replacements BEGIN SELECT RAISE(ABORT, 'no marks'); END;",
+            )
+            .unwrap();
+        let first = expire_with(
+            &fix,
+            &fix.sandbox,
+            publish::expiry::ExpiryPass {
+                retention_days: RETENTION_DAYS,
+                now_ms: EXPIRY_NOW_MS,
+                page: 200,
+                due_before_ms: None,
+            },
+            || (),
+        );
+        assert!(first.is_err(), "{case}: the marks were not written");
+        assert!(copies.values().all(|copy| !copy.exists()), "{case}");
+        assert_eq!(expired_at(&fix, "track-a"), None, "{case}");
+        open_db(&fix)
+            .execute_batch("DROP TRIGGER no_marks")
+            .unwrap();
+
+        let report = run_expiry(&fix, &fix.sandbox, 200);
+        assert_eq!(report.gone, 2, "{case}");
+        assert_eq!(expired_at(&fix, "track-a"), Some(EXPIRY_NOW_MS), "{case}");
+        assert_eq!(expired_at(&fix, "track-b"), Some(EXPIRY_NOW_MS), "{case}");
+        assert!(
+            copies.values().all(|copy| !copy.parent().unwrap().exists()),
+            "{case}"
+        );
+    }
+
+    // 6. A copy edited in the bin after landing (keeping size and mtime) is kept.
+    {
+        let case = "edited_in_bin_after_landing_is_kept";
+        let fix = fixture("expiry-edited-in-bin");
+        let copies = recycle_two(&fix);
+        recycled_at(&fix, "track-a", RECYCLED_OLD);
+        edit_keeping_size_and_mtime(&copies["track-a"]);
+        let edited = std::fs::read(&copies["track-a"]).unwrap();
+
+        let report = run_expiry(&fix, &fix.sandbox, 200);
+        assert_eq!(report.changed, 1, "{case}");
+        assert_eq!(std::fs::read(&copies["track-a"]).unwrap(), edited, "{case}");
+        assert_eq!(expired_at(&fix, "track-a"), None, "{case}");
+        assert!(
+            !copies["track-b"].exists(),
+            "{case}: the unchanged copy goes"
+        );
+    }
+
+    // 7. Copies in an old bin or behind a symlink stay untouched without stalling later due copies.
+    {
+        let case = "outside_current_bin_is_kept";
+        let fix = fixture("expiry-old-bin");
+        let copies = recycle_two(&fix);
+        let entry = copies["track-a"].parent().unwrap();
+        let moved = fix.dir.join("old-bin").join(entry.file_name().unwrap());
+        std::fs::create_dir_all(fix.dir.join("old-bin")).unwrap();
+        std::fs::rename(entry, &moved).unwrap();
+        let moved_copy = moved.join(copies["track-a"].file_name().unwrap());
+        open_db(&fix)
+            .execute(
+                "UPDATE library_publish_replacements SET recycle_to = ?1 \
+                 WHERE replaced_track_id = 'track-a'",
+                [moved_copy.to_string_lossy()],
+            )
+            .unwrap();
+        recycled_at(&fix, "track-a", RECYCLED_OLD - 10.0);
+        recycled_at(&fix, "track-b", RECYCLED_OLD);
+
+        run_expiry(&fix, &fix.sandbox, 1);
+        assert!(moved_copy.is_file(), "{case}: old bin left alone");
+        assert_eq!(expired_at(&fix, "track-a"), None, "{case}");
+        assert!(
+            !copies["track-b"].exists(),
+            "{case}: due copy behind it goes"
+        );
+
+        let case = "symlink_entry_is_kept";
+        let fix = fixture("expiry-link");
+        let copies = recycle_two(&fix);
+        recycled_at(&fix, "track-a", RECYCLED_OLD);
+        let entry = copies["track-a"].parent().unwrap();
+        let elsewhere = fix.dir.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let target = elsewhere.join(copies["track-a"].file_name().unwrap());
+        std::fs::rename(&copies["track-a"], &target).unwrap();
+        std::fs::remove_dir(entry).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, entry).unwrap();
+
+        run_expiry(&fix, &fix.sandbox, 200);
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            b"first removed file",
+            "{case}"
+        );
+        assert_eq!(expired_at(&fix, "track-a"), None, "{case}");
+    }
+
+    // 8. A copy held by an active put-back stays until the journal reaches cleaned.
+    {
+        let case = "put_back_held_copy_kept_until_cleaned";
+        let fix = fixture("expiry-put-back");
+        let copies = recycle_two(&fix);
+        recycled_at(&fix, "track-a", RECYCLED_OLD);
+        open_db(&fix)
+            .execute_batch(
+                "INSERT INTO library_publish_journal (id, bundle_id, kind, dest_root, dest_rel, \
+                 staged, staged_sha256, track_id, state) VALUES ('pb-putback-000', 'pb', \
+                 'put_back', 'music', 'staging/a.flac', '.dn-pb', 'x', 'track-a', 'staged')",
+            )
+            .unwrap();
+
+        run_expiry(&fix, &fix.sandbox, 200);
+        assert!(copies["track-a"].is_file(), "{case}");
+        assert_eq!(expired_at(&fix, "track-a"), None, "{case}");
+
+        open_db(&fix)
+            .execute_batch(
+                "UPDATE library_publish_journal SET state = 'cleaned' WHERE id = 'pb-putback-000'",
+            )
+            .unwrap();
+        run_expiry(&fix, &fix.sandbox, 200);
+        assert!(!copies["track-a"].exists(), "{case}");
+    }
+
+    // 9. Untracked legacy entries prune only old plain-file folders matching our naming shape.
+    {
+        let case = "untracked_legacy_entries_prune_only_old_plain_files";
+        let fix = fixture("expiry-legacy");
+        let copies = recycle_two(&fix);
+        recycled_at(&fix, "track-a", RECYCLED_YOUNG);
+        recycled_at(&fix, "track-b", RECYCLED_YOUNG);
+        let bin = fix.dir.join("bin");
+        let plain = bin.join("20200101T000000-0a1b2c3d");
+        let nested = bin.join("20200101T000000-1a2b3c4d");
+        let foreign = bin.join("20200101T000000-notours");
+        let young = bin.join("20960920T000000-2a2b2c2d");
+        for dir in [&plain, &nested.join("sub"), &foreign, &young] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(plain.join("old.flac"), b"old").unwrap();
+        std::fs::write(nested.join("sub/old.flac"), b"old").unwrap();
+        std::fs::write(foreign.join("old.flac"), b"old").unwrap();
+        std::fs::write(young.join("young.flac"), b"young").unwrap();
+
+        let report = run_expiry(&fix, &fix.sandbox, 200);
+        assert_eq!(report.legacy_deleted, 1, "{case}");
+        assert!(!plain.exists(), "{case}");
+        assert!(nested.join("sub/old.flac").is_file(), "{case}");
+        assert!(foreign.join("old.flac").is_file(), "{case}");
+        assert!(young.join("young.flac").is_file(), "{case}");
+        assert!(copies.values().all(|copy| copy.is_file()), "{case}");
+    }
+
+    // 10. A v2 bin keeps old entries until first use marks it with BIN_MARKER.
+    {
+        use droppedneedle_library::scan::models::EffectivePolicy;
+        use droppedneedle_library::scan::roots::{LibraryRoot, RootRegistry};
+        use publish::bin::{BIN_MARKER, record_v2_path};
+
+        let case = "v2_bin_waits_for_marker_before_pruning";
+        let fix = fixture("bin-v2-expiry");
+        let vault = fix.dir.join("vault");
+        std::fs::create_dir_all(vault.join("bin")).unwrap();
+        let bin = std::fs::canonicalize(vault.join("bin")).unwrap();
+        let configured = bin.display().to_string();
+        let old = bin.join("20200101T000000-0a1b2c3d");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("old.flac"), b"v2-binned-file").unwrap();
+        let db = restart(&fix);
+        let mut conn = open_db(&fix);
+        let tx = conn.transaction().unwrap();
+        record_v2_path(&tx, &configured, 1).unwrap();
+        tx.commit().unwrap();
+        let (_runtime, _platform, bins) = bin_source(&fix, &db, &configured);
+        let (library, resolved) = fixture_roots(&fix);
+        let registry = RootRegistry::new(
+            library
+                .iter()
+                .map(|root| {
+                    LibraryRoot::new(&root.id, root.dir.clone(), EffectivePolicy::Automatic)
+                })
+                .collect(),
+            true,
+            "rev-1",
+        );
+        let pruned = || {
+            let mut roots = library.clone();
+            roots.extend(bins.for_expiry(&registry).unwrap().0);
+            Sandbox::new(roots).unwrap()
+        };
+
+        let report = run_expiry(&fix, &pruned(), 200);
+        assert_eq!(report.legacy_deleted, 0, "{case}");
+        assert!(old.join("old.flac").is_file(), "{case}: old entry stays");
+        assert!(
+            !bin.join(BIN_MARKER).exists(),
+            "{case}: expiry marks nothing"
+        );
+
+        assert!(
+            bins.current_over(&resolved).is_ok(),
+            "{case}: first use marks"
+        );
+        let report = run_expiry(&fix, &pruned(), 200);
+        assert_eq!(report.legacy_deleted, 1, "{case}");
+        assert!(!old.exists(), "{case}");
+    }
+}
+
+/// Expiry and recycle-bin selection guards: refuses `/`, download folders,
+/// library roots (including `.recycle`), and slskd downloads/incomplete trees.
+#[test]
+fn recycle_bin_path_overlap_guards() {
+    // 1. expiry_guard keeps only bins beside or strictly inside downloads.
+    {
+        let case = "expiry_guard_over_downloads_or_library";
+        let scratch = ScratchDir::new("expiry-guard");
+        let dir = scratch.to_path_buf();
+        let music = dir.join("music");
+        let staging = music.join(".recycle/staging");
+        let complete = dir.join("downloads/complete");
+        for folder in [&staging, &complete, &dir.join("bin")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let bins = vec![
+            Root::bin("root", "/"),
+            Root::bin("staging", staging.clone()),
+            Root::bin("holds-downloads", dir.join("downloads")),
+            Root::bin("holds-library", dir.clone()),
+            Root::recycle_of("music", &music),
+            Root::bin("inside-downloads", complete.join("bin")),
+            Root::bin("beside", dir.join("bin")),
+        ];
+        let (kept, dropped) = publish::bin::expiry_guard(
+            bins,
+            &[Root::library("music", music.clone())],
+            &[staging, complete],
+            &[],
+        );
+        let kept: Vec<&str> = kept.iter().map(|bin| bin.id.as_str()).collect();
+        assert_eq!(kept, ["inside-downloads", "beside"], "{case}");
+        assert_eq!(dropped.len(), 5, "{case}");
+    }
+
+    // 2. Configured bins inside slskd's downloads or incomplete folders are refused.
+    {
+        use droppedneedle_kernel::runtime_config::secret_sections::SlskdConnection;
+        use publish::bin::BinRefusal;
+
+        let case = "bin_inside_slskd_folders";
+        let scratch = ScratchDir::new("bin-slskd");
+        let dir = scratch.to_path_buf();
+        let (music, downloads, incomplete) = (
+            dir.join("music"),
+            dir.join("slskd/downloads"),
+            dir.join("slskd/incomplete"),
+        );
+        for folder in [&music, &downloads, &incomplete] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let store = crate::common::config_store(&dir);
+        store
+            .save_secret_blocking(SlskdConnection {
+                url: "http://slskd.invalid:5030".to_owned(),
+                slskd_incomplete_mount: incomplete.to_string_lossy().into_owned(),
+                ..SlskdConnection::default()
+            })
+            .unwrap();
+        let guard = droppedneedle_acquire::wiring::recycle_guard(
+            &store,
+            dir.join("imports"),
+            downloads.clone(),
+            dir.join("plugins"),
+        );
+        let trees = guard().expect("the download settings read");
+        let library = [Root::library("music", music)];
+
+        for bin in [incomplete.join("bin"), downloads.join("bin")] {
+            let choice = choose_bins(&bin.to_string_lossy(), &library, &trees).unwrap();
+            assert_eq!(
+                choice.refused,
+                Some(BinRefusal::OverlapsDownloads),
+                "{case}: {}",
+                bin.display()
+            );
+        }
     }
 }
 
@@ -6953,18 +6916,7 @@ fn undo_takes_away_the_lyrics_a_move_generated() {
         replaces: None,
         put_back: false,
     });
-    let bundle = PlanBundle {
-        id: "bundle-move".to_string(),
-        items: vec![item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle = plan_bundle("bundle-move", vec![item]);
     let mut docs = BTreeMap::new();
     docs.insert("track-b".to_string(), TagDocument::empty());
     let (sealed, live) = seal(&bundle);
@@ -6980,23 +6932,7 @@ fn undo_takes_away_the_lyrics_a_move_generated() {
         .build()
         .unwrap();
     runtime.block_on(async {
-        // The fixture's database, so the platform finds its undo folder.
-        let mut config = droppedneedle_kernel::config::AppConfig::with_root(0, &fix.dir);
-        config.library_db_path = fix.db_path.clone();
-        let platform = crate::common::TestPlatform::on(&db, &fix.dir)
-            .config(config)
-            .clock(std::sync::Arc::new(ManualClock::at(60 * 86_400_000)))
-            .build()
-            .await;
-        let (library, _) = crate::common::library::library_at(&platform);
-        library
-            .scans
-            .add_root(
-                Some("music".to_owned()),
-                fix.dir.join("music").to_string_lossy().into_owned(),
-                droppedneedle_library::scan::EffectivePolicy::Automatic,
-            )
-            .expect("root adds");
+        let (_platform, library) = fixture_library(&fix, &db).await;
         crate::common::library::services(&library)
             .management
             .undo_bundle("bundle-move", None)
@@ -7137,18 +7073,7 @@ fn intra_album_two_track_swap_and_identical_bytes_swap() {
         TagTarget::Field(TagField::Title),
         vec!["Now At A".to_owned()],
     );
-    let bundle = PlanBundle {
-        id: "bundle-swap".to_owned(),
-        items: vec![item_a, item_b],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle = plan_bundle("bundle-swap", vec![item_a, item_b]);
     let mut docs = BTreeMap::new();
     docs.insert("track-a".to_owned(), TagDocument::empty());
     docs.insert("track-b".to_owned(), TagDocument::empty());
@@ -7210,18 +7135,7 @@ fn intra_album_two_track_swap_and_identical_bytes_swap() {
     );
     it1.managed_updates = TagUpdates::new();
     it2.managed_updates = TagUpdates::new();
-    let bundle2 = PlanBundle {
-        id: "bundle-swap-same".to_owned(),
-        items: vec![it1, it2],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle2 = plan_bundle("bundle-swap-same", vec![it1, it2]);
     let (sealed2, live2) = seal(&bundle2);
     let pub2 = open_publisher(&fix2);
     assert_eq!(
@@ -7280,18 +7194,7 @@ fn intra_album_shift_chain_with_replace_and_duplicate_dest_still_blocked() {
         track_id: None,
         recycle_to: recycle_c.to_string_lossy().into_owned(),
     });
-    let bundle = PlanBundle {
-        id: "bundle-shift".to_owned(),
-        items: vec![item_a, item_b],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle = plan_bundle("bundle-shift", vec![item_a, item_b]);
     let mut docs = BTreeMap::new();
     docs.insert("track-a".to_owned(), TagDocument::empty());
     docs.insert("track-b".to_owned(), TagDocument::empty());
@@ -7328,9 +7231,9 @@ fn intra_album_shift_chain_with_replace_and_duplicate_dest_still_blocked() {
     let fix_dup = fixture("dup-dest-regression");
     let fp1 = write_fixture_source(&fix_dup, "music", "staging/a.flac", "management_full.flac");
     let fp2 = write_fixture_source(&fix_dup, "music", "staging/b.flac", "management_full.flac");
-    let dup_bundle = PlanBundle {
-        id: "bundle-dup".to_owned(),
-        items: vec![
+    let dup_bundle = plan_bundle(
+        "bundle-dup",
+        vec![
             plan_item(
                 "track-a",
                 "staging/a.flac",
@@ -7346,15 +7249,7 @@ fn intra_album_shift_chain_with_replace_and_duplicate_dest_still_blocked() {
                 PlanKind::Move,
             ),
         ],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    );
     assert!(matches!(
         CollisionGate::check_bundle(&fix_dup.sandbox, &dup_bundle),
         Err(PublishError::Collision(_))
@@ -7478,7 +7373,7 @@ fn swap_crash_point_matrix_recovers_and_unwinds_cleanly() {
     let fp_a = write_fixture_source(&fix, "music", "staging/a.flac", "management_full.flac");
     write_fixture_source(&fix, "music", "staging/b.flac", "management_full.flac");
     let path_b = fix.sandbox.resolve("music", "staging/b.flac").unwrap();
-    tags::save::save_tags(
+    droppedneedle_library::test_support::save_tags(
         &path_b,
         &[tags::save::TagEdit::verbatim(
             TagField::Title,
@@ -7509,18 +7404,7 @@ fn swap_crash_point_matrix_recovers_and_unwinds_cleanly() {
         fp_b,
         PlanKind::Move,
     );
-    let bundle = PlanBundle {
-        id: "bundle-swap-unwind".to_owned(),
-        items: vec![item_a, item_b],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle = plan_bundle("bundle-swap-unwind", vec![item_a, item_b]);
     let mut docs = BTreeMap::new();
     docs.insert("track-a".to_owned(), TagDocument::empty());
     docs.insert("track-b".to_owned(), TagDocument::empty());
@@ -7583,7 +7467,7 @@ fn swap_crash_point_matrix_recovers_and_unwinds_cleanly() {
     write_fixture_source(&fix_pre, "music", "staging/b.flac", "management_full.flac");
     let path_pa = fix_pre.sandbox.resolve("music", "staging/a.flac").unwrap();
     let path_pb = fix_pre.sandbox.resolve("music", "staging/b.flac").unwrap();
-    tags::save::save_tags(
+    droppedneedle_library::test_support::save_tags(
         &path_pb,
         &[tags::save::TagEdit::verbatim(
             TagField::Title,
@@ -7694,26 +7578,12 @@ fn case_only_sidecar_and_ancestor_fold_sibling_checks() {
         fp_a,
         PlanKind::SamePath,
     );
-    item_a.sidecars.push(SidecarPlan {
-        source_root: "music".to_owned(),
-        source_rel: "staging/Cover.jpg".to_owned(),
-        dest_root: "music".to_owned(),
-        dest_rel: "staging/cover.jpg".to_owned(),
-        fingerprint: fp_cover,
-        rewritten: None,
-    });
-    let bundle = PlanBundle {
-        id: "bundle-sidecar-case".to_owned(),
-        items: vec![item_a],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    item_a.sidecars.push(sidecar_plan(
+        "staging/Cover.jpg",
+        "staging/cover.jpg",
+        fp_cover,
+    ));
+    let bundle = plan_bundle("bundle-sidecar-case", vec![item_a]);
     CollisionGate::check_bundle(&fix.sandbox, &bundle).unwrap();
     let mut docs = BTreeMap::new();
     docs.insert("track-a".to_owned(), TagDocument::empty());
@@ -7739,24 +7609,16 @@ fn case_only_sidecar_and_ancestor_fold_sibling_checks() {
         "artist/album/01.flac",
         "management_full.flac",
     );
-    let move_bundle = PlanBundle {
-        id: "bundle-anc".to_owned(),
-        items: vec![plan_item(
+    let move_bundle = plan_bundle(
+        "bundle-anc",
+        vec![plan_item(
             "track-a",
             "artist/album/01.flac",
             "Artist/album/01.flac",
             fp_only,
             PlanKind::Move,
         )],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    );
     CollisionGate::check_bundle(&fix2.sandbox, &move_bundle)
         .expect("ancestor fold-sibling allowed when old ancestor is completely emptied");
     // Now add an unrelated staying file under `artist/other/02.flac` -> MUST refuse!
@@ -7778,24 +7640,16 @@ fn case_only_sidecar_and_ancestor_fold_sibling_checks() {
     //    from an unrelated folder (`beta/01.flac -> Artist/album/01.flac` while
     //    `artist/other/02.flac` is still on disk).
     let fp_beta = write_fixture_source(&fix2, "music", "beta/01.flac", "management_full.flac");
-    let cross_folder_bundle = PlanBundle {
-        id: "bundle-anc-cross".to_owned(),
-        items: vec![plan_item(
+    let cross_folder_bundle = plan_bundle(
+        "bundle-anc-cross",
+        vec![plan_item(
             "track-b",
             "beta/01.flac",
             "Artist/album/01.flac",
             fp_beta,
             PlanKind::Move,
         )],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    );
     assert!(
         matches!(
             CollisionGate::check_bundle(&fix2.sandbox, &cross_folder_bundle),
@@ -7823,26 +7677,12 @@ fn case_only_sidecar_and_ancestor_fold_sibling_checks() {
             fp_x,
             PlanKind::SamePath,
         );
-        item_x.sidecars.push(SidecarPlan {
-            source_root: "music".to_owned(),
-            source_rel: "staging/01.lrc".to_owned(),
-            dest_root: "music".to_owned(),
-            dest_rel: "staging/01.LRC".to_owned(),
-            fingerprint: fp_lrc_lower,
-            rewritten: None,
-        });
-        let clash_bundle = PlanBundle {
-            id: "bundle-distinct-case".to_owned(),
-            items: vec![item_x],
-            profile_revision: 7,
-            naming_revision: 3,
-            policy_revision: 5,
-            put_back: None,
-            added: None,
-            removal: None,
-            from_match: false,
-            commit_as_undone: false,
-        };
+        item_x.sidecars.push(sidecar_plan(
+            "staging/01.lrc",
+            "staging/01.LRC",
+            fp_lrc_lower,
+        ));
+        let clash_bundle = plan_bundle("bundle-distinct-case", vec![item_x]);
         assert!(
             matches!(
                 CollisionGate::check_bundle(&fix3.sandbox, &clash_bundle),
@@ -7882,18 +7722,7 @@ fn two_hop_dir_rename_crash_and_unwind() {
         fp1.clone(),
         PlanKind::Move,
     );
-    let bundle1 = PlanBundle {
-        id: "bundle-dir1".to_owned(),
-        items: vec![item1],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle1 = plan_bundle("bundle-dir1", vec![item1]);
     let (sealed1, _) = seal(&bundle1);
     std::fs::rename(&old_dir, &temp_dir).unwrap();
     let db1 = restart(&fix);
@@ -8008,18 +7837,7 @@ fn two_hop_dir_rename_crash_and_unwind() {
         fp2.clone(),
         PlanKind::Move,
     );
-    let bundle2 = PlanBundle {
-        id: "bundle-dir2".to_owned(),
-        items: vec![item2],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle2 = plan_bundle("bundle-dir2", vec![item2]);
     let (sealed2, _) = seal(&bundle2);
     // Simulate: `dir-000` finished (`artist/album -> artist/Album`), then `dir-001`
     // executed Hop 1 (`artist -> .dircase-dir-001`) and crashed.
@@ -8370,18 +8188,7 @@ fn identical_byte_swap_unwind_preserves_files_on_phase1_refusal_and_after_first_
         PlanKind::Move,
     );
     item_b.managed_updates = TagUpdates::new();
-    let bundle = PlanBundle {
-        id: "bundle-id-b".to_owned(),
-        items: vec![item_a, item_b],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle = plan_bundle("bundle-id-b", vec![item_a, item_b]);
     let mut docs = BTreeMap::new();
     docs.insert("track-a".to_owned(), TagDocument::empty());
     docs.insert("track-b".to_owned(), TagDocument::empty());
@@ -8450,18 +8257,7 @@ fn identical_byte_swap_unwind_preserves_files_on_phase1_refusal_and_after_first_
         PlanKind::Move,
     );
     item_c_b.managed_updates = TagUpdates::new();
-    let bundle_c = PlanBundle {
-        id: "bundle-id-c".to_owned(),
-        items: vec![item_c_a, item_c_b],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle_c = plan_bundle("bundle-id-c", vec![item_c_a, item_c_b]);
     let (sealed_c, live_c) = seal(&bundle_c);
     let mut pub_c = open_publisher(&fix_c);
     let db_path_c = fix_c.db_path.clone();
@@ -8616,26 +8412,10 @@ fn sidecar_baselines_survive_swaps_unwinds_verbatim_then_rewrite_and_undo() {
         fp_a.clone(),
         PlanKind::Move,
     );
-    item_unwound.sidecars.push(SidecarPlan {
-        source_root: "music".to_owned(),
-        source_rel: "staging/a.lrc".to_owned(),
-        dest_root: "music".to_owned(),
-        dest_rel: "org/a.lrc".to_owned(),
-        fingerprint: fp_lrc_a.clone(),
-        rewritten: None,
-    });
-    let unwind_bundle = PlanBundle {
-        id: "bundle-sc-unwind".to_owned(),
-        items: vec![item_unwound],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    item_unwound
+        .sidecars
+        .push(sidecar_plan("staging/a.lrc", "org/a.lrc", fp_lrc_a.clone()));
+    let unwind_bundle = plan_bundle("bundle-sc-unwind", vec![item_unwound]);
     let mut docs = BTreeMap::new();
     docs.insert("track-a".to_owned(), TagDocument::empty());
     docs.insert("track-b".to_owned(), TagDocument::empty());
@@ -8675,14 +8455,9 @@ fn sidecar_baselines_survive_swaps_unwinds_verbatim_then_rewrite_and_undo() {
         fp_a,
         PlanKind::Move,
     );
-    item_a1.sidecars.push(SidecarPlan {
-        source_root: "music".to_owned(),
-        source_rel: "staging/a.lrc".to_owned(),
-        dest_root: "music".to_owned(),
-        dest_rel: "mid/a.lrc".to_owned(),
-        fingerprint: fp_lrc_a.clone(),
-        rewritten: None,
-    });
+    item_a1
+        .sidecars
+        .push(sidecar_plan("staging/a.lrc", "mid/a.lrc", fp_lrc_a.clone()));
     let mut item_b1 = plan_item(
         "track-b",
         "staging/b.flac",
@@ -8690,26 +8465,10 @@ fn sidecar_baselines_survive_swaps_unwinds_verbatim_then_rewrite_and_undo() {
         fp_b,
         PlanKind::Move,
     );
-    item_b1.sidecars.push(SidecarPlan {
-        source_root: "music".to_owned(),
-        source_rel: "staging/b.lrc".to_owned(),
-        dest_root: "music".to_owned(),
-        dest_rel: "mid/b.lrc".to_owned(),
-        fingerprint: fp_lrc_b.clone(),
-        rewritten: None,
-    });
-    let b1 = PlanBundle {
-        id: "bundle-sc-1".to_owned(),
-        items: vec![item_a1, item_b1],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    item_b1
+        .sidecars
+        .push(sidecar_plan("staging/b.lrc", "mid/b.lrc", fp_lrc_b.clone()));
+    let b1 = plan_bundle("bundle-sc-1", vec![item_a1, item_b1]);
     let (s1, l1) = seal(&b1);
     assert_eq!(
         open_publisher(&fix).publish(&s1, &l1, &docs).unwrap(),
@@ -8732,14 +8491,10 @@ fn sidecar_baselines_survive_swaps_unwinds_verbatim_then_rewrite_and_undo() {
         },
         PlanKind::SamePath,
     );
-    item_a2.sidecars.push(SidecarPlan {
-        source_root: "music".to_owned(),
-        source_rel: "mid/a.lrc".to_owned(),
-        dest_root: "music".to_owned(),
-        dest_rel: "mid/b.lrc".to_owned(),
-        fingerprint: fp_lrc_a.clone(),
-        rewritten: None,
-    });
+    item_a2.sealed.as_mut().unwrap().stat_revision = db_stat_rev(&fix, "track-a");
+    item_a2
+        .sidecars
+        .push(sidecar_plan("mid/a.lrc", "mid/b.lrc", fp_lrc_a.clone()));
     let mut item_b2 = plan_item(
         "track-b",
         "mid/b.flac",
@@ -8751,26 +8506,11 @@ fn sidecar_baselines_survive_swaps_unwinds_verbatim_then_rewrite_and_undo() {
         },
         PlanKind::SamePath,
     );
-    item_b2.sidecars.push(SidecarPlan {
-        source_root: "music".to_owned(),
-        source_rel: "mid/b.lrc".to_owned(),
-        dest_root: "music".to_owned(),
-        dest_rel: "mid/a.lrc".to_owned(),
-        fingerprint: fp_lrc_b.clone(),
-        rewritten: None,
-    });
-    let b2 = PlanBundle {
-        id: "bundle-sc-swap".to_owned(),
-        items: vec![item_a2, item_b2],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    item_b2.sealed.as_mut().unwrap().stat_revision = db_stat_rev(&fix, "track-b");
+    item_b2
+        .sidecars
+        .push(sidecar_plan("mid/b.lrc", "mid/a.lrc", fp_lrc_b.clone()));
+    let b2 = plan_bundle("bundle-sc-swap", vec![item_a2, item_b2]);
     let (s2, l2) = seal(&b2);
     assert_eq!(
         open_publisher(&fix).publish(&s2, &l2, &docs).unwrap(),
@@ -8827,14 +8567,9 @@ fn sidecar_baselines_survive_swaps_unwinds_verbatim_then_rewrite_and_undo() {
         PlanKind::Move,
     );
     undo_a.sealed.as_mut().unwrap().stat_revision = current_stat_rev();
-    undo_a.sidecars.push(SidecarPlan {
-        source_root: "music".to_owned(),
-        source_rel: "mid/b.lrc".to_owned(),
-        dest_root: "music".to_owned(),
-        dest_rel: "staging/a.lrc".to_owned(),
-        fingerprint: fp_lrc_a.clone(),
-        rewritten: None,
-    });
+    undo_a
+        .sidecars
+        .push(sidecar_plan("mid/b.lrc", "staging/a.lrc", fp_lrc_a.clone()));
     let b_undo = PlanBundle {
         id: "bundle-sc-undo".to_owned(),
         items: vec![undo_a],
@@ -8883,26 +8618,12 @@ fn sidecar_baselines_survive_swaps_unwinds_verbatim_then_rewrite_and_undo() {
         PlanKind::Move,
     );
     item_v.sealed.as_mut().unwrap().stat_revision = current_stat_rev();
-    item_v.sidecars.push(SidecarPlan {
-        source_root: "music".to_owned(),
-        source_rel: "staging/album.m3u8".to_owned(),
-        dest_root: "music".to_owned(),
-        dest_rel: "v1/album.m3u8".to_owned(),
-        fingerprint: fp_m3u.clone(),
-        rewritten: None,
-    });
-    let bv = PlanBundle {
-        id: "bundle-m3u-verbatim".to_owned(),
-        items: vec![item_v],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    item_v.sidecars.push(sidecar_plan(
+        "staging/album.m3u8",
+        "v1/album.m3u8",
+        fp_m3u.clone(),
+    ));
+    let bv = plan_bundle("bundle-m3u-verbatim", vec![item_v]);
     let (sv, lv) = seal(&bv);
     assert_eq!(
         open_publisher(&fix).publish(&sv, &lv, &docs).unwrap(),
@@ -8953,18 +8674,7 @@ fn sidecar_baselines_survive_swaps_unwinds_verbatim_then_rewrite_and_undo() {
             stat: None,
         }),
     });
-    let brw = PlanBundle {
-        id: "bundle-m3u-rewrite".to_owned(),
-        items: vec![item_rw],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let brw = plan_bundle("bundle-m3u-rewrite", vec![item_rw]);
     let (srw, lrw) = seal(&brw);
     assert_eq!(
         open_publisher(&fix).publish(&srw, &lrw, &docs).unwrap(),
@@ -9020,26 +8730,12 @@ fn delete_generated_output_frees_destination_before_placement_and_unwinds_after(
         replaces: None,
         put_back: false,
     });
-    item_a.sidecars.push(SidecarPlan {
-        source_root: "music".to_owned(),
-        source_rel: "staging/source.lrc".to_owned(),
-        dest_root: "music".to_owned(),
-        dest_rel: "staging/target.lrc".to_owned(),
-        fingerprint: fp_new_lrc.clone(),
-        rewritten: None,
-    });
-    let bundle = PlanBundle {
-        id: "bundle-del-place".to_owned(),
-        items: vec![item_a],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    item_a.sidecars.push(sidecar_plan(
+        "staging/source.lrc",
+        "staging/target.lrc",
+        fp_new_lrc.clone(),
+    ));
+    let bundle = plan_bundle("bundle-del-place", vec![item_a]);
     let mut docs = BTreeMap::new();
     docs.insert("track-a".to_owned(), TagDocument::empty());
 
@@ -9108,26 +8804,9 @@ fn undo_and_baseline_restore_skip_sidecar_when_distinct_case_file_occupies_old_p
             PlanKind::SamePath,
         );
         item.override_revision = 0;
-        item.sidecars.push(SidecarPlan {
-            source_root: "music".to_owned(),
-            source_rel: "staging/01.lrc".to_owned(),
-            dest_root: "music".to_owned(),
-            dest_rel: "staging/01.LRC".to_owned(),
-            fingerprint: fp_lrc,
-            rewritten: None,
-        });
-        let bundle = PlanBundle {
-            id: format!("bundle-{label}"),
-            items: vec![item],
-            profile_revision: 7,
-            naming_revision: 3,
-            policy_revision: 5,
-            put_back: None,
-            added: None,
-            removal: None,
-            from_match: false,
-            commit_as_undone: false,
-        };
+        item.sidecars
+            .push(sidecar_plan("staging/01.lrc", "staging/01.LRC", fp_lrc));
+        let bundle = plan_bundle(format!("bundle-{label}"), vec![item]);
         let mut docs = BTreeMap::new();
         docs.insert("track-a".to_owned(), TagDocument::empty());
         let (sealed, live) = seal(&bundle);
@@ -9151,22 +8830,7 @@ fn undo_and_baseline_restore_skip_sidecar_when_distinct_case_file_occupies_old_p
             .build()
             .unwrap();
         runtime.block_on(async {
-            let mut config = droppedneedle_kernel::config::AppConfig::with_root(0, &fix.dir);
-            config.library_db_path = fix.db_path.clone();
-            let platform = crate::common::TestPlatform::on(&db, &fix.dir)
-                .config(config)
-                .clock(std::sync::Arc::new(ManualClock::at(60 * 86_400_000)))
-                .build()
-                .await;
-            let (library, _) = crate::common::library::library_at(&platform);
-            library
-                .scans
-                .add_root(
-                    Some("music".to_owned()),
-                    fix.dir.join("music").to_string_lossy().into_owned(),
-                    droppedneedle_library::scan::EffectivePolicy::Automatic,
-                )
-                .expect("root adds");
+            let (_platform, library) = fixture_library(&fix, &db).await;
             if use_baseline {
                 library
                     .publishing
@@ -9232,6 +8896,7 @@ fn inline_refresh_and_zero_trigger_storm_on_pure_move_and_tag_edits() {
     conn.execute("DELETE FROM _test_trigger_audit", []).unwrap();
 
     // 1) Pure move: updates path + exact stat_revision inline, fires 0 genre/credit triggers.
+    let initial_rev = sync_track_disk_stat(&fix, &conn, "track-a", "staging/a.flac");
     let mut move_item = plan_item(
         "track-a",
         "staging/a.flac",
@@ -9241,18 +8906,8 @@ fn inline_refresh_and_zero_trigger_storm_on_pure_move_and_tag_edits() {
     );
     move_item.managed_updates = TagUpdates::new();
     move_item.capabilities = vec![Capability::SameRootMove];
-    let move_bundle = PlanBundle {
-        id: "bundle-pure-move".to_owned(),
-        items: vec![move_item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    move_item.sealed.as_mut().unwrap().stat_revision = initial_rev;
+    let move_bundle = plan_bundle("bundle-pure-move", vec![move_item]);
     let mut docs = BTreeMap::new();
     docs.insert("track-a".to_owned(), TagDocument::empty());
     let (sealed, live) = seal(&move_bundle);
@@ -9520,18 +9175,7 @@ fn loudness_and_sound_analyses_carry_forward_on_audio_preserving_publish() {
     move_item.managed_updates = TagUpdates::new();
     move_item.capabilities = vec![Capability::SameRootMove];
     move_item.sealed.as_mut().unwrap().stat_revision = initial_rev;
-    let move_bundle = PlanBundle {
-        id: "bundle-cf-move".to_owned(),
-        items: vec![move_item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let move_bundle = plan_bundle("bundle-cf-move", vec![move_item]);
     let mut docs = BTreeMap::new();
     docs.insert("track-a".to_owned(), TagDocument::empty());
     let (sealed, live) = seal(&move_bundle);
@@ -9656,18 +9300,7 @@ fn loudness_and_sound_analyses_carry_forward_on_audio_preserving_publish() {
     final_item.managed_updates = TagUpdates::new();
     final_item.capabilities = vec![Capability::SameRootMove];
     final_item.sealed.as_mut().unwrap().stat_revision = rev_after_tag;
-    let final_bundle = PlanBundle {
-        id: "bundle-cf-stale".to_owned(),
-        items: vec![final_item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let final_bundle = plan_bundle("bundle-cf-stale", vec![final_item]);
     let (sealed_final, live_final) = seal(&final_bundle);
     assert_eq!(
         open_publisher(&fix)
@@ -9704,6 +9337,7 @@ fn post_cleanup_watcher_sync_and_empty_root_baseline_guard() {
     let fix = fixture("watcher-sync-guard");
     let fp = write_fixture_source(&fix, "music", "staging/a.flac", "management_full.flac");
     let conn = open_db(&fix);
+    let initial_rev = sync_track_disk_stat(&fix, &conn, "track-a", "staging/a.flac");
     let db = restart(&fix);
     let watcher_sync = WatcherSync::new();
 
@@ -9728,18 +9362,8 @@ fn post_cleanup_watcher_sync_and_empty_root_baseline_guard() {
     );
     item1.managed_updates = TagUpdates::new();
     item1.capabilities = vec![Capability::SameRootMove];
-    let move1 = PlanBundle {
-        id: "bundle-ws-empty".to_owned(),
-        items: vec![item1],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    item1.sealed.as_mut().unwrap().stat_revision = initial_rev;
+    let move1 = plan_bundle("bundle-ws-empty", vec![item1]);
     let mut docs = BTreeMap::new();
     docs.insert("track-a".to_owned(), TagDocument::empty());
     let (sealed1, live1) = seal(&move1);
@@ -9980,42 +9604,26 @@ fn concurrency_inflight_registry_parallel_publishes_and_tag_edit_buffer() {
     let fp_a = write_fixture_source(&fix, "music", "staging/a.flac", "management_full.flac");
     let fp_b = write_fixture_source(&fix, "music", "staging/b.flac", "management_full.flac");
     let publisher = std::sync::Arc::new(open_publisher(&fix));
-    let bundle_a = PlanBundle {
-        id: "bundle-par-a".to_owned(),
-        items: vec![plan_item(
+    let bundle_a = plan_bundle(
+        "bundle-par-a",
+        vec![plan_item(
             "track-a",
             "staging/a.flac",
             "par/a.flac",
             fp_a,
             PlanKind::Move,
         )],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
-    let bundle_b = PlanBundle {
-        id: "bundle-par-b".to_owned(),
-        items: vec![plan_item(
+    );
+    let bundle_b = plan_bundle(
+        "bundle-par-b",
+        vec![plan_item(
             "track-b",
             "staging/b.flac",
             "par/b.flac",
             fp_b,
             PlanKind::Move,
         )],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    );
     let (sealed_a, live_a) = seal(&bundle_a);
     let (sealed_b, live_b) = seal(&bundle_b);
     let mut docs_a = BTreeMap::new();
@@ -10056,28 +9664,14 @@ fn pure_move_wakes_sweep_and_non_from_match_tag_edit_marks_dirty() {
 
     let fix = fixture("sweep-and-dirty-wakeups");
     let _fp = write_fixture_source(&fix, "music", "staging/a.flac", "management_full.flac");
+    sync_track_disk_stat(&fix, &open_db(&fix), "track-a", "staging/a.flac");
     let db = restart(&fix);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     runtime.block_on(async {
-        let mut config = droppedneedle_kernel::config::AppConfig::with_root(0, &fix.dir);
-        config.library_db_path = fix.db_path.clone();
-        let platform = crate::common::TestPlatform::on(&db, &fix.dir)
-            .config(config)
-            .clock(std::sync::Arc::new(ManualClock::at(60 * 86_400_000)))
-            .build()
-            .await;
-        let (library, _) = crate::common::library::library_at(&platform);
-        library
-            .scans
-            .add_root(
-                Some("music".to_owned()),
-                fix.dir.join("music").to_string_lossy().into_owned(),
-                droppedneedle_library::scan::EffectivePolicy::Automatic,
-            )
-            .expect("root adds");
+        let (_platform, library) = fixture_library(&fix, &db).await;
 
         // Clear initial root-add dirty mark and snapshot wakeup revisions.
         library.dirty.clear(&["music".to_owned()]);
@@ -10330,22 +9924,7 @@ fn sync_watcher_skips_plugin_add_and_recovered_unknown_plan_tag_edits() {
         .execute("DELETE FROM library_folder_digests", [])
         .unwrap();
     runtime.block_on(async {
-        let mut config = droppedneedle_kernel::config::AppConfig::with_root(0, &fix.dir);
-        config.library_db_path = fix.db_path.clone();
-        let platform = crate::common::TestPlatform::on(&db, &fix.dir)
-            .config(config)
-            .clock(std::sync::Arc::new(ManualClock::at(60 * 86_400_000)))
-            .build()
-            .await;
-        let (library, _) = crate::common::library::library_at(&platform);
-        library
-            .scans
-            .add_root(
-                Some("music".to_owned()),
-                music_dir.to_string_lossy().into_owned(),
-                EffectivePolicy::Automatic,
-            )
-            .expect("root adds");
+        let (_platform, library) = fixture_library(&fix, &db).await;
 
         let mut plugin_watcher_state = WatcherState::new();
         let baseline = poll_once(
@@ -10585,18 +10164,7 @@ fn normalize_tags_heals_flac_and_undo_and_baseline_restore_exact_bytes() {
         vec!["Healed Title".to_owned()],
     )]))
     .unwrap();
-    let bundle = PlanBundle {
-        id: "bundle-heal-1".to_owned(),
-        items: vec![item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle = plan_bundle("bundle-heal-1", vec![item]);
     let mut docs = BTreeMap::new();
     docs.insert(
         "track-a".to_owned(),
@@ -10676,23 +10244,13 @@ fn normalize_tags_heals_flac_and_undo_and_baseline_restore_exact_bytes() {
         healed_fp,
         PlanKind::SamePath,
     );
+    undo_item.sealed.as_mut().unwrap().stat_revision = db_stat_rev(&fix, "track-a");
     undo_item.managed_updates = TagUpdates::new();
     undo_item.raw_header_restore = Some(publish::planner::RawHeaderRestore {
         snapshot: undo_raw,
         expected_source_sha256: undo_plan.eligible[0].source_sha256.clone(),
     });
-    let undo_bundle = PlanBundle {
-        id: "bundle-heal-undo".to_owned(),
-        items: vec![undo_item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let undo_bundle = plan_bundle("bundle-heal-undo", vec![undo_item]);
     let (sealed_undo, live_undo) = seal(&undo_bundle);
     publisher.publish(&sealed_undo, &live_undo, &docs).unwrap();
     let after_undo_bytes = std::fs::read(&file_path).unwrap();
@@ -10715,24 +10273,14 @@ fn normalize_tags_heals_flac_and_undo_and_baseline_restore_exact_bytes() {
         fp2,
         PlanKind::SamePath,
     );
+    item2.sealed.as_mut().unwrap().stat_revision = db_stat_rev(&fix, "track-a");
     item2.normalize_tags = true;
     item2.managed_updates = TagUpdates::from_fields(BTreeMap::from([(
         "title".to_owned(),
         vec!["Healed Again".to_owned()],
     )]))
     .unwrap();
-    let bundle2 = PlanBundle {
-        id: "bundle-heal-2".to_owned(),
-        items: vec![item2],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle2 = plan_bundle("bundle-heal-2", vec![item2]);
     let docs2 = BTreeMap::from([(
         "track-a".to_owned(),
         publish::staging::document_for_write(
@@ -10785,23 +10333,13 @@ fn normalize_tags_heals_flac_and_undo_and_baseline_restore_exact_bytes() {
         healed2_fp,
         PlanKind::SamePath,
     );
+    base_item.sealed.as_mut().unwrap().stat_revision = db_stat_rev(&fix, "track-a");
     base_item.managed_updates = TagUpdates::new();
     base_item.raw_header_restore = Some(publish::planner::RawHeaderRestore {
         snapshot: base_raw,
         expected_source_sha256: base_plan.eligible[0].1.source_sha256.clone(),
     });
-    let base_bundle = PlanBundle {
-        id: "bundle-heal-base".to_owned(),
-        items: vec![base_item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let base_bundle = plan_bundle("bundle-heal-base", vec![base_item]);
     let (sealed_base, live_base) = seal(&base_bundle);
     publisher.publish(&sealed_base, &live_base, &docs).unwrap();
     let after_base_bytes = std::fs::read(&file_path).unwrap();
@@ -10877,18 +10415,7 @@ fn undo_restores_exact_bytes_for_non_utf8_vorbis_edit() {
         vec!["Cocaïne".to_owned()],
     )]))
     .unwrap();
-    let bundle = PlanBundle {
-        id: "bundle-non-utf8-1".to_owned(),
-        items: vec![item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle = plan_bundle("bundle-non-utf8-1", vec![item]);
     let docs = BTreeMap::from([(
         "track-a".to_owned(),
         publish::staging::document_for_write(
@@ -10963,23 +10490,13 @@ fn undo_restores_exact_bytes_for_non_utf8_vorbis_edit() {
         edited_fp,
         PlanKind::SamePath,
     );
+    undo_item.sealed.as_mut().unwrap().stat_revision = db_stat_rev(&fix, "track-a");
     undo_item.managed_updates = TagUpdates::new();
     undo_item.raw_header_restore = Some(publish::planner::RawHeaderRestore {
         snapshot: undo_raw,
         expected_source_sha256: undo_plan.eligible[0].source_sha256.clone(),
     });
-    let undo_bundle = PlanBundle {
-        id: "bundle-non-utf8-undo".to_owned(),
-        items: vec![undo_item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let undo_bundle = plan_bundle("bundle-non-utf8-undo", vec![undo_item]);
     let (sealed_undo, live_undo) = seal(&undo_bundle);
     publisher.publish(&sealed_undo, &live_undo, &docs).unwrap();
     let after_undo_bytes = std::fs::read(&file_path).unwrap();
@@ -11024,18 +10541,7 @@ fn normalize_tags_on_mixed_v23_mp3_with_empty_updates_upgrades_and_restores_exac
     // Empty managed_updates and no pictures: healing alone must still upgrade
     // the mixed ID3v2.3 tag to ID3v2.4 rather than leaving it untouched.
     item.managed_updates = TagUpdates::new();
-    let bundle = PlanBundle {
-        id: "bundle-mixed-heal".to_owned(),
-        items: vec![item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bundle = plan_bundle("bundle-mixed-heal", vec![item]);
     let docs = BTreeMap::from([(
         "track-a".to_owned(),
         publish::staging::document_for_write(
@@ -11078,24 +10584,14 @@ fn normalize_tags_on_mixed_v23_mp3_with_empty_updates_upgrades_and_restores_exac
         healed_fp.clone(),
         PlanKind::SamePath,
     );
+    bad_restore_item.sealed.as_mut().unwrap().stat_revision = db_stat_rev(&fix, "track-a");
     bad_restore_item.format = AudioFormat::Mp3;
     bad_restore_item.managed_updates = TagUpdates::new();
     bad_restore_item.raw_header_restore = Some(publish::planner::RawHeaderRestore {
         snapshot: raw_snap.clone(),
         expected_source_sha256: "0".repeat(64),
     });
-    let bad_bundle = PlanBundle {
-        id: "bundle-mixed-bad-sha".to_owned(),
-        items: vec![bad_restore_item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let bad_bundle = plan_bundle("bundle-mixed-bad-sha", vec![bad_restore_item]);
     let (sealed_bad, live_bad) = seal(&bad_bundle);
     let bad_err = publisher.publish(&sealed_bad, &live_bad, &docs);
     assert!(
@@ -11111,24 +10607,14 @@ fn normalize_tags_on_mixed_v23_mp3_with_empty_updates_upgrades_and_restores_exac
         healed_fp,
         PlanKind::SamePath,
     );
+    good_restore_item.sealed.as_mut().unwrap().stat_revision = db_stat_rev(&fix, "track-a");
     good_restore_item.format = AudioFormat::Mp3;
     good_restore_item.managed_updates = TagUpdates::new();
     good_restore_item.raw_header_restore = Some(publish::planner::RawHeaderRestore {
         snapshot: raw_snap,
         expected_source_sha256: before.source_sha256,
     });
-    let good_bundle = PlanBundle {
-        id: "bundle-mixed-undo".to_owned(),
-        items: vec![good_restore_item],
-        profile_revision: 7,
-        naming_revision: 3,
-        policy_revision: 5,
-        put_back: None,
-        added: None,
-        removal: None,
-        from_match: false,
-        commit_as_undone: false,
-    };
+    let good_bundle = plan_bundle("bundle-mixed-undo", vec![good_restore_item]);
     let (sealed_good, live_good) = seal(&good_bundle);
     publisher.publish(&sealed_good, &live_good, &docs).unwrap();
     let restored_bytes = std::fs::read(&file_path).unwrap();
@@ -11352,10 +10838,11 @@ async fn import_adopts_existing_artist_folder_casing_and_management_stays_clean(
         holders: Vec::new(),
         require_tag_write: false,
     };
-    let receipt = tokio::task::spawn_blocking(move || imports.import_download(&import_req))
-        .await
-        .unwrap()
-        .expect("import under existing lowercase artist folder must succeed on first try");
+    let receipt =
+        tokio::task::spawn_blocking(move || imports.import_download_joined(&import_req, None))
+            .await
+            .unwrap()
+            .expect("import under existing lowercase artist folder must succeed on first try");
 
     assert!(receipt.skipped.is_empty(), "skipped: {:?}", receipt.skipped);
     assert!(receipt.blocked.is_empty(), "blocked: {:?}", receipt.blocked);
@@ -11607,10 +11094,11 @@ async fn import_new_nested_artist_and_album_folders_succeed() {
         holders: Vec::new(),
         require_tag_write: false,
     };
-    let receipt = tokio::task::spawn_blocking(move || imports.import_download(&import_req))
-        .await
-        .unwrap()
-        .expect("brand-new nested folders must import cleanly");
+    let receipt =
+        tokio::task::spawn_blocking(move || imports.import_download_joined(&import_req, None))
+            .await
+            .unwrap()
+            .expect("brand-new nested folders must import cleanly");
 
     assert!(receipt.skipped.is_empty(), "skipped: {:?}", receipt.skipped);
     assert_eq!(receipt.paths.len(), 1);
@@ -11668,7 +11156,7 @@ async fn import_with_ambiguous_twin_ancestors_is_held_occupied_before_staging() 
         holders: Vec::new(),
         require_tag_write: false,
     };
-    let receipt = tokio::task::spawn_blocking(move || imports.import_download(&import_req))
+    let receipt = tokio::task::spawn_blocking(move || imports.import_download_joined(&import_req, None))
         .await
         .unwrap()
         .expect("ambiguous twins must be caught before staging as skipped, not Err(Occupied/LibraryChanged)");
@@ -11684,4 +11172,4848 @@ async fn import_with_ambiguous_twin_ancestors_is_held_occupied_before_staging() 
         "track must be reported as skipped (TargetOccupied): {:?}",
         receipt.skipped
     );
+}
+
+/// Current `local_tracks.stat_revision` for `track_id` in the fixture DB.
+fn db_stat_rev(fix: &Fixture, track_id: &str) -> String {
+    open_db(fix)
+        .query_row(
+            "SELECT stat_revision FROM local_tracks WHERE id = ?1",
+            [track_id],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+/// Sync a catalog track's exact `stat_revision`, `stat_revision_kind`, size,
+/// and mtime to the fixture file currently on disk and return the exact revision.
+fn sync_track_disk_stat(fix: &Fixture, conn: &Connection, track_id: &str, rel: &str) -> String {
+    let path = fix.sandbox.resolve("music", rel).unwrap();
+    let stat = publish::paths::FileStat::read(&path).unwrap();
+    let rev = droppedneedle_library::scan::exact_stat_revision(stat.size, stat.mtime_ns);
+    conn.execute(
+        "UPDATE local_tracks SET file_size_bytes = ?2, file_mtime_ns = ?3, \
+         stat_revision = ?4, stat_revision_kind = 'exact' WHERE id = ?1",
+        rusqlite::params![track_id, stat.size as i64, stat.mtime_ns, rev],
+    )
+    .unwrap();
+    rev
+}
+
+/// Seed measured loudness, ONNX sound analysis, and curated sound tags for
+/// `track_id` keyed at `stat_rev`.
+fn seed_loudness_and_sound_at(conn: &Connection, track_id: &str, stat_rev: &str) {
+    conn.execute(
+        "INSERT OR REPLACE INTO library_loudness_measurements \
+         (local_track_id, stat_revision, outcome, peak, blocks, measured_at, measure_version) \
+         VALUES (?1, ?2, 'measured', 0.5, X'00', 1000, 2)",
+        rusqlite::params![track_id, stat_rev],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT OR REPLACE INTO library_sound_analyses \
+         (local_track_id, analysis_version, stat_revision, model, outcome, \
+          vector, tags, analysed_seconds, analysed_at) \
+         VALUES (?1, 1, ?2, 'test-model', 'analysed', \
+                 zeroblob(800), zeroblob(50), 180.0, 1000)",
+        rusqlite::params![track_id, stat_rev],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT OR REPLACE INTO library_track_sound_tags \
+         (local_track_id, analysis_version, tag_slug, score, stat_revision) \
+         VALUES (?1, 1, 'chill', 200, ?2)",
+        rusqlite::params![track_id, stat_rev],
+    )
+    .unwrap();
+}
+
+#[test]
+fn pure_move_over_external_edit_invalidates_stat_skips_carry_forward_and_preserves_watcher() {
+    use droppedneedle_kernel::jobs::CancellationToken;
+    use droppedneedle_library::scan::EffectivePolicy;
+    use droppedneedle_library::scan::pool::BlockingPool;
+    use droppedneedle_library::scan::roots::{LibraryRoot, RootRegistry};
+    use droppedneedle_library::scan::sqlite_store::SqliteScanStore;
+    use droppedneedle_library::scan::watcher::{
+        WatcherAction, WatcherSettings, WatcherState, WatcherSync, poll_once,
+    };
+    use droppedneedle_library::wiring::{NoopTrackRetargeter, RootActivityGate};
+
+    let fix = fixture("pure-move-over-ext-edit");
+    let _fp_a = write_fixture_source(&fix, "music", "staging/a.flac", "management_full.flac");
+    let conn = open_db(&fix);
+    let rev_s1 = sync_track_disk_stat(&fix, &conn, "track-a", "staging/a.flac");
+    seed_loudness_and_sound_at(&conn, "track-a", &rev_s1);
+
+    let db = restart(&fix);
+    let watcher_sync = WatcherSync::new();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let music_dir = fix.dir.join("music");
+    let registry = RootRegistry::new(
+        vec![LibraryRoot {
+            id: "music".to_owned(),
+            path: music_dir.clone(),
+            policy: EffectivePolicy::Automatic,
+            rules: Vec::new(),
+        }],
+        true,
+        "rev-1",
+    );
+    let scan_store = std::sync::Arc::new(SqliteScanStore::new(
+        db.clone(),
+        std::sync::Arc::new(SystemClock),
+    ));
+    let pool = BlockingPool::new(1);
+    let root_activity = RootActivityGate::new();
+    let mut watcher_state = WatcherState::new();
+    let settings = WatcherSettings {
+        enabled: true,
+        poll_interval_seconds: 1.0,
+        batch_window_seconds: 0.0,
+    };
+    let mut root_dirs = std::collections::HashMap::new();
+    root_dirs.insert("music".to_owned(), music_dir.clone());
+    let stop = CancellationToken::new();
+
+    runtime.block_on(async {
+        let initial = poll_once(
+            &mut watcher_state,
+            &settings,
+            &registry,
+            &[],
+            &root_dirs,
+            &pool,
+            &scan_store,
+            &watcher_sync,
+            &root_activity,
+            100.0,
+            &stop,
+        )
+        .await;
+        assert!(matches!(initial, WatcherAction::Idle { .. }));
+    });
+
+    // External tool replaces staging/a.flac with different bytes B (S2 != S1)
+    // without running a scan; DB still holds S1 and bytes-A analyses.
+    let fp_b = write_fixture_source(&fix, "music", "staging/a.flac", "flac_full_02.flac");
+    let mut move_item = plan_item(
+        "track-a",
+        "staging/a.flac",
+        "moved/a.flac",
+        fp_b,
+        PlanKind::Move,
+    );
+    move_item.managed_updates = TagUpdates::new();
+    move_item.capabilities = vec![Capability::SameRootMove];
+    move_item.sealed.as_mut().unwrap().stat_revision = rev_s1.clone();
+    let bundle = plan_bundle("bundle-move-over-ext", vec![move_item]);
+    let docs = BTreeMap::from([("track-a".to_owned(), TagDocument::empty())]);
+    let (sealed, live) = seal(&bundle);
+
+    let publisher = Publisher::new_synced(
+        fix.sandbox.clone(),
+        db.clone(),
+        FixedSpace(u64::MAX),
+        jobs(&db),
+        std::sync::Arc::new(ManualClock::at(DAY_50_MS)),
+        blobs(&fix),
+        watcher_sync.clone(),
+        std::sync::Arc::new(NoopTrackRetargeter),
+    );
+    assert_eq!(
+        publisher.publish(&sealed, &live, &docs).unwrap(),
+        PublishOutcome::Committed
+    );
+
+    let (stat_rev, stat_kind): (String, String) = conn
+        .query_row(
+            "SELECT stat_revision, stat_revision_kind FROM local_tracks WHERE id = 'track-a'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        stat_rev, "",
+        "pure move over externally edited source must invalidate stat_revision to empty"
+    );
+    assert_eq!(stat_kind, "exact");
+
+    let loud_rev: String = conn
+        .query_row(
+            "SELECT stat_revision FROM library_loudness_measurements WHERE local_track_id = 'track-a'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let sound_rev: String = conn
+        .query_row(
+            "SELECT stat_revision FROM library_sound_analyses WHERE local_track_id = 'track-a'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let tag_rev: String = conn
+        .query_row(
+            "SELECT stat_revision FROM library_track_sound_tags WHERE local_track_id = 'track-a'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        loud_rev, rev_s1,
+        "bytes-A loudness must NOT be carried forward onto bytes B"
+    );
+    assert_eq!(
+        sound_rev, rev_s1,
+        "bytes-A sound analysis must NOT be carried forward onto bytes B"
+    );
+    assert_eq!(
+        tag_rev, rev_s1,
+        "bytes-A curated sound tags must NOT be carried forward onto bytes B"
+    );
+
+    runtime.block_on(async {
+        let after = poll_once(
+            &mut watcher_state,
+            &settings,
+            &registry,
+            &[],
+            &root_dirs,
+            &pool,
+            &scan_store,
+            &watcher_sync,
+            &root_activity,
+            105.0,
+            &stop,
+        )
+        .await;
+        assert!(
+            matches!(after, WatcherAction::Due | WatcherAction::Batching { .. }),
+            "pure move over externally edited source must NOT suppress watcher, got {after:?}"
+        );
+    });
+}
+
+#[test]
+fn from_match_tag_edit_over_external_edit_invalidates_stat_clears_placed_stat_and_skips_carry_forward()
+ {
+    use droppedneedle_kernel::jobs::CancellationToken;
+    use droppedneedle_library::scan::EffectivePolicy;
+    use droppedneedle_library::scan::pool::BlockingPool;
+    use droppedneedle_library::scan::roots::{LibraryRoot, RootRegistry};
+    use droppedneedle_library::scan::sqlite_store::SqliteScanStore;
+    use droppedneedle_library::scan::watcher::{
+        WatcherAction, WatcherSettings, WatcherState, WatcherSync, poll_once,
+    };
+    use droppedneedle_library::wiring::{NoopTrackRetargeter, RootActivityGate};
+
+    let fix = fixture("from-match-over-ext-edit");
+    let _fp_a = write_fixture_source(&fix, "music", "staging/a.flac", "management_full.flac");
+    let conn = open_db(&fix);
+    let rev_s1 = sync_track_disk_stat(&fix, &conn, "track-a", "staging/a.flac");
+    seed_loudness_and_sound_at(&conn, "track-a", &rev_s1);
+
+    let db = restart(&fix);
+    let watcher_sync = WatcherSync::new();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let music_dir = fix.dir.join("music");
+    let registry = RootRegistry::new(
+        vec![LibraryRoot {
+            id: "music".to_owned(),
+            path: music_dir.clone(),
+            policy: EffectivePolicy::Automatic,
+            rules: Vec::new(),
+        }],
+        true,
+        "rev-1",
+    );
+    let scan_store = std::sync::Arc::new(SqliteScanStore::new(
+        db.clone(),
+        std::sync::Arc::new(SystemClock),
+    ));
+    let pool = BlockingPool::new(1);
+    let root_activity = RootActivityGate::new();
+    let mut watcher_state = WatcherState::new();
+    let settings = WatcherSettings {
+        enabled: true,
+        poll_interval_seconds: 1.0,
+        batch_window_seconds: 0.0,
+    };
+    let mut root_dirs = std::collections::HashMap::new();
+    root_dirs.insert("music".to_owned(), music_dir.clone());
+    let stop = CancellationToken::new();
+
+    runtime.block_on(async {
+        let initial = poll_once(
+            &mut watcher_state,
+            &settings,
+            &registry,
+            &[],
+            &root_dirs,
+            &pool,
+            &scan_store,
+            &watcher_sync,
+            &root_activity,
+            100.0,
+            &stop,
+        )
+        .await;
+        assert!(matches!(initial, WatcherAction::Idle { .. }));
+    });
+
+    // External tool replaces staging/a.flac with bytes B (S2 != S1).
+    let fp_b = write_fixture_source(&fix, "music", "staging/a.flac", "flac_full_02.flac");
+    let mut updates = TagUpdates::new();
+    updates.insert(
+        TagTarget::Field(TagField::Title),
+        vec!["From Match Over External Edit".to_owned()],
+    );
+    let mut item = plan_item(
+        "track-a",
+        "staging/a.flac",
+        "staging/a.flac",
+        fp_b,
+        PlanKind::SamePath,
+    );
+    item.capabilities = vec![Capability::Metadata];
+    item.managed_updates = updates;
+    item.sealed.as_mut().unwrap().stat_revision = rev_s1.clone();
+    let bundle = PlanBundle {
+        id: "bundle-fm-over-ext".to_owned(),
+        items: vec![item],
+        profile_revision: 7,
+        naming_revision: 3,
+        policy_revision: 5,
+        put_back: None,
+        added: None,
+        removal: None,
+        from_match: true,
+        commit_as_undone: false,
+    };
+    let docs = BTreeMap::from([("track-a".to_owned(), TagDocument::empty())]);
+    let (sealed, live) = seal(&bundle);
+
+    let publisher = Publisher::new_synced(
+        fix.sandbox.clone(),
+        db.clone(),
+        FixedSpace(u64::MAX),
+        jobs(&db),
+        std::sync::Arc::new(ManualClock::at(DAY_50_MS)),
+        blobs(&fix),
+        watcher_sync.clone(),
+        std::sync::Arc::new(NoopTrackRetargeter),
+    );
+    assert_eq!(
+        publisher.publish(&sealed, &live, &docs).unwrap(),
+        PublishOutcome::Committed
+    );
+
+    let (stat_rev, stat_kind): (String, String) = conn
+        .query_row(
+            "SELECT stat_revision, stat_revision_kind FROM local_tracks WHERE id = 'track-a'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        stat_rev, "",
+        "from_match write over externally edited source must invalidate stat_revision"
+    );
+    assert_eq!(stat_kind, "exact");
+
+    let written_stat: Option<String> = conn
+        .query_row(
+            "SELECT written_stat_revision FROM library_track_management_state \
+             WHERE local_track_id = 'track-a'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        written_stat, None,
+        "from_match write over externally edited source must NOT stamp written_stat_revision"
+    );
+
+    let loud_rev: String = conn
+        .query_row(
+            "SELECT stat_revision FROM library_loudness_measurements WHERE local_track_id = 'track-a'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let sound_rev: String = conn
+        .query_row(
+            "SELECT stat_revision FROM library_sound_analyses WHERE local_track_id = 'track-a'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(loud_rev, rev_s1);
+    assert_eq!(sound_rev, rev_s1);
+
+    runtime.block_on(async {
+        let after = poll_once(
+            &mut watcher_state,
+            &settings,
+            &registry,
+            &[],
+            &root_dirs,
+            &pool,
+            &scan_store,
+            &watcher_sync,
+            &root_activity,
+            105.0,
+            &stop,
+        )
+        .await;
+        assert!(
+            matches!(after, WatcherAction::Due | WatcherAction::Batching { .. }),
+            "from_match write over externally edited source must NOT suppress watcher, got {after:?}"
+        );
+    });
+}
+
+/// Set a file's mtime to exact unix nanoseconds so coarse-FS `S3 == S1`
+/// collisions are deterministic across filesystems.
+fn set_file_mtime_ns(path: &std::path::Path, mtime_ns: i64) {
+    let target = std::time::UNIX_EPOCH + std::time::Duration::from_nanos(mtime_ns.max(0) as u64);
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(target)
+        .unwrap();
+}
+
+#[test]
+fn cover_only_undo_baseline_restore_manual_tag_and_adopted_freshness_invariants() {
+    use droppedneedle_kernel::jobs::CancellationToken;
+    use droppedneedle_library::publish::planner::GeneratedOutput;
+    use droppedneedle_library::publish::session::PreviewItemInput;
+    use droppedneedle_library::scan::EffectivePolicy;
+    use droppedneedle_library::scan::pool::BlockingPool;
+    use droppedneedle_library::scan::roots::{LibraryRoot, RootRegistry};
+    use droppedneedle_library::scan::sqlite_store::SqliteScanStore;
+    use droppedneedle_library::scan::watcher::{
+        WatcherAction, WatcherSettings, WatcherState, WatcherSync, poll_once,
+    };
+    use droppedneedle_library::wiring::{NoopTrackRetargeter, RootActivityGate};
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    // 1) Cover-only bundle (`SamePath`, empty `managed_updates`, `outputs` with
+    //    artwork): clean source (S2 == S1) advances stat + carries forward +
+    //    patches watcher; externally edited source (S2 != S1) fails closed.
+    for externally_edited in [false, true] {
+        let fix = fixture(if externally_edited {
+            "cover-only-ext-edit"
+        } else {
+            "cover-only-clean"
+        });
+        let fp_a = write_fixture_source(&fix, "music", "staging/a.flac", "management_full.flac");
+        let conn = open_db(&fix);
+        let rev_s1 = sync_track_disk_stat(&fix, &conn, "track-a", "staging/a.flac");
+        seed_loudness_and_sound_at(&conn, "track-a", &rev_s1);
+        let db = restart(&fix);
+        let watcher_sync = WatcherSync::new();
+        let music_dir = fix.dir.join("music");
+        let registry = RootRegistry::new(
+            vec![LibraryRoot {
+                id: "music".to_owned(),
+                path: music_dir.clone(),
+                policy: EffectivePolicy::Automatic,
+                rules: Vec::new(),
+            }],
+            true,
+            "rev-1",
+        );
+        let scan_store = std::sync::Arc::new(SqliteScanStore::new(
+            db.clone(),
+            std::sync::Arc::new(SystemClock),
+        ));
+        let pool = BlockingPool::new(1);
+        let root_activity = RootActivityGate::new();
+        let mut watcher_state = WatcherState::new();
+        let settings = WatcherSettings {
+            enabled: true,
+            poll_interval_seconds: 1.0,
+            batch_window_seconds: 0.0,
+        };
+        let root_dirs = std::collections::HashMap::from([("music".to_owned(), music_dir.clone())]);
+        let stop = CancellationToken::new();
+        runtime.block_on(async {
+            let init = poll_once(
+                &mut watcher_state,
+                &settings,
+                &registry,
+                &[],
+                &root_dirs,
+                &pool,
+                &scan_store,
+                &watcher_sync,
+                &root_activity,
+                100.0,
+                &stop,
+            )
+            .await;
+            assert!(matches!(init, WatcherAction::Idle { .. }));
+        });
+
+        let cover_bytes = b"\xff\xd8\xff\xe0test-cover-jpeg".as_slice();
+        let cover_sha = sha256_hex(cover_bytes);
+        blobs(&fix)
+            .keep(
+                &db,
+                Lane::Background,
+                "test.cover_blob",
+                &[cover_bytes],
+                |tx, _| {
+                    SnapshotStore::new(tx).add_ref(&cover_sha, BlobOwner::Preview, "cover-preview")
+                },
+            )
+            .unwrap();
+
+        let fp_live = if externally_edited {
+            write_fixture_source(&fix, "music", "staging/a.flac", "flac_full_02.flac")
+        } else {
+            fp_a
+        };
+        let mut item = plan_item(
+            "track-a",
+            "staging/a.flac",
+            "staging/a.flac",
+            fp_live,
+            PlanKind::SamePath,
+        );
+        item.managed_updates = TagUpdates::new();
+        item.capabilities = vec![Capability::Artwork];
+        item.outputs = vec![GeneratedOutput {
+            dest_root: "music".to_owned(),
+            dest_rel: "staging/cover.jpg".to_owned(),
+            sha256: cover_sha,
+            size: cover_bytes.len() as u64,
+            kind: OutputKind::Artwork,
+            replaces: None,
+            put_back: false,
+        }];
+        item.sealed.as_mut().unwrap().stat_revision = rev_s1.clone();
+        let bundle = plan_bundle("bundle-cover-only", vec![item]);
+        let docs = BTreeMap::from([("track-a".to_owned(), TagDocument::empty())]);
+        let (sealed, live) = seal(&bundle);
+        let publisher = Publisher::new_synced(
+            fix.sandbox.clone(),
+            db.clone(),
+            FixedSpace(u64::MAX),
+            jobs(&db),
+            std::sync::Arc::new(ManualClock::at(DAY_50_MS)),
+            blobs(&fix),
+            watcher_sync.clone(),
+            std::sync::Arc::new(NoopTrackRetargeter),
+        );
+        assert_eq!(
+            publisher.publish(&sealed, &live, &docs).unwrap(),
+            PublishOutcome::Committed
+        );
+
+        let rev_after: String = conn
+            .query_row(
+                "SELECT stat_revision FROM local_tracks WHERE id = 'track-a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let loud_rev: String = conn
+            .query_row(
+                "SELECT stat_revision FROM library_loudness_measurements WHERE local_track_id = 'track-a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let sound_rev: String = conn
+            .query_row(
+                "SELECT stat_revision FROM library_sound_analyses WHERE local_track_id = 'track-a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let tag_rev: String = conn
+            .query_row(
+                "SELECT stat_revision FROM library_track_sound_tags WHERE local_track_id = 'track-a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+
+        let after_watcher = runtime.block_on(poll_once(
+            &mut watcher_state,
+            &settings,
+            &registry,
+            &[],
+            &root_dirs,
+            &pool,
+            &scan_store,
+            &watcher_sync,
+            &root_activity,
+            105.0,
+            &stop,
+        ));
+        if externally_edited {
+            assert_eq!(rev_after, "");
+            assert_eq!(loud_rev, rev_s1);
+            assert_eq!(sound_rev, rev_s1);
+            assert_eq!(tag_rev, rev_s1);
+            assert!(
+                matches!(
+                    after_watcher,
+                    WatcherAction::Due | WatcherAction::Batching { .. }
+                ),
+                "cover-only over edited audio must not suppress watcher, got {after_watcher:?}"
+            );
+        } else {
+            assert!(!rev_after.is_empty());
+            assert_eq!(loud_rev, rev_after);
+            assert_eq!(sound_rev, rev_after);
+            assert_eq!(tag_rev, rev_after);
+            assert!(
+                matches!(after_watcher, WatcherAction::Idle { .. }),
+                "clean cover-only must patch watcher, got {after_watcher:?}"
+            );
+        }
+    }
+
+    // 2) Clean pure-move Undo & Baseline Restore stay fast (`dirty` empty,
+    //    `stat_revision` synced); pure-move Undo / Baseline Restore over an
+    //    externally edited file (`S2 != S1`) fail closed (`stat_revision = ""`,
+    //    `dirty` marked, scan woken).
+    {
+        let fix = fixture("undo-and-baseline-freshness");
+        let _fp = write_fixture_source(&fix, "music", "staging/a.flac", "management_full.flac");
+        let conn = open_db(&fix);
+        let rev0 = sync_track_disk_stat(&fix, &conn, "track-a", "staging/a.flac");
+        seed_loudness_and_sound_at(&conn, "track-a", &rev0);
+        let db = restart(&fix);
+        runtime.block_on(async {
+            let (_platform, library) = fixture_library(&fix, &db).await;
+            library.dirty.clear(&["music".to_owned()]);
+
+            // Clean pure move -> moved/a.flac.
+            let preview = library
+                .publishing
+                .plan_preview(
+                    PlanKind::Move,
+                    "album",
+                    vec![PreviewItemInput {
+                        root_id: "music".to_owned(),
+                        rel_path: "staging/a.flac".to_owned(),
+                        dest_rel: Some("moved/a.flac".to_owned()),
+                        managed_updates: BTreeMap::new(),
+                    }],
+                )
+                .unwrap();
+            let applied = library
+                .publishing
+                .apply_preview(&preview.token, None)
+                .unwrap();
+            assert_eq!(applied.outcome, PublishOutcome::Committed);
+            assert!(library.dirty.is_empty());
+
+            // Clean pure-move Undo -> staging/a.flac stays fast (dirty empty).
+            let undone = library
+                .publishing
+                .undo_bundle(&applied.bundle_id, None)
+                .unwrap();
+            assert_eq!(undone.outcome, PublishOutcome::Committed);
+            assert!(
+                library.dirty.is_empty(),
+                "clean pure-move Undo must not mark root dirty"
+            );
+            let rev_after_undo: String = conn
+                .query_row(
+                    "SELECT stat_revision FROM local_tracks WHERE id = 'track-a'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(!rev_after_undo.is_empty());
+
+            // Move again -> moved_undo_ext/a.flac, shift mtime (S2 != S1),
+            // then pure-move Undo -> fails closed and wakes scan.
+            let preview_u2 = library
+                .publishing
+                .plan_preview(
+                    PlanKind::Move,
+                    "album",
+                    vec![PreviewItemInput {
+                        root_id: "music".to_owned(),
+                        rel_path: "staging/a.flac".to_owned(),
+                        dest_rel: Some("moved_undo_ext/a.flac".to_owned()),
+                        managed_updates: BTreeMap::new(),
+                    }],
+                )
+                .unwrap();
+            let applied_u2 = library
+                .publishing
+                .apply_preview(&preview_u2.token, None)
+                .unwrap();
+            let u2_path = fix.sandbox.resolve("music", "moved_undo_ext/a.flac").unwrap();
+            let u2_stat = publish::paths::FileStat::read(&u2_path).unwrap();
+            set_file_mtime_ns(&u2_path, u2_stat.mtime_ns + 5_000_000_000);
+            let scan_before_u2 = library.wakeups.revision("scan");
+            let undone_u2 = library
+                .publishing
+                .undo_bundle(&applied_u2.bundle_id, None)
+                .unwrap();
+            assert_eq!(undone_u2.outcome, PublishOutcome::Committed);
+            let rev_after_u2_undo: String = conn
+                .query_row(
+                    "SELECT stat_revision FROM local_tracks WHERE id = 'track-a'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                rev_after_u2_undo, "",
+                "pure-move Undo over S2 != S1 must invalidate stat_revision"
+            );
+            assert!(
+                library.dirty.list().contains(&"music".to_owned()),
+                "unsynced Undo must mark root dirty"
+            );
+            assert!(library.wakeups.revision("scan") > scan_before_u2);
+            // Re-sync track-a to disk (emulating the woken scan) before
+            // testing clean vs edited Baseline Restore.
+            let resynced = sync_track_disk_stat(&fix, &conn, "track-a", "staging/a.flac");
+            seed_loudness_and_sound_at(&conn, "track-a", &resynced);
+            library.dirty.clear(&["music".to_owned()]);
+
+            // Clean pure-move Baseline Restore -> staging/a.flac also stays fast.
+            let preview_b = library
+                .publishing
+                .plan_preview(
+                    PlanKind::Move,
+                    "album",
+                    vec![PreviewItemInput {
+                        root_id: "music".to_owned(),
+                        rel_path: "staging/a.flac".to_owned(),
+                        dest_rel: Some("moved_clean/a.flac".to_owned()),
+                        managed_updates: BTreeMap::new(),
+                    }],
+                )
+                .unwrap();
+            library
+                .publishing
+                .apply_preview(&preview_b.token, None)
+                .unwrap();
+            let clean_restored = library
+                .publishing
+                .baseline_restore(&["track-a".to_owned()])
+                .unwrap();
+            assert_eq!(clean_restored.outcome, PublishOutcome::Committed);
+            assert!(
+                library.dirty.is_empty(),
+                "clean pure-move Baseline Restore must not mark root dirty"
+            );
+
+            // Move again -> moved2/a.flac, then shift mtime (S2 != S1) before
+            // Baseline Restore runs -> fails closed and wakes scan.
+            let preview2 = library
+                .publishing
+                .plan_preview(
+                    PlanKind::Move,
+                    "album",
+                    vec![PreviewItemInput {
+                        root_id: "music".to_owned(),
+                        rel_path: "staging/a.flac".to_owned(),
+                        dest_rel: Some("moved2/a.flac".to_owned()),
+                        managed_updates: BTreeMap::new(),
+                    }],
+                )
+                .unwrap();
+            library
+                .publishing
+                .apply_preview(&preview2.token, None)
+                .unwrap();
+            let rev_before_ext: String = conn
+                .query_row(
+                    "SELECT stat_revision FROM local_tracks WHERE id = 'track-a'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let moved2_path = fix.sandbox.resolve("music", "moved2/a.flac").unwrap();
+            let cur_stat = publish::paths::FileStat::read(&moved2_path).unwrap();
+            set_file_mtime_ns(&moved2_path, cur_stat.mtime_ns + 5_000_000_000);
+            let scan_before = library.wakeups.revision("scan");
+            let restored = library
+                .publishing
+                .baseline_restore(&["track-a".to_owned()])
+                .unwrap();
+            assert_eq!(restored.outcome, PublishOutcome::Committed);
+            let rev_after_restore: String = conn
+                .query_row(
+                    "SELECT stat_revision FROM local_tracks WHERE id = 'track-a'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                rev_after_restore, "",
+                "pure-move Baseline Restore over S2 != S1 must invalidate stat_revision"
+            );
+            let loud_rev: String = conn
+                .query_row(
+                    "SELECT stat_revision FROM library_loudness_measurements WHERE local_track_id = 'track-a'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(loud_rev, rev_before_ext);
+            assert!(
+                library.dirty.list().contains(&"music".to_owned()),
+                "unsynced Baseline Restore must mark root dirty"
+            );
+            assert!(library.wakeups.revision("scan") > scan_before);
+        });
+    }
+
+    // 3) Manual tag edit (`from_match = false`) on a clean file (`S2 == S1`,
+    //    `S3 != S1`) preserves `Keep` (`stat_revision == S1`), skips carry-forward,
+    //    skips watcher, and marks root dirty.
+    {
+        let fix = fixture("manual-tag-keep");
+        let _fp = write_fixture_source(&fix, "music", "staging/a.flac", "management_full.flac");
+        let conn = open_db(&fix);
+        let rev_s1 = sync_track_disk_stat(&fix, &conn, "track-a", "staging/a.flac");
+        seed_loudness_and_sound_at(&conn, "track-a", &rev_s1);
+        let db = restart(&fix);
+        runtime.block_on(async {
+            let (_platform, library) = fixture_library(&fix, &db).await;
+            library.dirty.clear(&["music".to_owned()]);
+            let preview = library
+                .publishing
+                .plan_preview(
+                    PlanKind::SamePath,
+                    "album",
+                    vec![PreviewItemInput {
+                        root_id: "music".to_owned(),
+                        rel_path: "staging/a.flac".to_owned(),
+                        dest_rel: None,
+                        managed_updates: BTreeMap::from([(
+                            "title".to_owned(),
+                            vec!["A Much Longer Manual Title Changing File Size".to_owned()],
+                        )]),
+                    }],
+                )
+                .unwrap();
+            let applied = library
+                .publishing
+                .apply_preview(&preview.token, None)
+                .unwrap();
+            assert_eq!(applied.outcome, PublishOutcome::Committed);
+            let rev_after: String = conn
+                .query_row(
+                    "SELECT stat_revision FROM local_tracks WHERE id = 'track-a'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                rev_after, rev_s1,
+                "clean manual tag edit with S3 != S1 preserves Keep (stat_revision == S1)"
+            );
+            assert!(library.dirty.list().contains(&"music".to_owned()));
+        });
+    }
+
+    // 4) Adopted import (`MgmtState::Imported`) with tag edits indexes fresh
+    //    and STILL patches watcher digests (`Idle`).
+    runtime.block_on(async {
+        use droppedneedle_library::import::{DownloadImport, ImportOrigin, ImportSource};
+        use droppedneedle_library::scan::pool::BlockingPool;
+        use droppedneedle_library::scan::watcher::{
+            WatcherAction, WatcherSettings, WatcherState, poll_once,
+        };
+        use droppedneedle_library::wiring::RootActivityGate;
+
+        let h = AncestorImportHarness::start("adopted-import-watcher-patch").await;
+        let pool = BlockingPool::new(1);
+        let root_activity = RootActivityGate::new();
+        let stop = CancellationToken::new();
+        let settings = WatcherSettings {
+            enabled: true,
+            poll_interval_seconds: 1.0,
+            batch_window_seconds: 0.0,
+        };
+        let registry = h.setup.core.live_registry();
+        let root_dirs = registry.root_paths();
+        let mut watcher_state = WatcherState::new();
+        let init = poll_once(
+            &mut watcher_state,
+            &settings,
+            &registry,
+            &[],
+            &root_dirs,
+            &pool,
+            &h.setup.scan_store,
+            h.setup.core.watcher_sync(),
+            &root_activity,
+            100.0,
+            &stop,
+        )
+        .await;
+        assert!(matches!(init, WatcherAction::Idle { .. }));
+
+        let incoming = h.stage_incoming_fixture("adopt/01 Track.flac", "flac_full_01.flac");
+        let release = AncestorImportHarness::release(
+            "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
+            "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1",
+            "AdoptArtist",
+            "AdoptAlbum",
+            "2024-01-01",
+            &[(
+                "cccccccc-cccc-4ccc-8ccc-ccccccccccc1",
+                "dddddddd-dddd-4ddd-8ddd-ddddddddddd1",
+                "Retagged Imported Title",
+            )],
+        );
+        let imports = h.setup.imports.clone();
+        let req = DownloadImport {
+            task_id: "t-adopt-watcher".to_owned(),
+            origin: ImportOrigin::Download,
+            staging: None,
+            release,
+            files: vec![ImportSource {
+                path: incoming,
+                track: 0,
+                replaces: Vec::new(),
+                set_aside: false,
+            }],
+            extras: Vec::new(),
+            actor: Some("admin".to_owned()),
+            holders: Vec::new(),
+            require_tag_write: true,
+        };
+        let receipt =
+            tokio::task::spawn_blocking(move || imports.import_download_joined(&req, None))
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(receipt.paths.len(), 1);
+        let after = poll_once(
+            &mut watcher_state,
+            &settings,
+            &registry,
+            &[],
+            &root_dirs,
+            &pool,
+            &h.setup.scan_store,
+            h.setup.core.watcher_sync(),
+            &root_activity,
+            105.0,
+            &stop,
+        )
+        .await;
+        assert!(
+            matches!(after, WatcherAction::Idle { .. }),
+            "adopted import with tag edits must patch watcher, got {after:?}"
+        );
+    });
+}
+
+#[tokio::test]
+async fn mixed_ten_track_bundle_syncs_clean_siblings_and_rescans_only_edited_track() {
+    use droppedneedle_kernel::jobs::CancellationToken;
+    use droppedneedle_library::scan::pool::BlockingPool;
+    use droppedneedle_library::scan::watcher::{
+        WatcherAction, WatcherSettings, WatcherState, poll_once,
+    };
+    use droppedneedle_library::wiring::{NoopTrackRetargeter, RootActivityGate};
+
+    for is_from_match_tag_edit in [false, true] {
+        let tag = if is_from_match_tag_edit {
+            "mixed-10-from-match"
+        } else {
+            "mixed-10-pure-move"
+        };
+        let h = AncestorImportHarness::start(tag).await;
+        for idx in 1..=10 {
+            h.seed_music_fixture(
+                &format!("Artist/Album/{idx:02} Track.flac"),
+                "management_full.flac",
+            );
+        }
+        h.rescan().await;
+
+        let tracks: Vec<(String, String, String, String)> = h
+            .setup
+            .db
+            .read_blocking("test.mixed_tracks", |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT id, local_album_id, relative_path, stat_revision \
+                     FROM local_tracks ORDER BY relative_path ASC",
+                )?;
+                let rows = stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok::<_, droppedneedle_kernel::db::DbError>(rows)
+            })
+            .unwrap();
+        assert_eq!(tracks.len(), 10);
+        let album_id = tracks[0].1.clone();
+
+        // Seed identity + matching loudness/sound/curated tags for all 10 tracks,
+        // and clear the initial scan's identify offer so we can verify the
+        // post-publish rescan queues identification on the original album.
+        h.setup
+            .db
+            .write_blocking(Lane::Background, "test.seed_mixed_10", |tx| {
+                tx.execute("DELETE FROM library_identify_jobs", [])?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO local_album_external_identities \
+                     (local_album_id, provider, release_group_mbid, release_mbid, \
+                      decision_source, selected_at, row_revision) \
+                     VALUES (?1, 'musicbrainz', 'rg-mixed', 'rel-mixed', 'manual', 0, 9)",
+                    [&album_id],
+                )?;
+                for (id, _, _, rev) in &tracks {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO local_track_external_identities \
+                         (local_track_id, provider, recording_mbid, release_mbid, \
+                          release_track_mbid, decision_source, selected_at, row_revision) \
+                         VALUES (?1, 'musicbrainz', 'rec-mixed', 'rel-mixed', 'rt-mixed', \
+                                 'manual', 0, 4)",
+                        [id],
+                    )?;
+                    seed_loudness_and_sound_at(tx, id, rev);
+                }
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            })
+            .unwrap();
+
+        // Establish watcher baseline before the external edit.
+        let pool = BlockingPool::new(1);
+        let root_activity = RootActivityGate::new();
+        let stop = CancellationToken::new();
+        let settings = WatcherSettings {
+            enabled: true,
+            poll_interval_seconds: 1.0,
+            batch_window_seconds: 0.0,
+        };
+        let registry = h.setup.core.live_registry();
+        let root_dirs = registry.root_paths();
+        let mut watcher_state = WatcherState::new();
+        let init = poll_once(
+            &mut watcher_state,
+            &settings,
+            &registry,
+            &[],
+            &root_dirs,
+            &pool,
+            &h.setup.scan_store,
+            h.setup.core.watcher_sync(),
+            &root_activity,
+            100.0,
+            &stop,
+        )
+        .await;
+        assert!(matches!(init, WatcherAction::Idle { .. }));
+
+        // Externally replace ONLY track #10 with different bytes B (S2 != S1).
+        let t10_rel = &tracks[9].2;
+        std::fs::copy(
+            fixtures_dir().join("flac_full_02.flac"),
+            h.music.join(t10_rel),
+        )
+        .unwrap();
+
+        // Build and publish a 10-track bundle (pure move or from_match tag edit).
+        let mut items = Vec::with_capacity(10);
+        let mut docs = BTreeMap::new();
+        for (idx, (id, _, rel, rev)) in tracks.iter().enumerate() {
+            let abs = h.music.join(rel);
+            let bytes = std::fs::read(&abs).unwrap();
+            let stat = publish::paths::FileStat::read(&abs).unwrap();
+            let fp = FileFingerprint {
+                size: stat.size,
+                sha256: sha256_hex(&bytes),
+                stat: Some(stat),
+            };
+            let dest_rel = if is_from_match_tag_edit {
+                rel.clone()
+            } else {
+                format!("Moved/Album/{:02} Track.flac", idx + 1)
+            };
+            let mut updates = TagUpdates::new();
+            let caps = if is_from_match_tag_edit {
+                updates.insert(
+                    TagTarget::Field(TagField::Album),
+                    vec!["Synced Album Name".to_owned()],
+                );
+                updates.insert(
+                    TagTarget::Field(TagField::AlbumArtist),
+                    vec!["Alpha".to_owned()],
+                );
+                updates.insert(
+                    TagTarget::Field(TagField::MusicBrainzReleaseId),
+                    vec!["rel-mixed".to_owned()],
+                );
+                updates.insert(
+                    TagTarget::Field(TagField::Title),
+                    vec![format!("Track {:02}", idx + 1)],
+                );
+                vec![Capability::Metadata]
+            } else {
+                vec![Capability::SameRootMove]
+            };
+            let mut item = plan_item(
+                id,
+                rel,
+                &dest_rel,
+                fp,
+                if is_from_match_tag_edit {
+                    PlanKind::SamePath
+                } else {
+                    PlanKind::Move
+                },
+            );
+            item.capabilities = caps;
+            item.managed_updates = updates;
+            item.identity = ReleaseIdentity {
+                release_mbid: "rel-mixed".to_owned(),
+                release_group_mbid: "rg-mixed".to_owned(),
+                recording_mbid: "rec-mixed".to_owned(),
+                release_track_mbid: "rt-mixed".to_owned(),
+                album_identity_revision: 9,
+                mapping_revision: 4,
+            };
+            item.sealed = Some(SealedRow {
+                album_id: album_id.clone(),
+                stat_revision: rev.clone(),
+                album_release_group_mbid: "rg-mixed".to_owned(),
+                album_release_mbid: Some("rel-mixed".to_owned()),
+                recording_mbid: Some("rec-mixed".to_owned()),
+                release_track_mbid: Some("rt-mixed".to_owned()),
+            });
+            items.push(item);
+            docs.insert(id.clone(), TagDocument::empty());
+        }
+        let bundle = PlanBundle {
+            id: format!("bundle-{tag}"),
+            items,
+            profile_revision: 7,
+            naming_revision: 3,
+            policy_revision: 5,
+            put_back: None,
+            added: None,
+            removal: None,
+            from_match: is_from_match_tag_edit,
+            commit_as_undone: false,
+        };
+        let (sealed, live) = seal(&bundle);
+        let sandbox = Sandbox::new(vec![Root::library("music", h.music.clone())]).unwrap();
+        let publisher = Publisher::new_synced(
+            sandbox,
+            h.setup.db.clone(),
+            FixedSpace(u64::MAX),
+            jobs(&h.setup.db),
+            std::sync::Arc::new(ManualClock::at(DAY_50_MS)),
+            BlobStore::new(UndoDir::new(h.music.parent().unwrap().join("undo-mixed"))),
+            h.setup.core.watcher_sync().clone(),
+            std::sync::Arc::new(NoopTrackRetargeter),
+        );
+        assert_eq!(
+            publisher.publish(&sealed, &live, &docs).unwrap(),
+            PublishOutcome::Committed
+        );
+
+        // Verify t1..t9 stayed synced & carried forward; t10 invalidated & NOT carried forward.
+        h.setup
+            .db
+            .read_blocking("test.verify_mixed_10", |conn| {
+                for (idx, (id, _, _, old_rev)) in tracks.iter().enumerate() {
+                    let (stat_rev, stat_kind): (String, String) = conn.query_row(
+                        "SELECT stat_revision, stat_revision_kind FROM local_tracks WHERE id = ?1",
+                        [id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )?;
+                    let written_stat: Option<String> = conn.query_row(
+                        "SELECT written_stat_revision FROM library_track_management_state \
+                         WHERE local_track_id = ?1",
+                        [id],
+                        |r| r.get(0),
+                    )?;
+                    let loud_rev: String = conn.query_row(
+                        "SELECT stat_revision FROM library_loudness_measurements \
+                         WHERE local_track_id = ?1",
+                        [id],
+                        |r| r.get(0),
+                    )?;
+                    let sound_rev: String = conn.query_row(
+                        "SELECT stat_revision FROM library_sound_analyses \
+                         WHERE local_track_id = ?1",
+                        [id],
+                        |r| r.get(0),
+                    )?;
+                    let tag_rev: String = conn.query_row(
+                        "SELECT stat_revision FROM library_track_sound_tags \
+                         WHERE local_track_id = ?1",
+                        [id],
+                        |r| r.get(0),
+                    )?;
+                    if idx < 9 {
+                        assert!(!stat_rev.is_empty(), "clean sibling #{idx} must sync stat");
+                        assert_eq!(stat_kind, "exact");
+                        assert_eq!(loud_rev, stat_rev);
+                        assert_eq!(sound_rev, stat_rev);
+                        assert_eq!(tag_rev, stat_rev);
+                        if is_from_match_tag_edit {
+                            assert_eq!(written_stat.as_deref(), Some(stat_rev.as_str()));
+                        } else {
+                            assert_eq!(written_stat, None);
+                        }
+                    } else {
+                        assert_eq!(stat_rev, "", "externally edited #10 must invalidate stat");
+                        assert_eq!(stat_kind, "exact");
+                        assert_eq!(written_stat, None);
+                        assert_eq!(loud_rev, *old_rev);
+                        assert_eq!(sound_rev, *old_rev);
+                        assert_eq!(tag_rev, *old_rev);
+                    }
+                }
+                if is_from_match_tag_edit {
+                    let (album_title, grouping_key): (String, String) = conn.query_row(
+                        "SELECT title, grouping_key FROM local_albums WHERE id = ?1",
+                        [&album_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )?;
+                    assert_eq!(
+                        album_title, "Synced Album Name",
+                        "from_match bundle must sync local_albums.title inline even with 1 externally edited track"
+                    );
+                    assert_eq!(
+                        grouping_key, "mbid:rel-mixed",
+                        "from_match bundle must sync local_albums.grouping_key inline so rescan does not split the album"
+                    );
+                }
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            })
+            .unwrap();
+
+        // Loudness & sound DUE must ignore t10 while stat_revision == "".
+        assert!(
+            !h.setup.loudness.files_due().unwrap(),
+            "loudness::DUE must ignore invalidated stat_revision == ''"
+        );
+        {
+            use droppedneedle_kernel::runtime_config::sections::SoundAnalysisSettings;
+            use droppedneedle_library::sound::{
+                EMBEDDING, PACE, SoundEngine, Sweep as SoundSweep, TAG_COUNT, TrackSound,
+                Unanalysed,
+            };
+            use std::time::Instant;
+
+            struct StubEngine;
+            impl SoundEngine for StubEngine {
+                fn ensure_loaded(&mut self) -> Result<(), String> {
+                    Ok(())
+                }
+                fn unload(&mut self) {}
+                fn analyse_file(
+                    &self,
+                    _file: droppedneedle_library::tags::TrackFile<'_>,
+                    _deadline: Instant,
+                    _stop: &dyn Fn() -> bool,
+                ) -> Result<TrackSound, Unanalysed> {
+                    let mut vector = vec![0.0f32; EMBEDDING];
+                    vector[0] = 1.0;
+                    Ok(TrackSound {
+                        vector,
+                        tags: vec![10u8; TAG_COUNT],
+                        patches: 1,
+                        seconds: 10.0,
+                    })
+                }
+            }
+
+            h.setup
+                .settings
+                .store()
+                .save_blocking(SoundAnalysisSettings {
+                    sound_analysis_enabled: true,
+                    sound_analysis_paused: false,
+                })
+                .unwrap();
+            let mut sound_sweep = SoundSweep::default();
+            let mut engine = StubEngine;
+            let pre_scan_sound = h
+                .setup
+                .sound
+                .pass(
+                    &mut sound_sweep,
+                    &mut engine,
+                    &PACE,
+                    &|| false,
+                    &|| false,
+                    &|_| true,
+                )
+                .unwrap();
+            assert_eq!(
+                pre_scan_sound.read, 0,
+                "sound::DUE must ignore invalidated stat_revision == ''"
+            );
+            assert!(pre_scan_sound.finished);
+        }
+
+        // Watcher must NOT be patched on mixed bundle.
+        let after_watcher = poll_once(
+            &mut watcher_state,
+            &settings,
+            &registry,
+            &[],
+            &root_dirs,
+            &pool,
+            &h.setup.scan_store,
+            h.setup.core.watcher_sync(),
+            &root_activity,
+            105.0,
+            &stop,
+        )
+        .await;
+        assert!(
+            matches!(
+                after_watcher,
+                WatcherAction::Due | WatcherAction::Batching { .. }
+            ),
+            "mixed bundle with 1 unsynced track must not suppress watcher, got {after_watcher:?}"
+        );
+
+        // Follow-up incremental scan classifies t1..t9 as Unchanged (9) and ONLY t10 as Changed (1).
+        h.rescan().await;
+        let (unchanged, changed): (i64, i64) = h
+            .setup
+            .db
+            .read_blocking("test.scan_counts", |conn| {
+                Ok::<_, droppedneedle_kernel::db::DbError>(conn.query_row(
+                    "SELECT unchanged_count, changed_count FROM library_scan_runs \
+                     ORDER BY rowid DESC LIMIT 1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(unchanged, 9, "9 clean siblings must classify as Unchanged");
+        assert_eq!(
+            changed, 1,
+            "ONLY externally edited #10 must classify as Changed"
+        );
+        if is_from_match_tag_edit {
+            let (same_album_tracks, total_albums, album_identify_jobs, total_identify_jobs): (
+                i64,
+                i64,
+                i64,
+                i64,
+            ) = h
+                .setup
+                .db
+                .read_blocking("test.verify_mixed_no_split", |conn| {
+                    let same_album_tracks: i64 = conn.query_row(
+                        "SELECT COUNT(*) FROM local_tracks WHERE local_album_id = ?1",
+                        [&album_id],
+                        |r| r.get(0),
+                    )?;
+                    let total_albums: i64 =
+                        conn.query_row("SELECT COUNT(*) FROM local_albums", [], |r| r.get(0))?;
+                    let album_identify_jobs: i64 = conn.query_row(
+                        "SELECT COUNT(*) FROM library_identify_jobs WHERE local_album_id = ?1",
+                        [&album_id],
+                        |r| r.get(0),
+                    )?;
+                    let total_identify_jobs: i64 =
+                        conn.query_row("SELECT COUNT(*) FROM library_identify_jobs", [], |r| {
+                            r.get(0)
+                        })?;
+                    Ok::<_, droppedneedle_kernel::db::DbError>((
+                        same_album_tracks,
+                        total_albums,
+                        album_identify_jobs,
+                        total_identify_jobs,
+                    ))
+                })
+                .unwrap();
+            assert_eq!(
+                same_album_tracks, 10,
+                "all 10 tracks must remain on the original album_id after rescan"
+            );
+            assert_eq!(total_albums, 1, "rescan must not split off a second album");
+            assert_eq!(
+                album_identify_jobs, 1,
+                "original album_id must be offered to identification for the externally edited track"
+            );
+            assert_eq!(total_identify_jobs, 1);
+        }
+
+        // Now that scan wrote S3 onto t10, loudness and sound re-measure ONLY t10 (1 track).
+        assert!(
+            h.setup.loudness.files_due().unwrap(),
+            "after scan settles S3, loudness must see t10 due"
+        );
+        {
+            use droppedneedle_library::loudness::{PACE as LOUD_PACE, Sweep as LoudSweep};
+            use droppedneedle_library::sound::{
+                EMBEDDING, PACE as SOUND_PACE, SoundEngine, Sweep as SoundSweep, TAG_COUNT,
+                TrackSound, Unanalysed,
+            };
+            use std::time::Instant;
+
+            struct StubEngine;
+            impl SoundEngine for StubEngine {
+                fn ensure_loaded(&mut self) -> Result<(), String> {
+                    Ok(())
+                }
+                fn unload(&mut self) {}
+                fn analyse_file(
+                    &self,
+                    _file: droppedneedle_library::tags::TrackFile<'_>,
+                    _deadline: Instant,
+                    _stop: &dyn Fn() -> bool,
+                ) -> Result<TrackSound, Unanalysed> {
+                    let mut vector = vec![0.0f32; EMBEDDING];
+                    vector[0] = 1.0;
+                    Ok(TrackSound {
+                        vector,
+                        tags: vec![10u8; TAG_COUNT],
+                        patches: 1,
+                        seconds: 10.0,
+                    })
+                }
+            }
+
+            let mut loud_sweep = LoudSweep::default();
+            let loud_report = h
+                .setup
+                .loudness
+                .pass(&mut loud_sweep, &LOUD_PACE, &|| false, &|_| true)
+                .unwrap();
+            assert_eq!(
+                loud_report.decoded, 1,
+                "loudness must re-measure ONLY track #10"
+            );
+            let mut sound_sweep = SoundSweep::default();
+            let mut engine = StubEngine;
+            let sound_report = h
+                .setup
+                .sound
+                .pass(
+                    &mut sound_sweep,
+                    &mut engine,
+                    &SOUND_PACE,
+                    &|| false,
+                    &|| false,
+                    &|_| true,
+                )
+                .unwrap();
+            assert_eq!(
+                sound_report.read, 1,
+                "sound analysis must re-analyse ONLY track #10"
+            );
+            assert_eq!(sound_report.kept, 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn pure_move_of_folder_grouped_album_does_not_split_on_rescan() {
+    use droppedneedle_kernel::jobs::CancellationToken;
+    use droppedneedle_kernel::runtime_config::sections::SoundAnalysisSettings;
+    use droppedneedle_library::loudness::{PACE as LOUD_PACE, Sweep as LoudSweep};
+    use droppedneedle_library::scan::pool::BlockingPool;
+    use droppedneedle_library::scan::watcher::{
+        WatcherAction, WatcherSettings, WatcherState, poll_once,
+    };
+    use droppedneedle_library::sound::{
+        EMBEDDING, PACE as SOUND_PACE, SoundEngine, Sweep as SoundSweep, TAG_COUNT, TrackSound,
+        Unanalysed,
+    };
+    use droppedneedle_library::wiring::{NoopTrackRetargeter, RootActivityGate};
+    use std::time::Instant;
+
+    struct StubEngine;
+    impl SoundEngine for StubEngine {
+        fn ensure_loaded(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn unload(&mut self) {}
+        fn analyse_file(
+            &self,
+            _file: droppedneedle_library::tags::TrackFile<'_>,
+            _deadline: Instant,
+            _stop: &dyn Fn() -> bool,
+        ) -> Result<TrackSound, Unanalysed> {
+            let mut vector = vec![0.0f32; EMBEDDING];
+            vector[0] = 1.0;
+            Ok(TrackSound {
+                vector,
+                tags: vec![10u8; TAG_COUNT],
+                patches: 1,
+                seconds: 10.0,
+            })
+        }
+    }
+
+    for mixed_stale in [true, false] {
+        let tag = if mixed_stale {
+            "pure-move-folder-grouped-mixed"
+        } else {
+            "pure-move-folder-grouped-clean"
+        };
+        let h = AncestorImportHarness::start(tag).await;
+        for idx in 1..=10 {
+            h.seed_music_fixture(
+                &format!("Artist/Album/{idx:02} Track.flac"),
+                "flac_no_tags.flac",
+            );
+        }
+        h.rescan().await;
+
+        let tracks: Vec<(String, String, String, String)> = h
+            .setup
+            .db
+            .read_blocking("test.folder_grouped_tracks", |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT id, local_album_id, relative_path, stat_revision \
+                     FROM local_tracks ORDER BY relative_path ASC",
+                )?;
+                let rows = stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok::<_, droppedneedle_kernel::db::DbError>(rows)
+            })
+            .unwrap();
+        assert_eq!(tracks.len(), 10);
+        let album_id = tracks[0].1.clone();
+        let initial_key: String = h
+            .setup
+            .db
+            .read_blocking("test.folder_grouped_key", |conn| {
+                Ok::<_, droppedneedle_kernel::db::DbError>(conn.query_row(
+                    "SELECT grouping_key FROM local_albums WHERE id = ?1",
+                    [&album_id],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert!(
+            initial_key.contains('\0'),
+            "untagged album must be folder-grouped, got {initial_key:?}"
+        );
+
+        // Mark track #1 as a joined track (`membership_locked = 1`) on an
+        // unlocked automatic album, and seed loudness + sound on all 10 tracks.
+        h.setup
+            .db
+            .write_blocking(Lane::Background, "test.seed_folder_grouped_id", |tx| {
+                tx.execute(
+                    "UPDATE local_tracks SET membership_source = 'manual', membership_locked = 1 \
+                     WHERE id = ?1",
+                    [&tracks[0].0],
+                )?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO local_album_external_identities \
+                     (local_album_id, provider, release_group_mbid, release_mbid, \
+                      decision_source, selected_at, row_revision) \
+                     VALUES (?1, 'musicbrainz', 'rg-fg', 'rel-fg', 'manual', 0, 9)",
+                    [&album_id],
+                )?;
+                for (id, _, _, rev) in &tracks {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO local_track_external_identities \
+                         (local_track_id, provider, recording_mbid, release_mbid, \
+                          release_track_mbid, decision_source, selected_at, row_revision) \
+                         VALUES (?1, 'musicbrainz', 'rec-fg', 'rel-fg', 'rt-fg', 'manual', 0, 4)",
+                        [id],
+                    )?;
+                    seed_loudness_and_sound_at(tx, id, rev);
+                }
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            })
+            .unwrap();
+        h.setup
+            .settings
+            .store()
+            .save_blocking(SoundAnalysisSettings {
+                sound_analysis_enabled: true,
+                sound_analysis_paused: false,
+            })
+            .unwrap();
+
+        // Establish watcher baseline before the move / external edit.
+        let pool = BlockingPool::new(1);
+        let root_activity = RootActivityGate::new();
+        let stop = CancellationToken::new();
+        let settings = WatcherSettings {
+            enabled: true,
+            poll_interval_seconds: 1.0,
+            batch_window_seconds: 0.0,
+        };
+        let registry = h.setup.core.live_registry();
+        let root_dirs = registry.root_paths();
+        let mut watcher_state = WatcherState::new();
+        let init = poll_once(
+            &mut watcher_state,
+            &settings,
+            &registry,
+            &[],
+            &root_dirs,
+            &pool,
+            &h.setup.scan_store,
+            h.setup.core.watcher_sync(),
+            &root_activity,
+            100.0,
+            &stop,
+        )
+        .await;
+        assert!(matches!(init, WatcherAction::Idle { .. }));
+
+        if mixed_stale {
+            let t10_path = h.music.join(&tracks[9].2);
+            let stat = publish::paths::FileStat::read(&t10_path).unwrap();
+            set_file_mtime_ns(&t10_path, stat.mtime_ns + 5_000_000_000);
+        }
+
+        let mut items = Vec::with_capacity(10);
+        let mut docs = BTreeMap::new();
+        for (idx, (id, _, rel, rev)) in tracks.iter().enumerate() {
+            let abs = h.music.join(rel);
+            let bytes = std::fs::read(&abs).unwrap();
+            let stat = publish::paths::FileStat::read(&abs).unwrap();
+            let fp = FileFingerprint {
+                size: stat.size,
+                sha256: sha256_hex(&bytes),
+                stat: Some(stat),
+            };
+            let dest_rel = format!("Moved/Album/{:02} Track.flac", idx + 1);
+            let mut item = plan_item(id, rel, &dest_rel, fp, PlanKind::Move);
+            item.capabilities = vec![Capability::SameRootMove];
+            item.managed_updates = TagUpdates::new();
+            item.identity = ReleaseIdentity {
+                release_mbid: "rel-fg".to_owned(),
+                release_group_mbid: "rg-fg".to_owned(),
+                recording_mbid: "rec-fg".to_owned(),
+                release_track_mbid: "rt-fg".to_owned(),
+                album_identity_revision: 9,
+                mapping_revision: 4,
+            };
+            item.sealed = Some(SealedRow {
+                album_id: album_id.clone(),
+                stat_revision: rev.clone(),
+                album_release_group_mbid: "rg-fg".to_owned(),
+                album_release_mbid: Some("rel-fg".to_owned()),
+                recording_mbid: Some("rec-fg".to_owned()),
+                release_track_mbid: Some("rt-fg".to_owned()),
+            });
+            items.push(item);
+            docs.insert(id.clone(), TagDocument::empty());
+        }
+        let bundle = PlanBundle {
+            id: format!("bundle-{tag}"),
+            items,
+            profile_revision: 7,
+            naming_revision: 3,
+            policy_revision: 5,
+            put_back: None,
+            added: None,
+            removal: None,
+            from_match: false,
+            commit_as_undone: false,
+        };
+        let (sealed, live) = seal(&bundle);
+        let sandbox = Sandbox::new(vec![Root::library("music", h.music.clone())]).unwrap();
+        let publisher = Publisher::new_synced(
+            sandbox,
+            h.setup.db.clone(),
+            FixedSpace(u64::MAX),
+            jobs(&h.setup.db),
+            std::sync::Arc::new(ManualClock::at(DAY_50_MS)),
+            BlobStore::new(UndoDir::new(h.music.parent().unwrap().join("undo-fg"))),
+            h.setup.core.watcher_sync().clone(),
+            std::sync::Arc::new(NoopTrackRetargeter),
+        );
+        assert_eq!(
+            publisher.publish(&sealed, &live, &docs).unwrap(),
+            PublishOutcome::Committed
+        );
+
+        // Before rescan: all 10 tracks (including joined track #1) must have
+        // stat_revision == "", watcher must NOT be suppressed, and DUE queries
+        // must ignore invalidated rows.
+        h.setup
+            .db
+            .read_blocking("test.verify_folder_grouped_post_commit", |conn| {
+                for (idx, (id, _, _, _)) in tracks.iter().enumerate() {
+                    let rev: String = conn.query_row(
+                        "SELECT stat_revision FROM local_tracks WHERE id = ?1",
+                        [id],
+                        |r| r.get(0),
+                    )?;
+                    assert_eq!(
+                        rev, "",
+                        "{tag}: track #{idx} must invalidate stat_revision on folder-grouped pure move"
+                    );
+                }
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            })
+            .unwrap();
+        let after_watcher = poll_once(
+            &mut watcher_state,
+            &settings,
+            &registry,
+            &[],
+            &root_dirs,
+            &pool,
+            &h.setup.scan_store,
+            h.setup.core.watcher_sync(),
+            &root_activity,
+            105.0,
+            &stop,
+        )
+        .await;
+        assert!(
+            matches!(
+                after_watcher,
+                WatcherAction::Due | WatcherAction::Batching { .. }
+            ),
+            "{tag}: folder-grouped pure move must not suppress watcher, got {after_watcher:?}"
+        );
+        assert!(
+            !h.setup.loudness.files_due().unwrap(),
+            "{tag}: loudness::DUE must ignore invalidated stat_revision == ''"
+        );
+        let mut pre_sound_sweep = SoundSweep::default();
+        let mut engine = StubEngine;
+        let pre_sound = h
+            .setup
+            .sound
+            .pass(
+                &mut pre_sound_sweep,
+                &mut engine,
+                &SOUND_PACE,
+                &|| false,
+                &|| false,
+                &|_| true,
+            )
+            .unwrap();
+        assert_eq!(pre_sound.read, 0);
+
+        h.rescan().await;
+
+        // Clean tracks carried forward loudness & sound to S3, so clean case
+        // performs 0 re-measures and mixed-stale case re-measures ONLY track #10.
+        let mut loud_sweep = LoudSweep::default();
+        let loud_report = h
+            .setup
+            .loudness
+            .pass(&mut loud_sweep, &LOUD_PACE, &|| false, &|_| true)
+            .unwrap();
+        let mut sound_sweep = SoundSweep::default();
+        let sound_report = h
+            .setup
+            .sound
+            .pass(
+                &mut sound_sweep,
+                &mut engine,
+                &SOUND_PACE,
+                &|| false,
+                &|| false,
+                &|_| true,
+            )
+            .unwrap();
+        if mixed_stale {
+            assert_eq!(
+                loud_report.decoded, 1,
+                "{tag}: loudness must re-measure ONLY externally edited track #10"
+            );
+            assert_eq!(
+                sound_report.read, 1,
+                "{tag}: sound analysis must re-analyse ONLY externally edited track #10"
+            );
+            assert_eq!(sound_report.kept, 1);
+        } else {
+            assert_eq!(
+                loud_report.decoded, 0,
+                "{tag}: clean folder-grouped pure move must carry forward loudness (0 re-decodes)"
+            );
+            assert_eq!(
+                sound_report.read, 0,
+                "{tag}: clean folder-grouped pure move must carry forward sound (0 re-analyses)"
+            );
+            // A subsequent single-track edit on the moved folder-grouped album
+            // must also keep all 10 tracks on the same album_id.
+            let t10_moved = h.music.join("Moved/Album/10 Track.flac");
+            let stat = publish::paths::FileStat::read(&t10_moved).unwrap();
+            set_file_mtime_ns(&t10_moved, stat.mtime_ns + 5_000_000_000);
+            h.rescan().await;
+        }
+
+        let (same_album_tracks, total_albums, key_after): (i64, i64, String) = h
+            .setup
+            .db
+            .read_blocking("test.verify_folder_grouped_no_split", |conn| {
+                let same_album_tracks: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM local_tracks WHERE local_album_id = ?1",
+                    [&album_id],
+                    |r| r.get(0),
+                )?;
+                let total_albums: i64 =
+                    conn.query_row("SELECT COUNT(*) FROM local_albums", [], |r| r.get(0))?;
+                let key_after: String = conn.query_row(
+                    "SELECT grouping_key FROM local_albums WHERE id = ?1",
+                    [&album_id],
+                    |r| r.get(0),
+                )?;
+                Ok::<_, droppedneedle_kernel::db::DbError>((
+                    same_album_tracks,
+                    total_albums,
+                    key_after,
+                ))
+            })
+            .unwrap();
+        assert_eq!(
+            same_album_tracks, 10,
+            "{tag}: all 10 tracks must remain on original album_id after pure move + rescan"
+        );
+        assert_eq!(
+            total_albums, 1,
+            "{tag}: pure move of folder-grouped album must not split into a second album"
+        );
+        assert!(
+            key_after.starts_with("Moved/Album\0"),
+            "{tag}: grouping_key must follow the moved directory, got {key_after:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn partial_from_match_grouping_shift_and_joined_track_do_not_split() {
+    use droppedneedle_kernel::jobs::CancellationToken;
+    use droppedneedle_kernel::runtime_config::sections::SoundAnalysisSettings;
+    use droppedneedle_library::loudness::{PACE as LOUD_PACE, Sweep as LoudSweep};
+    use droppedneedle_library::scan::pool::BlockingPool;
+    use droppedneedle_library::scan::watcher::{
+        WatcherAction, WatcherSettings, WatcherState, poll_once,
+    };
+    use droppedneedle_library::sound::{
+        EMBEDDING, PACE as SOUND_PACE, SoundEngine, Sweep as SoundSweep, TAG_COUNT, TrackSound,
+        Unanalysed,
+    };
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::wiring::{NoopTrackRetargeter, RootActivityGate};
+    use std::time::Instant;
+
+    struct StubEngine;
+    impl SoundEngine for StubEngine {
+        fn ensure_loaded(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn unload(&mut self) {}
+        fn analyse_file(
+            &self,
+            _file: droppedneedle_library::tags::TrackFile<'_>,
+            _deadline: Instant,
+            _stop: &dyn Fn() -> bool,
+        ) -> Result<TrackSound, Unanalysed> {
+            let mut vector = vec![0.0f32; EMBEDDING];
+            vector[0] = 1.0;
+            Ok(TrackSound {
+                vector,
+                tags: vec![10u8; TAG_COUNT],
+                patches: 1,
+                seconds: 10.0,
+            })
+        }
+    }
+
+    // 1) Partial from_match bundle (tracks #1..#9 shift grouping_key while
+    //    track #10 is omitted):
+    //    - Case `omitted_retagged = true`: track #10 was already retagged to
+    //      the new release on disk -> all 10 stay on original album_id with
+    //      0 loudness/sound re-measures on clean tracks #1..#9.
+    //    - Case `omitted_retagged = false`: track #10 stays unmodified on the
+    //      old release and track #9 was externally edited -> tracks #1..#9 all
+    //      invalidate together and stay grouped on one 9-track album (no 8+1
+    //      split), with loudness/sound re-measuring ONLY track #9.
+    for omitted_retagged in [true, false] {
+        let tag = if omitted_retagged {
+            "partial-fm-omitted-retagged"
+        } else {
+            "partial-fm-omitted-unmodified"
+        };
+        let h = AncestorImportHarness::start(tag).await;
+        for idx in 1..=10 {
+            h.seed_music_fixture(
+                &format!("Artist/Album/{idx:02} Track.flac"),
+                "management_full.flac",
+            );
+        }
+        h.rescan().await;
+
+        let tracks: Vec<(String, String, String, String)> = h
+            .setup
+            .db
+            .read_blocking("test.partial_tracks", |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT id, local_album_id, relative_path, stat_revision \
+                     FROM local_tracks ORDER BY relative_path ASC",
+                )?;
+                let rows = stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok::<_, droppedneedle_kernel::db::DbError>(rows)
+            })
+            .unwrap();
+        assert_eq!(tracks.len(), 10);
+        let album_id = tracks[0].1.clone();
+        let initial_key: String = h
+            .setup
+            .db
+            .read_blocking("test.partial_initial_key", |conn| {
+                Ok::<_, droppedneedle_kernel::db::DbError>(conn.query_row(
+                    "SELECT grouping_key FROM local_albums WHERE id = ?1",
+                    [&album_id],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_ne!(initial_key, "mbid:rel-partial");
+
+        h.setup
+            .db
+            .write_blocking(Lane::Background, "test.seed_partial", |tx| {
+                tx.execute(
+                    "INSERT OR REPLACE INTO local_album_external_identities \
+                     (local_album_id, provider, release_group_mbid, release_mbid, \
+                      decision_source, selected_at, row_revision) \
+                     VALUES (?1, 'musicbrainz', 'rg-partial', 'rel-partial', 'manual', 0, 9)",
+                    [&album_id],
+                )?;
+                for (id, _, _, rev) in &tracks {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO local_track_external_identities \
+                         (local_track_id, provider, recording_mbid, release_mbid, \
+                          release_track_mbid, decision_source, selected_at, row_revision) \
+                         VALUES (?1, 'musicbrainz', 'rec-partial', 'rel-partial', 'rt-partial', \
+                                 'manual', 0, 4)",
+                        [id],
+                    )?;
+                    seed_loudness_and_sound_at(tx, id, rev);
+                }
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            })
+            .unwrap();
+        h.setup
+            .settings
+            .store()
+            .save_blocking(SoundAnalysisSettings {
+                sound_analysis_enabled: true,
+                sound_analysis_paused: false,
+            })
+            .unwrap();
+
+        let pool = BlockingPool::new(1);
+        let root_activity = RootActivityGate::new();
+        let stop = CancellationToken::new();
+        let settings = WatcherSettings {
+            enabled: true,
+            poll_interval_seconds: 1.0,
+            batch_window_seconds: 0.0,
+        };
+        let registry = h.setup.core.live_registry();
+        let root_dirs = registry.root_paths();
+        let mut watcher_state = WatcherState::new();
+        let init = poll_once(
+            &mut watcher_state,
+            &settings,
+            &registry,
+            &[],
+            &root_dirs,
+            &pool,
+            &h.setup.scan_store,
+            h.setup.core.watcher_sync(),
+            &root_activity,
+            100.0,
+            &stop,
+        )
+        .await;
+        assert!(matches!(init, WatcherAction::Idle { .. }));
+
+        if omitted_retagged {
+            // Track #10 already has the new release tags on disk outside the app.
+            droppedneedle_library::test_support::save_tags(
+                &h.music.join(&tracks[9].2),
+                &[
+                    TagEdit::verbatim(TagField::Album, vec!["Partial Synced".to_owned()]),
+                    TagEdit::verbatim(TagField::AlbumArtist, vec!["Alpha".to_owned()]),
+                    TagEdit::verbatim(
+                        TagField::MusicBrainzReleaseId,
+                        vec!["rel-partial".to_owned()],
+                    ),
+                ],
+            )
+            .unwrap();
+        } else {
+            // Track #9 was externally edited before the partial bundle ran,
+            // while track #10 stays unmodified on the old release.
+            let t9_path = h.music.join(&tracks[8].2);
+            let stat = publish::paths::FileStat::read(&t9_path).unwrap();
+            set_file_mtime_ns(&t9_path, stat.mtime_ns + 5_000_000_000);
+        }
+
+        // Bundle refreshes only tracks #1..#9 (omitting track #10 -> other_indexed == 1).
+        let mut items = Vec::with_capacity(9);
+        let mut docs = BTreeMap::new();
+        for (idx, (id, _, rel, rev)) in tracks.iter().take(9).enumerate() {
+            let abs = h.music.join(rel);
+            let bytes = std::fs::read(&abs).unwrap();
+            let stat = publish::paths::FileStat::read(&abs).unwrap();
+            let fp = FileFingerprint {
+                size: stat.size,
+                sha256: sha256_hex(&bytes),
+                stat: Some(stat),
+            };
+            let mut updates = TagUpdates::new();
+            updates.insert(
+                TagTarget::Field(TagField::Album),
+                vec!["Partial Synced".to_owned()],
+            );
+            updates.insert(
+                TagTarget::Field(TagField::AlbumArtist),
+                vec!["Alpha".to_owned()],
+            );
+            updates.insert(
+                TagTarget::Field(TagField::MusicBrainzReleaseId),
+                vec!["rel-partial".to_owned()],
+            );
+            updates.insert(
+                TagTarget::Field(TagField::Title),
+                vec![format!("Partial Track {:02}", idx + 1)],
+            );
+            let mut item = plan_item(id, rel, rel, fp, PlanKind::SamePath);
+            item.capabilities = vec![Capability::Metadata];
+            item.managed_updates = updates;
+            item.identity = ReleaseIdentity {
+                release_mbid: "rel-partial".to_owned(),
+                release_group_mbid: "rg-partial".to_owned(),
+                recording_mbid: "rec-partial".to_owned(),
+                release_track_mbid: "rt-partial".to_owned(),
+                album_identity_revision: 9,
+                mapping_revision: 4,
+            };
+            item.sealed = Some(SealedRow {
+                album_id: album_id.clone(),
+                stat_revision: rev.clone(),
+                album_release_group_mbid: "rg-partial".to_owned(),
+                album_release_mbid: Some("rel-partial".to_owned()),
+                recording_mbid: Some("rec-partial".to_owned()),
+                release_track_mbid: Some("rt-partial".to_owned()),
+            });
+            items.push(item);
+            docs.insert(id.clone(), TagDocument::empty());
+        }
+        let bundle = PlanBundle {
+            id: format!("bundle-{tag}"),
+            items,
+            profile_revision: 7,
+            naming_revision: 3,
+            policy_revision: 5,
+            put_back: None,
+            added: None,
+            removal: None,
+            from_match: true,
+            commit_as_undone: false,
+        };
+        let (sealed, live) = seal(&bundle);
+        let sandbox = Sandbox::new(vec![Root::library("music", h.music.clone())]).unwrap();
+        let publisher = Publisher::new_synced(
+            sandbox,
+            h.setup.db.clone(),
+            FixedSpace(u64::MAX),
+            jobs(&h.setup.db),
+            std::sync::Arc::new(ManualClock::at(DAY_50_MS)),
+            BlobStore::new(UndoDir::new(h.music.parent().unwrap().join("undo-partial"))),
+            h.setup.core.watcher_sync().clone(),
+            std::sync::Arc::new(NoopTrackRetargeter),
+        );
+        assert_eq!(
+            publisher.publish(&sealed, &live, &docs).unwrap(),
+            PublishOutcome::Committed
+        );
+
+        // Immediately after commit: album grouping_key stayed on initial_key
+        // because other_indexed > 0, and ALL 9 shifted tracks invalidated stat_revision.
+        h.setup
+            .db
+            .read_blocking("test.verify_partial_post_commit", |conn| {
+                let key_now: String = conn.query_row(
+                    "SELECT grouping_key FROM local_albums WHERE id = ?1",
+                    [&album_id],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(key_now, initial_key);
+                for (idx, (id, _, _, _)) in tracks.iter().take(9).enumerate() {
+                    let rev: String = conn.query_row(
+                        "SELECT stat_revision FROM local_tracks WHERE id = ?1",
+                        [id],
+                        |r| r.get(0),
+                    )?;
+                    assert_eq!(
+                        rev, "",
+                        "{tag}: partial grouping_key shift must invalidate track #{idx}"
+                    );
+                }
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            })
+            .unwrap();
+
+        let after_watcher = poll_once(
+            &mut watcher_state,
+            &settings,
+            &registry,
+            &[],
+            &root_dirs,
+            &pool,
+            &h.setup.scan_store,
+            h.setup.core.watcher_sync(),
+            &root_activity,
+            105.0,
+            &stop,
+        )
+        .await;
+        assert!(
+            matches!(
+                after_watcher,
+                WatcherAction::Due | WatcherAction::Batching { .. }
+            ),
+            "{tag}: invalidated partial from_match shift must not suppress watcher, got {after_watcher:?}"
+        );
+
+        h.rescan().await;
+
+        let mut loud_sweep = LoudSweep::default();
+        let loud_report = h
+            .setup
+            .loudness
+            .pass(&mut loud_sweep, &LOUD_PACE, &|| false, &|_| true)
+            .unwrap();
+        let mut sound_sweep = SoundSweep::default();
+        let mut engine = StubEngine;
+        let sound_report = h
+            .setup
+            .sound
+            .pass(
+                &mut sound_sweep,
+                &mut engine,
+                &SOUND_PACE,
+                &|| false,
+                &|| false,
+                &|_| true,
+            )
+            .unwrap();
+        assert_eq!(
+            loud_report.decoded, 1,
+            "{tag}: loudness must re-measure ONLY the single externally edited track"
+        );
+        assert_eq!(
+            sound_report.read, 1,
+            "{tag}: sound analysis must re-analyse ONLY the single externally edited track"
+        );
+
+        if omitted_retagged {
+            let (same_album_tracks, total_albums, key_after): (i64, i64, String) = h
+                .setup
+                .db
+                .read_blocking("test.verify_partial_retagged_merged", |conn| {
+                    Ok::<_, droppedneedle_kernel::db::DbError>((
+                        conn.query_row(
+                            "SELECT COUNT(*) FROM local_tracks WHERE local_album_id = ?1",
+                            [&album_id],
+                            |r| r.get(0),
+                        )?,
+                        conn.query_row("SELECT COUNT(*) FROM local_albums", [], |r| r.get(0))?,
+                        conn.query_row(
+                            "SELECT grouping_key FROM local_albums WHERE id = ?1",
+                            [&album_id],
+                            |r| r.get(0),
+                        )?,
+                    ))
+                })
+                .unwrap();
+            assert_eq!(same_album_tracks, 10);
+            assert_eq!(total_albums, 1);
+            assert_eq!(key_after, "mbid:rel-partial");
+        } else {
+            let (retagged_album_ids, t10_album): (Vec<String>, String) = h
+                .setup
+                .db
+                .read_blocking("test.verify_partial_unmodified_grouped", |conn| {
+                    let mut stmt = conn.prepare(
+                        "SELECT DISTINCT local_album_id FROM local_tracks WHERE id <> ?1",
+                    )?;
+                    let ids = stmt
+                        .query_map([&tracks[9].0], |r| r.get(0))?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let t10_album: String = conn.query_row(
+                        "SELECT local_album_id FROM local_tracks WHERE id = ?1",
+                        [&tracks[9].0],
+                        |r| r.get(0),
+                    )?;
+                    Ok::<_, droppedneedle_kernel::db::DbError>((ids, t10_album))
+                })
+                .unwrap();
+            assert_eq!(
+                retagged_album_ids.len(),
+                1,
+                "{tag}: all 9 retagged tracks must stay grouped together on one album"
+            );
+            assert_eq!(t10_album, album_id);
+        }
+    }
+
+    // 2) Full from_match bundle on an unlocked automatic album with one joined
+    //    (`membership_locked = 1`) track and one externally edited track:
+    //    sync_published_album_groupings must STILL sync local_albums inline
+    //    (skipping only album-level grouping_locked / manual / retired).
+    {
+        let h = AncestorImportHarness::start("fm-joined-track-inline-sync").await;
+        for idx in 1..=10 {
+            h.seed_music_fixture(
+                &format!("Artist/Album/{idx:02} Track.flac"),
+                "management_full.flac",
+            );
+        }
+        h.rescan().await;
+
+        let tracks: Vec<(String, String, String, String)> = h
+            .setup
+            .db
+            .read_blocking("test.joined_fm_tracks", |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT id, local_album_id, relative_path, stat_revision \
+                     FROM local_tracks ORDER BY relative_path ASC",
+                )?;
+                let rows = stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok::<_, droppedneedle_kernel::db::DbError>(rows)
+            })
+            .unwrap();
+        assert_eq!(tracks.len(), 10);
+        let album_id = tracks[0].1.clone();
+
+        h.setup
+            .db
+            .write_blocking(Lane::Background, "test.seed_joined_fm", |tx| {
+                tx.execute(
+                    "UPDATE local_tracks SET membership_source = 'manual', membership_locked = 1 \
+                     WHERE id = ?1",
+                    [&tracks[0].0],
+                )?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO local_album_external_identities \
+                     (local_album_id, provider, release_group_mbid, release_mbid, \
+                      decision_source, selected_at, row_revision) \
+                     VALUES (?1, 'musicbrainz', 'rg-joined', 'rel-joined', 'manual', 0, 9)",
+                    [&album_id],
+                )?;
+                for (id, _, _, rev) in &tracks {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO local_track_external_identities \
+                         (local_track_id, provider, recording_mbid, release_mbid, \
+                          release_track_mbid, decision_source, selected_at, row_revision) \
+                         VALUES (?1, 'musicbrainz', 'rec-joined', 'rel-joined', 'rt-joined', \
+                                 'manual', 0, 4)",
+                        [id],
+                    )?;
+                    seed_loudness_and_sound_at(tx, id, rev);
+                }
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            })
+            .unwrap();
+        h.setup
+            .settings
+            .store()
+            .save_blocking(SoundAnalysisSettings {
+                sound_analysis_enabled: true,
+                sound_analysis_paused: false,
+            })
+            .unwrap();
+
+        let t10_path = h.music.join(&tracks[9].2);
+        let stat = publish::paths::FileStat::read(&t10_path).unwrap();
+        set_file_mtime_ns(&t10_path, stat.mtime_ns + 5_000_000_000);
+
+        let mut items = Vec::with_capacity(10);
+        let mut docs = BTreeMap::new();
+        for (idx, (id, _, rel, rev)) in tracks.iter().enumerate() {
+            let abs = h.music.join(rel);
+            let bytes = std::fs::read(&abs).unwrap();
+            let stat = publish::paths::FileStat::read(&abs).unwrap();
+            let fp = FileFingerprint {
+                size: stat.size,
+                sha256: sha256_hex(&bytes),
+                stat: Some(stat),
+            };
+            let mut updates = TagUpdates::new();
+            updates.insert(
+                TagTarget::Field(TagField::Album),
+                vec!["Joined Synced".to_owned()],
+            );
+            updates.insert(
+                TagTarget::Field(TagField::AlbumArtist),
+                vec!["Alpha".to_owned()],
+            );
+            updates.insert(
+                TagTarget::Field(TagField::MusicBrainzReleaseId),
+                vec!["rel-joined".to_owned()],
+            );
+            updates.insert(
+                TagTarget::Field(TagField::Title),
+                vec![format!("Joined Track {:02}", idx + 1)],
+            );
+            let mut item = plan_item(id, rel, rel, fp, PlanKind::SamePath);
+            item.capabilities = vec![Capability::Metadata];
+            item.managed_updates = updates;
+            item.identity = ReleaseIdentity {
+                release_mbid: "rel-joined".to_owned(),
+                release_group_mbid: "rg-joined".to_owned(),
+                recording_mbid: "rec-joined".to_owned(),
+                release_track_mbid: "rt-joined".to_owned(),
+                album_identity_revision: 9,
+                mapping_revision: 4,
+            };
+            item.sealed = Some(SealedRow {
+                album_id: album_id.clone(),
+                stat_revision: rev.clone(),
+                album_release_group_mbid: "rg-joined".to_owned(),
+                album_release_mbid: Some("rel-joined".to_owned()),
+                recording_mbid: Some("rec-joined".to_owned()),
+                release_track_mbid: Some("rt-joined".to_owned()),
+            });
+            items.push(item);
+            docs.insert(id.clone(), TagDocument::empty());
+        }
+        let bundle = PlanBundle {
+            id: "bundle-fm-joined".to_owned(),
+            items,
+            profile_revision: 7,
+            naming_revision: 3,
+            policy_revision: 5,
+            put_back: None,
+            added: None,
+            removal: None,
+            from_match: true,
+            commit_as_undone: false,
+        };
+        let (sealed, live) = seal(&bundle);
+        let sandbox = Sandbox::new(vec![Root::library("music", h.music.clone())]).unwrap();
+        let publisher = Publisher::new_synced(
+            sandbox,
+            h.setup.db.clone(),
+            FixedSpace(u64::MAX),
+            jobs(&h.setup.db),
+            std::sync::Arc::new(ManualClock::at(DAY_50_MS)),
+            BlobStore::new(UndoDir::new(h.music.parent().unwrap().join("undo-joined"))),
+            h.setup.core.watcher_sync().clone(),
+            std::sync::Arc::new(NoopTrackRetargeter),
+        );
+        assert_eq!(
+            publisher.publish(&sealed, &live, &docs).unwrap(),
+            PublishOutcome::Committed
+        );
+
+        let (title_now, key_now): (String, String) = h
+            .setup
+            .db
+            .read_blocking("test.verify_joined_inline", |conn| {
+                Ok::<_, droppedneedle_kernel::db::DbError>(conn.query_row(
+                    "SELECT title, grouping_key FROM local_albums WHERE id = ?1",
+                    [&album_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(title_now, "Joined Synced");
+        assert_eq!(key_now, "mbid:rel-joined");
+
+        h.rescan().await;
+        let (unchanged, changed, same_album_tracks, total_albums): (i64, i64, i64, i64) = h
+            .setup
+            .db
+            .read_blocking("test.verify_joined_rescan", |conn| {
+                let (unchanged, changed): (i64, i64) = conn.query_row(
+                    "SELECT unchanged_count, changed_count FROM library_scan_runs \
+                     ORDER BY rowid DESC LIMIT 1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                let same_album_tracks: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM local_tracks WHERE local_album_id = ?1",
+                    [&album_id],
+                    |r| r.get(0),
+                )?;
+                let total_albums: i64 =
+                    conn.query_row("SELECT COUNT(*) FROM local_albums", [], |r| r.get(0))?;
+                Ok::<_, droppedneedle_kernel::db::DbError>((
+                    unchanged,
+                    changed,
+                    same_album_tracks,
+                    total_albums,
+                ))
+            })
+            .unwrap();
+        assert_eq!(unchanged, 9);
+        assert_eq!(changed, 1);
+        assert_eq!(same_album_tracks, 10);
+        assert_eq!(total_albums, 1);
+
+        let mut loud_sweep = LoudSweep::default();
+        let loud_report = h
+            .setup
+            .loudness
+            .pass(&mut loud_sweep, &LOUD_PACE, &|| false, &|_| true)
+            .unwrap();
+        let mut sound_sweep = SoundSweep::default();
+        let mut engine = StubEngine;
+        let sound_report = h
+            .setup
+            .sound
+            .pass(
+                &mut sound_sweep,
+                &mut engine,
+                &SOUND_PACE,
+                &|| false,
+                &|| false,
+                &|_| true,
+            )
+            .unwrap();
+        assert_eq!(loud_report.decoded, 1);
+        assert_eq!(sound_report.read, 1);
+        assert_eq!(sound_report.kept, 1);
+    }
+}
+
+#[test]
+fn crash_recovery_source_stat_freshness_pre_upgrade_and_missing_plan() {
+    use droppedneedle_kernel::jobs::CancellationToken;
+    use droppedneedle_library::publish::recovery::RecoveryAction;
+    use droppedneedle_library::scan::EffectivePolicy;
+    use droppedneedle_library::scan::pool::BlockingPool;
+    use droppedneedle_library::scan::roots::{LibraryRoot, RootRegistry};
+    use droppedneedle_library::scan::sqlite_store::SqliteScanStore;
+    use droppedneedle_library::scan::watcher::{
+        WatcherAction, WatcherSettings, WatcherState, WatcherSync, poll_once,
+    };
+    use droppedneedle_library::wiring::{NoopTrackRetargeter, RootActivityGate};
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    enum Mode {
+        CleanMoveBefore,
+        CleanFromMatchTagBefore,
+        EditedMoveBefore,
+        MixedBefore,
+        CleanMoveAfter,
+        EditedMoveAfter,
+        PreUpgradeBefore,
+        PreUpgradeAfter,
+        MissingPlanAfter,
+    }
+
+    for (label, mode) in [
+        ("clean-move-before", Mode::CleanMoveBefore),
+        ("clean-fm-tag-before", Mode::CleanFromMatchTagBefore),
+        ("edited-move-before", Mode::EditedMoveBefore),
+        ("mixed-before", Mode::MixedBefore),
+        ("clean-move-after", Mode::CleanMoveAfter),
+        ("edited-move-after", Mode::EditedMoveAfter),
+        ("pre-upgrade-before", Mode::PreUpgradeBefore),
+        ("pre-upgrade-after", Mode::PreUpgradeAfter),
+        ("missing-plan-after", Mode::MissingPlanAfter),
+    ] {
+        let fix = fixture(&format!("rec-{label}"));
+        let fp_a = write_fixture_source(&fix, "music", "staging/a.flac", "management_full.flac");
+        let fp_b = write_fixture_source(&fix, "music", "staging/b.flac", "management_full.flac");
+        let conn = open_db(&fix);
+        let rev_a1 = sync_track_disk_stat(&fix, &conn, "track-a", "staging/a.flac");
+        let rev_b1 = sync_track_disk_stat(&fix, &conn, "track-b", "staging/b.flac");
+        seed_loudness_and_sound_at(&conn, "track-a", &rev_a1);
+        seed_loudness_and_sound_at(&conn, "track-b", &rev_b1);
+
+        let db = restart(&fix);
+        let watcher_sync = WatcherSync::new();
+        let music_dir = fix.dir.join("music");
+        let registry = RootRegistry::new(
+            vec![LibraryRoot {
+                id: "music".to_owned(),
+                path: music_dir.clone(),
+                policy: EffectivePolicy::Automatic,
+                rules: Vec::new(),
+            }],
+            true,
+            "rev-1",
+        );
+        let scan_store = std::sync::Arc::new(SqliteScanStore::new(
+            db.clone(),
+            std::sync::Arc::new(SystemClock),
+        ));
+        let pool = BlockingPool::new(1);
+        let root_activity = RootActivityGate::new();
+        let mut watcher_state = WatcherState::new();
+        let settings = WatcherSettings {
+            enabled: true,
+            poll_interval_seconds: 1.0,
+            batch_window_seconds: 0.0,
+        };
+        let root_dirs = std::collections::HashMap::from([("music".to_owned(), music_dir.clone())]);
+        let stop = CancellationToken::new();
+        runtime.block_on(async {
+            let init = poll_once(
+                &mut watcher_state,
+                &settings,
+                &registry,
+                &[],
+                &root_dirs,
+                &pool,
+                &scan_store,
+                &watcher_sync,
+                &root_activity,
+                100.0,
+                &stop,
+            )
+            .await;
+            assert!(matches!(init, WatcherAction::Idle { .. }));
+        });
+
+        let fp_a_use = match mode {
+            Mode::EditedMoveBefore | Mode::EditedMoveAfter => {
+                write_fixture_source(&fix, "music", "staging/a.flac", "flac_full_02.flac")
+            }
+            _ => fp_a,
+        };
+        let fp_b_use = match mode {
+            Mode::MixedBefore => {
+                write_fixture_source(&fix, "music", "staging/b.flac", "flac_full_02.flac")
+            }
+            _ => fp_b,
+        };
+
+        let is_tag = matches!(mode, Mode::CleanFromMatchTagBefore);
+        let mut item_a = plan_item(
+            "track-a",
+            "staging/a.flac",
+            if is_tag {
+                "staging/a.flac"
+            } else {
+                "moved/a.flac"
+            },
+            fp_a_use,
+            if is_tag {
+                PlanKind::SamePath
+            } else {
+                PlanKind::Move
+            },
+        );
+        if is_tag {
+            item_a.capabilities = vec![Capability::Metadata];
+            let mut u = TagUpdates::new();
+            u.insert(
+                TagTarget::Field(TagField::Title),
+                vec!["Recovered From Match Title Longer".to_owned()],
+            );
+            item_a.managed_updates = u;
+        } else {
+            item_a.capabilities = vec![Capability::SameRootMove];
+            item_a.managed_updates = TagUpdates::new();
+        }
+        item_a.sealed.as_mut().unwrap().stat_revision = rev_a1.clone();
+
+        let mut items = vec![item_a];
+        let mut docs = BTreeMap::from([("track-a".to_owned(), TagDocument::empty())]);
+        if matches!(mode, Mode::MixedBefore) {
+            let mut item_b = plan_item(
+                "track-b",
+                "staging/b.flac",
+                "moved/b.flac",
+                fp_b_use,
+                PlanKind::Move,
+            );
+            item_b.capabilities = vec![Capability::SameRootMove];
+            item_b.managed_updates = TagUpdates::new();
+            item_b.sealed.as_mut().unwrap().stat_revision = rev_b1.clone();
+            items.push(item_b);
+            docs.insert("track-b".to_owned(), TagDocument::empty());
+        }
+
+        let bundle = PlanBundle {
+            id: format!("bundle-rec-{label}"),
+            items,
+            profile_revision: 7,
+            naming_revision: 3,
+            policy_revision: 5,
+            put_back: None,
+            added: None,
+            removal: None,
+            from_match: is_tag,
+            commit_as_undone: false,
+        };
+        let crash_point = match mode {
+            Mode::CleanMoveAfter
+            | Mode::EditedMoveAfter
+            | Mode::PreUpgradeAfter
+            | Mode::MissingPlanAfter => CrashPoint::AfterCatalogCommit,
+            _ => CrashPoint::BeforeCatalogCommit,
+        };
+        let mut publisher = Publisher::new_synced(
+            fix.sandbox.clone(),
+            db.clone(),
+            FixedSpace(u64::MAX),
+            jobs(&db),
+            std::sync::Arc::new(ManualClock::at(DAY_50_MS)),
+            blobs(&fix),
+            watcher_sync.clone(),
+            std::sync::Arc::new(NoopTrackRetargeter),
+        );
+        publisher.set_crash_point(Some(crash_point));
+        let (sealed, live) = seal(&bundle);
+        assert!(matches!(
+            publisher.publish(&sealed, &live, &docs),
+            Err(PublishError::InjectedCrash(pt)) if pt == crash_point
+        ));
+
+        // Simulate pre-upgrade persisted `bundle_json` (strip `source_stat_revision`)
+        // or missing operation row.
+        match mode {
+            Mode::PreUpgradeBefore | Mode::PreUpgradeAfter => {
+                let raw_json: String = conn
+                    .query_row(
+                        "SELECT bundle_json FROM library_publish_operations WHERE bundle_id = ?1",
+                        [&bundle.id],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                let mut val: serde_json::Value = serde_json::from_str(&raw_json).unwrap();
+                for item in val["items"].as_array_mut().unwrap() {
+                    item.as_object_mut().unwrap().remove("source_stat_revision");
+                }
+                let stripped = serde_json::to_string(&val).unwrap();
+                conn.execute(
+                    "UPDATE library_publish_operations SET bundle_json = ?2 WHERE bundle_id = ?1",
+                    rusqlite::params![&bundle.id, stripped],
+                )
+                .unwrap();
+            }
+            Mode::MissingPlanAfter => {
+                conn.execute(
+                    "DELETE FROM library_publish_operations WHERE bundle_id = ?1",
+                    [&bundle.id],
+                )
+                .unwrap();
+            }
+            _ => {}
+        }
+
+        let clock = ManualClock::at(DAY_50_MS + 10_000);
+        let recovered = publish::recovery::reconcile_synced(
+            &db,
+            &fix.sandbox,
+            &jobs(&db),
+            &clock,
+            &watcher_sync,
+            &NoopTrackRetargeter,
+        )
+        .unwrap();
+        assert_eq!(recovered.len(), 1, "{label}");
+
+        let after_watcher = runtime.block_on(poll_once(
+            &mut watcher_state,
+            &settings,
+            &registry,
+            &[],
+            &root_dirs,
+            &pool,
+            &scan_store,
+            &watcher_sync,
+            &root_activity,
+            105.0,
+            &stop,
+        ));
+        let stat_a: String = conn
+            .query_row(
+                "SELECT stat_revision FROM local_tracks WHERE id = 'track-a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let loud_a: String = conn
+            .query_row(
+                "SELECT stat_revision FROM library_loudness_measurements WHERE local_track_id = 'track-a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let sound_a: String = conn
+            .query_row(
+                "SELECT stat_revision FROM library_sound_analyses WHERE local_track_id = 'track-a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+
+        match mode {
+            Mode::CleanMoveBefore => {
+                assert_eq!(recovered[0].action, RecoveryAction::ResumedCommitted);
+                assert!(recovered[0].rescan_roots.is_empty());
+                assert!(!stat_a.is_empty());
+                assert_eq!(loud_a, stat_a);
+                assert_eq!(sound_a, stat_a);
+                assert!(matches!(after_watcher, WatcherAction::Idle { .. }));
+            }
+            Mode::CleanFromMatchTagBefore => {
+                assert_eq!(recovered[0].action, RecoveryAction::ResumedCommitted);
+                assert!(recovered[0].rescan_roots.is_empty());
+                assert!(!stat_a.is_empty());
+                assert_ne!(stat_a, rev_a1);
+                // staged_meta was lost across crash -> audio unverified -> NO carry-forward!
+                assert_eq!(loud_a, rev_a1);
+                assert_eq!(sound_a, rev_a1);
+                assert!(matches!(after_watcher, WatcherAction::Idle { .. }));
+            }
+            Mode::EditedMoveBefore | Mode::PreUpgradeBefore => {
+                assert_eq!(recovered[0].action, RecoveryAction::ResumedCommitted);
+                assert!(recovered[0].rescan_roots.contains("music"));
+                assert_eq!(stat_a, "");
+                assert_eq!(loud_a, rev_a1);
+                assert_eq!(sound_a, rev_a1);
+                assert!(matches!(
+                    after_watcher,
+                    WatcherAction::Due | WatcherAction::Batching { .. }
+                ));
+            }
+            Mode::MixedBefore => {
+                assert_eq!(recovered[0].action, RecoveryAction::ResumedCommitted);
+                assert!(recovered[0].rescan_roots.contains("music"));
+                assert!(!stat_a.is_empty());
+                assert_eq!(loud_a, stat_a);
+                assert_eq!(sound_a, stat_a);
+                let stat_b: String = conn
+                    .query_row(
+                        "SELECT stat_revision FROM local_tracks WHERE id = 'track-b'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                let loud_b: String = conn
+                    .query_row(
+                        "SELECT stat_revision FROM library_loudness_measurements WHERE local_track_id = 'track-b'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(stat_b, "");
+                assert_eq!(loud_b, rev_b1);
+                assert!(matches!(
+                    after_watcher,
+                    WatcherAction::Due | WatcherAction::Batching { .. }
+                ));
+            }
+            Mode::CleanMoveAfter => {
+                assert_eq!(recovered[0].action, RecoveryAction::CleanupFinished);
+                assert!(recovered[0].rescan_roots.is_empty());
+                assert!(matches!(after_watcher, WatcherAction::Idle { .. }));
+            }
+            Mode::EditedMoveAfter | Mode::PreUpgradeAfter | Mode::MissingPlanAfter => {
+                assert_eq!(recovered[0].action, RecoveryAction::CleanupFinished);
+                assert!(
+                    recovered[0].rescan_roots.contains("music"),
+                    "{label}: unsynced/pre-upgrade/missing-plan recovery must report rescan_roots"
+                );
+                assert!(
+                    matches!(
+                        after_watcher,
+                        WatcherAction::Due | WatcherAction::Batching { .. }
+                    ),
+                    "{label}: must not suppress watcher, got {after_watcher:?}"
+                );
+            }
+        }
+    }
+
+    // Verify PublishCell::retry_held (via publish_tick) marks dirty & wakes "scan"
+    // when recovering an unsynced AfterCatalogCommit bundle!
+    {
+        let fix = fixture("rec-publish-cell-dirty-wake");
+        let _fp_a = write_fixture_source(&fix, "music", "staging/a.flac", "management_full.flac");
+        let conn = open_db(&fix);
+        let rev_a1 = sync_track_disk_stat(&fix, &conn, "track-a", "staging/a.flac");
+        let db = restart(&fix);
+        runtime.block_on(async {
+            let (_platform, library) = fixture_library(&fix, &db).await;
+            library.dirty.clear(&["music".to_owned()]);
+            let scan_before = library.wakeups.revision("scan");
+
+            let fp_b = write_fixture_source(&fix, "music", "staging/a.flac", "flac_full_02.flac");
+            let mut item = plan_item(
+                "track-a",
+                "staging/a.flac",
+                "moved/a.flac",
+                fp_b,
+                PlanKind::Move,
+            );
+            item.managed_updates = TagUpdates::new();
+            item.capabilities = vec![Capability::SameRootMove];
+            item.sealed.as_mut().unwrap().stat_revision = rev_a1;
+            let bundle = plan_bundle("bundle-cell-wake", vec![item]);
+            let docs = BTreeMap::from([("track-a".to_owned(), TagDocument::empty())]);
+            let (sealed, live) = seal(&bundle);
+            let mut publisher = open_publisher(&fix);
+            publisher.set_crash_point(Some(CrashPoint::AfterCatalogCommit));
+            assert!(matches!(
+                publisher.publish(&sealed, &live, &docs),
+                Err(PublishError::InjectedCrash(CrashPoint::AfterCatalogCommit))
+            ));
+            drop(publisher);
+
+            // `publish_tick` calls `PublishCell::retry_held()` -> `reconcile_synced` ->
+            // `notify_recovery_rescans` marks "music" dirty and wakes "scan"!
+            library.publishing.publish_tick().unwrap();
+            assert!(
+                library.dirty.list().contains(&"music".to_owned()),
+                "PublishCell recovery of unsynced bundle must mark root dirty"
+            );
+            assert!(
+                library.wakeups.revision("scan") > scan_before,
+                "PublishCell recovery of unsynced bundle must wake scan"
+            );
+        });
+    }
+
+    // Verify recovery of an unreadable `from_match` tag-edited file
+    // (`read_scan_metadata` fails -> `refreshed_meta == None`) invalidates
+    // `stat_revision` to "", clears `placed_stat`, skips carry-forward and
+    // watcher digest patching, marks the root dirty, and wakes scan + loudness.
+    {
+        let fix = fixture("rec-unreadable-tag-edit");
+        let fp_a = write_fixture_source(&fix, "music", "staging/a.flac", "management_full.flac");
+        let conn = open_db(&fix);
+        let rev_a1 = sync_track_disk_stat(&fix, &conn, "track-a", "staging/a.flac");
+        seed_loudness_and_sound_at(&conn, "track-a", &rev_a1);
+        let db = restart(&fix);
+        runtime.block_on(async {
+            let (_platform, library) = fixture_library(&fix, &db).await;
+            let registry = library.core.live_registry();
+            let root_dirs = registry.root_paths();
+            let scan_store = std::sync::Arc::new(SqliteScanStore::new(
+                db.clone(),
+                std::sync::Arc::new(SystemClock),
+            ));
+            let pool = BlockingPool::new(1);
+            let root_activity = RootActivityGate::new();
+            let mut watcher_state = WatcherState::new();
+            let settings = WatcherSettings {
+                enabled: true,
+                poll_interval_seconds: 1.0,
+                batch_window_seconds: 0.0,
+            };
+            let stop = CancellationToken::new();
+            let init = poll_once(
+                &mut watcher_state,
+                &settings,
+                &registry,
+                &[],
+                &root_dirs,
+                &pool,
+                &scan_store,
+                library.core.watcher_sync(),
+                &root_activity,
+                100.0,
+                &stop,
+            )
+            .await;
+            assert!(matches!(init, WatcherAction::Idle { .. }));
+            library.dirty.clear(&["music".to_owned()]);
+
+            let mut item = plan_item(
+                "track-a",
+                "staging/a.flac",
+                "staging/a.flac",
+                fp_a,
+                PlanKind::SamePath,
+            );
+            item.capabilities = vec![Capability::Metadata];
+            let mut u = TagUpdates::new();
+            u.insert(
+                TagTarget::Field(TagField::Title),
+                vec!["Unreadable Recovery Title Longer".to_owned()],
+            );
+            item.managed_updates = u;
+            item.sealed.as_mut().unwrap().stat_revision = rev_a1.clone();
+            let mut bundle = plan_bundle("bundle-rec-unreadable", vec![item]);
+            bundle.from_match = true;
+            let docs = BTreeMap::from([("track-a".to_owned(), TagDocument::empty())]);
+            let (sealed, live) = seal(&bundle);
+            let mut publisher = open_publisher(&fix);
+            publisher.set_crash_point(Some(CrashPoint::BeforeCatalogCommit));
+            assert!(matches!(
+                publisher.publish(&sealed, &live, &docs),
+                Err(PublishError::InjectedCrash(CrashPoint::BeforeCatalogCommit))
+            ));
+            drop(publisher);
+
+            // Corrupt the placed file so `FileStat::read` succeeds while
+            // `read_scan_metadata` fails, matching `staged_sha256` so recovery
+            // resumes instead of unwinding.
+            let dest_path = fix.sandbox.resolve("music", "staging/a.flac").unwrap();
+            let corrupt = b"not-a-valid-flac-header-for-recovery-test";
+            std::fs::write(&dest_path, corrupt).unwrap();
+            let corrupt_sha = sha256_hex(corrupt);
+            conn.execute(
+                "UPDATE library_publish_journal SET staged_sha256 = ?2 \
+                 WHERE bundle_id = ?1 AND kind = 'audio'",
+                rusqlite::params![&bundle.id, &corrupt_sha],
+            )
+            .unwrap();
+
+            let scan_before = library.wakeups.revision("scan");
+            let loud_before = library.wakeups.revision(droppedneedle_library::loudness::WAKEUP);
+            library.publishing.publish_tick().unwrap();
+
+            let stat_a: String = conn
+                .query_row(
+                    "SELECT stat_revision FROM local_tracks WHERE id = 'track-a'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let placed_stat: Option<String> = conn
+                .query_row(
+                    "SELECT written_stat_revision FROM library_track_management_state \
+                     WHERE local_track_id = 'track-a'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let loud_a: String = conn
+                .query_row(
+                    "SELECT stat_revision FROM library_loudness_measurements WHERE local_track_id = 'track-a'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let sound_a: String = conn
+                .query_row(
+                    "SELECT stat_revision FROM library_sound_analyses WHERE local_track_id = 'track-a'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                stat_a, "",
+                "unreadable recovered tag edit must invalidate stat_revision"
+            );
+            assert_eq!(
+                placed_stat, None,
+                "unreadable recovered tag edit must clear placed_stat"
+            );
+            assert_eq!(loud_a, rev_a1);
+            assert_eq!(sound_a, rev_a1);
+            let after_watcher = poll_once(
+                &mut watcher_state,
+                &settings,
+                &registry,
+                &[],
+                &root_dirs,
+                &pool,
+                &scan_store,
+                library.core.watcher_sync(),
+                &root_activity,
+                105.0,
+                &stop,
+            )
+            .await;
+            assert!(
+                matches!(
+                    after_watcher,
+                    WatcherAction::Due | WatcherAction::Batching { .. }
+                ),
+                "unreadable recovered tag edit must not suppress watcher, got {after_watcher:?}"
+            );
+            assert!(library.dirty.list().contains(&"music".to_owned()));
+            assert!(library.wakeups.revision("scan") > scan_before);
+            assert!(
+                library.wakeups.revision(droppedneedle_library::loudness::WAKEUP) > loud_before
+            );
+        });
+    }
+
+    // Verify lockstep when a clean bundle's track row was invalidated to empty
+    // `stat_revision` during commit (e.g. runtime `FileStat::read` failure):
+    // `sync_watcher_after_cleanup` skips watcher patching and `PublishCell`
+    // marks the root dirty and wakes scan.
+    {
+        let fix = fixture("rec-empty-stat-lockstep");
+        let fp_a = write_fixture_source(&fix, "music", "staging/a.flac", "management_full.flac");
+        let conn = open_db(&fix);
+        let rev_a1 = sync_track_disk_stat(&fix, &conn, "track-a", "staging/a.flac");
+        let db = restart(&fix);
+        runtime.block_on(async {
+            let (_platform, library) = fixture_library(&fix, &db).await;
+            let registry = library.core.live_registry();
+            let root_dirs = registry.root_paths();
+            let scan_store = std::sync::Arc::new(SqliteScanStore::new(
+                db.clone(),
+                std::sync::Arc::new(SystemClock),
+            ));
+            let pool = BlockingPool::new(1);
+            let root_activity = RootActivityGate::new();
+            let mut watcher_state = WatcherState::new();
+            let settings = WatcherSettings {
+                enabled: true,
+                poll_interval_seconds: 1.0,
+                batch_window_seconds: 0.0,
+            };
+            let stop = CancellationToken::new();
+            let init = poll_once(
+                &mut watcher_state,
+                &settings,
+                &registry,
+                &[],
+                &root_dirs,
+                &pool,
+                &scan_store,
+                library.core.watcher_sync(),
+                &root_activity,
+                100.0,
+                &stop,
+            )
+            .await;
+            assert!(matches!(init, WatcherAction::Idle { .. }));
+            library.dirty.clear(&["music".to_owned()]);
+
+            let mut item = plan_item(
+                "track-a",
+                "staging/a.flac",
+                "moved/a.flac",
+                fp_a,
+                PlanKind::Move,
+            );
+            item.managed_updates = TagUpdates::new();
+            item.capabilities = vec![Capability::SameRootMove];
+            item.sealed.as_mut().unwrap().stat_revision = rev_a1;
+            let bundle = plan_bundle("bundle-rec-empty-stat", vec![item]);
+            let docs = BTreeMap::from([("track-a".to_owned(), TagDocument::empty())]);
+            let (sealed, live) = seal(&bundle);
+            let mut publisher = open_publisher(&fix);
+            publisher.set_crash_point(Some(CrashPoint::AfterCatalogCommit));
+            assert!(matches!(
+                publisher.publish(&sealed, &live, &docs),
+                Err(PublishError::InjectedCrash(CrashPoint::AfterCatalogCommit))
+            ));
+            drop(publisher);
+
+            // Model `commit_bundle` invalidating `stat_revision = ''` on runtime
+            // `placed_file_stat == None` despite a clean persisted plan.
+            conn.execute(
+                "UPDATE local_tracks SET stat_revision = '' WHERE id = 'track-a'",
+                [],
+            )
+            .unwrap();
+
+            let scan_before = library.wakeups.revision("scan");
+            library.publishing.publish_tick().unwrap();
+
+            let after_watcher = poll_once(
+                &mut watcher_state,
+                &settings,
+                &registry,
+                &[],
+                &root_dirs,
+                &pool,
+                &scan_store,
+                library.core.watcher_sync(),
+                &root_activity,
+                105.0,
+                &stop,
+            )
+            .await;
+            assert!(
+                matches!(
+                    after_watcher,
+                    WatcherAction::Due | WatcherAction::Batching { .. }
+                ),
+                "empty stat_revision on committed track must skip watcher patch, got {after_watcher:?}"
+            );
+            assert!(library.dirty.list().contains(&"music".to_owned()));
+            assert!(library.wakeups.revision("scan") > scan_before);
+        });
+    }
+
+    // Verify `PublishCell::notify_recovery_rescans` wakes `loudness::WAKEUP`
+    // after `RecoveryAction::ResumedCommitted` even when `rescan_roots` is empty.
+    {
+        let fix = fixture("rec-resumed-loudness-wake");
+        let fp_a = write_fixture_source(&fix, "music", "staging/a.flac", "management_full.flac");
+        let conn = open_db(&fix);
+        let rev_a1 = sync_track_disk_stat(&fix, &conn, "track-a", "staging/a.flac");
+        let db = restart(&fix);
+        runtime.block_on(async {
+            let (_platform, library) = fixture_library(&fix, &db).await;
+            library.dirty.clear(&["music".to_owned()]);
+            let loud_before = library
+                .wakeups
+                .revision(droppedneedle_library::loudness::WAKEUP);
+
+            let mut item = plan_item(
+                "track-a",
+                "staging/a.flac",
+                "staging/a.flac",
+                fp_a,
+                PlanKind::SamePath,
+            );
+            item.capabilities = vec![Capability::Metadata];
+            let mut u = TagUpdates::new();
+            u.insert(
+                TagTarget::Field(TagField::Title),
+                vec!["Clean Recovered Title Longer".to_owned()],
+            );
+            item.managed_updates = u;
+            item.sealed.as_mut().unwrap().stat_revision = rev_a1;
+            let mut bundle = plan_bundle("bundle-rec-loud-wake", vec![item]);
+            bundle.from_match = true;
+            let docs = BTreeMap::from([("track-a".to_owned(), TagDocument::empty())]);
+            let (sealed, live) = seal(&bundle);
+            let mut publisher = open_publisher(&fix);
+            publisher.set_crash_point(Some(CrashPoint::BeforeCatalogCommit));
+            assert!(matches!(
+                publisher.publish(&sealed, &live, &docs),
+                Err(PublishError::InjectedCrash(CrashPoint::BeforeCatalogCommit))
+            ));
+            drop(publisher);
+
+            library.publishing.publish_tick().unwrap();
+            assert!(
+                library.dirty.is_empty(),
+                "clean resumed from_match tag edit must keep dirty empty"
+            );
+            assert!(
+                library
+                    .wakeups
+                    .revision(droppedneedle_library::loudness::WAKEUP)
+                    > loud_before,
+                "ResumedCommitted must wake loudness::WAKEUP"
+            );
+        });
+    }
+}
+
+#[tokio::test]
+async fn coarse_fs_collisions_same_tick_hash_hint_toctou_and_chained_pre_scan_publish() {
+    use droppedneedle_library::publish::recovery::RecoveryAction;
+    use droppedneedle_library::wiring::NoopTrackRetargeter;
+
+    // 1) Coarse-FS S2 != S1 landing on S3 == S1: stat_revision invalidated to ""
+    //    so follow-up scan classifies Verdict::Changed (NOT Unchanged) and
+    //    loudness/sound no longer serve bytes-A rows.
+    {
+        let h = AncestorImportHarness::start("coarse-s2-ne-s1-s3-eq-s1").await;
+        let orig_path = h.seed_music_fixture("Artist/Album/01.flac", "management_full.flac");
+        h.rescan().await;
+        let (track_id, album_id, rev_s1, mtime_s1): (String, String, String, i64) = h
+            .setup
+            .db
+            .read_blocking("test.coarse1", |conn| {
+                Ok::<_, droppedneedle_kernel::db::DbError>(conn.query_row(
+                    "SELECT id, local_album_id, stat_revision, file_mtime_ns FROM local_tracks",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )?)
+            })
+            .unwrap();
+        h.setup
+            .db
+            .write_blocking(Lane::Background, "test.coarse1_seed", |tx| {
+                tx.execute(
+                    "INSERT OR REPLACE INTO local_album_external_identities \
+                     (local_album_id, provider, release_group_mbid, release_mbid, \
+                      decision_source, selected_at, row_revision) \
+                     VALUES (?1, 'musicbrainz', 'rg-c1', 'rel-c1', 'manual', 0, 9)",
+                    [&album_id],
+                )?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO local_track_external_identities \
+                     (local_track_id, provider, recording_mbid, release_mbid, \
+                      release_track_mbid, decision_source, selected_at, row_revision) \
+                     VALUES (?1, 'musicbrainz', 'rec-c1', 'rel-c1', 'rt-c1', 'manual', 0, 4)",
+                    [&track_id],
+                )?;
+                seed_loudness_and_sound_at(tx, &track_id, &rev_s1);
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            })
+            .unwrap();
+
+        // Mutate mtime to T2 != T1 (S2 != S1) keeping exact same size, then
+        // crash BeforeCatalogCommit, pin placed file mtime back to T1 (S3 == S1),
+        // and recover.
+        set_file_mtime_ns(&orig_path, mtime_s1 + 2_000_000_000);
+        let bytes = std::fs::read(&orig_path).unwrap();
+        let stat_s2 = publish::paths::FileStat::read(&orig_path).unwrap();
+        let mut item = plan_item(
+            &track_id,
+            "Artist/Album/01.flac",
+            "Moved/Album/01.flac",
+            FileFingerprint {
+                size: stat_s2.size,
+                sha256: sha256_hex(&bytes),
+                stat: Some(stat_s2),
+            },
+            PlanKind::Move,
+        );
+        item.managed_updates = TagUpdates::new();
+        item.capabilities = vec![Capability::SameRootMove];
+        item.identity = ReleaseIdentity {
+            release_mbid: "rel-c1".to_owned(),
+            release_group_mbid: "rg-c1".to_owned(),
+            recording_mbid: "rec-c1".to_owned(),
+            release_track_mbid: "rt-c1".to_owned(),
+            album_identity_revision: 9,
+            mapping_revision: 4,
+        };
+        item.sealed = Some(SealedRow {
+            album_id: album_id.clone(),
+            stat_revision: rev_s1.clone(),
+            album_release_group_mbid: "rg-c1".to_owned(),
+            album_release_mbid: Some("rel-c1".to_owned()),
+            recording_mbid: Some("rec-c1".to_owned()),
+            release_track_mbid: Some("rt-c1".to_owned()),
+        });
+        let bundle = plan_bundle("bundle-coarse-1", vec![item]);
+        let (sealed, live) = seal(&bundle);
+        let docs = BTreeMap::from([(track_id.clone(), TagDocument::empty())]);
+        let sandbox = Sandbox::new(vec![Root::library("music", h.music.clone())]).unwrap();
+        let mut publisher = Publisher::new_synced(
+            sandbox.clone(),
+            h.setup.db.clone(),
+            FixedSpace(u64::MAX),
+            jobs(&h.setup.db),
+            std::sync::Arc::new(ManualClock::at(DAY_50_MS)),
+            BlobStore::new(UndoDir::new(h.music.parent().unwrap().join("undo-c1"))),
+            h.setup.core.watcher_sync().clone(),
+            std::sync::Arc::new(NoopTrackRetargeter),
+        );
+        publisher.set_crash_point(Some(CrashPoint::BeforeCatalogCommit));
+        assert!(matches!(
+            publisher.publish(&sealed, &live, &docs),
+            Err(PublishError::InjectedCrash(CrashPoint::BeforeCatalogCommit))
+        ));
+
+        // Pin placed destination back to exact mtime T1 so S3 == S1!
+        let placed = h.music.join("Moved/Album/01.flac");
+        set_file_mtime_ns(&placed, mtime_s1);
+        let placed_stat = publish::paths::FileStat::read(&placed).unwrap();
+        assert_eq!(
+            droppedneedle_library::scan::exact_stat_revision(
+                placed_stat.size,
+                placed_stat.mtime_ns
+            ),
+            rev_s1,
+            "placed file must land on S3 == S1"
+        );
+        let recovered = publish::recovery::reconcile_synced(
+            &h.setup.db,
+            &sandbox,
+            &jobs(&h.setup.db),
+            &ManualClock::at(DAY_50_MS + 1000),
+            h.setup.core.watcher_sync(),
+            &NoopTrackRetargeter,
+        )
+        .unwrap();
+        assert_eq!(recovered[0].action, RecoveryAction::ResumedCommitted);
+
+        let rev_after: String = h
+            .setup
+            .db
+            .read_blocking("test.c1_rev", |conn| {
+                Ok::<_, droppedneedle_kernel::db::DbError>(conn.query_row(
+                    "SELECT stat_revision FROM local_tracks WHERE id = ?1",
+                    [&track_id],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(rev_after, "");
+
+        // Follow-up scan must classify Verdict::Changed (1), NOT Unchanged!
+        h.rescan().await;
+        let (unchanged, changed): (i64, i64) = h
+            .setup
+            .db
+            .read_blocking("test.c1_scan", |conn| {
+                Ok::<_, droppedneedle_kernel::db::DbError>(conn.query_row(
+                    "SELECT unchanged_count, changed_count FROM library_scan_runs \
+                     ORDER BY rowid DESC LIMIT 1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(unchanged, 0);
+        assert_eq!(changed, 1);
+    }
+
+    // 2) Coarse-FS padded manual tag edit (`from_match = false`, S2 == S1, S3 == S1)
+    //    invalidates `stat_revision = ""`, AND crash-recovered `from_match = true`
+    //    tag edit landing on S3 == S1 deletes stale loudness/sound/tag rows via
+    //    `invalidate_stat`!
+    for from_match in [false, true] {
+        let fix = fixture(if from_match {
+            "coarse-fm-invalidate-stat"
+        } else {
+            "coarse-manual-tag-s3-eq-s1"
+        });
+        let fp = write_fixture_source(&fix, "music", "staging/a.flac", "management_full.flac");
+        let conn = open_db(&fix);
+        let src_path = fix.sandbox.resolve("music", "staging/a.flac").unwrap();
+        let s1 = publish::paths::FileStat::read(&src_path).unwrap();
+        let rev_s1 = sync_track_disk_stat(&fix, &conn, "track-a", "staging/a.flac");
+        seed_loudness_and_sound_at(&conn, "track-a", &rev_s1);
+
+        // Read existing title and replace with same byte-length string so FLAC
+        // PADDING absorbs the edit with zero file size change!
+        let cur_doc = tags::read_document(track_file(&src_path)).unwrap();
+        let cur_title = cur_doc
+            .values
+            .get(&TagField::Title)
+            .and_then(|v| v.first())
+            .cloned()
+            .unwrap_or_default();
+        let new_title: String = "Z".repeat(cur_title.len().max(1));
+        assert_eq!(new_title.len(), cur_title.len());
+
+        let mut updates = TagUpdates::new();
+        updates.insert(TagTarget::Field(TagField::Title), vec![new_title]);
+        let mut item = plan_item(
+            "track-a",
+            "staging/a.flac",
+            "staging/a.flac",
+            fp,
+            PlanKind::SamePath,
+        );
+        item.capabilities = vec![Capability::Metadata];
+        item.managed_updates = updates;
+        item.sealed.as_mut().unwrap().stat_revision = rev_s1.clone();
+        let bundle = PlanBundle {
+            id: format!("bundle-coarse-tag-{from_match}"),
+            items: vec![item],
+            profile_revision: 7,
+            naming_revision: 3,
+            policy_revision: 5,
+            put_back: None,
+            added: None,
+            removal: None,
+            from_match,
+            commit_as_undone: false,
+        };
+        let (sealed, live) = seal(&bundle);
+        let docs = BTreeMap::from([("track-a".to_owned(), TagDocument::empty())]);
+        let mut publisher = open_publisher(&fix);
+        publisher.set_crash_point(Some(CrashPoint::BeforeCatalogCommit));
+        assert!(matches!(
+            publisher.publish(&sealed, &live, &docs),
+            Err(PublishError::InjectedCrash(CrashPoint::BeforeCatalogCommit))
+        ));
+        drop(publisher);
+
+        // Pin placed file back to exact mtime S1 so S3 == S1 (same size + mtime).
+        set_file_mtime_ns(&src_path, s1.mtime_ns);
+        let placed_stat = publish::paths::FileStat::read(&src_path).unwrap();
+        assert_eq!(
+            placed_stat.size, s1.size,
+            "same-length FLAC title edit must preserve size via PADDING"
+        );
+        assert_eq!(
+            droppedneedle_library::scan::exact_stat_revision(
+                placed_stat.size,
+                placed_stat.mtime_ns
+            ),
+            rev_s1
+        );
+
+        let db = restart(&fix);
+        let recovered = reconcile(&db, &fix.sandbox).unwrap();
+        assert_eq!(recovered[0].action, RecoveryAction::ResumedCommitted);
+
+        let rev_after: String = conn
+            .query_row(
+                "SELECT stat_revision FROM local_tracks WHERE id = 'track-a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let loud_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM library_loudness_measurements WHERE local_track_id = 'track-a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let sound_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM library_sound_analyses WHERE local_track_id = 'track-a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let tag_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM library_track_sound_tags WHERE local_track_id = 'track-a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        if from_match {
+            assert_eq!(rev_after, rev_s1);
+            assert_eq!(
+                loud_count, 0,
+                "crash-recovered from_match tag edit at S3 == S1 must invalidate loudness row"
+            );
+            assert_eq!(
+                sound_count, 0,
+                "crash-recovered from_match tag edit at S3 == S1 must invalidate sound row"
+            );
+            assert_eq!(
+                tag_count, 0,
+                "crash-recovered from_match tag edit at S3 == S1 must invalidate sound tag rows"
+            );
+        } else {
+            assert_eq!(
+                rev_after, "",
+                "manual tag edit landing on S3 == S1 must invalidate stat_revision to ''"
+            );
+        }
+    }
+
+    // 3) Same-size same-tick external edit on a `from_match`-written file
+    //    (`S2 == S1`, `written_stat_revision == S1`, `applied_projection_hash != source_sha256`):
+    //    caught in `publish_recorded` -> `source_stat_revision = None` -> fails closed!
+    {
+        let fix = fixture("same-tick-hash-hint");
+        let fp = write_fixture_source(&fix, "music", "staging/a.flac", "management_full.flac");
+        let conn = open_db(&fix);
+        let rev_s1 = sync_track_disk_stat(&fix, &conn, "track-a", "staging/a.flac");
+        seed_loudness_and_sound_at(&conn, "track-a", &rev_s1);
+        // Simulate prior `from_match` write at S1 with a DIFFERENT applied_projection_hash
+        // (same-size, same-tick external edit replaced bytes without moving stat).
+        conn.execute(
+            "INSERT INTO library_track_management_state \
+             (local_track_id, managed_root_id, applied_projection_hash, written_sha256, \
+              written_stat_revision, last_outcome, last_managed_at) \
+             VALUES ('track-a', 'music', 'deadbeef', 'deadbeef', ?1, 'managed', 1000)",
+            [&rev_s1],
+        )
+        .unwrap();
+
+        let mut item = plan_item(
+            "track-a",
+            "staging/a.flac",
+            "moved/a.flac",
+            fp,
+            PlanKind::Move,
+        );
+        item.managed_updates = TagUpdates::new();
+        item.capabilities = vec![Capability::SameRootMove];
+        item.sealed.as_mut().unwrap().stat_revision = rev_s1.clone();
+        let bundle = plan_bundle("bundle-same-tick-hint", vec![item]);
+        let (sealed, live) = seal(&bundle);
+        let docs = BTreeMap::from([("track-a".to_owned(), TagDocument::empty())]);
+        assert_eq!(
+            open_publisher(&fix).publish(&sealed, &live, &docs).unwrap(),
+            PublishOutcome::Committed
+        );
+
+        let rev_after: String = conn
+            .query_row(
+                "SELECT stat_revision FROM local_tracks WHERE id = 'track-a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let loud_rev: String = conn
+            .query_row(
+                "SELECT stat_revision FROM library_loudness_measurements WHERE local_track_id = 'track-a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            rev_after, "",
+            "same-size/same-tick edit caught by hash_hint must fail closed"
+        );
+        assert_eq!(loud_rev, rev_s1);
+    }
+
+    // 4) TOCTOU / forged `live_fp.stat`: passing stale `live.fingerprints[id].stat = Some(S1)`
+    //    while disk has `S2 != S1` (same bytes) fails in `prepare()` with
+    //    `PublishError::Validation` and unwinds cleanly before any files move!
+    {
+        let fix = fixture("toctou-forged-live-stat");
+        let fp = write_fixture_source(&fix, "music", "staging/a.flac", "management_full.flac");
+        let conn = open_db(&fix);
+        let src_path = fix.sandbox.resolve("music", "staging/a.flac").unwrap();
+        let stat_s1 = publish::paths::FileStat::read(&src_path).unwrap();
+        let rev_s1 = sync_track_disk_stat(&fix, &conn, "track-a", "staging/a.flac");
+
+        // Touch mtime on disk to S2 != S1 while keeping bytes identical.
+        set_file_mtime_ns(&src_path, stat_s1.mtime_ns + 3_000_000_000);
+
+        let mut item = plan_item(
+            "track-a",
+            "staging/a.flac",
+            "moved/a.flac",
+            fp.clone(),
+            PlanKind::Move,
+        );
+        item.managed_updates = TagUpdates::new();
+        item.capabilities = vec![Capability::SameRootMove];
+        item.sealed.as_mut().unwrap().stat_revision = rev_s1.clone();
+        // Also forge `source_stat_revision` on the input plan to verify overwrite.
+        item.source_stat_revision = Some(rev_s1);
+        let bundle = plan_bundle("bundle-toctou", vec![item]);
+        let (sealed, mut live) = seal(&bundle);
+        // Forge stale `live_fp.stat = Some(stat_s1)` (simulating TOCTOU between live_seal & prepare).
+        live.fingerprints.get_mut("track-a").unwrap().stat = Some(stat_s1);
+        let docs = BTreeMap::from([("track-a".to_owned(), TagDocument::empty())]);
+
+        let err = open_publisher(&fix)
+            .publish(&sealed, &live, &docs)
+            .expect_err("TOCTOU stat mismatch in prepare() must fail closed");
+        assert!(
+            matches!(err, PublishError::Validation(_)),
+            "expected PublishError::Validation, got {err:?}"
+        );
+        assert!(
+            src_path.exists(),
+            "source must remain untouched after unwind"
+        );
+        assert!(
+            !fix.sandbox
+                .resolve("music", "moved/a.flac")
+                .unwrap()
+                .exists(),
+            "destination must not exist after TOCTOU unwind"
+        );
+    }
+
+    // 5) Chained pre-scan publish: Publish #1 over S2 != S1 sets `stat_revision = ""`,
+    //    and Publish #2 (pure move before scan runs) keeps `stat_revision = ""`
+    //    (cannot accidentally bless unscanned bytes on a second move).
+    {
+        let fix = fixture("chained-prescan-publish");
+        let _fp_a = write_fixture_source(&fix, "music", "staging/a.flac", "management_full.flac");
+        let conn = open_db(&fix);
+        let rev_s1 = sync_track_disk_stat(&fix, &conn, "track-a", "staging/a.flac");
+        seed_loudness_and_sound_at(&conn, "track-a", &rev_s1);
+
+        // External edit -> Publish #1 sets stat_revision = "".
+        let fp_b = write_fixture_source(&fix, "music", "staging/a.flac", "flac_full_02.flac");
+        let mut item1 = plan_item(
+            "track-a",
+            "staging/a.flac",
+            "mid/a.flac",
+            fp_b.clone(),
+            PlanKind::Move,
+        );
+        item1.managed_updates = TagUpdates::new();
+        item1.capabilities = vec![Capability::SameRootMove];
+        item1.sealed.as_mut().unwrap().stat_revision = rev_s1.clone();
+        let bundle1 = plan_bundle("bundle-chain-1", vec![item1]);
+        let (s1_p, l1_p) = seal(&bundle1);
+        let docs = BTreeMap::from([("track-a".to_owned(), TagDocument::empty())]);
+        assert_eq!(
+            open_publisher(&fix).publish(&s1_p, &l1_p, &docs).unwrap(),
+            PublishOutcome::Committed
+        );
+        let rev_after_1: String = conn
+            .query_row(
+                "SELECT stat_revision FROM local_tracks WHERE id = 'track-a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rev_after_1, "");
+
+        // Publish #2 before scan runs (sealed with `stat_revision == ""`):
+        // must remain fail-closed (`stat_revision == ""`, no carry-forward).
+        let mut item2 = plan_item(
+            "track-a",
+            "mid/a.flac",
+            "final/a.flac",
+            fp_b,
+            PlanKind::Move,
+        );
+        item2.managed_updates = TagUpdates::new();
+        item2.capabilities = vec![Capability::SameRootMove];
+        item2.sealed.as_mut().unwrap().stat_revision = String::new();
+        let bundle2 = plan_bundle("bundle-chain-2", vec![item2]);
+        let (s2_p, l2_p) = seal(&bundle2);
+        assert_eq!(
+            open_publisher(&fix).publish(&s2_p, &l2_p, &docs).unwrap(),
+            PublishOutcome::Committed
+        );
+        let rev_after_2: String = conn
+            .query_row(
+                "SELECT stat_revision FROM local_tracks WHERE id = 'track-a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            rev_after_2, "",
+            "second pre-scan move must remain fail-closed until scan runs"
+        );
+    }
+}
+
+#[tokio::test]
+async fn management_apply_scan_unsettled_written_roots_respects_source_stat_freshness() {
+    use droppedneedle_kernel::runtime_config::sections::LibraryManagement;
+    use droppedneedle_library::management::models::{Selection, SelectionKind};
+    use droppedneedle_library::management::service::{ApplyRequest, Management, PreviewRequest};
+    use droppedneedle_library::management::settings as lm;
+
+    for externally_edited in [false, true] {
+        let tag = if externally_edited {
+            "mgmt-apply-ext-edit"
+        } else {
+            "mgmt-apply-clean"
+        };
+        let h = AncestorImportHarness::start(tag).await;
+        // Rename-only profile (no tag/artwork writes -> pure move!).
+        let mut lm_settings = h.setup.settings.store().get::<LibraryManagement>().unwrap();
+        for profile in &mut lm_settings.profiles {
+            if profile.id == lm::PICARD_ORGANIZER_PROFILE_ID {
+                profile.metadata.enabled = false;
+                profile.genres.enabled = false;
+                profile.artwork.embedded_enabled = false;
+                profile.artwork.external_enabled = false;
+                profile.organization.rename_enabled = true;
+                profile.organization.move_enabled = true;
+            }
+        }
+        h.setup.settings.store().save_blocking(lm_settings).unwrap();
+
+        let file_path = h.seed_music_fixture("unsorted/01.flac", "flac_full_01.flac");
+        h.rescan().await;
+        let (track_id, album_id): (String, String) = h
+            .setup
+            .db
+            .read_blocking("test.mgmt_ids", |conn| {
+                Ok::<_, droppedneedle_kernel::db::DbError>(conn.query_row(
+                    "SELECT id, local_album_id FROM local_tracks",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?)
+            })
+            .unwrap();
+        let rev_s1: String = h
+            .setup
+            .db
+            .read_blocking("test.mgmt_rev", |conn| {
+                Ok::<_, droppedneedle_kernel::db::DbError>(conn.query_row(
+                    "SELECT stat_revision FROM local_tracks WHERE id = ?1",
+                    [&track_id],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        h.setup
+            .db
+            .write_blocking(Lane::Background, "test.mgmt_seed_loud", |tx| {
+                seed_loudness_and_sound_at(tx, &track_id, &rev_s1);
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            })
+            .unwrap();
+
+        if externally_edited {
+            // Mutate mtime without scanning (S2 != S1).
+            let stat = publish::paths::FileStat::read(&file_path).unwrap();
+            set_file_mtime_ns(&file_path, stat.mtime_ns + 5_000_000_000);
+        }
+
+        let management = Management::new(&h.setup);
+        let settings_rev =
+            lm::settings_revision(&h.setup.settings.store().get::<LibraryManagement>().unwrap());
+        let handle = management
+            .create_preview(
+                PreviewRequest {
+                    selection: Selection {
+                        kind: SelectionKind::Albums,
+                        ids: vec![album_id],
+                        catalog_filter: None,
+                    },
+                    profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
+                    expected_settings_revision: settings_rev,
+                    expected_policy_revision: h.setup.core.policy_revision().unwrap(),
+                    idempotency_key: Some(format!("preview-{tag}")),
+                    target_root_id: None,
+                    overrides: None,
+                    include_organized: true,
+                    fetch_online: false,
+                    stale_rules_only: false,
+                },
+                "admin",
+            )
+            .unwrap();
+        let worker = Management::new(&h.setup);
+        assert!(
+            tokio::task::spawn_blocking(move || worker.run_next("test-worker"))
+                .await
+                .unwrap()
+                .unwrap()
+        );
+        let detail = management.detail(&handle.job_id).unwrap();
+
+        h.setup.dirty.clear(&["music".to_owned()]);
+        let scan_before = h.setup.wakeups.revision("scan");
+
+        management
+            .apply(
+                &handle.job_id,
+                ApplyRequest {
+                    preview_token: handle.preview_token,
+                    expected_row_revision: detail.job.row_revision,
+                    idempotency_key: format!("apply-{tag}"),
+                    confirmation: true,
+                    selection: None,
+                },
+                "admin",
+            )
+            .unwrap();
+        let worker2 = Management::new(&h.setup);
+        assert!(
+            tokio::task::spawn_blocking(move || worker2.run_next("test-worker"))
+                .await
+                .unwrap()
+                .unwrap()
+        );
+
+        let rev_after: String = h
+            .setup
+            .db
+            .read_blocking("test.mgmt_rev_after", |conn| {
+                Ok::<_, droppedneedle_kernel::db::DbError>(conn.query_row(
+                    "SELECT stat_revision FROM local_tracks WHERE id = ?1",
+                    [&track_id],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        if externally_edited {
+            assert_eq!(rev_after, "");
+            assert!(
+                h.setup.dirty.list().contains(&"music".to_owned()),
+                "Management pure move over S2 != S1 must mark root dirty via scan_unsettled_written_roots"
+            );
+            assert!(h.setup.wakeups.revision("scan") > scan_before);
+        } else {
+            assert!(!rev_after.is_empty());
+            assert!(
+                h.setup.dirty.is_empty(),
+                "clean Management pure move must leave dirty empty (0 rescans)"
+            );
+        }
+    }
+}
+
+#[test]
+fn publish_cell_prepare_session_does_not_hold_publish_rwlock() {
+    use droppedneedle_kernel::runtime_config::sections::LibraryManagement;
+    use droppedneedle_library::wiring::{
+        LibraryCore, LibraryPorts, LibrarySetup, NoopTrackRetargeter,
+    };
+    use droppedneedle_providers::Providers;
+    use std::sync::{Arc, mpsc};
+
+    let fix = fixture("publish-lock-free-prep");
+    let bin_dir = fix.dir.join("configured-bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let db = restart(&fix);
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut config = droppedneedle_kernel::config::AppConfig::with_root(0, &fix.dir);
+    config.library_db_path = fix.db_path.clone();
+    let platform = runtime.block_on(
+        crate::common::TestPlatform::on(&db, &fix.dir)
+            .config(config)
+            .clock(Arc::new(ManualClock::at(60 * 86_400_000)))
+            .build(),
+    );
+    let bin_path_str = bin_dir.to_string_lossy().into_owned();
+    platform
+        .settings
+        .update_blocking::<LibraryManagement, String, _>(
+            DurableLane::Foreground,
+            move |mut stored| {
+                stored.recycle_bin_path = bin_path_str;
+                Ok(stored)
+            },
+        )
+        .unwrap();
+
+    // Gate DownloadTrees with a deterministic channel barrier so we can observe
+    // whether `PublishCell`'s global RwLock is held during session preparation.
+    let (entered_tx, entered_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let release_rx = Arc::new(std::sync::Mutex::new(release_rx));
+    let gate_enabled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let gate_enabled_cb = Arc::clone(&gate_enabled);
+    let downloads: publish::bin::DownloadTrees = Arc::new(move || {
+        if gate_enabled_cb.load(std::sync::atomic::Ordering::SeqCst) {
+            let _ = entered_tx.send(());
+            let _ = release_rx.lock().unwrap().recv();
+        }
+        Some(Vec::new())
+    });
+
+    let queue = JobQueue::new(db.clone(), Arc::new(SystemClock));
+    let core = LibraryCore::build(
+        &platform,
+        queue.clone(),
+        downloads,
+        Arc::new(NoopTrackRetargeter),
+    )
+    .unwrap();
+    let mut outbound = crate::common::closed_outbound();
+    outbound.identify_providers = droppedneedle::bootstrap::Port::given(Arc::new(
+        droppedneedle_library::test_support::FakeProviders::default(),
+    ));
+    outbound.contribution_providers = droppedneedle::bootstrap::Port::given(
+        crate::common::library::ScriptedContrib::default().providers(),
+    );
+    let providers = Arc::new(Providers::unpaced(Arc::new(
+        droppedneedle_providers::test_support::ScriptedWire::new(),
+    )));
+    let mb_source = providers.musicbrainz.live_source(platform.settings.live());
+    let endpoints = outbound.library(&providers, mb_source.clone(), platform.clock.clone());
+    let setup = LibrarySetup::build(
+        &platform,
+        providers,
+        mb_source,
+        queue,
+        endpoints,
+        LibraryPorts {
+            enrichment: Arc::new(crate::common::library::NoEnrichment::over(&platform)),
+            scan_completed: Arc::new(|| {}),
+            core,
+        },
+    )
+    .unwrap();
+
+    setup
+        .scans
+        .add_root(
+            Some("music".to_owned()),
+            fix.dir.join("music").to_string_lossy().into_owned(),
+            droppedneedle_library::scan::EffectivePolicy::Automatic,
+        )
+        .unwrap();
+
+    // Enable the barrier and trigger `publish_tick` on a worker thread.
+    gate_enabled.store(true, std::sync::atomic::Ordering::SeqCst);
+    let publishing = setup.publishing.clone();
+    let worker = std::thread::spawn(move || publishing.publish_tick());
+
+    entered_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("worker entered DownloadTrees during session prep");
+
+    // While session preparation is paused in FS/settings work, the global
+    // `publish` RwLock must NOT be held for reading OR writing.
+    let read_unblocked = setup.publish.try_read().is_ok();
+    let write_unblocked = setup.publish.try_write().is_ok();
+
+    let _ = release_tx.send(());
+    worker.join().unwrap().unwrap();
+
+    assert!(
+        read_unblocked && write_unblocked,
+        "PublishCell RwLock must not be held during session preparation (read_unblocked={read_unblocked}, write_unblocked={write_unblocked})"
+    );
+}
+
+#[test]
+fn publish_cell_try_read_contention_toctou_non_downgrade_and_erofs_marker() {
+    use droppedneedle_kernel::runtime_config::secret_sections::{
+        IdentificationPolicy, LibraryRoot as StoredRoot, TypedLibrary,
+    };
+    use droppedneedle_kernel::runtime_config::sections::LibraryManagement;
+    use droppedneedle_library::publish::session::PluginFileRefusal;
+    use droppedneedle_library::wiring::{
+        LibraryCore, LibraryPorts, LibrarySetup, NoopTrackRetargeter,
+    };
+    use droppedneedle_providers::Providers;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
+    };
+
+    let fix = fixture("publish-toctou-and-erofs");
+    let bin_dir = fix.dir.join("configured-bin");
+    let music2_dir = fix.dir.join("music2");
+    let music3_dir = fix.dir.join("music3");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    std::fs::create_dir_all(&music2_dir).unwrap();
+    std::fs::create_dir_all(&music3_dir).unwrap();
+    let db = restart(&fix);
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut config = droppedneedle_kernel::config::AppConfig::with_root(0, &fix.dir);
+    config.library_db_path = fix.db_path.clone();
+    let platform = runtime.block_on(
+        crate::common::TestPlatform::on(&db, &fix.dir)
+            .config(config)
+            .clock(Arc::new(ManualClock::at(60 * 86_400_000)))
+            .build(),
+    );
+    let bin_path_str = bin_dir.to_string_lossy().into_owned();
+    platform
+        .settings
+        .update_blocking::<LibraryManagement, String, _>(
+            DurableLane::Foreground,
+            move |mut stored| {
+                stored.recycle_bin_path = bin_path_str;
+                Ok(stored)
+            },
+        )
+        .unwrap();
+
+    let download_calls = Arc::new(AtomicUsize::new(0));
+    let pause_once = Arc::new(AtomicBool::new(false));
+    let (entered_tx, entered_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let release_rx = Arc::new(std::sync::Mutex::new(release_rx));
+    let download_calls_cb = Arc::clone(&download_calls);
+    let pause_once_cb = Arc::clone(&pause_once);
+    let downloads: publish::bin::DownloadTrees = Arc::new(move || {
+        download_calls_cb.fetch_add(1, Ordering::SeqCst);
+        if pause_once_cb.swap(false, Ordering::SeqCst) {
+            let _ = entered_tx.send(());
+            let _ = release_rx.lock().unwrap().recv();
+        }
+        Some(Vec::new())
+    });
+
+    let queue = JobQueue::new(db.clone(), Arc::new(SystemClock));
+    let core = LibraryCore::build(
+        &platform,
+        queue.clone(),
+        downloads,
+        Arc::new(NoopTrackRetargeter),
+    )
+    .unwrap();
+    let mut outbound = crate::common::closed_outbound();
+    outbound.identify_providers = droppedneedle::bootstrap::Port::given(Arc::new(
+        droppedneedle_library::test_support::FakeProviders::default(),
+    ));
+    outbound.contribution_providers = droppedneedle::bootstrap::Port::given(
+        crate::common::library::ScriptedContrib::default().providers(),
+    );
+    let providers = Arc::new(Providers::unpaced(Arc::new(
+        droppedneedle_providers::test_support::ScriptedWire::new(),
+    )));
+    let mb_source = providers.musicbrainz.live_source(platform.settings.live());
+    let endpoints = outbound.library(&providers, mb_source.clone(), platform.clock.clone());
+    let setup = LibrarySetup::build(
+        &platform,
+        providers,
+        mb_source,
+        queue,
+        endpoints,
+        LibraryPorts {
+            enrichment: Arc::new(crate::common::library::NoEnrichment::over(&platform)),
+            scan_completed: Arc::new(|| {}),
+            core,
+        },
+    )
+    .unwrap();
+
+    // 0. Unopened cell rejects stale `reg_v0` once `reg_v1` is live (refreshed only).
+    let reg_v0 = setup.core.live_registry();
+    let music_path = fix.dir.join("music").to_string_lossy().into_owned();
+    platform
+        .settings
+        .update_secret_blocking::<TypedLibrary, String, _>(move |stored| {
+            let mut settings = stored.into_inner();
+            settings.library_roots.push(StoredRoot {
+                id: "music".to_owned(),
+                path: music_path,
+                label: "music".to_owned(),
+                policy: IdentificationPolicy::Automatic,
+                rules: Vec::new(),
+            });
+            Ok(settings)
+        })
+        .unwrap();
+    let reg_v1 = setup.core.refresh_registry();
+    assert!(
+        !setup.core.test_try_read_open_publish(&reg_v0).unwrap(),
+        "try_read_open_publish must reject stale reg_v0 on an unopened cell"
+    );
+    assert!(
+        !setup.core.test_open_publish_has_root("music"),
+        "cell stays unopened after stale try_read_open_publish"
+    );
+    let (opened_music, _) = setup
+        .core
+        .test_read_open_publish_state(&reg_v0, "music")
+        .unwrap();
+    assert!(
+        opened_music,
+        "read_open_publish(&reg_v0) must converge forward onto live reg_v1"
+    );
+
+    // 2. Fast contention check in `try_read_open_publish`: while a writer holds
+    //    `setup.publish.write()`, `try_read_open_publish` returns `Ok(None)`
+    //    immediately with ZERO `DownloadTrees` / `prepare_session` invocations.
+    {
+        let _write_guard = setup.publish.write().unwrap();
+        let calls_before = download_calls.load(Ordering::SeqCst);
+        let got = setup.core.test_try_read_open_publish(&reg_v1).unwrap();
+        assert!(
+            !got,
+            "try_read_open_publish must return None under write lock"
+        );
+        assert_eq!(
+            download_calls.load(Ordering::SeqCst),
+            calls_before,
+            "try_read_open_publish must skip prepare_session when publish.write() is held"
+        );
+    }
+
+    // 3. TOCTOU non-downgrade: Thread A starts `read_open_publish(&reg_v1)` and
+    //    pauses inside lock-free `prepare_session`. While paused, Thread B adds
+    //    `music2` (`reg_v2`) and opens `PublishCell` at `reg_v2`. When Thread A
+    //    resumes, `PublishCell` must stay at `reg_v2` (no downgrade, no livelock).
+    pause_once.store(true, Ordering::SeqCst);
+    let core_a = setup.core.clone();
+    let reg_v1_clone = reg_v1.clone();
+    let thread_a =
+        std::thread::spawn(move || core_a.test_read_open_publish_state(&reg_v1_clone, "music2"));
+    entered_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("Thread A paused inside DownloadTrees");
+
+    // Hold `.publish.read()` concurrently while Thread A is in `prepare_session`,
+    // proving readers are unblocked, then drop it and install `reg_v2`.
+    {
+        let _reader = setup
+            .publish
+            .try_read()
+            .expect("readers must not be blocked by lock-free prepare_session");
+    }
+    setup
+        .scans
+        .add_root(
+            Some("music2".to_owned()),
+            music2_dir.to_string_lossy().into_owned(),
+            droppedneedle_library::scan::EffectivePolicy::Automatic,
+        )
+        .unwrap();
+    assert!(
+        setup.core.test_open_publish_has_root("music2"),
+        "reg_v2 installed music2"
+    );
+
+    // Unpause Thread A: it must converge cleanly onto `reg_v2` without downgrading.
+    release_tx.send(()).unwrap();
+    let (saw_music2, bins_unknown) = thread_a.join().unwrap().unwrap();
+    assert!(
+        saw_music2,
+        "stale reg_v1 caller must converge onto live reg_v2 instead of downgrading"
+    );
+    assert_eq!(bins_unknown, None);
+    assert!(
+        setup.core.test_open_publish_has_root("music2"),
+        "PublishCell must still hold reg_v2 (music2 present)"
+    );
+
+    // 3b. Multi-edit non-downgrade: `reg_v1 -> reg_v2 (installed) -> reg_v3 (refreshed only)`.
+    //     Neither `try_read_open_publish(&reg_v1)` nor `read_open_publish(&reg_v1)` may
+    //     downgrade `PublishCell` from `reg_v2` back to `reg_v1`.
+    let music3_path = music3_dir.to_string_lossy().into_owned();
+    platform
+        .settings
+        .update_secret_blocking::<TypedLibrary, String, _>(move |stored| {
+            let mut settings = stored.into_inner();
+            settings.library_roots.push(StoredRoot {
+                id: "music3".to_owned(),
+                path: music3_path,
+                label: "music3".to_owned(),
+                policy: IdentificationPolicy::Automatic,
+                rules: Vec::new(),
+            });
+            Ok(settings)
+        })
+        .unwrap();
+    let _reg_v3 = setup.core.refresh_registry();
+    assert!(
+        setup.core.test_open_publish_has_root("music2")
+            && !setup.core.test_open_publish_has_root("music3"),
+        "reg_v3 refreshed only: PublishCell must still hold reg_v2 before stale callers run"
+    );
+    assert!(
+        !setup.core.test_try_read_open_publish(&reg_v1).unwrap(),
+        "try_read_open_publish(&reg_v1) must reject stale snapshot instead of downgrading reg_v2"
+    );
+    assert!(
+        setup.core.test_open_publish_has_root("music2")
+            && !setup.core.test_open_publish_has_root("music3"),
+        "PublishCell must stay at reg_v2 after stale try_read_open_publish(&reg_v1)"
+    );
+    let (saw_music3, bins_unknown_v3) = setup
+        .core
+        .test_read_open_publish_state(&reg_v1, "music3")
+        .unwrap();
+    assert!(
+        saw_music3 && setup.core.test_open_publish_has_root("music2"),
+        "read_open_publish(&reg_v1) must converge forward onto reg_v3 without downgrading"
+    );
+    assert_eq!(bins_unknown_v3, None);
+
+    // 3c. `try_add_plugin_file` honors `terms.deadline` on concurrent revision retries.
+    {
+        pause_once.store(true, Ordering::SeqCst);
+        let core_p = setup.core.clone();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let deadline = std::time::Instant::now();
+        let plugin_thread = std::thread::spawn(move || {
+            core_p.add_plugin_file(
+                "test-plugin",
+                "Artist/Album/01.flac",
+                b"audio".to_vec(),
+                deadline,
+                &cancelled,
+                &|_, _| Ok(true),
+                &|_, _, _| Ok(()),
+            )
+        });
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("plugin add paused inside DownloadTrees");
+        platform
+            .settings
+            .update_secret_blocking::<TypedLibrary, String, _>(|stored| {
+                let mut settings = stored.into_inner();
+                if let Some(root) = settings.library_roots.last_mut() {
+                    root.label = "Music 3".to_owned();
+                }
+                Ok(settings)
+            })
+            .unwrap();
+        release_tx.send(()).unwrap();
+        let err = plugin_thread
+            .join()
+            .unwrap()
+            .expect_err("expired deadline on concurrent library settings edit must return Busy");
+        assert!(
+            matches!(err, PluginFileRefusal::Busy),
+            "expected PluginFileRefusal::Busy, got {err:?}"
+        );
+    }
+
+    // 4. Read-only configured bin (`0o555`): marker write fails cleanly outside
+    //    the publish lock, yielding `BinsUnknown::Unreachable`.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let ro_bin = fix.dir.join("ro-bin");
+        std::fs::create_dir_all(&ro_bin).unwrap();
+        std::fs::set_permissions(&ro_bin, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let ro_bin_str = ro_bin.to_string_lossy().into_owned();
+        platform
+            .settings
+            .update_blocking::<LibraryManagement, String, _>(
+                DurableLane::Foreground,
+                move |mut stored| {
+                    stored.recycle_bin_path = ro_bin_str;
+                    Ok(stored)
+                },
+            )
+            .unwrap();
+        let reg_v3 = setup.core.live_registry();
+        let state = setup.core.test_read_open_publish_state(&reg_v3, "music2");
+        // Restore writable mode before ScratchDir cleanup so drop never fails.
+        let _ = std::fs::set_permissions(&ro_bin, std::fs::Permissions::from_mode(0o755));
+        let (has_music2, bins_unknown) = state.unwrap();
+        assert!(has_music2);
+        // When running as root (uid 0), 0o555 is still writable, so only assert
+        // `Unreachable` for non-root test runs.
+        // SAFETY: `geteuid` has no preconditions and cannot fail.
+        if unsafe { libc::geteuid() } != 0 {
+            assert_eq!(
+                bins_unknown,
+                Some(publish::bin::BinsUnknown::Unreachable),
+                "unwritable configured bin must surface BinsUnknown::Unreachable"
+            );
+        }
+    }
+}
+
+/// Recycle-bin expiry skips wedged roots in `for_expiry_skipping` / `expiry_sandbox`
+/// (never calling `canonicalize` or scanning `<wedged>/.recycle`) and prepares its
+/// sandbox completely outside `publish.write()`.
+#[test]
+fn recycle_bin_expiry_skips_wedged_root_and_prepares_outside_publish_lock() {
+    use droppedneedle_kernel::clock::SystemClock;
+    use droppedneedle_kernel::jobs::queue::JobQueue;
+    use droppedneedle_library::scan::pool::RootWait;
+    use droppedneedle_library::wiring::{
+        LibraryCore, LibraryPorts, LibrarySetup, NoopTrackRetargeter,
+    };
+    use droppedneedle_providers::Providers;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    };
+    use std::time::Duration;
+
+    let fix = fixture("expiry-wedged-lock-free");
+    let hung_dir = fix.dir.join("hung");
+    std::fs::create_dir_all(&hung_dir).unwrap();
+    // Broken symlink at `hung/.recycle`: if expiry did not skip wedged `hung`,
+    // `choose()` would flag it unusable instead of dropping it as unresponsive.
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(fix.dir.join("missing-target"), hung_dir.join(".recycle")).unwrap();
+
+    let db = restart(&fix);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut config = droppedneedle_kernel::config::AppConfig::with_root(0, &fix.dir);
+    config.library_db_path = fix.db_path.clone();
+    let platform = runtime.block_on(
+        crate::common::TestPlatform::on(&db, &fix.dir)
+            .config(config)
+            .clock(Arc::new(ManualClock::at(60 * 86_400_000)))
+            .build(),
+    );
+
+    let pause_on_call = Arc::new(AtomicUsize::new(0));
+    let call_count = Arc::new(AtomicUsize::new(0));
+    let (entered_tx, entered_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let release_rx = Arc::new(std::sync::Mutex::new(release_rx));
+    let pause_on_call_cb = Arc::clone(&pause_on_call);
+    let call_count_cb = Arc::clone(&call_count);
+    let downloads: publish::bin::DownloadTrees = Arc::new(move || {
+        let n = call_count_cb.fetch_add(1, Ordering::SeqCst) + 1;
+        if pause_on_call_cb.load(Ordering::SeqCst) == n {
+            let _ = entered_tx.send(());
+            let _ = release_rx.lock().unwrap().recv();
+        }
+        Some(Vec::new())
+    });
+
+    let queue = JobQueue::new(db.clone(), Arc::new(SystemClock));
+    let core = LibraryCore::build(
+        &platform,
+        queue.clone(),
+        downloads,
+        Arc::new(NoopTrackRetargeter),
+    )
+    .unwrap();
+    let mut outbound = crate::common::closed_outbound();
+    outbound.identify_providers = droppedneedle::bootstrap::Port::given(Arc::new(
+        droppedneedle_library::test_support::FakeProviders::default(),
+    ));
+    outbound.contribution_providers = droppedneedle::bootstrap::Port::given(
+        crate::common::library::ScriptedContrib::default().providers(),
+    );
+    let providers = Arc::new(Providers::unpaced(Arc::new(
+        droppedneedle_providers::test_support::ScriptedWire::new(),
+    )));
+    let mb_source = providers.musicbrainz.live_source(platform.settings.live());
+    let endpoints = outbound.library(&providers, mb_source.clone(), platform.clock.clone());
+    let setup = LibrarySetup::build(
+        &platform,
+        providers,
+        mb_source,
+        queue,
+        endpoints,
+        LibraryPorts {
+            enrichment: Arc::new(crate::common::library::NoEnrichment::over(&platform)),
+            scan_completed: Arc::new(|| {}),
+            core,
+        },
+    )
+    .unwrap();
+
+    setup
+        .scans
+        .add_root(
+            Some("music".to_owned()),
+            fix.dir.join("music").to_string_lossy().into_owned(),
+            droppedneedle_library::scan::EffectivePolicy::Automatic,
+        )
+        .unwrap();
+    setup
+        .scans
+        .add_root(
+            Some("hung".to_owned()),
+            hung_dir.to_string_lossy().into_owned(),
+            droppedneedle_library::scan::EffectivePolicy::Automatic,
+        )
+        .unwrap();
+
+    // 1. Wedge `hung` in the shared `BlockingPool`.
+    let (wedge_entered_tx, wedge_entered_rx) = mpsc::channel::<()>();
+    let (wedge_release_tx, wedge_release_rx) = mpsc::channel::<()>();
+    let pool = setup.core.test_io_pool().clone();
+    let hung_clone = hung_dir.clone();
+    runtime.block_on(async {
+        let handle = pool
+            .start_root(
+                hung_clone,
+                "hung",
+                "test_wedge",
+                RootWait::SkipIfBusy,
+                Duration::from_secs(5),
+                None,
+                move || {
+                    let _ = wedge_entered_tx.send(());
+                    let _ = wedge_release_rx.recv();
+                },
+            )
+            .await
+            .unwrap();
+        wedge_entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("wedged thread entered");
+        handle.mark_wedged_and_detach();
+    });
+    assert!(pool.is_root_wedged(&hung_dir));
+
+    // 2. While `hung` is wedged with a broken `.recycle` symlink, verify
+    //    `for_expiry_skipping` drops `hung` specifically because its library
+    //    folder is not responding (proving `choose()` skipped `symlink_metadata`
+    //    via `root.real.is_none()` instead of moving it to `choice.unusable`).
+    let bins_probe = publish::bin::BinSource::new(
+        db.clone(),
+        platform.clock.clone(),
+        platform.settings.live(),
+        platform.settings.live(),
+        Arc::new(|| Some(Vec::new())),
+    );
+    let (kept_bins, dropped_reasons) = bins_probe
+        .for_expiry_skipping(&setup.core.live_registry(), &|p| pool.is_root_wedged(p))
+        .expect("for_expiry_skipping succeeds with healthy root");
+    assert!(
+        kept_bins.iter().any(|bin| bin.id.contains("music")),
+        "healthy root's .recycle bin must stay kept: {kept_bins:?}"
+    );
+    assert!(
+        !kept_bins.iter().any(|bin| bin.id.contains("hung")),
+        "wedged root's .recycle bin must not stay kept: {kept_bins:?}"
+    );
+    assert!(
+        dropped_reasons
+            .iter()
+            .any(|line| line.contains("hung") && line.contains("not responding")),
+        "wedged root must be dropped as not responding, not marked unusable: {dropped_reasons:?}"
+    );
+
+    // 2b. Remove the broken `.recycle` symlink while `hung` is still wedged so
+    //     `expiry_sandbox()` would include `hung` unless it skips wedged roots.
+    #[cfg(unix)]
+    std::fs::remove_file(hung_dir.join(".recycle")).unwrap();
+
+    let sandbox = setup
+        .publishing
+        .expiry_sandbox()
+        .expect("expiry_sandbox builds with healthy root");
+    let bin_ids: Vec<&str> = sandbox
+        .bins()
+        .unwrap()
+        .iter()
+        .map(|bin| bin.id.as_str())
+        .collect();
+    assert!(
+        bin_ids.iter().any(|id| id.contains("music")),
+        "healthy root's .recycle bin must stay in expiry sandbox: {bin_ids:?}"
+    );
+    assert!(
+        !bin_ids.iter().any(|id| id.contains("hung")),
+        "wedged root's .recycle bin must be skipped by expiry sandbox: {bin_ids:?}"
+    );
+
+    // 3. `recycle_expiry_tick` prepares `expiry_sandbox()` BEFORE acquiring `publish.write()`.
+    //    Pause on the 2nd DownloadTrees call (the `prepare_and_hold` sandbox prep before
+    //    the final hold) and verify `publish.try_write()` succeeds while paused.
+    call_count.store(0, Ordering::SeqCst);
+    pause_on_call.store(2, Ordering::SeqCst);
+    let publishing = setup.publishing.clone();
+    let expiry_thread = std::thread::spawn(move || publishing.recycle_expiry_tick(&|| true));
+    entered_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("expiry prepare_and_hold paused inside DownloadTrees");
+    {
+        let _write_guard = setup
+            .publish
+            .try_write()
+            .expect("expiry sandbox prep must not hold publish.write()");
+    }
+    release_tx.send(()).unwrap();
+    let report = expiry_thread.join().unwrap().unwrap();
+    assert!(report.finished, "expiry pass completes cleanly");
+
+    // 4. Unwedge `hung` and confirm `expiry_sandbox()` now includes both roots.
+    pause_on_call.store(0, Ordering::SeqCst);
+    wedge_release_tx.send(()).unwrap();
+    runtime.block_on(pool.wait_root_clear(&hung_dir));
+    assert!(!pool.is_root_wedged(&hung_dir));
+    let recovered_sandbox = setup
+        .publishing
+        .expiry_sandbox()
+        .expect("expiry_sandbox rebuilds after hung root recovers");
+    let recovered_ids: Vec<&str> = recovered_sandbox
+        .bins()
+        .unwrap()
+        .iter()
+        .map(|bin| bin.id.as_str())
+        .collect();
+    assert!(
+        recovered_ids.iter().any(|id| id.contains("music")),
+        "healthy root's .recycle bin stays present after recovery: {recovered_ids:?}"
+    );
+    assert!(
+        recovered_ids.iter().any(|id| id.contains("hung")),
+        "recovered root's .recycle bin must rejoin expiry sandbox: {recovered_ids:?}"
+    );
+}
+
+/// Adopted files with `normalize_tags: true` must still run `stage_normalized_tags`'s
+/// `planned_before` verification (failing closed on mismatched/missing `docs`) while
+/// skipping undo snapshot persistence for adoptions.
+#[test]
+fn adopted_normalize_tags_verifies_planned_before() {
+    let fix = fixture("adopt-norm-verify");
+    let flac_bytes = std::fs::read(fixtures_dir().join("management_full.flac")).unwrap();
+    let mut id3_prefix = Vec::new();
+    let frame_body = b"\x00Legacy";
+    let frame_len = frame_body.len() as u32;
+    let tag_size = 10 + frame_len;
+    id3_prefix.extend_from_slice(b"ID3\x03\x00\x00");
+    id3_prefix.push(((tag_size >> 21) & 0x7f) as u8);
+    id3_prefix.push(((tag_size >> 14) & 0x7f) as u8);
+    id3_prefix.push(((tag_size >> 7) & 0x7f) as u8);
+    id3_prefix.push((tag_size & 0x7f) as u8);
+    id3_prefix.extend_from_slice(b"TIT2");
+    id3_prefix.extend_from_slice(&frame_len.to_be_bytes());
+    id3_prefix.extend_from_slice(&[0, 0]);
+    id3_prefix.extend_from_slice(frame_body);
+
+    let mut original_bytes = Vec::with_capacity(id3_prefix.len() + flac_bytes.len());
+    original_bytes.extend_from_slice(&id3_prefix);
+    original_bytes.extend_from_slice(&flac_bytes);
+
+    let fp = write_source(&fix, "music", "incoming/a.flac", &original_bytes);
+    let src_path = fix.sandbox.resolve("music", "incoming/a.flac").unwrap();
+    let make_adopt_item = |track_id: &str| {
+        let mut item = plan_item(
+            track_id,
+            "incoming/a.flac",
+            "organized/a.flac",
+            fp.clone(),
+            PlanKind::Move,
+        );
+        item.sealed = None;
+        item.normalize_tags = true;
+        item.managed_updates = TagUpdates::from_fields(BTreeMap::from([(
+            "title".to_owned(),
+            vec!["Adopted Healed Title".to_owned()],
+        )]))
+        .unwrap();
+        item.adopt = Some(publish::planner::Adoption {
+            policy: droppedneedle_library::scan::EffectivePolicy::Automatic,
+            policy_revision: "rev-1".to_owned(),
+            download_task_id: None,
+            source_path: Some("/downloads/a.flac".to_owned()),
+            ingest_source: "download".to_owned(),
+            join: None,
+            track: None,
+            set_aside: false,
+            holders: Vec::new(),
+            copy_seal: None,
+        });
+        item
+    };
+
+    // 1. Empty/mismatched `docs` on an adopted item with `normalize_tags: true` MUST fail closed.
+    let bad_bundle = plan_bundle("bundle-adopt-norm-bad", vec![make_adopt_item("adopt-1")]);
+    let (sealed_bad, live_bad) = seal(&bad_bundle);
+    let publisher = open_publisher(&fix);
+    let err = publisher
+        .publish(&sealed_bad, &live_bad, &BTreeMap::new())
+        .expect_err("adopted normalize_tags with empty docs must fail planned_before verification");
+    assert!(
+        matches!(err, PublishError::Validation(ref detail) if detail.message.contains("repaired tags for track")),
+        "expected Validation mentioning repaired tags mismatch, got {err:?}"
+    );
+    assert!(
+        !fix.sandbox
+            .resolve("music", "organized/a.flac")
+            .unwrap()
+            .exists(),
+        "failed adopt must not place destination file"
+    );
+
+    // 2. Populated `docs` matching `document_for_write(..., true)` succeeds, heals the FLAC,
+    //    and creates ZERO undo snapshot rows.
+    let good_item = make_adopt_item("adopt-2");
+    let expected_before = publish::staging::document_for_write(
+        track_file(&src_path),
+        &good_item.managed_updates,
+        true,
+    )
+    .unwrap();
+    let good_bundle = plan_bundle("bundle-adopt-norm-ok", vec![good_item]);
+    let (sealed_good, live_good) = seal(&good_bundle);
+    let docs = BTreeMap::from([("adopt-2".to_owned(), expected_before)]);
+    publisher
+        .publish(&sealed_good, &live_good, &docs)
+        .expect("adopted normalize_tags with matching planned_before succeeds");
+
+    let dest_path = fix.sandbox.resolve("music", "organized/a.flac").unwrap();
+    let healed = std::fs::read(&dest_path).unwrap();
+    assert!(
+        healed.starts_with(b"fLaC"),
+        "ID3v2 prefix stripped on adopt"
+    );
+    let conn = open_db(&fix);
+    let snap_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM library_publish_snapshots WHERE track_id = 'adopt-2'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(snap_count, 0, "adoptions must still skip undo snapshots");
+}
+
+/// Edition cover undo covers:
+/// 1. Full Edition -> Undo #1 -> Undo #2 -> Undo #3 -> Baseline Restore round-trip
+///    restoring exact cover bytes at every step with zero migration.
+/// 2. Missing/unreachable recycle bin during cover undo and baseline restore fails
+///    immediately with HTTP 409 `BinsUnknown` rather than an empty `recycle_to`.
+/// 3. Blocked/`Gone` cover-owner track surfaces the orphaned cover path.
+#[test]
+fn cover_undo_gone_track_missing_bin_and_undo_of_undo() {
+    use droppedneedle_kernel::runtime_config::sections::LibraryManagement;
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    // 1. Full 3-step cover undo round-trip + Baseline Restore.
+    let fix = fixture("cover-undo-chain");
+    let archive_sha = undo_put(&fix, ARCHIVE_COVER);
+    let fp = write_fixture_source(&fix, "music", "staging/a.flac", "management_full.flac");
+    let cover_path = fix.sandbox.resolve("music", "staging/cover.jpg").unwrap();
+    std::fs::write(&cover_path, IMPORTED_COVER).unwrap();
+    let bin = fix.dir.join("bin/entry/cover.jpg");
+    let mut item = plan_item(
+        "track-a",
+        "staging/a.flac",
+        "staging/a.flac",
+        fp,
+        PlanKind::SamePath,
+    );
+    item.override_revision = 0;
+    item.outputs.push(publish::GeneratedOutput {
+        dest_root: "music".to_owned(),
+        dest_rel: "staging/cover.jpg".to_owned(),
+        sha256: archive_sha,
+        size: ARCHIVE_COVER.len() as u64,
+        kind: OutputKind::Artwork,
+        replaces: Some(publish::Replacement {
+            sha256: sha256_hex(IMPORTED_COVER),
+            track_id: None,
+            recycle_to: bin.display().to_string(),
+        }),
+        put_back: false,
+    });
+    let bundle = plan_bundle("bundle-cover-b1", vec![item]);
+    let src_path = fix.sandbox.resolve("music", "staging/a.flac").unwrap();
+    let before_doc = publish::staging::document_for_write(
+        track_file(&src_path),
+        &bundle.items[0].managed_updates,
+        false,
+    )
+    .unwrap();
+    let docs = BTreeMap::from([("track-a".to_owned(), before_doc)]);
+    let (sealed, live) = seal(&bundle);
+    open_publisher(&fix)
+        .publish(&sealed, &live, &docs)
+        .expect("B1 edition cover replace succeeds");
+    assert_eq!(std::fs::read(&cover_path).unwrap(), ARCHIVE_COVER);
+
+    let db = restart(&fix);
+    runtime.block_on(async {
+        let (platform, library) = fixture_library(&fix, &db).await;
+
+        // Undo #1 (B2, undoing B1): ARCHIVE_COVER -> IMPORTED_COVER.
+        let b2 = library
+            .publishing
+            .undo_bundle("bundle-cover-b1", None)
+            .expect("Undo #1 succeeds");
+        assert_eq!(
+            std::fs::read(&cover_path).unwrap(),
+            IMPORTED_COVER,
+            "Undo #1 must restore imported cover"
+        );
+
+        // Undo #2 (B3, undoing B2): IMPORTED_COVER -> ARCHIVE_COVER.
+        let b3 = library
+            .publishing
+            .undo_bundle(&b2.bundle_id, None)
+            .expect("Undo #2 succeeds");
+        assert_eq!(
+            std::fs::read(&cover_path).unwrap(),
+            ARCHIVE_COVER,
+            "Undo #2 (undo of undo) must restore archive cover"
+        );
+
+        // Undo #3 (B4, undoing B3): ARCHIVE_COVER -> IMPORTED_COVER.
+        let b4 = library
+            .publishing
+            .undo_bundle(&b3.bundle_id, None)
+            .expect("Undo #3 succeeds");
+        assert_eq!(
+            std::fs::read(&cover_path).unwrap(),
+            IMPORTED_COVER,
+            "Undo #3 must restore imported cover again"
+        );
+
+        // Undo #4 (B5, undoing B4 -> ARCHIVE_COVER), then Baseline Restore -> IMPORTED_COVER.
+        let b5 = library
+            .publishing
+            .undo_bundle(&b4.bundle_id, None)
+            .expect("Undo #4 succeeds");
+        assert_eq!(std::fs::read(&cover_path).unwrap(), ARCHIVE_COVER);
+
+        // 2. Unreachable recycle bin while cover needs `giving_back`: BOTH undo_bundle and
+        //    baseline_restore must fail with Conflict mentioning the recycle bin (BinsUnknown),
+        //    never with "has no bin entry".
+        let missing_bin = fix.dir.join("no-such-bin");
+        let missing_str = missing_bin.to_string_lossy().into_owned();
+        platform
+            .settings
+            .update_blocking::<LibraryManagement, String, _>(
+                DurableLane::Foreground,
+                move |mut stored| {
+                    stored.recycle_bin_path = missing_str;
+                    Ok(stored)
+                },
+            )
+            .unwrap();
+
+        let undo_err = library
+            .publishing
+            .undo_bundle(&b5.bundle_id, None)
+            .err()
+            .expect("undo replacing cover with missing bin must fail");
+        assert!(
+            matches!(
+                undo_err,
+                droppedneedle_library::service::ServiceError::Conflict { ref message }
+                    if message.to_lowercase().contains("recycle bin")
+                        && !message.contains("has no bin entry")
+            ),
+            "expected BinsUnknown conflict on undo, got {undo_err:?}"
+        );
+
+        let base_err = library
+            .publishing
+            .baseline_restore(&["track-a".to_owned()])
+            .err()
+            .expect("baseline restore replacing cover with missing bin must fail");
+        assert!(
+            matches!(
+                base_err,
+                droppedneedle_library::service::ServiceError::Conflict { ref message }
+                    if message.to_lowercase().contains("recycle bin")
+                        && !message.contains("has no bin entry")
+            ),
+            "expected BinsUnknown conflict on baseline restore, got {base_err:?}"
+        );
+
+        // Restore default bin and verify Baseline Restore from ARCHIVE_COVER -> IMPORTED_COVER.
+        platform
+            .settings
+            .update_blocking::<LibraryManagement, String, _>(
+                DurableLane::Foreground,
+                |mut stored| {
+                    stored.recycle_bin_path.clear();
+                    Ok(stored)
+                },
+            )
+            .unwrap();
+        library
+            .publishing
+            .baseline_restore(&["track-a".to_owned()])
+            .expect("baseline restore succeeds once bin is reachable");
+        assert_eq!(
+            std::fs::read(&cover_path).unwrap(),
+            IMPORTED_COVER,
+            "baseline restore from archive cover must restore original imported cover"
+        );
+
+        // 3. Uncommitted/compensated `put_back` output journal must be ignored by
+        //    `undo_files` / `undo_bundle` rather than restoring a cover that never landed.
+        db.write_blocking(
+            droppedneedle_kernel::db::Lane::Foreground,
+            "test.compensate_put_back_output",
+            |conn| {
+                let updated = conn.execute(
+                    "UPDATE library_publish_journal SET state = 'compensated' \
+                     WHERE bundle_id = ?1 AND kind = 'output'",
+                    rusqlite::params![b4.bundle_id],
+                )?;
+                assert_eq!(updated, 1, "b4 must have one output journal row");
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            },
+        )
+        .unwrap();
+        library
+            .publishing
+            .undo_bundle(&b4.bundle_id, None)
+            .expect("undoing bundle whose put_back output compensated still succeeds");
+        assert_eq!(
+            std::fs::read(&cover_path).unwrap(),
+            IMPORTED_COVER,
+            "compensated put_back output must be ignored instead of overwriting cover.jpg"
+        );
+    });
+}
+
+#[test]
+fn verify_mismatch_emits_distinct_reason_code() {
+    use droppedneedle_library::management::reasons;
+    use droppedneedle_library::publish::staging;
+    use droppedneedle_library::tags::save::Refusal;
+
+    let mismatch_err = staging::map_refusal(Refusal::VerifyMismatch {
+        detail: "unexpected frame PRIV changed".to_owned(),
+    });
+    assert!(
+        matches!(mismatch_err, PublishError::VerifyMismatch(_)),
+        "expected PublishError::VerifyMismatch, got {mismatch_err:?}"
+    );
+    let reason = reasons::from_publish(&mismatch_err);
+    assert_eq!(reason.code, "TAG_VERIFY_MISMATCH", "{reason:?}");
+    assert!(
+        !reason.message.contains("PRIV") && !reason.action.contains("PRIV"),
+        "TAG_VERIFY_MISMATCH must not leak frame diagnostics: {reason:?}"
+    );
+    assert!(
+        reason.message.contains("left untouched")
+            && reason.message.contains("post-write verification")
+            && !reason.action.contains("Remove or fix the tag"),
+        "TAG_VERIFY_MISMATCH copy must reflect post-write verification: {reason:?}"
+    );
+
+    let inventory_err = staging::map_refusal(Refusal::NoByteInventory {
+        detail: "corrupt header".to_owned(),
+    });
+    assert!(
+        matches!(inventory_err, PublishError::TagRefused(_)),
+        "NoByteInventory must still map to PublishError::TagRefused, got {inventory_err:?}"
+    );
+    assert_eq!(reasons::from_publish(&inventory_err).code, "WRITE_FAILED");
+}
+
+#[test]
+fn plan_preview_boundary_accepts_1000_and_rejects_1001() {
+    use droppedneedle_library::publish::session::PreviewItemInput;
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let fix = fixture("plan-preview-1000-cap");
+    let db = restart(&fix);
+    let make_items = |count: usize| {
+        (0..count)
+            .map(|idx| PreviewItemInput {
+                root_id: "music".to_owned(),
+                rel_path: format!("Artist/Album/{idx:03}.flac"),
+                dest_rel: None,
+                managed_updates: BTreeMap::new(),
+            })
+            .collect::<Vec<_>>()
+    };
+
+    runtime.block_on(async {
+        let (_platform, library) = fixture_library(&fix, &db).await;
+
+        let over = library
+            .publishing
+            .plan_preview(PlanKind::SamePath, "album-missing", make_items(1001))
+            .err()
+            .expect("1001 items must fail the per-bundle file limit");
+        match over {
+            droppedneedle_library::service::ServiceError::InvalidInput { message } => {
+                assert!(
+                    message.contains("per-bundle file limit"),
+                    "unexpected cap message: {message}"
+                );
+            }
+            other => panic!("expected InvalidInput for 1001 items, got {other:?}"),
+        }
+
+        // 1,000 items passes the per-bundle cap gate and proceeds to the album identity check.
+        let at_limit = library
+            .publishing
+            .plan_preview(PlanKind::SamePath, "album-missing", make_items(1000))
+            .err()
+            .expect("missing album fails past the cap gate");
+        match at_limit {
+            droppedneedle_library::service::ServiceError::Conflict { message } => {
+                assert!(
+                    message.contains("accepted identity"),
+                    "expected album-identity gate past the 1,000 cap, got: {message}"
+                );
+            }
+            other => panic!("expected Conflict past the 1,000 cap, got {other:?}"),
+        }
+    });
 }

@@ -9,10 +9,11 @@ import type {
 import { fakeApi } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 import {
-	ALL_RELATIONSHIP_TYPES,
-	DEFAULT_LOCAL_ARTWORK_PATTERNS,
-	DEFAULT_SIDECAR_PATTERNS
-} from './managementSettingsDraft.svelte';
+	TEST_ALL_RELATIONSHIP_TYPES,
+	TEST_DEFAULT_LOCAL_ARTWORK_PATTERNS,
+	TEST_DEFAULT_SIDECAR_PATTERNS,
+	testPresetCatalog
+} from '$lib/test/libraryManagementTestFixtures';
 import RulesCustomizeSheet from './RulesCustomizeSheet.svelte';
 
 // Omit `normalize_tags`, `use_edition_cover`, `path_rules`, and `unmatched_albums`
@@ -28,7 +29,7 @@ const baseProfile = {
 		enabled: true,
 		fields: [{ field: 'title', mode: 'fill_missing', clear_when_canonical_missing: false }],
 		artist_credits: { standardization: 'credited', translate_names: false, preferred_locales: [] },
-		relationships: { enabled: true, types: [...ALL_RELATIONSHIP_TYPES] },
+		relationships: { enabled: true, types: [...TEST_ALL_RELATIONSHIP_TYPES] },
 		tagging_script_ids: [],
 		preserve_fields: [],
 		scrub_unmanaged_tags: false,
@@ -52,7 +53,7 @@ const baseProfile = {
 	artwork: {
 		embedded_enabled: true,
 		external_enabled: false,
-		local_file_patterns: [...DEFAULT_LOCAL_ARTWORK_PATTERNS],
+		local_file_patterns: [...TEST_DEFAULT_LOCAL_ARTWORK_PATTERNS],
 		embedded_maximum_size: 1200,
 		embedded_format: 'jpeg',
 		external_maximum_size: 0,
@@ -76,7 +77,7 @@ const baseProfile = {
 			windows_legacy_path_limit: false
 		},
 		move_sidecars: true,
-		sidecar_patterns: [...DEFAULT_SIDECAR_PATTERNS]
+		sidecar_patterns: [...TEST_DEFAULT_SIDECAR_PATTERNS]
 	},
 	enrichment: {
 		lyrics: {
@@ -123,6 +124,8 @@ const managedFields: ManagedFieldInfo[] = [
 	}
 ];
 
+const presets = testPresetCatalog(baseProfile.metadata.fields, { naming: 'ns-1', multiDisc: null });
+
 describe('RulesCustomizeSheet', () => {
 	it('hydrates omitted fields, manages ordered path rules, blocks blank validation, and applies changes', async () => {
 		fakeApi({
@@ -141,6 +144,7 @@ describe('RulesCustomizeSheet', () => {
 			namingScripts,
 			taggingScripts: [],
 			managedFields,
+			presets,
 			onapply
 		});
 
@@ -210,6 +214,7 @@ describe('RulesCustomizeSheet', () => {
 			namingScripts,
 			taggingScripts: [],
 			managedFields,
+			presets,
 			onapply
 		});
 
@@ -242,6 +247,7 @@ describe('RulesCustomizeSheet', () => {
 			namingScripts,
 			taggingScripts: [],
 			managedFields,
+			presets,
 			onapply
 		});
 

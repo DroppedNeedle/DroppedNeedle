@@ -29,9 +29,7 @@ export const createUpdatePluginMutation = () =>
 			});
 		},
 		effects: () => [pluginsChanged()],
-		onError: (error: Error) => {
-			toastStore.show({ message: error.message || 'Saving the plugin failed.', type: 'error' });
-		}
+		errorFallback: 'Saving the plugin failed.'
 	}));
 
 export const createUninstallPluginMutation = () =>
@@ -41,9 +39,7 @@ export const createUninstallPluginMutation = () =>
 			toastStore.show({ message: 'Plugin removed.', type: 'info' });
 		},
 		effects: () => [pluginsChanged()],
-		onError: (error: Error) => {
-			toastStore.show({ message: error.message || 'Removing the plugin failed.', type: 'error' });
-		}
+		errorFallback: 'Removing the plugin failed.'
 	}));
 
 // Takes back one file a plugin added. A refusal (the file changed since, its

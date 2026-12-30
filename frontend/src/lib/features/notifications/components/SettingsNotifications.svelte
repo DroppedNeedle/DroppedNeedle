@@ -88,29 +88,34 @@
 					bind:value={draft.ntfy_server}
 					error={section.fieldError('ntfy_server', 'ntfy server')}
 				/>
-				<SecretField
-					label="ntfy access token"
-					mask={SECRET_MASK}
-					placeholder="tk_... (optional)"
-					help="Sent as a Bearer token when your ntfy server requires auth."
-					bind:value={draft.ntfy_token}
-					error={section.fieldError('ntfy_token', 'ntfy access token')}
-				/>
+				{#if draft.ntfy_server.trim() || draft.ntfy_token || section.fieldError('ntfy_token', 'ntfy access token')}
+					<SecretField
+						label="ntfy access token"
+						mask={SECRET_MASK}
+						placeholder="tk_... (optional)"
+						help="Sent as a Bearer token when your ntfy server requires auth."
+						bind:value={draft.ntfy_token}
+						error={section.fieldError('ntfy_token', 'ntfy access token')}
+					/>
+				{/if}
 			</div>
 
-			<ToggleRow
-				label="Allow private / LAN server"
-				description="Allow a self-hosted ntfy server on your local network or over plain http://."
-				bind:checked={draft.ntfy_allow_lan}
-			/>
+			{#if draft.ntfy_server.trim()}
+				<ToggleRow
+					label="Allow private / LAN server"
+					description="Allow a self-hosted ntfy server on your local network or over plain http://."
+					bind:checked={draft.ntfy_allow_lan}
+				/>
+			{/if}
 
 			{#if hostChanged}
 				<Card variant="note" tone="warning" padding="sm">
 					<div class="flex items-start gap-2.5">
 						<TriangleAlert class="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
 						<p class="text-sm">
-							Changing the ntfy server clears the saved access token (unless you type a new one),
-							pauses every person's ntfy topic, and drops unsent ntfy alerts.
+							Changing the ntfy server requires clearing or re-entering any saved access token
+							before saving or testing, pauses every person's ntfy topic, and drops unsent ntfy
+							alerts.
 						</p>
 					</div>
 				</Card>

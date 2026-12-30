@@ -1,8 +1,7 @@
 import { page } from 'vitest/browser';
 import { describe, expect, it } from 'vitest';
-import { toAuthUser } from '$lib/features/auth/queries/types';
-import { authStore } from '$lib/stores/authStore.svelte';
 import { fakeApi, type RouteData } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
 import PastWeeksRow from './PastWeeksRow.svelte';
 
@@ -40,20 +39,6 @@ function week(at: number, number: number, picks: Pick[]): Week {
 	};
 }
 
-function signIn() {
-	authStore.setUser(
-		toAuthUser({
-			id: 'u1',
-			display_name: 'Ada',
-			role: 'user',
-			email: null,
-			avatar_url: null,
-			username: 'ada',
-			username_display: 'ada'
-		})
-	);
-}
-
 describe('PastWeeksRow.svelte', () => {
 	it('shows the newest week before the one on the counter, every state a word', async () => {
 		const last = [
@@ -70,7 +55,7 @@ describe('PastWeeksRow.svelte', () => {
 				record: null
 			})
 		});
-		signIn();
+		signInAs('user');
 		await renderWithQuery(PastWeeksRow, { current: THIS_WEEK });
 
 		const shelf = page.getByRole('list', { name: 'Week 46' });
@@ -106,7 +91,7 @@ describe('PastWeeksRow.svelte', () => {
 				record: null
 			})
 		});
-		signIn();
+		signInAs('user');
 		await renderWithQuery(PastWeeksRow, { current: THIS_WEEK });
 
 		await expect.element(page.getByText('Past weeks will be kept here.')).toBeVisible();

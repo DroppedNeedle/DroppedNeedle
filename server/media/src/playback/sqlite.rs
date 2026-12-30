@@ -200,15 +200,27 @@ impl PlaybackStore {
         }
     }
 
-    /// Remove every playback event of `user_id` in one write; the count
-    /// removed.
+    /// Remove every playback event of `user_id` in bounded 500-row background
+    /// chunks; returns the total count removed.
     pub async fn forget_events(&self, user_id: &str) -> Result<usize, DbError> {
-        let user_id = user_id.to_owned();
-        self.db
-            .write(Lane::Foreground, "playback-events-forget", move |tx| {
-                Ok::<_, DbError>(tx.execute(sql::FORGET_EVENTS.text(), [user_id])?)
-            })
-            .await
+        const CHUNK_LIMIT: usize = 500;
+        let mut total = 0usize;
+        loop {
+            let user_id = user_id.to_owned();
+            let deleted = self
+                .db
+                .write(Lane::Background, "playback-events-forget", move |tx| {
+                    Ok::<_, DbError>(
+                        tx.prepare_cached(sql::FORGET_EVENTS_CHUNK.text())?
+                            .execute([user_id])?,
+                    )
+                })
+                .await?;
+            total += deleted;
+            if deleted < CHUNK_LIMIT {
+                return Ok(total);
+            }
+        }
     }
 
     /// One stored play by id; `None` when it is gone.
@@ -314,13 +326,28 @@ impl PlaybackStore {
         })
     }
 
-    /// The name presence entries show for the user: the display name, else
-    /// the username, else the id.
+    /// The name presence entries show for the user: their chosen display name,
+    /// or empty when they have not chosen one (never their login name or id).
     pub fn display_name(&self, user_id: &str) -> String {
         off_worker(|| {
             or_logged(
                 "playback-display-name",
                 self.read_display_name(user_id),
+                || None,
+            )
+            .unwrap_or_default()
+        })
+    }
+
+    /// The name compat `getNowPlaying` shows for `user_id`: their chosen
+    /// display name if non-blank, else their login username if non-blank,
+    /// else `user_id`. Native presence stays on [`Self::display_name`] so
+    /// unchosen names never leak to the web feed.
+    pub fn compat_user_name(&self, user_id: &str) -> String {
+        off_worker(|| {
+            or_logged(
+                "playback-compat-user-name",
+                self.read_compat_user_name(user_id),
                 || None,
             )
             .unwrap_or_else(|| user_id.to_owned())
@@ -542,24 +569,38 @@ fn remote_match(conn: &rusqlite::Connection, record: &PlayRecord) -> Option<Stri
 }
 
 impl PlaybackStore {
-    /// The user's display name, else their username; `None` when neither
-    /// is set or the user is gone.
+    /// The user's chosen display name; `None` when they have not chosen one,
+    /// it is blank, or the user is gone.
     fn read_display_name(&self, user_id: &str) -> Result<Option<String>, DbError> {
-        let names = self.db.read_blocking("playback-display-name", |conn| {
-            let names = conn
+        let name = self.db.read_blocking("playback-display-name", |conn| {
+            let name = conn
                 .query_row(sql::DISPLAY_NAMES.text(), [user_id], |row| {
-                    Ok((
-                        row.get::<_, Option<String>>(0)?,
-                        row.get::<_, Option<String>>(1)?,
-                    ))
+                    row.get::<_, Option<String>>(0)
                 })
-                .optional()?;
-            Ok::<_, DbError>(names)
+                .optional()?
+                .flatten();
+            Ok::<_, DbError>(name)
         })?;
-        Ok(names.and_then(|(display, username)| {
-            display
+        Ok(name.filter(|name| !name.trim().is_empty()))
+    }
+
+    /// The user's chosen display name if non-blank, else their login username
+    /// if non-blank; `None` when neither is set or the user is gone.
+    fn read_compat_user_name(&self, user_id: &str) -> Result<Option<String>, DbError> {
+        let names = self.db.read_blocking("playback-compat-user-name", |conn| {
+            Ok::<_, DbError>(
+                conn.query_row(
+                    sql::COMPAT_USER_NAME.text(),
+                    [user_id],
+                    sql::CompatUserNameRow::read,
+                )
+                .optional()?,
+            )
+        })?;
+        Ok(names.and_then(|row| {
+            row.display_name
                 .into_iter()
-                .chain(username)
+                .chain(row.username)
                 .find(|name| !name.trim().is_empty())
         }))
     }

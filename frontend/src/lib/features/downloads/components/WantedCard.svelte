@@ -30,7 +30,10 @@
 
 	import CueCountdown from './CueCountdown.svelte';
 
-	let { task }: { task: DownloadTask } = $props();
+	let {
+		task,
+		retryLadderMinutes = []
+	}: { task: DownloadTask; retryLadderMinutes?: readonly number[] } = $props();
 
 	const retry = createRetryDownloadMutation();
 	const stopRetry = createStopAutoRetryMutation();
@@ -42,7 +45,7 @@
 	$effect(() => startSharedClock());
 
 	// recomputes every tick because retryLadderState reads the shared clock
-	const ladder = $derived(retryLadderState(task, nowSeconds()));
+	const ladder = $derived(retryLadderState(task, retryLadderMinutes, nowSeconds()));
 	// Under reduced motion the time left is whole minutes, so it does not tick each second.
 	const countdown = $derived.by(() => {
 		if (!ladder) return '';
@@ -105,11 +108,14 @@
 				{:else}
 					{task.artist_name}
 				{/if}
-				{#if task.year}<span class="text-muted mr-1.5 ml-0.5">·</span>{task.year}{/if}
+				{#if task.year}<span class="text-muted" aria-hidden="true">
+						&nbsp;·&nbsp;
+					</span>{task.year}{/if}
 				{#if task.download_type === 'track' && task.track_title}<span
-						class="text-muted mr-1.5 ml-0.5"
+						class="text-muted"
+						aria-hidden="true"
 					>
-						·
+						&nbsp;·&nbsp;
 					</span>{task.track_title}{/if}
 			</p>
 		</div>
@@ -154,7 +160,7 @@
 
 		<div class="hunt__actions">
 			<Button
-				variant="primary"
+				variant="outline"
 				size="display-sm"
 				icon={RotateCcw}
 				onclick={onRetryNow}
@@ -181,7 +187,7 @@
 					onclick={() =>
 						reimport.mutate({ id: task.id, release_group_mbid: task.release_group_mbid })}
 					disabled={reimport.isPending}
-					title="Already fixed this in the download client? Check the downloads mount again without re-searching."
+					title="Already fixed this in the download client? Check the downloads folder again without re-searching."
 					aria-label="Retry import"
 				>
 					{reimport.isPending ? 'Checking...' : 'Retry import'}

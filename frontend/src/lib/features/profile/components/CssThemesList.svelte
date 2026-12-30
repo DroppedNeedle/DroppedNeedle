@@ -2,22 +2,44 @@
 	The Themes tab in the custom CSS rail: switches between the person's own
 	CSS snapshots (Mine) and themes other signed-in people have shared
 	(Shared) inside one scrolling list. Mine offers Apply and a menu for
-	Update with current CSS, Rename, Share/Unshare, and Delete; Shared offers
-	Apply and a menu with Fork as my theme. Applying asks once if the editor
+	Update with current CSS, Rename, Export, Share/Unshare, and Delete; Shared offers
+	Apply and a menu with Fork as my theme. The header imports a portable
+	theme package as a new private theme. Applying asks once if the editor
 	has unsaved edits; Undo lives on the toast owned by CustomCssSection.
 -->
 <script lang="ts">
-	import { EyeOff, GitFork, Pencil, RefreshCw, Share2, Trash2, TriangleAlert } from 'lucide-svelte';
+	import { useQueryClient } from '@tanstack/svelte-query';
+	import {
+		Download,
+		EyeOff,
+		GitFork,
+		Pencil,
+		RefreshCw,
+		Share2,
+		Trash2,
+		TriangleAlert,
+		Upload
+	} from 'lucide-svelte';
 	import {
 		createDeleteCssThemeMutation,
 		createForkSharedCssThemeMutation,
+		createImportCssThemeMutation,
 		createUpdateCssThemeMutation,
 		cssThemeError,
+		cssThemeRefusal,
+		fetchMyCssTheme,
+		type CssThemePackage,
 		type CssThemeSummary,
 		type getMyCssThemesQuery,
 		type getSharedCssThemesQuery,
 		type SharedCssThemeSummary
 	} from '$lib/features/profile/queries/cssThemes.svelte';
+	import {
+		buildCssThemePackage,
+		cssThemePackageFileName,
+		MAX_CSS_THEME_PACKAGE_BYTES,
+		parseCssThemePackage
+	} from '$lib/features/profile/state/cssThemePackage';
 	import { toastStore } from '$lib/stores/toast';
 	import Button from '$lib/ui/Button.svelte';
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
@@ -27,6 +49,7 @@
 	import SegmentedChoice from '$lib/ui/SegmentedChoice.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import TextField from '$lib/ui/TextField.svelte';
+	import { saveBlob } from '$lib/utils/blobDownload';
 	import { formatRelativeTime } from '$lib/utils/formatting';
 
 	interface Props {
@@ -55,9 +78,12 @@
 
 	const renameFormId = $props.id();
 	const forkFormId = `${renameFormId}-fork`;
+	const importFormId = `${renameFormId}-import`;
+	const queryClient = useQueryClient();
 	const updateMutation = createUpdateCssThemeMutation();
 	const deleteMutation = createDeleteCssThemeMutation();
 	const forkMutation = createForkSharedCssThemeMutation();
+	const importMutation = createImportCssThemeMutation();
 
 	let scope = $state<'mine' | 'shared'>('mine');
 	let renameTarget = $state<CssThemeSummary | null>(null);
@@ -66,6 +92,11 @@
 	let forkTarget = $state<SharedCssThemeSummary | null>(null);
 	let forkName = $state('');
 	let forkError = $state<string | null>(null);
+	let packageInput = $state<HTMLInputElement | null>(null);
+	let importTarget = $state<CssThemePackage | null>(null);
+	let importName = $state('');
+	let importError = $state<string | null>(null);
+	let exportingId = $state<string | null>(null);
 	let pendingApply = $state<{ name: string; run: () => Promise<void> } | null>(null);
 	let pendingUpdate = $state<CssThemeSummary | null>(null);
 	let pendingDelete = $state<CssThemeSummary | null>(null);
@@ -73,7 +104,9 @@
 	const renaming = $derived(updateMutation.isPending);
 	const deleting = $derived(deleteMutation.isPending);
 	const forking = $derived(forkMutation.isPending);
-	const busy = $derived(applying || renaming || deleting || forking);
+	const importing = $derived(importMutation.isPending);
+	const exporting = $derived(exportingId !== null);
+	const busy = $derived(applying || renaming || deleting || forking || importing || exporting);
 	const scopeOptions = $derived([
 		{
 			value: 'mine' as const,
@@ -115,12 +148,9 @@
 		try {
 			await run();
 		} catch (error) {
-			toastStore.show({
-				message:
-					error instanceof Error && error.message
-						? error.message
-						: 'Could not apply the CSS theme. Try again.',
-				type: 'error'
+			const cause = error instanceof Error && error.cause ? error.cause : error;
+			toastStore.fromError(cause, 'Could not apply the CSS theme. Try again.', {
+				message: cssThemeRefusal(cause)
 			});
 		}
 	}
@@ -143,7 +173,9 @@
 				type: 'success'
 			});
 		} catch (error) {
-			toastStore.show({ message: cssThemeError(error), type: 'error' });
+			toastStore.fromError(error, 'Could not save the CSS theme. Try again.', {
+				message: cssThemeRefusal(error)
+			});
 		}
 	}
 
@@ -166,6 +198,67 @@
 			toastStore.show({ message: `Forked as "${forked.name}".`, type: 'success' });
 		} catch (error) {
 			forkError = cssThemeError(error);
+		}
+	}
+
+	async function exportTheme(theme: CssThemeSummary): Promise<void> {
+		if (exportingId) return;
+		exportingId = theme.id;
+		try {
+			const detail = await fetchMyCssTheme(theme.id, queryClient);
+			const pkg = buildCssThemePackage(detail);
+			saveBlob(
+				new Blob([JSON.stringify(pkg, null, 2)], { type: 'application/json' }),
+				cssThemePackageFileName(detail.name)
+			);
+			toastStore.show({ message: `Exported "${detail.name}".`, type: 'success' });
+		} catch (error) {
+			toastStore.fromError(error, 'Could not export the CSS theme. Try again.', {
+				message: cssThemeRefusal(error)
+			});
+		} finally {
+			exportingId = null;
+		}
+	}
+
+	async function importPackageFile(
+		event: Event & { currentTarget: HTMLInputElement }
+	): Promise<void> {
+		const input = event.currentTarget;
+		const file = input.files?.[0];
+		input.value = '';
+		if (!file) return;
+		if (file.size > MAX_CSS_THEME_PACKAGE_BYTES) {
+			toastStore.show({ message: 'That file is larger than 256 KB.', type: 'error' });
+			return;
+		}
+		let parsed: CssThemePackage;
+		try {
+			parsed = parseCssThemePackage(await file.text());
+		} catch (error) {
+			toastStore.fromError(error, 'That file is not a CSS theme package.', {
+				message: error instanceof Error && error.message ? error.message : undefined
+			});
+			return;
+		}
+		importTarget = parsed;
+		importName = parsed.name;
+		importError = null;
+	}
+
+	async function submitImport(event: SubmitEvent): Promise<void> {
+		event.preventDefault();
+		if (!importTarget || importing || !importName.trim()) return;
+		importError = null;
+		try {
+			// The hash covers the CSS only, so the name chosen here can
+			// replace the package name without touching the package.
+			const imported = await importMutation.mutateAsync({ ...importTarget, name: importName });
+			importTarget = null;
+			scope = 'mine';
+			toastStore.show({ message: `Imported as "${imported.name}".`, type: 'success' });
+		} catch (error) {
+			importError = cssThemeError(error);
 		}
 	}
 
@@ -210,6 +303,12 @@
 				onclick: () => openRename(theme)
 			},
 			{
+				label: 'Export',
+				icon: Download,
+				disabled: busy,
+				onclick: () => void exportTheme(theme)
+			},
+			{
 				label: theme.visibility === 'shared' ? 'Unshare' : 'Share',
 				icon: theme.visibility === 'shared' ? EyeOff : Share2,
 				// An admin-disabled theme cannot be shared again; unsharing
@@ -239,14 +338,31 @@
 	}
 </script>
 
-<div class="mb-2 flex items-center px-2">
+<div class="css-themes-head">
 	<SegmentedChoice label="Theme list" size="xs" options={scopeOptions} bind:value={scope} />
+	<input
+		type="file"
+		accept=".json,application/json"
+		class="hidden"
+		aria-label="Choose a CSS theme package file"
+		bind:this={packageInput}
+		onchange={importPackageFile}
+	/>
+	<Button
+		variant="outline"
+		size="xs"
+		icon={Upload}
+		disabled={!allowed || busy}
+		onclick={() => packageInput?.click()}
+	>
+		Import package
+	</Button>
 </div>
 
 {#if !allowed}
 	<p class="px-2 pb-2 text-xs text-muted">
 		{scope === 'mine'
-			? 'Rename, sharing changes and delete stay available.'
+			? 'Rename, sharing changes, export and delete stay available.'
 			: 'Shared themes stay readable while custom CSS is turned off.'}
 	</p>
 {/if}
@@ -454,6 +570,46 @@
 			disabled={!forkName.trim()}
 		>
 			Fork theme
+		</Button>
+	{/snippet}
+</Modal>
+
+<Modal
+	bind:open={
+		() => importTarget !== null,
+		(open) => {
+			if (!open) importTarget = null;
+		}
+	}
+	title="Import CSS theme package"
+	size="sm"
+	dismissible={!importing}
+	onclose={() => {
+		importName = '';
+		importError = null;
+	}}
+>
+	<form id={importFormId} onsubmit={submitImport}>
+		<TextField
+			label="Theme name"
+			bind:value={importName}
+			maxlength={64}
+			error={importError}
+			disabled={importing}
+		/>
+	</form>
+	{#snippet actions()}
+		<Button variant="ghost" disabled={importing} onclick={() => (importTarget = null)}>
+			Cancel
+		</Button>
+		<Button
+			variant="primary"
+			type="submit"
+			form={importFormId}
+			loading={importing}
+			disabled={!importName.trim()}
+		>
+			Import theme
 		</Button>
 	{/snippet}
 </Modal>

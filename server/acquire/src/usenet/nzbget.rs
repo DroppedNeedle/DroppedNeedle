@@ -22,8 +22,8 @@ use super::nzbget_models::{ConfigEntry, Group, HistoryItem, RpcReply};
 use super::policy::UsenetPolicy;
 use super::sabnzbd::{
     Health, MAX_NZB_BYTES, Materialization, MountDiagnosis, NzbFetchError, NzbGrab, TaskHandle,
-    TaskStatus, diagnose_mount, exact_local_storage, fetch_nzb, grab_nzb, mount_healthy, non_empty,
-    redact_query_secrets,
+    TaskStatus, diagnose_mount, fetch_nzb, grab_nzb, is_absolute_dir, mount_healthy, non_empty,
+    redact_query_secrets, resolve_exact_local_storage,
 };
 use crate::client_error::{ClientError, Service};
 use crate::http::{check_and_read, join_url, retrying};
@@ -638,8 +638,7 @@ impl NzbgetQueue {
         let local = if storage.is_empty() {
             None
         } else {
-            let complete_dir = self.complete_dir().await;
-            exact_local_storage(&self.mount, &complete_dir, &storage)
+            self.exact_local_storage(&storage, &item.category).await?
         };
         Ok(Materialization {
             state: match outcome(&item) {
@@ -728,6 +727,42 @@ impl NzbgetQueue {
             *self.complete_dir_cache.lock().await = Some(value.clone());
         }
         value
+    }
+
+    /// Cleanup-evidence mapping when NZBGet's `DestDir` (or a category's
+    /// absolute `DestDir` outside global `DestDir`) is known exactly.
+    async fn exact_local_storage(
+        &self,
+        storage: &str,
+        category: &str,
+    ) -> Result<Option<PathBuf>, NzbgetError> {
+        if let Some(cached) = self.complete_dir_cache.lock().await.clone()
+            && let Some(local) = resolve_exact_local_storage(&self.mount, &cached, storage).await
+        {
+            return Ok(Some(local));
+        }
+        let config = self.client.config(self.policy.poll_timeout).await?;
+        let complete_dir = dest_dir(&config);
+        if !complete_dir.is_empty() {
+            *self.complete_dir_cache.lock().await = Some(complete_dir.clone());
+        }
+        if let Some(local) = resolve_exact_local_storage(&self.mount, &complete_dir, storage).await
+        {
+            return Ok(Some(local));
+        }
+        if let Some(dir) = category_dest_dir(&config, category)
+            && let Some(local) = resolve_exact_local_storage(&self.mount, &dir, storage).await
+        {
+            return Ok(Some(local));
+        }
+        tracing::warn!(
+            storage,
+            complete_dir = %complete_dir,
+            category,
+            mount = %self.mount.display(),
+            "NZBGet storage path did not match DestDir or category folder"
+        );
+        Ok(None)
     }
 }
 
@@ -891,18 +926,16 @@ fn is_category_name(name: &str) -> bool {
         .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// `DestDir` with `${Option}` references (usually `${MainDir}`) expanded
-/// from the other options, a few levels deep.
-fn dest_dir(config: &[ConfigEntry]) -> String {
-    let lookup = |key: &str| {
+/// Expand one config option (`key`) with `${Option}` references (usually
+/// `${MainDir}`) resolved from the other options, a few levels deep.
+fn expand_option(config: &[ConfigEntry], key: &str) -> Option<String> {
+    let lookup = |name: &str| {
         config
             .iter()
-            .find(|entry| entry.name.eq_ignore_ascii_case(key))
+            .find(|entry| entry.name.eq_ignore_ascii_case(name))
             .map(|entry| entry.value.clone())
     };
-    let Some(mut value) = lookup("DestDir") else {
-        return String::new();
-    };
+    let mut value = lookup(key)?;
     for _ in 0..EXPANSION_PASSES {
         let Some(start) = value.find("${") else {
             break;
@@ -913,7 +946,37 @@ fn dest_dir(config: &[ConfigEntry]) -> String {
         let replacement = lookup(&value[start + 2..start + 2 + len]).unwrap_or_default();
         value.replace_range(start..start + 3 + len, &replacement);
     }
-    value
+    Some(value)
+}
+
+/// `DestDir` with `${Option}` references (usually `${MainDir}`) expanded
+/// from the other options, a few levels deep.
+fn dest_dir(config: &[ConfigEntry]) -> String {
+    expand_option(config, "DestDir").unwrap_or_default()
+}
+
+/// The expanded absolute `Category<N>.DestDir` for `category`, when NZBGet
+/// keeps that category's jobs outside global `DestDir`.
+fn category_dest_dir(config: &[ConfigEntry], category: &str) -> Option<String> {
+    if category.is_empty() {
+        return None;
+    }
+    let find_index = |pred: fn(&str, &str) -> bool| {
+        config.iter().find_map(|entry| {
+            let lower = entry.name.to_ascii_lowercase();
+            let digits = lower
+                .strip_prefix("category")
+                .and_then(|rest| rest.strip_suffix(".name"))?;
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            pred(&entry.value, category).then(|| digits.to_owned())
+        })
+    };
+    let index = find_index(|a, b| a == b).or_else(|| find_index(str::eq_ignore_ascii_case))?;
+    let key = format!("Category{index}.DestDir");
+    let expanded = expand_option(config, &key)?;
+    is_absolute_dir(&expanded).then_some(expanded)
 }
 
 #[cfg(test)]

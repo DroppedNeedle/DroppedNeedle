@@ -8,7 +8,8 @@ use std::collections::HashSet;
 use rusqlite::Connection;
 use rusqlite::types::Value;
 
-use super::sql::{ViewEmptiedLead, ViewRule, ViewTally, ViewTrackSort};
+use super::apps::hidden_tracks_on_conn;
+use super::sql::{ViewEmptiedLead, ViewRule, ViewSongDelta, ViewTally, ViewTrackSort};
 use super::{
     FILTER_KEEPS, LibraryView, Seen, Walked, album_places_known_on_conn, album_places_on_conn,
     read_size_on_conn, sql, subtract_tallies,
@@ -46,12 +47,17 @@ fn stats_on_conn(
                 format_breakdown: Default::default(),
             });
         }
-        let delta_lead = match seen.totals() {
-            (ViewTally::Removed, true) => Some(ViewEmptiedLead::Removed),
-            (ViewTally::RestAlbums, true) => Some(ViewEmptiedLead::RestAlbums),
+        let delta_sql = match seen.song_totals() {
+            (ViewTally::Removed, true) => Some(sql::view_stats_delta(ViewEmptiedLead::Removed)),
+            (ViewTally::RestAlbums, true) => {
+                Some(sql::view_stats_delta(ViewEmptiedLead::RestAlbums))
+            }
+            (ViewTally::WalkSongs, false) if seen.uses_small_song_delta(conn)? => {
+                Some(sql::view_stats_song_delta(ViewSongDelta::RemovedSongs))
+            }
             _ => None,
         };
-        if let Some(lead) = delta_lead {
+        if let Some(delta_sql) = delta_sql {
             let revision = match seen.revision() {
                 Some(rev) => rev,
                 None => scalar(conn, base_sql::CATALOG_REVISION.text(), &[])?,
@@ -91,7 +97,6 @@ fn stats_on_conn(
                             loaded
                         }
                     };
-                    let delta_sql = sql::view_stats_delta(lead);
                     let mut removed_albums = 0_u64;
                     let mut emptied_artists = 0_u64;
                     let mut removed_formats = Vec::new();
@@ -136,6 +141,7 @@ fn stats_on_conn(
         let formats = seen.tallies_on_conn(
             conn,
             memo,
+            seen.song_totals(),
             "library.stats.formats",
             sql::view_track_formats,
             |row| {
@@ -244,6 +250,7 @@ fn seen_suggestion_pools_on_conn(
             mode: TrackMatch::All,
             residual_json: "[]".to_owned(),
             complement: None,
+            sound_tag: None,
         };
         let mut walk = build_walk_binds(
             &everything,
@@ -378,20 +385,33 @@ impl LocalCatalog {
         let formats = self
             .read("library.albums.formats", move |conn| {
                 let seen = Seen::read_totals_in(conn, &view, &memo)?;
-                seen.tallies_on_conn(
+                let read_format = |row: &rusqlite::Row<'_>| {
+                    let format: String = row.get(0)?;
+                    Ok(Tally {
+                        key: format.clone(),
+                        name: format,
+                        first: unsigned(row.get(1)?),
+                        second: 0,
+                    })
+                };
+                if let Some(tallies) = small_song_delta_tallies(
                     conn,
+                    &seen,
                     &memo,
                     "library.albums.formats",
                     sql::view_album_formats,
-                    |row| {
-                        let format: String = row.get(0)?;
-                        Ok(Tally {
-                            key: format.clone(),
-                            name: format,
-                            first: unsigned(row.get(1)?),
-                            second: 0,
-                        })
-                    },
+                    sql::view_album_formats_song_delta,
+                    read_format,
+                )? {
+                    return Ok(tallies);
+                }
+                seen.tallies_on_conn(
+                    conn,
+                    &memo,
+                    seen.totals(),
+                    "library.albums.formats",
+                    sql::view_album_formats,
+                    read_format,
                 )
             })
             .await?;
@@ -409,14 +429,33 @@ impl LocalCatalog {
         let genres = self
             .read("library.genres", move |conn| {
                 let seen = Seen::read_totals_in(conn, &view, &memo)?;
-                seen.tallies_on_conn(conn, &memo, "library.genres", sql::view_genres, |row| {
+                let read_genre = |row: &rusqlite::Row<'_>| {
                     Ok(Tally {
                         key: row.get("folded_name")?,
                         name: row.get("name")?,
                         first: unsigned(row.get("track_count")?),
                         second: unsigned(row.get("album_count")?),
                     })
-                })
+                };
+                if let Some(tallies) = small_song_delta_tallies(
+                    conn,
+                    &seen,
+                    &memo,
+                    "library.genres",
+                    sql::view_genres,
+                    sql::view_genres_song_delta,
+                    read_genre,
+                )? {
+                    return Ok(tallies);
+                }
+                seen.tallies_on_conn(
+                    conn,
+                    &memo,
+                    seen.song_totals(),
+                    "library.genres",
+                    sql::view_genres,
+                    read_genre,
+                )
             })
             .await?;
         Ok(genres
@@ -450,16 +489,34 @@ impl LocalCatalog {
                     .map(|one| one.text().to_owned());
                 return decade_covers(conn, &Seen::everything(), counts, &covers, None);
             }
-            let counted =
-                seen.tallies_on_conn(conn, &memo, "library.decades", sql::view_decades, |row| {
-                    let decade: i64 = row.get("decade")?;
-                    Ok(Tally {
-                        key: decade.to_string(),
-                        name: String::new(),
-                        first: unsigned(row.get("album_count")?),
-                        second: 0,
-                    })
-                })?;
+            let read_decade = |row: &rusqlite::Row<'_>| {
+                let decade: i64 = row.get("decade")?;
+                Ok(Tally {
+                    key: decade.to_string(),
+                    name: String::new(),
+                    first: unsigned(row.get("album_count")?),
+                    second: 0,
+                })
+            };
+            let counted = match small_song_delta_tallies(
+                conn,
+                &seen,
+                &memo,
+                "library.decades",
+                sql::view_decades,
+                sql::view_decades_song_delta,
+                read_decade,
+            )? {
+                Some(tallies) => tallies,
+                None => seen.tallies_on_conn(
+                    conn,
+                    &memo,
+                    seen.totals(),
+                    "library.decades",
+                    sql::view_decades,
+                    read_decade,
+                )?,
+            };
             let mut counts: Vec<(i64, u64)> = counted
                 .into_iter()
                 .filter_map(|tally| Some((tally.key.parse().ok()?, tally.first)))
@@ -633,13 +690,15 @@ impl LocalCatalog {
                         album_ids.sort_unstable();
                         album_ids.dedup();
                         let places = album_places_on_conn(conn, &view_for_surprise, &album_ids)?;
+                        let hidden = hidden_tracks_on_conn(conn, &view_for_surprise, &drawn)?;
                         Ok(drawn
                             .into_iter()
                             .filter(|id| {
-                                tracks
-                                    .get(id)
-                                    .and_then(|track| places.get(&track.album_id))
-                                    .is_some_and(|place| *place == LibraryPlace::Yours)
+                                !hidden.contains_key(id)
+                                    && tracks
+                                        .get(id)
+                                        .and_then(|track| places.get(&track.album_id))
+                                        .is_some_and(|place| *place == LibraryPlace::Yours)
                             })
                             .take(usize::try_from(limit).unwrap_or(usize::MAX))
                             .collect())
@@ -792,4 +851,45 @@ fn decade_covers(
         });
     }
     Ok(decades)
+}
+
+/// Fast-path mark-driven subtraction from cached `Everything` tallies for
+/// whole-mode users with small single-track removal counts (`<= 500` marks).
+fn small_song_delta_tallies(
+    conn: &Connection,
+    seen: &Seen,
+    memo: &CatalogMemo,
+    memo_name: &'static str,
+    base_sql: fn(ViewTally) -> String,
+    delta_sql: fn(ViewSongDelta) -> String,
+    read_row: fn(&rusqlite::Row<'_>) -> rusqlite::Result<Tally>,
+) -> rusqlite::Result<Option<Vec<Tally>>> {
+    if seen.song_totals() != (ViewTally::WalkSongs, false) || !seen.uses_small_song_delta(conn)? {
+        return Ok(None);
+    }
+    let revision = match seen.revision() {
+        Some(rev) => rev,
+        None => scalar(conn, base_sql::CATALOG_REVISION.text(), &[])?,
+    };
+    let key = seen.remembered_as(seen.rule(), memo_name);
+    if let Some(ref k) = key
+        && let Some(cached) = memo.recall_tallies(revision, k)
+    {
+        return Ok(Some(cached));
+    }
+    let all = seen.tallies_on_conn(
+        conn,
+        memo,
+        (ViewTally::Everything, false),
+        memo_name,
+        base_sql,
+        read_row,
+    )?;
+    let delta = delta_sql(ViewSongDelta::RemovedSongs);
+    let lost = seen.rows(conn, &delta, &[], read_row)?;
+    let result = subtract_tallies(all, lost);
+    if let Some(k) = key {
+        memo.keep_tallies(revision, k, result.clone());
+    }
+    Ok(Some(result))
 }

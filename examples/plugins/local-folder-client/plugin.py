@@ -2,7 +2,7 @@
 
 ``enqueue`` stages bytes by copying them: ``request.payload`` carries the
 source path the paired indexer produced (a file or a folder), and the copy
-lands in ``downloads_dir/<task_id>/`` where ``list_completed_files`` feeds the
+lands in ``downloads_dir/<task_id>/`` where ``inspect_materialization`` feeds the
 MB-tracklist folder import. Folder mode means ``PluginSearchResult.files``
 stays empty - the client discovers the files at enqueue time.
 """
@@ -15,7 +15,6 @@ from droppedneedle_plugin import (
     DownloadMaterialization,
     DownloadTaskStatus,
     EnqueueRequest,
-    MountDiagnosis,
     ServiceStatus,
     TaskHandle,
 )
@@ -33,10 +32,6 @@ class LocalFolderClient:
         # Without a setting, copies land in the plugin's own data folder.
         raw = (self.ctx.settings.get("downloads_dir") or "").strip()
         return Path(raw) if raw else self.ctx.data_dir / "downloads"
-
-    @property
-    def client_name(self) -> str:
-        return "plugin:local-folder-client"  # forced by the adapter anyway
 
     def is_configured(self) -> bool:
         return bool(self._source_dir())
@@ -99,27 +94,17 @@ class LocalFolderClient:
                 return job
         return None
 
-    @staticmethod
-    def _task_id_for(handle: TaskHandle, job: dict | None) -> str:
-        if job is not None:
-            return str(job.get("task_id", ""))
-        prefix, _, suffix = (handle.job_name or "").partition("droppedneedle-")
-        return suffix if not prefix else handle.job_name
-
     async def get_status(self, handle: TaskHandle) -> DownloadTaskStatus:
         job = self._find_job(handle)
-        task_id = self._task_id_for(handle, job)
         if job is None:
-            return DownloadTaskStatus(task_id=task_id, status="failed", error="unknown task")
+            return DownloadTaskStatus(status="failed", error="unknown task")
         if job.get("aborted"):
-            return DownloadTaskStatus(task_id=task_id, status="failed", error="aborted")
+            return DownloadTaskStatus(status="failed", error="aborted")
         total = int(job.get("total", 0))
         return DownloadTaskStatus(
-            task_id=task_id,
             status="completed" if job.get("done") else "downloading",
             files_total=total,
             files_completed=len(job.get("files", [])) if job.get("done") else 0,
-            progress_percent=100.0 if job.get("done") and total else 0.0,
             succeeded_filenames=list(job.get("files", [])) if job.get("done") else [],
         )
 
@@ -151,24 +136,3 @@ class LocalFolderClient:
         self._jobs.pop(job.get("task_id", ""), None)
         self._jobs.pop(job.get("job_name", ""), None)
         return True
-
-    async def list_completed_files(self, handle: TaskHandle) -> list[Path]:
-        job = self._find_job(handle)
-        if job is None or job.get("aborted"):
-            return []
-        return [Path(job["dir"]) / name for name in job.get("files", []) if (Path(job["dir"]) / name).is_file()]
-
-    async def get_file_path(
-        self,
-        handle: TaskHandle,
-        remote_filename: str,
-        size: int | None = None,
-    ) -> Path | None:
-        job = self._find_job(handle)
-        if job is None:
-            return None
-        candidate = Path(job["dir"]) / Path(remote_filename).name
-        return candidate if candidate.is_file() else None
-
-    async def diagnose_downloads_mount(self) -> MountDiagnosis:
-        return MountDiagnosis(supported=False)

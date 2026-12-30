@@ -413,9 +413,12 @@ pub(crate) async fn build_on(
         setup_code,
     );
     // Discover's kept facts and its count of background reads, which a
-    // person's ListenBrainz history reads draw on too.
-    let kept_facts =
-        droppedneedle_catalog::discover::facts::KeptFacts::new(db.clone(), p.clock.clone());
+    // person's ListenBrainz history reads, Discover, catalog, compat and
+    // Weekly Mix all draw on through one shared instance.
+    let kept_facts = Arc::new(droppedneedle_catalog::discover::facts::KeptFacts::new(
+        db.clone(),
+        p.clock.clone(),
+    ));
     // The one listening history store: uploads land through the media
     // routes, a link imports through ListenBrainz's export, its jobs read
     // them in and keep them current, and Discover's forget removes them.
@@ -426,7 +429,7 @@ pub(crate) async fn build_on(
             job_clock: queues.clock(),
             listening: listening.clone(),
             listenbrainz: providers.listenbrainz.clone(),
-            budget: Arc::new(kept_facts.clone()),
+            budget: Arc::clone(&kept_facts) as Arc<dyn droppedneedle_media::history::ReadBudget>,
         },
     ));
     // Read live so turning ListenBrainz or lyrics on or off takes effect
@@ -457,6 +460,8 @@ pub(crate) async fn build_on(
         collections.clone(),
         local.clone(),
         queues.queue().clone(),
+        config_store.live(),
+        config_store.live(),
     );
     // The artist and album pages, with the follow state, plugin purchase
     // links and details. The artwork service names artist images through
@@ -473,7 +478,7 @@ pub(crate) async fn build_on(
             purchase_links: Arc::new(PluginPurchaseLinks(plugin_host.clone())),
             details: Arc::new(PluginDetailsSource(plugin_host.clone())),
             cover_warm: cover_warm.clone(),
-            facts: kept_facts,
+            facts: (*kept_facts).clone(),
         },
     );
     let artwork = droppedneedle_catalog::wiring::artwork(p, &catalog_inputs, catalog.clone());
@@ -534,6 +539,7 @@ pub(crate) async fn build_on(
             &collections,
             listening.clone(),
             catalog.clone(),
+            Arc::clone(&kept_facts),
         ),
         queues.queue().clone(),
     )
@@ -562,13 +568,16 @@ pub(crate) async fn build_on(
             playback: playback.clone(),
             history: history.clone(),
             sound: library.sound.search().clone(),
+            facts: kept_facts,
         },
     );
     // Your Weekly Mix: one builder behind the refresh route, the daily
     // loop and the listening-settings toggle.
     let mix_hooks = Arc::new(droppedneedle_acquire::requests::mix::MixGrantHooks::new(
         acquire.mixer.clone(),
+        acquire.spotify_sync.store().clone(),
     ));
+    let timezone_hooks = Arc::new(DiscoverTimezoneHooks(catalog_setup.discover.due.clone()));
     let (media, media_workers) = MediaSetup::build(
         p,
         auth.users.clone(),
@@ -580,6 +589,7 @@ pub(crate) async fn build_on(
         outbound.ffmpeg.clone(),
         &providers,
         mix_hooks.clone(),
+        timezone_hooks,
         playback,
         queues.clock(),
         history,
@@ -596,6 +606,7 @@ pub(crate) async fn build_on(
         library.scans.clone(),
         &catalog_setup,
         library.sound.clone(),
+        &providers,
     ));
     let concerts = droppedneedle_catalog::concerts::ConcertsSetup::from_platform(p, &providers);
     let precache_sources = jobs::catalog_precache(&catalog_setup, config_store);
@@ -664,9 +675,10 @@ pub(crate) async fn build_on(
         })
         .map_err(|error| stage("media workers")(error.to_string()))?;
     let live = media.playback.presence.clone();
+    let live_sessions = media.playback.sessions.clone();
     supervisor
         .one_shot(presence::JOB_NAME, move |ctx| async move {
-            live.run(ctx.token().clone()).await;
+            live.run(live_sessions, ctx.token().clone()).await;
             Ok(())
         })
         .map_err(|error| stage("now playing list")(error.to_string()))?;
@@ -762,6 +774,7 @@ async fn run_startup_recovery(
 
 /// Every durable job kind that can be enqueued, so none waits with nothing to
 /// run it.
+#[allow(clippy::too_many_arguments)]
 fn build_job_handlers(
     p: &Platform,
     media: &MediaSetup,
@@ -851,6 +864,10 @@ fn build_job_handlers(
             acquire.playlist_request_tracks_jobs.clone(),
         )
         .with(
+            droppedneedle_acquire::held::bulk_job::SPEC,
+            acquire.held_bulk_jobs.clone(),
+        )
+        .with(
             droppedneedle_catalog::collections::rotation::job::SPEC,
             droppedneedle_catalog::collections::rotation::job::RefreshJobs::new(
                 catalog_setup.collections.clone(),
@@ -880,6 +897,7 @@ fn build_settings_and_effects(
 ) -> SettingsSetup {
     let download_worker = acquire.worker.clone();
     let roots_library = library.scans.clone();
+    let sound_due = catalog_setup.discover.due.clone();
     // Each section's declared effects run after every committed change to
     // it, whoever saved it; settings routes wait for them before answering.
     let (effects, effects_runner) = Effects::new(
@@ -891,6 +909,12 @@ fn build_settings_and_effects(
             p.events.clone(),
             p.settings.live(),
             p.settings.live(),
+            Arc::new(move || {
+                let due = sound_due.clone();
+                Box::pin(async move {
+                    due.nudge_app_lists_for_sound_change().await;
+                })
+            }),
         )),
     );
     if supervisor
@@ -1001,6 +1025,7 @@ fn library_ports(
 /// which tracks the chosen edition lacks. Release polls and album lookups
 /// pace through the shared limiters. Plugins act as download sources, feed
 /// usenet and hear acquisition events.
+#[allow(clippy::too_many_arguments)]
 fn acquire_ports(
     library: &LibraryServices,
     providers: &Arc<Providers>,
@@ -1009,6 +1034,7 @@ fn acquire_ports(
     collections: &Stores,
     listening: ListeningStore,
     catalog: Catalog,
+    facts: Arc<droppedneedle_catalog::discover::facts::KeptFacts>,
 ) -> AcquirePorts {
     AcquirePorts {
         library: Arc::new(
@@ -1031,6 +1057,7 @@ fn acquire_ports(
         providers: providers.clone(),
         albums: library.mutations.clone(),
         listening,
+        facts,
     }
 }
 
@@ -1054,4 +1081,18 @@ async fn prepare_web(config: &AppConfig) -> Result<Option<WebUi>, BootError> {
         ),
     }
     Ok(prepared)
+}
+
+/// Triggers a `discover.mixes` rebuild when a user's stored timezone changes.
+struct DiscoverTimezoneHooks(Arc<droppedneedle_catalog::discover::due::Due>);
+
+impl droppedneedle_media::playback::listening_routes::TimezoneHooks for DiscoverTimezoneHooks {
+    fn on_timezone_change<'a>(
+        &'a self,
+        user_id: &'a str,
+    ) -> droppedneedle_media::playback::listening::BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.0.nudge_mixes(user_id).await;
+        })
+    }
 }

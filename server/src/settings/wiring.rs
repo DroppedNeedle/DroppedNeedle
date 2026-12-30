@@ -27,8 +27,11 @@ use crate::settings::musicbrainz::MusicBrainzLifecycle;
 use crate::settings::section_prefs::SectionPrefs;
 use crate::settings::services::SettingsService;
 use crate::settings::verify::{LiveProbes, VerifyProbes};
+use droppedneedle_acquire::import_folder::site::ImportFolderCheck;
 use droppedneedle_acquire::probes::DeemixChecks;
 use droppedneedle_catalog::metadata::library::LocalCatalog;
+use droppedneedle_kernel::clock::Clock;
+use droppedneedle_kernel::db::Db;
 use droppedneedle_kernel::mount::{Routes, routes};
 use droppedneedle_kernel::platform::Platform;
 use droppedneedle_kernel::runtime_config::secret_sections::TypedLibrary;
@@ -45,6 +48,8 @@ use droppedneedle_providers::Providers;
 /// Everything the settings routers need, built once at boot.
 #[derive(Clone)]
 pub struct SettingsSetup {
+    db: Db,
+    clock: Arc<dyn Clock>,
     service: Arc<SettingsService>,
     lifecycle: Arc<MusicBrainzLifecycle>,
     management: Arc<LibraryManagementService>,
@@ -64,6 +69,8 @@ pub struct SettingsSetup {
     deemix: Arc<DeemixChecks>,
     /// Checks and marks the second backups folder an admin saves.
     second_folder: SecondFolderSite,
+    /// Save-time overlap checks for the import folder setting.
+    import_folder_check: ImportFolderCheck,
 }
 
 impl SettingsSetup {
@@ -96,7 +103,15 @@ impl SettingsSetup {
             SettingsService::new(store.clone(), effects.clone(), platform.ids.clone(), probes)
                 .with_timezone(platform.config.timezone.clone()),
         );
+        let downloads = droppedneedle_acquire::wiring::recycle_guard(
+            &platform.settings,
+            platform.config.imports_dir(),
+            platform.config.slskd_downloads_path.clone(),
+            platform.config.plugins_dir(),
+        );
         Self {
+            db: platform.db.clone(),
+            clock: platform.clock.clone(),
             policy: Arc::new(LibraryPolicyService::new(
                 service.clone(),
                 Arc::new(SqliteLibraryPolicyCatalog::new(platform.db.clone())),
@@ -119,18 +134,16 @@ impl SettingsSetup {
                 app_lists,
             )),
             bins,
-            other_folders: OtherFolders::new(
-                droppedneedle_acquire::wiring::recycle_guard(
-                    &platform.settings,
-                    platform.config.imports_dir(),
-                    platform.config.slskd_downloads_path.clone(),
-                    platform.config.plugins_dir(),
-                ),
-                platform.settings.live(),
-            ),
+            other_folders: OtherFolders::new(downloads.clone(), platform.settings.live()),
             scans: Arc::new(LocalCatalog::new(platform.db.clone())),
             deemix,
             second_folder: SecondFolderSite::new(platform),
+            import_folder_check: ImportFolderCheck::new(
+                platform.settings.live(),
+                platform.settings.live(),
+                downloads,
+                droppedneedle_acquire::wiring::app_dirs(&platform.config),
+            ),
         }
     }
 
@@ -152,9 +165,24 @@ impl SettingsSetup {
         &self.service
     }
 
+    /// The application database handle.
+    pub fn db(&self) -> &Db {
+        &self.db
+    }
+
+    /// The platform clock.
+    pub fn clock(&self) -> &Arc<dyn Clock> {
+        &self.clock
+    }
+
     /// The second backups folder's checks.
     pub fn second_folder(&self) -> &SecondFolderSite {
         &self.second_folder
+    }
+
+    /// Save-time overlap checks for the import folder setting.
+    pub fn import_folder_check(&self) -> &ImportFolderCheck {
+        &self.import_folder_check
     }
 
     /// Each settings section's key, whether it was ever saved, and whether
@@ -304,6 +332,7 @@ impl SettingsSetup {
 pub fn routes() -> Routes<SettingsSetup> {
     use super::handlers as h;
     super::registry::routes()
+        .admin(routes!(h::preview_unheld_songs))
         .admin(routes!(h::get_schedule, h::put_schedule))
         .admin(routes!(h::get_library, h::put_library))
         .admin(routes!(h::get_library_policy_tree))
@@ -349,6 +378,7 @@ pub fn routes() -> Routes<SettingsSetup> {
         ))
         .admin(routes!(h::get_library_management_activation_health))
         .admin(routes!(h::preview_library_management_impact))
+        .admin(routes!(h::classify_library_management_drift))
         .admin(routes!(h::validate_library_management))
         .admin(routes!(h::delete_library_management_profile))
         .admin(routes!(h::copy_library_management_profile))

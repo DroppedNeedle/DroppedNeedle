@@ -13,12 +13,14 @@ use rusqlite::{Transaction, params};
 
 use super::build::{BuiltMix, Picked};
 use crate::discover::cache::ForgetCounts;
+use crate::discover::clock::{self, BuiltTimeMix};
 use crate::discover::engine::taste_store::Kept;
 use crate::discover::models::{DailyMix, MixTrack, MixTrackKind, PickReason, PickReasonArtist};
 use crate::discover::page::shelves::album;
 use crate::discover::tunings::TuningKind;
 use crate::discover::{read_all, sql};
-use crate::local::view::kept::read_account;
+use crate::local::view::LibraryView;
+use crate::local::view::kept::{read_account, read_account_long, read_mine};
 use rusqlite::types::Value;
 
 /// One of a person's taste groups a mix may be built for.
@@ -146,6 +148,20 @@ pub(crate) async fn has_groups(db: &Db, user_id: &str) -> Result<bool, DbError> 
     .await
 }
 
+/// Whether `user_id`'s Daily Mixes job is queued or running right now.
+///
+/// # Errors
+///
+/// The read's failure.
+pub(crate) async fn job_pending(db: &Db, user_id: &str) -> Result<bool, DbError> {
+    let user = user_id.to_owned();
+    db.read("discover.mixes.job_pending", move |conn| {
+        conn.query_row(sql::MIX_JOB_PENDING.text(), [&user], |row| row.get(0))
+            .map_err(DbError::from)
+    })
+    .await
+}
+
 fn json(ids: &[String]) -> String {
     serde_json::to_string(ids).unwrap_or_else(|_| "[]".to_owned())
 }
@@ -164,7 +180,7 @@ pub(in crate::discover) async fn artist_tracks(
     if artists.is_empty() {
         return Ok(Vec::new());
     }
-    read_account(
+    read_account_long(
         db,
         "discover.mixes.artist_tracks",
         user_id,
@@ -192,6 +208,30 @@ pub(in crate::discover) async fn tracks_by_id(
         db,
         "discover.mixes.tracks_by_id",
         user_id,
+        sql::mix_tracks_by_id,
+        vec![Value::Text(json(ids))],
+        sql::MixLibraryTrack::read,
+    )
+    .await
+}
+
+/// The owned tracks visible under `view` among `ids`.
+///
+/// # Errors
+///
+/// The read's failure.
+pub(in crate::discover) async fn tracks_by_id_in_view(
+    db: &Db,
+    view: &LibraryView,
+    ids: &[String],
+) -> Result<Vec<sql::MixLibraryTrack>, DbError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    read_mine(
+        db,
+        "discover.mixes.tracks_by_id_view",
+        view,
         sql::mix_tracks_by_id,
         vec![Value::Text(json(ids))],
         sql::MixLibraryTrack::read,
@@ -310,9 +350,11 @@ pub(crate) async fn keep(
     (user_id, forgets_at): (&str, u64),
     (day, built_at): (&str, i64),
     mixes: Vec<BuiltMix>,
+    time_mixes: (String, String, Vec<BuiltTimeMix>),
     complete: impl FnOnce(&Transaction) -> Result<(), JobError> + Send + 'static,
 ) -> Result<Kept, JobError> {
     let (forgets, user, day) = (forgets.clone(), user_id.to_owned(), day.to_owned());
+    let (tz_name, local_day, time_mixes) = time_mixes;
     db.write(Lane::Background, "discover.mixes.keep", move |tx| {
         let exists: bool = tx.query_row(sql::MIX_USER_EXISTS.text(), [&user], |row| row.get(0))?;
         if forgets.of(&user) != forgets_at || !exists {
@@ -321,6 +363,7 @@ pub(crate) async fn keep(
         }
         delete(tx, &user)?;
         insert(tx, &user, &day, built_at, &mixes)?;
+        clock::store::replace_on_tx(tx, &user, &local_day, &tz_name, built_at, &time_mixes)?;
         complete(tx)?;
         Ok(Kept::Written)
     })

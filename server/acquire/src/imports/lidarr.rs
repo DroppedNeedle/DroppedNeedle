@@ -26,25 +26,6 @@ const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 
 pub use droppedneedle_providers::musicbrainz::is_valid_mbid;
 
-/// Normalise a Lidarr base URL to a bare origin: trim, default a
-/// schemeless host to `http://` (Lidarr is a plain-http LAN service, never
-/// the SABnzbd https-forcing), strip one trailing slash, then strip a
-/// pasted `/api/v1` or `/api` suffix. Silent, so Test needs no suggestion.
-pub fn normalize_lidarr_url(raw: &str) -> String {
-    let mut url = raw.trim().to_owned();
-    if !url.is_empty() && !url.starts_with("http://") && !url.starts_with("https://") {
-        url = format!("http://{url}");
-    }
-    url = url.trim_end_matches('/').to_owned();
-    for suffix in ["/api/v1", "/api"] {
-        if let Some(bare) = url.strip_suffix(suffix) {
-            url = bare.trim_end_matches('/').to_owned();
-            break;
-        }
-    }
-    url
-}
-
 /// One Lidarr artist row (camelCase). `foreign_artist_id` is the MBID join
 /// key and required, so a row without it fails the decode; the other
 /// fields default. Lidarr's `mbId` is never populated live and is ignored

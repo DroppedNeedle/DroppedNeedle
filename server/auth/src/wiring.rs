@@ -270,7 +270,7 @@ pub fn routes() -> Routes<AuthSetup> {
         .admin(routes!(plex_start_connect_handler))
         .public(routes!(plex_poll_login_handler))
         .user(routes!(plex_poll_link_handler))
-        .user(routes!(plex_poll_connect_handler))
+        .admin(routes!(plex_poll_connect_handler))
         .user(routes!(app_connect_request_handler))
         .user(routes!(app_connect_authorize_handler))
         .public(routes!(app_connect_token_handler))

@@ -8,7 +8,12 @@ import type { Getter } from 'runed';
 import { toAuthUser } from '$lib/features/auth/queries/types';
 import type { AuthSessionUser } from '$lib/features/auth/queries/types';
 import { authStore } from '$lib/stores/authStore.svelte';
-import { createAppMutation, jamChanged, profileChanged } from '$lib/queries/effects';
+import {
+	createAppMutation,
+	jamChanged,
+	playlistsChanged,
+	profileChanged
+} from '$lib/queries/effects';
 
 /** Own profile: identity only. The v3 backend split the old fat profile -
  *  connected services live in the connections aggregate plus the remotes
@@ -17,18 +22,6 @@ import { createAppMutation, jamChanged, profileChanged } from '$lib/queries/effe
  *  `providers` stays the authoritative list used to choose change- vs
  *  set-password. */
 export type ProfileData = components['schemas']['ProfileResponse'];
-
-/** One row of the profile's connected-services grid, mapped at runtime from
- *  the connections aggregate and the remotes connection reads. `url` is the
- *  server address from the connection read. The server sends it only when the
- *  caller's own account is linked to that server; otherwise it is null and the
- *  card has no link. */
-export interface ProfileServiceConnection {
-	name: string;
-	enabled: boolean;
-	username: string;
-	url: string | null;
-}
 
 /** One card of the profile's libraries section, mapped at runtime from the
  *  per-source remotes stats reads (and the global library stats for local
@@ -78,8 +71,8 @@ export const createUpdateDisplayNameMutation = (userId: string) =>
 	createAppMutation(() => ({
 		mutationFn: (vars: DisplayNameUpdateVars) => api.v3.PATCH(v3('/api/v3/me'), vars),
 		onSuccess: applyUser,
-		// A Jam lists them by it.
-		effects: () => [profileChanged(userId), jamChanged(userId)]
+		// Jams and shared playlists list them by their display name.
+		effects: () => [profileChanged(userId), jamChanged(userId), playlistsChanged(userId)]
 	}));
 
 export const createUpdateUsernameMutation = (userId: string) =>

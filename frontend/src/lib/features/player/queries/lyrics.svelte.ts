@@ -6,7 +6,7 @@ import { v3 } from '$lib/api/v3/endpoint';
 import { api } from '$lib/api/client';
 import { ApiError } from '$lib/api/errors';
 import { STALE_SLOW } from '$lib/queries/staleTime';
-import type { LyricLine } from '$lib/features/player/queries/types';
+import type { LyricAgent, LyricLayer, LyricLine } from '$lib/features/player/queries/types';
 import { createQuery } from '@tanstack/svelte-query';
 import type { Getter } from 'runed';
 
@@ -14,6 +14,8 @@ export interface LyricsData {
 	text: string;
 	is_synced: boolean;
 	lines: LyricLine[];
+	agents: LyricAgent[];
+	layers: LyricLayer[];
 }
 
 export async function fetchLyrics(np: NowPlaying, signal: AbortSignal): Promise<LyricsData | null> {
@@ -31,8 +33,12 @@ export async function fetchLyrics(np: NowPlaying, signal: AbortSignal): Promise<
 				is_synced: data.is_synced,
 				lines: data.lines.map((line) => ({
 					text: line.text,
-					start_seconds: line.start_seconds ?? null
-				}))
+					start_seconds: line.start_seconds ?? null,
+					...(line.end_seconds != null ? { end_seconds: line.end_seconds } : {}),
+					...(line.cue_lines && line.cue_lines.length > 0 ? { cue_lines: line.cue_lines } : {})
+				})),
+				agents: data.agents ?? [],
+				layers: data.layers ?? []
 			};
 		}
 		if (np.sourceType === 'navidrome' || np.sourceType === 'jellyfin') {
@@ -52,7 +58,9 @@ export async function fetchLyrics(np: NowPlaying, signal: AbortSignal): Promise<
 				lines: data.lines.map((line) => ({
 					text: line.text,
 					start_seconds: line.start_ms == null ? null : line.start_ms / 1000
-				}))
+				})),
+				agents: [],
+				layers: []
 			};
 		}
 		return null;

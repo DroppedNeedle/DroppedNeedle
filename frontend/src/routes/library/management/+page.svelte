@@ -6,6 +6,7 @@
 	import { SvelteURL } from 'svelte/reactivity';
 
 	import ActivityTab from '$lib/features/library-management/components/ActivityTab.svelte';
+	import AudioHealthTab from '$lib/features/library-management/components/AudioHealthTab.svelte';
 	import GenresTab from '$lib/features/library-management/components/GenresTab.svelte';
 	import LibraryManagementHeader, {
 		type ManagementTabId
@@ -27,7 +28,15 @@
 	const organizeShown = $derived(settingsQuery.data?.enabled === true);
 
 	function mapTab(raw: string | null, hasRunner: boolean): ManagementTabId {
-		if (raw === 'organize' || raw === 'rules' || raw === 'genres' || raw === 'activity') return raw;
+		if (
+			raw === 'organize' ||
+			raw === 'rules' ||
+			raw === 'genres' ||
+			raw === 'activity' ||
+			raw === 'audio-health'
+		) {
+			return raw;
+		}
 		if (raw === 'automation' || raw === 'profiles') return 'rules';
 		if (raw === 'scanning' || raw === 'history') return 'activity';
 		if (raw === 'overview' || hasRunner) return 'organize';
@@ -65,9 +74,11 @@
 		previewJobId={organizeShown ? activePreviewId : null}
 	/>
 
-	<main class="px-4 sm:px-6 lg:px-8">
+	<div class="px-4 sm:px-6 lg:px-8">
 		{#if activeTab === 'activity'}
 			<ActivityTab onopenpreview={openPreview} />
+		{:else if activeTab === 'audio-health'}
+			<AudioHealthTab />
 		{:else}
 			<QueryBoundary query={settingsQuery} what="organization settings">
 				{#snippet loading()}
@@ -104,5 +115,5 @@
 				{/snippet}
 			</QueryBoundary>
 		{/if}
-	</main>
+	</div>
 </div>

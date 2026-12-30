@@ -9,7 +9,7 @@
 		createStopAllRetriesMutation
 	} from '$lib/features/downloads/queries/DownloadMutations.svelte';
 	import { getDownloadsQuery } from '$lib/features/downloads/queries/DownloadQueries.svelte';
-	import { getHeldEntriesQuery } from '$lib/features/downloads/queries/HeldQueries.svelte';
+	import { getHeldEntriesInfiniteQuery } from '$lib/features/downloads/queries/HeldQueries.svelte';
 	import {
 		createClearQuarantineMutation,
 		getQuarantineQuery
@@ -40,12 +40,15 @@
 	const latestPage = $derived(pages.at(-1));
 	const clientIssues = $derived(latestPage?.client_issues ?? []);
 	const sourcesPaused = $derived(latestPage?.sources_paused ?? false);
+	const retryLadderMinutes = $derived(latestPage?.retry_ladder_minutes ?? []);
 	const totalTasks = $derived(latestPage?.total ?? allItems.length);
 	const isAdmin = $derived(authStore.isAdmin);
 	const quarantineQuery = getQuarantineQuery(() => isAdmin);
 	// Every download and upload whose files wait for a decision, one entry each.
-	const heldQuery = getHeldEntriesQuery(() => ({ all: isAdmin }));
-	const held = $derived(heldQuery.data?.entries ?? []);
+	const heldQuery = getHeldEntriesInfiniteQuery(() => ({ all: isAdmin }));
+	const heldPages = $derived(heldQuery.data?.pages ?? []);
+	const held = $derived(dedupeById(heldPages.flatMap((page) => page.items)));
+	const heldTotal = $derived(heldPages[0]?.total ?? held.length);
 	const heldTaskIds = $derived(
 		new Set(
 			held.flatMap((entry) =>
@@ -86,7 +89,7 @@
 			: 0
 	);
 	// "nothing at all" - no downloads, nothing held for review, and (for admins) nothing quarantined
-	const isEmpty = $derived(tasks.length === 0 && held.length === 0 && quarantineCount === 0);
+	const isEmpty = $derived(tasks.length === 0 && heldTotal === 0 && quarantineCount === 0);
 
 	// History = everything terminal. Split the counts so the header is honest about how it went:
 	// a download the app stopped because nothing was left to do is neither.
@@ -112,7 +115,7 @@
 		id: string;
 		n: number;
 		label: string;
-		tone: 'live' | 'wait' | 'quiet' | 'done';
+		tone: 'live' | 'quiet' | 'done';
 		opensHistory?: boolean;
 	};
 
@@ -120,9 +123,9 @@
 		(
 			[
 				{ id: 'queue-spinning', n: sections.now_spinning.length, label: 'spinning', tone: 'live' },
-				{ id: 'queue-hunting', n: sections.wanted.length, label: 'still hunting', tone: 'wait' },
-				{ id: 'queue-needs-you', n: sections.needs_you.length, label: 'needs you', tone: 'wait' },
-				{ id: 'queue-to-decide', n: held.length, label: 'to decide', tone: 'wait' },
+				{ id: 'queue-hunting', n: sections.wanted.length, label: 'still hunting', tone: 'quiet' },
+				{ id: 'queue-needs-you', n: sections.needs_you.length, label: 'needs you', tone: 'quiet' },
+				{ id: 'queue-to-decide', n: heldTotal, label: 'to decide', tone: 'quiet' },
 				{ id: 'queue-cueing', n: sections.cueing.length, label: 'cueing up', tone: 'quiet' },
 				{
 					id: 'queue-history',
@@ -162,7 +165,10 @@
 			<div class="skeleton h-24 w-full rounded-box"></div>
 		</div>
 	{:else if query.isError && !query.data}
-		<div class="alert alert-error">Couldn't load your downloads - retrying shortly.</div>
+		<div class="alert alert-error flex flex-wrap items-center justify-between gap-3" role="alert">
+			<span>Couldn't load your downloads.</span>
+			<Button variant="outline" size="xs" onclick={() => void query.refetch()}>Retry</Button>
+		</div>
 	{:else}
 		<DownloadClientBanner issues={clientIssues} paused={sourcesPaused} />
 		{#if isEmpty}
@@ -226,7 +232,7 @@
 					</QueueSectionHead>
 					<div class="space-y-3">
 						{#each sections.wanted as task (task.id)}
-							<WantedCard {task} />
+							<WantedCard {task} {retryLadderMinutes} />
 						{/each}
 					</div>
 				</section>
@@ -250,7 +256,16 @@
 
 			<!-- HELD: files waiting for a decision -->
 			{#if held.length > 0}
-				<HeldSection id="queue-to-decide" entries={held} retryTaskOf={verdictTaskOf} />
+				<HeldSection
+					id="queue-to-decide"
+					entries={held}
+					total={heldTotal}
+					hasMore={heldQuery.hasNextPage}
+					loadingMore={heldQuery.isFetchingNextPage}
+					loadMoreError={heldQuery.isFetchNextPageError}
+					onloadmore={() => void heldQuery.fetchNextPage()}
+					retryTaskOf={verdictTaskOf}
+				/>
 			{/if}
 
 			<!-- CUEING UP -->
@@ -377,7 +392,6 @@
 	message="Every blocked source can be picked again."
 	confirmLabel="Clear all"
 	tone="danger"
-	paper
 	pending={clearQuarantine.isPending}
 	onconfirm={() => clearQuarantine.mutateAsync()}
 />
@@ -427,10 +441,6 @@
 	.dl-pulse__part[data-tone='live'],
 	.dl-pulse__n {
 		color: var(--dn-title);
-	}
-	.dl-pulse__part[data-tone='wait'],
-	.dl-pulse__part[data-tone='wait'] .dl-pulse__n {
-		color: var(--color-warning);
 	}
 	.dl-pulse__part[data-tone='quiet'] .dl-pulse__n {
 		color: var(--color-base-content);

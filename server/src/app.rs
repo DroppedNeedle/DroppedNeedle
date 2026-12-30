@@ -76,7 +76,7 @@ use droppedneedle_auth::session::{
     event_stream, middleware::require_session, rate_limit::rate_limit,
 };
 use droppedneedle_catalog::{
-    artwork, collections, discover, local, metadata, search, version, wrapped, youtube,
+    artwork, collections, discover, local, metadata, search, sound, version, wrapped, youtube,
 };
 use droppedneedle_compat::{
     http::{canonicalize_case, preflight, stamp_cors},
@@ -135,9 +135,9 @@ pub(crate) fn under_base(
             Some(uri) => {
                 let (mut parts, body) = request.into_parts();
                 parts.uri = uri;
-                answer(app.oneshot(Request::from_parts(parts, body)).await)
+                forward(app, Request::from_parts(parts, body)).await
             }
-            None => answer(outside_base.oneshot(request).await),
+            None => forward(outside_base, request).await,
         }
     })
 }
@@ -169,19 +169,35 @@ fn pre_routing(state: &AppState, routes: Router) -> Router {
     let templates = state.compat.templates();
     Router::new().fallback(move |mut request: Request| async move {
         if !is_compat_path(request.uri().path()) {
-            return answer(native.oneshot(request).await);
+            return forward(native, request).await;
         }
         if let Some(preflight) = preflight(&request) {
             return preflight;
         }
         canonicalize_case(&templates, &mut request);
-        let mut response = answer(routes.oneshot(request).await);
+        let mut response = forward(routes, request).await;
         stamp_cors(&mut response);
         if response.status() == StatusCode::NOT_FOUND {
             response.headers_mut().remove(header::ALLOW);
         }
         response
     })
+}
+
+/// Forward a request to an inner router while preserving lengthless `HEAD`
+/// responses. An inner `Router::oneshot` replaces every `HEAD` body with
+/// `Body::empty()` (exact size hint 0) after skipping `Content-Length`; without
+/// re-wrapping in an unsized empty body, the outer `Router` would stamp a bogus
+/// `Content-Length: 0` onto live transcode `HEAD` and `304 Not Modified` answers.
+async fn forward(router: Router, request: Request) -> axum::response::Response {
+    let head = request.method() == axum::http::Method::HEAD;
+    let mut response = answer(router.oneshot(request).await);
+    if head && !response.headers().contains_key(header::CONTENT_LENGTH) {
+        *response.body_mut() = axum::body::Body::from_stream(futures_util::stream::empty::<
+            Result<axum::body::Bytes, std::convert::Infallible>,
+        >());
+    }
+    response
 }
 
 /// The response of a service that cannot fail.
@@ -258,6 +274,7 @@ fn mount(m: Mount<'_>) -> Mount<'_> {
             state.catalog.local.clone()
         })
         .area(discover::routes(), |state| state.catalog.discover.clone())
+        .area(sound::routes(), |state| state.catalog.sound.clone())
         .area(collections::routes(), |state| {
             state.catalog.collections.clone()
         })

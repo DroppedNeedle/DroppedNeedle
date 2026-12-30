@@ -89,7 +89,7 @@ export const createSaveDiscoverPrefsMutation = () =>
 			return api.v3.PUT(v3('/api/v3/discover/prefs'), { ...stored, ...change });
 		},
 		effects: () => [discoverPrefsChanged(authStore.user?.id)],
-		onError: () => toastStore.show({ message: "Couldn't save that change.", type: 'error' })
+		errorFallback: "Couldn't save that change."
 	}));
 
 export type IntakeResponse = components['schemas']['IntakeResponse'];
@@ -117,12 +117,6 @@ export function quotaRefusal(error: unknown): QuotaRefusal | null {
 	return { limit: figure(details.limit), window_days: figure(details.window_days) };
 }
 
-/** The server's own sentence for a refusal it explains (a 4xx), else a plain one. */
-function keepFailureMessage(error: unknown): string {
-	if (error instanceof ApiError && error.status < 500 && error.message) return error.message;
-	return "Couldn't keep that.";
-}
-
 /**
  * Keep: asks for the album, as the request routes do from any other page.
  * The counter shows what happened, so only a failure it cannot show (not
@@ -142,8 +136,7 @@ export const createKeepPickMutation = () =>
 					made_from: input.made_from
 				});
 			} catch (error) {
-				if (!quotaRefusal(error))
-					toastStore.show({ message: keepFailureMessage(error), type: 'error' });
+				if (!quotaRefusal(error)) toastStore.fromError(error, "Couldn't keep that.");
 				throw error;
 			}
 			if (!data.success) {

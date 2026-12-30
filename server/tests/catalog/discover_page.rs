@@ -19,8 +19,7 @@ use std::sync::{Arc, Mutex};
 use axum::response::IntoResponse;
 use axum::{
     Router,
-    body::Body,
-    http::{Request, StatusCode, Uri},
+    http::{StatusCode, Uri},
 };
 use droppedneedle_catalog::discover::cache::{
     ForgetCounts, PageKind, Timing, UserPageCache, Variant, clear_all,
@@ -51,20 +50,19 @@ use droppedneedle_providers::executor::Method;
 use droppedneedle_providers::test_support::{Scripted, ScriptedWire};
 use droppedneedle_providers::{ProviderEndpoints, RequestPriority, ReqwestWire, listenbrainz};
 use serde_json::{Value, json};
-use tower::ServiceExt as _;
 
 use crate::common::auth::AuthRig;
 use crate::common::platform::TEST_KEY;
-use crate::discover_queue::{
-    Script, after_commits, discover_deps, discover_inputs, discover_routes, insert, keep_facts_of,
-    library_artist, plays, seen_now,
+use crate::discover_common::{
+    Script, after_commits, call, discover_deps, discover_inputs, discover_routes, fresh_feed,
+    insert, keep_facts_of, library_artist, mbid as mbid_u32, page_after, plays, section, seed_user,
+    seen_now, settled_page as wait_settled_page,
 };
 
 const SEED: &str = "11111111-1111-4111-8111-111111111111";
 
 fn mbid(prefix: char, n: u8) -> String {
-    let p = prefix.to_string().repeat(4);
-    format!("{n:08x}-{p}-4{}-8{}-{}", &p[..3], &p[..3], p.repeat(3))
+    mbid_u32(prefix, u32::from(n))
 }
 
 fn ranked(n: u8, artist: &str, listens: i64) -> RankedAlbum {
@@ -162,51 +160,15 @@ fn page_parts(rig: &AuthRig, dir: &std::path::Path) -> (Router, Arc<LiveContent>
     (discover_routes(deps), content)
 }
 
-async fn call(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
-    let mut builder = Request::builder().method(method).uri(uri);
-    let body = match body {
-        Some(json) => {
-            builder = builder.header("content-type", "application/json");
-            Body::from(json.to_string())
-        }
-        None => Body::empty(),
-    };
-    let response = app
-        .clone()
-        .oneshot(builder.body(body).expect("request builds"))
-        .await
-        .expect("router answers");
-    let status = response.status();
-    let bytes = axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024)
-        .await
-        .expect("body reads");
-    (
-        status,
-        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-    )
-}
-
 /// How section `key` of a page stands, without its zone, `null` when it is
 /// plainly built.
 fn state_of(page: &Value, key: &str) -> Value {
-    let mut state = page["section_states"]
-        .as_array()
-        .and_then(|states| states.iter().find(|state| state["key"] == key))
-        .cloned()
-        .unwrap_or(Value::Null);
-    if let Some(state) = state.as_object_mut() {
-        state.remove("zone");
-    }
-    state
+    section(page, key).1
 }
 
 /// The content of section `key` of a page.
 fn content<'a>(page: &'a Value, key: &str) -> &'a Value {
-    page["sections"]
-        .as_array()
-        .and_then(|sections| sections.iter().find(|section| section["key"] == key))
-        .map(|section| &section["content"])
-        .unwrap_or(&Value::Null)
+    section(page, key).0
 }
 
 #[tokio::test]
@@ -338,19 +300,6 @@ async fn page_builds_in_the_background_is_saved_and_records_activity() {
     );
 }
 
-async fn seed_user(db: &droppedneedle_kernel::db::Db) {
-    db.write(Lane::Foreground, "test.seed", |tx| {
-        tx.execute(
-            "INSERT INTO auth_users (id, display_name, role, created_at) \
-                 VALUES ('user-1', 'Ada', 'user', 0)",
-            [],
-        )?;
-        Ok::<_, droppedneedle_kernel::db::DbError>(())
-    })
-    .await
-    .expect("user row");
-}
-
 fn page_cache(rig: &AuthRig) -> UserPageCache<String> {
     UserPageCache::new(
         rig.platform.db.clone(),
@@ -368,6 +317,7 @@ fn built_for() -> Variant {
     Variant {
         source: "source-1:g3".to_owned(),
         listenbrainz: true,
+        reads_enabled: true,
     }
 }
 
@@ -406,11 +356,13 @@ async fn weekly_page(date: &str, lastfm_on: bool) -> Value {
         weekly: Some(weekly_playlist(date)),
         ..page_script()
     };
-    let app = discover_routes(discover_deps(&rig, &dir, Providers::closed(), |network| {
+    let deps = discover_deps(&rig, &dir, Providers::closed(), |network| {
         *network = Arc::new(script);
-    }));
+    });
+    let content = Arc::clone(&deps.content);
+    let app = discover_routes(deps);
     call(&app, "GET", "/api/v3/discover", None).await;
-    settled_page(&rig, &app, "the weekly page was built").await
+    settled_page(&content, &app, "the weekly page was built").await
 }
 
 fn offers_lastfm(page: &Value) -> bool {
@@ -538,20 +490,8 @@ async fn the_page_cache_keeps_what_it_should() {
 }
 
 /// The user's saved discover page, once no build is running.
-pub(crate) async fn settled_page(_rig: &AuthRig, app: &Router, what: &str) -> Value {
-    // The build's last write comes before its in-flight mark clears, so no
-    // commit follows the clear: this asks until the page says it has settled.
-    tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        loop {
-            let (_, page) = call(app, "GET", "/api/v3/discover", None).await;
-            if page["refreshing"] == false && page["generated_at"].is_number() {
-                return page;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("never happened: {what}"))
+async fn settled_page(content: &LiveContent, app: &Router, what: &str) -> Value {
+    wait_settled_page(content, "user-1", app, what).await
 }
 
 /// While the advanced settings cannot be read no build starts, asked for
@@ -564,9 +504,9 @@ async fn unreadable_settings_hold_builds_and_serve_the_saved_page() {
     let db = rig.platform.db.clone();
     seed_user(&db).await;
     keep_facts_of(&rig, Arc::new(page_script())).await;
-    let app = page_app(&rig, &dir);
+    let (app, first_content) = page_parts(&rig, &dir);
     call(&app, "GET", "/api/v3/discover", None).await;
-    settled_page(&rig, &app, "the first page was built").await;
+    settled_page(&first_content, &app, "the first page was built").await;
 
     db.write(Lane::Foreground, "test.break_settings", |tx| {
         tx.execute(
@@ -613,7 +553,7 @@ async fn unreadable_settings_hold_builds_and_serve_the_saved_page() {
         .expect("refresh asked");
     let (_, page) = call(&restarted, "GET", "/api/v3/discover", None).await;
     assert_eq!(page["refreshing"], true, "builds resume");
-    settled_page(&rig, &restarted, "the rebuild finished").await;
+    settled_page(&service, &restarted, "the rebuild finished").await;
 }
 
 /// A page built while a read failed is kept, without the shelf that read
@@ -629,9 +569,11 @@ async fn a_shelf_whose_read_failed_is_built_again_soon() {
     let script = Arc::new(with_weekly(page_script()));
     script.weekly_down.store(true, Ordering::SeqCst);
     let network = Arc::clone(&script);
-    let app = discover_routes(discover_deps(&rig, &dir, Providers::closed(), |slot| {
+    let deps = discover_deps(&rig, &dir, Providers::closed(), |slot| {
         *slot = network;
-    }));
+    });
+    let service = Arc::clone(&deps.content);
+    let app = discover_routes(deps);
     let fresh = |page: &Value| {
         content(page, "weekly_exploration")["weekly"]["tracks"]
             .as_array()
@@ -639,7 +581,7 @@ async fn a_shelf_whose_read_failed_is_built_again_soon() {
     };
 
     call(&app, "GET", "/api/v3/discover", None).await;
-    let page = settled_page(&rig, &app, "the first page was built").await;
+    let page = settled_page(&service, &app, "the first page was built").await;
     assert_eq!(fresh(&page), None, "the failed shelf is left out");
     assert_eq!(
         state_of(&page, "weekly_exploration"),
@@ -658,26 +600,11 @@ async fn a_shelf_whose_read_failed_is_built_again_soon() {
     .await;
     assert_eq!(fresh(&page), Some(1));
     assert_eq!(state_of(&page, "weekly_exploration"), Value::Null);
-    settled_page(&rig, &app, "the rebuild finished").await;
+    settled_page(&service, &app, "the rebuild finished").await;
 
     rig.clock().advance(301_000);
     let (_, page) = call(&app, "GET", "/api/v3/discover", None).await;
     assert_eq!(page["refreshing"], false, "a whole page is kept");
-}
-
-/// The page once a build newer than `before` has landed and settled.
-async fn page_after(app: &Router, before: &Value, what: &str) -> Value {
-    tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        loop {
-            let (_, page) = call(app, "GET", "/api/v3/discover", None).await;
-            if page["refreshing"] == false && page["generated_at"] != before["generated_at"] {
-                return page;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("never happened: {what}"))
 }
 
 /// A rebuild that finds no similar-artist list kept (provider data was
@@ -702,7 +629,7 @@ async fn a_failed_read_keeps_the_sections_the_page_had() {
     let app = discover_routes(deps);
 
     call(&app, "GET", "/api/v3/discover", None).await;
-    let first = settled_page(&rig, &app, "the first page was built").await;
+    let first = settled_page(&service, &app, "the first page was built").await;
     let radio = content(&first, "radio_sections").clone();
     assert!(
         radio["shelves"].as_array().is_some_and(|s| !s.is_empty()),
@@ -732,7 +659,7 @@ async fn a_failed_read_keeps_the_sections_the_page_had() {
         .trigger_refresh("user-1")
         .await
         .expect("refresh asked");
-    let page = page_after(&app, &first, "the rebuild landed").await;
+    let page = page_after(&service, "user-1", &app, &first, "the rebuild landed").await;
     assert_eq!(
         content(&page, "radio_sections"),
         &radio,
@@ -766,15 +693,17 @@ async fn sections_say_what_a_person_with_nothing_linked_needs() {
     let dir = crate::common::ScratchDir::new("discover-unlinked");
     let rig = AuthRig::new("discover-unlinked").await;
     seed_user(&rig.platform.db).await;
-    let app = discover_routes(discover_deps(&rig, &dir, Providers::closed(), |slot| {
+    let deps = discover_deps(&rig, &dir, Providers::closed(), |slot| {
         *slot = Arc::new(Script {
             user: UserMusic::default(),
             ..page_script()
         });
-    }));
+    });
+    let service = Arc::clone(&deps.content);
+    let app = discover_routes(deps);
 
     call(&app, "GET", "/api/v3/discover", None).await;
-    let page = settled_page(&rig, &app, "the page was built").await;
+    let page = settled_page(&service, &app, "the page was built").await;
     let needs_listenbrainz =
         |key: &str| json!({"key": key, "state": "needs_link", "source": "listenbrainz"});
     assert_eq!(
@@ -813,15 +742,17 @@ async fn plays_in_the_app_seed_a_person_with_nothing_linked() {
     )
     .await;
     keep_facts_of(&rig, Arc::new(page_script())).await;
-    let app = discover_routes(discover_deps(&rig, &dir, Providers::closed(), |slot| {
+    let deps = discover_deps(&rig, &dir, Providers::closed(), |slot| {
         *slot = Arc::new(Script {
             user: UserMusic::default(),
             ..page_script()
         });
-    }));
+    });
+    let service = Arc::clone(&deps.content);
+    let app = discover_routes(deps);
 
     call(&app, "GET", "/api/v3/discover", None).await;
-    let page = settled_page(&rig, &app, "the page was built").await;
+    let page = settled_page(&service, &app, "the page was built").await;
     let radio = &content(&page, "radio_sections")["shelves"][0];
     assert_eq!(radio["title"], "Radio: Seed", "{page}");
     assert_eq!(radio["source"], "local");
@@ -862,12 +793,14 @@ async fn a_switch_for_a_section_that_left_changes_nothing() {
         ..page_script()
     });
     let network = Arc::clone(&script);
-    let app = discover_routes(discover_deps(&rig, &dir, Providers::closed(), |slot| {
+    let deps = discover_deps(&rig, &dir, Providers::closed(), |slot| {
         *slot = network;
-    }));
+    });
+    let service = Arc::clone(&deps.content);
+    let app = discover_routes(deps);
 
     call(&app, "GET", "/api/v3/discover", None).await;
-    let page = settled_page(&rig, &app, "the page was built").await;
+    let page = settled_page(&service, &app, "the page was built").await;
     assert_eq!(page["weekly_set_enabled"], true, "{page}");
     assert_eq!(content(&page, "genre_list"), &Value::Null);
     assert_eq!(
@@ -923,7 +856,7 @@ async fn a_warm_that_kept_nothing_waits_before_it_is_tried_again() {
             (
                 FactJobs::new(facts, Arc::new(Script::default())).due(),
                 crate::common::history_store(&rig.platform),
-                crate::discover_queue::fresh_feed(&rig.platform),
+                fresh_feed(&rig.platform),
             ),
         )),
         vec![warm.clone()],
@@ -1101,7 +1034,9 @@ async fn one_similar_answer_leads_every_list_in_one_order() {
     let inputs = discover_inputs(&rig, &dir, providers);
     let providers = inputs.providers.clone();
     let network = live_network(&inputs, &rig.config);
-    let app = discover_routes(deps_over(inputs, &rig.config, network));
+    let deps = deps_over(inputs, &rig.config, network);
+    let service = Arc::clone(&deps.content);
+    let app = discover_routes(deps);
     let catalog = Catalog::new(
         Upstream::new(
             providers.clone(),
@@ -1140,7 +1075,7 @@ async fn one_similar_answer_leads_every_list_in_one_order() {
     );
 
     call(&app, "GET", "/api/v3/discover", None).await;
-    settled_page(&rig, &app, "the page was built").await;
+    settled_page(&service, &app, "the page was built").await;
 
     let album_page = catalog
         .similar_albums(&crate::common::whole_view("user-1"), &mbid('a', 1), SEED, 5)
@@ -1555,9 +1490,10 @@ async fn what_a_person_hid_leaves_the_served_page_at_once() {
         *network = Arc::new(script);
     });
     assert!(deps.fresh.refresh().await, "the sitewide releases are read");
+    let service = Arc::clone(&deps.content);
     let app = discover_routes(deps);
     call(&app, "GET", "/api/v3/discover", None).await;
-    let built = settled_page(&rig, &app, "the page was built").await;
+    let built = settled_page(&service, &app, "the page was built").await;
     let before = page_rows(&built);
     let home_weekly = || async {
         let (_, home) = call(&app, "GET", "/api/v3/home", None).await;
@@ -1570,16 +1506,17 @@ async fn what_a_person_hid_leaves_the_served_page_at_once() {
                     .collect::<Vec<_>>()
             })
     };
-    let weekly_before = tokio::time::timeout(crate::common::PATIENCE, async {
-        loop {
-            if let Some(titles) = home_weekly().await {
-                return titles;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    let weekly_before = match home_weekly().await {
+        Some(titles) => titles,
+        None => {
+            tokio::time::timeout(crate::common::PATIENCE, service.wait_home_idle("user-1"))
+                .await
+                .expect("home's weekly playlist build settled");
+            home_weekly()
+                .await
+                .expect("home's weekly playlist was built")
         }
-    })
-    .await
-    .expect("home's weekly playlist was built");
+    };
     assert_eq!(weekly_before, ["Song", "Hidden Song"]);
 
     // The album the most sections hold.
@@ -1674,11 +1611,13 @@ async fn weekly_exploration_uses_caa_release_cover_without_mb_fanout() {
         weekly: Some(playlist),
         ..page_script()
     };
-    let app = discover_routes(discover_deps(&rig, &dir, Providers::closed(), |network| {
+    let deps = discover_deps(&rig, &dir, Providers::closed(), |network| {
         *network = Arc::new(script);
-    }));
+    });
+    let service = Arc::clone(&deps.content);
+    let app = discover_routes(deps);
     call(&app, "GET", "/api/v3/discover", None).await;
-    let page = settled_page(&rig, &app, "weekly page built with caa cover").await;
+    let page = settled_page(&service, &app, "weekly page built with caa cover").await;
     let track = &content(&page, "weekly_exploration")["weekly"]["tracks"][0];
     assert_eq!(
         track["cover_url"],

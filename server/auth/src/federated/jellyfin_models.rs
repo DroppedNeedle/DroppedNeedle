@@ -6,7 +6,7 @@
 use serde::Deserialize;
 
 /// `POST /Users/AuthenticateByName` answer.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct AuthenticationResultWire {
     /// The signed-in user.
     #[serde(rename = "User")]
@@ -14,6 +14,15 @@ pub struct AuthenticationResultWire {
     /// User-scoped access token.
     #[serde(rename = "AccessToken")]
     pub access_token: String,
+}
+
+impl std::fmt::Debug for AuthenticationResultWire {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthenticationResultWire")
+            .field("user", &self.user)
+            .field("access_token", &"[REDACTED]")
+            .finish()
+    }
 }
 
 /// One Jellyfin user (`AuthenticateByName` and `GET /Users`).

@@ -2,14 +2,13 @@ import { page, type Locator } from 'vitest/browser';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isHttpError } from '@sveltejs/kit';
 import type { Component } from 'svelte';
-import { toAuthUser } from '$lib/features/auth/queries/types';
 import type { RemoteSource } from '$lib/features/remote-library/queries/types';
 import { remoteSources } from '$lib/features/remote-library/queries/remoteSources';
 import { HomeQueryKeyFactory } from '$lib/queries/featureKeys';
 import { setQueryDataWithPersister } from '$lib/queries/QueryClient';
-import { authStore } from '$lib/stores/authStore.svelte';
 import { playerStore } from '$lib/features/player/state/player.svelte';
 import { apiError, fakeApi, type FakeRoutes, type RouteData } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
 
 // The pages of /library/{source}: what differs per media server runs for each.
@@ -69,20 +68,6 @@ const track = (source: RemoteSource, i = 0): Track => ({
 	disc_number: 1,
 	part_key: `/library/parts/${i}/file.flac`
 });
-
-function signIn() {
-	authStore.setUser(
-		toAuthUser({
-			id: 'user-1',
-			display_name: 'Someone',
-			role: 'user',
-			email: null,
-			avatar_url: null,
-			username: 'someone',
-			username_display: 'Someone'
-		})
-	);
-}
 
 /** The layout's data for a page under /library/{source}. */
 const pageData = (source: RemoteSource) => ({
@@ -152,7 +137,7 @@ function remoteRoutes(): FakeRoutes {
 		'GET /api/v3/remotes/{source}/albums': ({ params }) => page([album(src(params))]),
 		'GET /api/v3/remotes/{source}/artists': ({ params }) => page([artist(src(params))]),
 		'GET /api/v3/remotes/{source}/tracks': ({ params }) => page([track(src(params))]),
-		'GET /api/v3/remotes/{source}/recent': [],
+		'GET /api/v3/remotes/{source}/recent': { items: [], next_cursor: null, total: 0 },
 		'GET /api/v3/remotes/{source}/genres': ['Indie'],
 		'GET /api/v3/remotes/{source}/moods': [],
 		'GET /api/v3/remotes/{source}/filters': { years: [], tags: [], studios: [] },
@@ -181,8 +166,8 @@ function remoteRoutes(): FakeRoutes {
 beforeEach(() => {
 	localStorage.clear();
 	location.url = new URL('http://localhost/');
-	signIn();
-	setQueryDataWithPersister(HomeQueryKeyFactory.integrationStatus(authStore.user?.id), {
+	const user = signInAs('user');
+	setQueryDataWithPersister(HomeQueryKeyFactory.integrationStatus(user.id), {
 		jellyfin: true,
 		navidrome: true,
 		plex: true
@@ -212,6 +197,33 @@ describe.each(SOURCES)('%s albums', (source) => {
 		expect(first?.params.source).toBe(source);
 		expect(first?.query.get('sort_by')).toBe(remoteSources[source].sorts.albums[0].value);
 	});
+
+	it('renders album cards without nested interactive controls', async () => {
+		fakeApi(remoteRoutes());
+		await renderWithQuery(AlbumsPage, { data: pageData(source) } as never);
+
+		const trigger = page.getByRole('button', { name: 'Open Night Garden 0' });
+		await expect.element(trigger).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Play Night Garden 0' })).toBeVisible();
+		await expect
+			.element(page.getByRole('button', { name: 'Shuffle Night Garden 0' }))
+			.toBeVisible();
+		await expect.element(page.getByLabelText('More actions for Night Garden 0')).toBeVisible();
+
+		const el = trigger.element();
+		expect(el.tagName).toBe('BUTTON');
+		expect(el.querySelector('button, a, summary, [role="button"]')).toBeNull();
+		expect(el.closest('[role="button"]')).toBeNull();
+		expect(el.closest('h3')).not.toBeNull();
+
+		const card = el.closest('article');
+		expect(card).not.toBeNull();
+		expect(getComputedStyle(card!).isolation).toBe('isolate');
+		const firstFocusable = card!.querySelector(
+			'a[href], button:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
+		);
+		expect(firstFocusable).toBe(el);
+	});
 });
 
 describe.each(SOURCES)('%s tracks', (source) => {
@@ -239,6 +251,37 @@ describe.each(SOURCES)('%s tracks', (source) => {
 		expect(start).toBe(1);
 		expect(shuffle).toBe(false);
 	});
+
+	it('toggles play/pause via TrackPlayCell for the active track', async () => {
+		const togglePlay = vi.spyOn(playerStore, 'togglePlay').mockImplementation(() => {});
+		const active = track(source, 0);
+		fakeApi({
+			...remoteRoutes(),
+			'GET /api/v3/remotes/{source}/tracks': {
+				items: [active],
+				total: 1,
+				limit: 48,
+				offset: 0
+			}
+		});
+		const queueItem = remote.queue([active])[0]!;
+		vi.spyOn(playerStore, 'nowPlaying', 'get').mockReturnValue({
+			albumId: queueItem.albumId,
+			albumName: queueItem.albumName,
+			artistName: queueItem.artistName,
+			coverUrl: queueItem.coverUrl,
+			sourceType: source
+		});
+		vi.spyOn(playerStore, 'currentQueueItem', 'get').mockReturnValue(queueItem);
+		vi.spyOn(playerStore, 'isPlaying', 'get').mockReturnValue(true);
+
+		await renderWithQuery(TracksPage, { data: pageData(source) } as never);
+
+		const pauseBtn = page.getByRole('button', { name: 'Pause Low Tide 0' });
+		await expect.element(pauseBtn).toBeVisible();
+		await pauseBtn.click();
+		expect(togglePlay).toHaveBeenCalledOnce();
+	});
 });
 
 describe.each(SOURCES.filter((source) => !remoteSources[source].capabilities.activity))(
@@ -255,6 +298,52 @@ describe.each(SOURCES.filter((source) => !remoteSources[source].capabilities.act
 		});
 	}
 );
+
+describe('plex activity layout', () => {
+	it('renders StatRow metrics, calm top lists, and responsive history entries', async () => {
+		fakeApi({
+			...remoteRoutes(),
+			'GET /api/v3/remotes/{source}/analytics': {
+				top_artists: [{ name: 'Signal Path', subtitle: '', play_count: 42 }],
+				top_albums: [{ name: 'Night Garden 0', subtitle: 'Signal Path', play_count: 19 }],
+				top_tracks: [{ name: 'Low Tide 0', subtitle: 'Signal Path', play_count: 12 }],
+				total_listens: 1240,
+				listens_last_7_days: 61,
+				listens_last_30_days: 240,
+				total_hours: 81.5,
+				is_complete: true,
+				entries_analyzed: 1240
+			},
+			'GET /api/v3/remotes/{source}/history': {
+				source: 'plex',
+				total: 1,
+				items: [
+					{
+						id: 'h-1',
+						track_title: 'Low Tide 0',
+						artist_name: 'Signal Path',
+						album_name: 'Night Garden 0',
+						duration_ms: 200000,
+						viewed_at: 1700000000,
+						device_name: 'Living Room'
+					}
+				]
+			}
+		});
+
+		await renderWithQuery(ActivityPage, { data: pageData('plex') } as never);
+
+		await expect.element(page.getByText('1,240')).toBeVisible();
+		await expect.element(page.getByText('Total listens')).toBeVisible();
+		await expect.element(page.getByText('Hours listened')).toBeVisible();
+		await expect.element(page.getByRole('heading', { name: 'Top Artists' })).toBeVisible();
+		await expect.element(page.getByText('42 plays')).toBeVisible();
+		await expect
+			.element(page.getByRole('heading', { name: 'Full listening history' }))
+			.toBeVisible();
+		expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
+	});
+});
 
 // The source only names the failure, so one server with every page stands for all.
 describe('a library page whose read fails', () => {

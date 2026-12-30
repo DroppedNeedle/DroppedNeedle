@@ -29,7 +29,7 @@ pub mod library;
 pub mod shelves;
 pub(crate) mod sql;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -41,17 +41,16 @@ use super::feedback::Feedback;
 use super::listening::{Ask, ListenSource, ListenedAlbum, ListeningData, StatsRange, UserMusic};
 use super::new_releases;
 use super::ownership;
+use super::page::DiscoverPages;
 use super::page::build::{genre_list, weekly_exploration};
 use super::page::shelves::{self as page_shelves, RowMut, one};
-use super::page::{DiscoverPages, GENRE_ARTWORK_SCHEMA};
 use super::scheduler::{Feature, Warm};
 use crate::artwork::KnownMissing;
 use crate::artwork::cache::ArtworkCache;
 use crate::artwork::warm::{CoverWarm, WarmTargets};
 use crate::discover::genre::{self, artwork::GenreArt};
 use crate::discover::models::{
-    AlbumRef, ArtistRef, ChartSection, HomeResponse, IntegrationStatus, PageSection,
-    SectionContent, SectionItem, SectionKey,
+    AlbumRef, ArtistRef, HomeResponse, IntegrationStatus, PageSection, SectionContent, SectionKey,
 };
 use crate::discover::ports::BoxFuture;
 use crate::discover::sections::{self, HomeVisibility, Page};
@@ -105,8 +104,6 @@ fn any_provider_visible(off: &HashSet<SectionKey>) -> bool {
 }
 /// Bound on one provider read in a full build.
 const READ_TIMEOUT: Duration = Duration::from_secs(25);
-/// Genres whose tiles get artwork.
-const ART_GENRES: usize = 20;
 /// Milestone birthdays celebrated by Milestone Anniversaries.
 const ANNIVERSARY_YEARS: [i64; 7] = [10, 20, 25, 30, 40, 50, 60];
 
@@ -194,8 +191,6 @@ pub fn empty_page(status: IntegrationStatus, refreshing: bool) -> HomeResponse {
         sections: Vec::new(),
         service_prompts: Vec::new(),
         integration_status: Some(status),
-        genre_artwork: HashMap::new(),
-        genre_artwork_schema_version: GENRE_ARTWORK_SCHEMA.to_owned(),
         discover_preview: None,
         refreshing,
     }
@@ -219,16 +214,15 @@ impl ProviderShelves {
     }
 }
 
-struct Inner {
+pub(crate) struct Inner {
     listening: ListeningData,
     library: HomeLibrary,
     catalog: LocalCatalog,
     db: Db,
-    art: Arc<GenreArt>,
     integrations: IntegrationSettings,
     warm: CoverWarm,
     covers: ArtworkCache,
-    cache: UserPageCache<ProviderShelves>,
+    pub(crate) cache: UserPageCache<ProviderShelves>,
     discover: DiscoverPages,
     personalization: Live<Personalization>,
 }
@@ -236,7 +230,7 @@ struct Inner {
 /// The live home page.
 #[derive(Clone)]
 pub struct LiveHome {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
 }
 
 /// What home is built over.
@@ -251,8 +245,6 @@ pub struct HomeInputs {
     pub clock: Arc<dyn Clock>,
     /// The integration flags, read per visit.
     pub integrations: IntegrationSettings,
-    /// Genre tile artwork.
-    pub art: Arc<GenreArt>,
     /// Where a kept build queues its image warm.
     pub warm: CoverWarm,
     /// The cover cache, for skipping known-missing release-group fallback URLs.
@@ -293,7 +285,6 @@ impl LiveHome {
                 library: HomeLibrary::new(db.clone()),
                 catalog: inputs.catalog,
                 db,
-                art: inputs.art,
                 integrations: inputs.integrations,
                 warm: inputs.warm,
                 covers: inputs.covers,
@@ -357,7 +348,6 @@ impl LiveHome {
                     .await;
             feedback.filter_sections(Page::Home, &mut page.sections);
             mark_page(&self.inner.db, view, &mut page).await;
-            self.apply_artwork(view, &mut page).await;
         }
         page.refreshing = refreshing;
         page
@@ -472,8 +462,7 @@ impl LiveHome {
         let user_id = view.user_id();
         let library = &self.inner.library;
         let recent_albums = async {
-            if off.contains(&SectionKey::RecentlyAdded) && off.contains(&SectionKey::LibraryAlbums)
-            {
+            if off.contains(&SectionKey::RecentlyAdded) {
                 Vec::new()
             } else {
                 bounded("recent albums", library.recent_albums(view, LIBRARY_ROWS)).await
@@ -500,7 +489,9 @@ impl LiveHome {
                 self.played_albums(view).await
             }
         };
-        let this_year = year_of(self.inner.cache.now_ms());
+        let now_ms = self.inner.cache.now_ms();
+        let this_year = year_of(now_ms);
+        let utc_day = now_ms.div_euclid(86_400_000);
         let anniversaries = async {
             if purpose == Purpose::Warm || off.contains(&SectionKey::Anniversaries) {
                 Vec::new()
@@ -565,6 +556,20 @@ impl LiveHome {
             },
             releases,
         );
+        let crate_albums = if off.contains(&SectionKey::LibraryAlbums) {
+            Vec::new()
+        } else {
+            let exclude: HashSet<String> = recent
+                .iter()
+                .take(shelves::HOME_SHELF_SIZE)
+                .map(|row| row.local_id.clone())
+                .collect();
+            bounded(
+                "crate albums",
+                library.crate_albums(view, utc_day, &exclude, shelves::HOME_SHELF_SIZE),
+            )
+            .await
+        };
         let missing_play_covers = self.missing_play_covers(&plays).await;
         let mut page = empty_page(status.clone(), false);
         page.sections = sections::wanted(Page::Home, off)
@@ -573,7 +578,7 @@ impl LiveHome {
                 let content = match def.key {
                     SectionKey::RecentlyAdded => one(shelves::recently_added(&recent)),
                     SectionKey::NewFromYourArtists => releases.take(),
-                    SectionKey::LibraryAlbums => one(shelves::your_albums(&recent)),
+                    SectionKey::LibraryAlbums => one(shelves::your_albums(&crate_albums)),
                     SectionKey::LatestReleases => one(shelves::latest_releases(&latest_releases)),
                     SectionKey::LibraryArtists => one(shelves::your_artists(&artists)),
                     SectionKey::RecentlyPlayed => {
@@ -748,35 +753,6 @@ impl LiveHome {
             _ => None,
         }
     }
-
-    async fn apply_artwork(&self, view: &LibraryView, page: &mut HomeResponse) {
-        let names = genre_names(page_shelves::shelf_of(
-            &page.sections,
-            SectionKey::GenreList,
-        ));
-        page.genre_artwork = if names.is_empty() {
-            HashMap::new()
-        } else {
-            self.inner.art.batch(view, &names).await
-        };
-    }
-}
-
-/// The first 20 genre names of a genre shelf.
-pub fn genre_names(section: Option<&ChartSection>) -> Vec<String> {
-    section
-        .map(|section| {
-            section
-                .items
-                .iter()
-                .filter_map(|item| match item {
-                    SectionItem::Genre(genre) => Some(genre.name.clone()),
-                    _ => None,
-                })
-                .take(ART_GENRES)
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 /// The year (UTC) holding `at_ms`.
@@ -830,9 +806,8 @@ pub struct HomeWiring {
     pub personalization: Live<Personalization>,
 }
 
-/// Production home: the page, the genre artwork shared with discover, and
-/// the charts with genre pages.
-pub fn wire(wiring: HomeWiring) -> (LiveHome, Arc<GenreArt>, genre::WithGenrePages) {
+/// Production home: the page and the charts with genre pages.
+pub fn wire(wiring: HomeWiring) -> (LiveHome, genre::WithGenrePages) {
     let db = wiring.db.clone();
     let art = Arc::new(GenreArt::new(HomeLibrary::new(db.clone())));
     let home = LiveHome::new(HomeInputs {
@@ -841,7 +816,6 @@ pub fn wire(wiring: HomeWiring) -> (LiveHome, Arc<GenreArt>, genre::WithGenrePag
         catalog: wiring.catalog,
         clock: wiring.clock,
         integrations: wiring.integrations,
-        art: art.clone(),
         warm: wiring.warm.clone(),
         covers: wiring.covers,
         discover: wiring.discover,
@@ -851,9 +825,9 @@ pub fn wire(wiring: HomeWiring) -> (LiveHome, Arc<GenreArt>, genre::WithGenrePag
     let pages = Arc::new(genre::GenrePages::new(
         db,
         wiring.listening,
-        art.clone(),
+        art,
         wiring.warm,
     ));
     let charts = genre::WithGenrePages::new(wiring.charts, pages);
-    (home, art, charts)
+    (home, charts)
 }

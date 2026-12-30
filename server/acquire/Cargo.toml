@@ -10,11 +10,14 @@ publish = false
 [lib]
 doctest = false
 
+[lints]
+workspace = true
+
 [dependencies]
 droppedneedle-auth.workspace = true
 droppedneedle-catalog.workspace = true
 droppedneedle-kernel.workspace = true
-droppedneedle-library.workspace = true
+droppedneedle-library = { workspace = true, features = ["spectral-forensics"] }
 droppedneedle-media.workspace = true
 droppedneedle-plugins.workspace = true
 droppedneedle-providers.workspace = true
@@ -50,4 +53,5 @@ test-support = [
 
 [dev-dependencies]
 droppedneedle-kernel = { workspace = true, features = ["test-support"] }
+droppedneedle-library = { workspace = true, features = ["test-support"] }
 droppedneedle-providers = { workspace = true, features = ["test-support"] }

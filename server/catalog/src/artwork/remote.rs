@@ -47,34 +47,29 @@ pub enum ImageFetch {
     Failed,
 }
 
-/// Download one artist image or AudioDB thumbnail by URL.
-pub trait RemoteImages: Send + Sync {
-    /// Fetch `url` at `priority`. Only https URLs on the allowed image
-    /// hosts are fetched.
-    fn fetch<'a>(&'a self, url: &'a str, priority: RequestPriority) -> BoxFuture<'a, ImageFetch>;
-}
-
-impl RemoteImages for ImageClient {
-    fn fetch<'a>(&'a self, url: &'a str, priority: RequestPriority) -> BoxFuture<'a, ImageFetch> {
-        Box::pin(async move {
-            let bytes = match ImageClient::fetch(self, url, MAX_REMOTE_BYTES, priority).await {
-                Ok(bytes) => bytes,
-                Err(error) if error.is_retriable() => {
-                    tracing::debug!(%error, "image download failed");
-                    return ImageFetch::Failed;
-                }
-                Err(error) => {
-                    tracing::debug!(%error, "image unusable");
-                    return ImageFetch::Unusable;
-                }
-            };
-            match droppedneedle_providers::coverart::sniff_image_content_type(&bytes) {
-                Some(content_type) => ImageFetch::Found(ArtworkBytes {
-                    content_type: content_type.to_owned(),
-                    bytes,
-                }),
-                None => ImageFetch::Unusable,
-            }
-        })
+/// Download one artist image or AudioDB thumbnail by URL at `priority`.
+/// Only https URLs on the allowed image hosts are fetched.
+pub(crate) async fn fetch_image(
+    client: &ImageClient,
+    url: &str,
+    priority: RequestPriority,
+) -> ImageFetch {
+    let bytes = match client.fetch(url, MAX_REMOTE_BYTES, priority).await {
+        Ok(bytes) => bytes,
+        Err(error) if error.is_retriable() => {
+            tracing::debug!(%error, "image download failed");
+            return ImageFetch::Failed;
+        }
+        Err(error) => {
+            tracing::debug!(%error, "image unusable");
+            return ImageFetch::Unusable;
+        }
+    };
+    match droppedneedle_providers::coverart::sniff_image_content_type(&bytes) {
+        Some(content_type) => ImageFetch::Found(ArtworkBytes {
+            content_type: content_type.to_owned(),
+            bytes,
+        }),
+        None => ImageFetch::Unusable,
     }
 }

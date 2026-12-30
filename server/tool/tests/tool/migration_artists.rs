@@ -9,7 +9,8 @@ use droppedneedle_kernel::runtime_config::{ConfigStore, Crypto, Secret};
 use droppedneedle_library::reconcile::models::MergeBasisLabel;
 use droppedneedle_library::scan::naming::{UNKNOWN_ARTIST_ID, artist_key};
 use droppedneedle_library::tags::TagField;
-use droppedneedle_library::tags::save::{TagEdit, save_tags};
+use droppedneedle_library::tags::save::TagEdit;
+use droppedneedle_library::test_support::save_tags;
 use droppedneedle_tool::r#import::{ExitCode, ImportReport};
 use droppedneedle_tool::test_support::fixture::{
     MUSIC_ROOT_ID, V2_ALBUM_ID, V2_ARTIST_ID, V2_TRACK_ID, V2_TRACK_REL, build_v2_fixture,

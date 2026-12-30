@@ -45,9 +45,9 @@ use crate::jellyfin::builders::LIBRARY_INTERNAL_ID;
 use crate::settings::LiveSettings;
 use crate::subsonic::views::genre_slug;
 use droppedneedle_kernel::db::statement::{ListLen, Statement};
-use droppedneedle_kernel::db::{CancelFlag, ChunkedError, Db, DbError};
+use droppedneedle_kernel::db::{CancelFlag, ChunkedError, Db, DbError, topics};
 use droppedneedle_kernel::jobs::{
-    AlreadyRunning, Next, Schedule, Supervisor, Tick, TickCtx, TickError, TickResult,
+    AlreadyRunning, Next, Schedule, Supervisor, Tick, TickCtx, TickError, TickResult, Wakeups,
 };
 use droppedneedle_kernel::runtime_config::Crypto;
 
@@ -159,9 +159,10 @@ type Exceptions = HashMap<(IdKind, String), String>;
 /// What the fill has done in this process.
 #[derive(Debug, Default)]
 struct Progress {
-    /// The commit counter read at the start of the last pass that finished:
-    /// everything committed up to it has its ids stored.
-    covered: Option<u64>,
+    /// The `(catalog, playlists)` topic revisions read at the start of the
+    /// last pass that finished: everything committed up to them has its ids
+    /// stored.
+    covered: Option<(u64, u64)>,
     /// Loaded by the first pass; `None` until it has committed.
     exceptions: Option<Arc<Exceptions>>,
 }
@@ -173,6 +174,8 @@ pub struct JellyfinIds {
     db: Db,
     crypto: Arc<Crypto>,
     wait: Duration,
+    catalog_topic: watch::Receiver<u64>,
+    playlists_topic: watch::Receiver<u64>,
     progress: Arc<watch::Sender<Progress>>,
 }
 
@@ -181,10 +184,14 @@ impl JellyfinIds {
     /// lookup that missed waits up to `wait` for the fill; production
     /// passes [`RESOLVE_WAIT`].
     pub fn new(db: Db, crypto: Arc<Crypto>, wait: Duration) -> Self {
+        let catalog_topic = db.topic(topics::CATALOG);
+        let playlists_topic = db.topic(topics::PLAYLISTS);
         Self {
             db,
             crypto,
             wait,
+            catalog_topic,
+            playlists_topic,
             progress: Arc::new(watch::channel(Progress::default()).0),
         }
     }
@@ -235,17 +242,21 @@ impl JellyfinIds {
         stored.unwrap_or_else(|| self.computed(kind, internal))
     }
 
-    /// The commit counter now.
-    fn commits(&self) -> u64 {
-        *self.db.commits().borrow()
+    /// The `(catalog, playlists)` topic revisions now.
+    fn relevant_revision(&self) -> (u64, u64) {
+        (*self.catalog_topic.borrow(), *self.playlists_topic.borrow())
     }
 
     /// Wait, up to the lookup wait, until a pass that started after every
-    /// commit made so far has finished. True once one has.
+    /// catalog or playlist commit made so far has finished. True once one has.
     pub async fn caught_up(&self) -> bool {
-        let seen = self.commits();
+        let (seen_cat, seen_pl) = self.relevant_revision();
         let mut progress = self.progress.subscribe();
-        let caught = |progress: &Progress| progress.covered.is_some_and(|start| start >= seen);
+        let caught = |progress: &Progress| {
+            progress
+                .covered
+                .is_some_and(|(cat, pl)| cat >= seen_cat && pl >= seen_pl)
+        };
         if caught(&progress.borrow()) {
             return true;
         }
@@ -323,18 +334,21 @@ impl JellyfinIds {
     }
 
     /// Start the fill loop on `supervisor`. It runs at once, then after
-    /// every commit (paced) and at least every ten minutes, while the
-    /// Jellyfin API is on in `settings`, read as the router reads it.
+    /// every catalog or playlist commit (paced), when Jellyfin settings change,
+    /// and at least every ten minutes, while the Jellyfin API is on in
+    /// `settings`, read as the router reads it.
     pub fn start(
         &self,
         supervisor: &Supervisor,
         settings: LiveSettings,
     ) -> Result<(), AlreadyRunning> {
-        let mut wake = self.db.commits();
-        wake.mark_changed();
-        supervisor.on_wakeup(
+        let mut catalog_wake = self.db.topic(topics::CATALOG);
+        let playlists_wake = self.db.topic(topics::PLAYLISTS);
+        let settings_wake = settings.connect_apps_subscribe();
+        catalog_wake.mark_changed();
+        supervisor.on_wakeups(
             JOB_NAME,
-            wake,
+            Wakeups::new(vec![catalog_wake, playlists_wake], vec![settings_wake]),
             Schedule::new(CATALOG_CEILING)
                 .with_min_delay(MIN_GAP)
                 .with_jitter(Duration::from_secs(1))
@@ -352,6 +366,7 @@ impl JellyfinIds {
         Fill {
             ids: self.clone(),
             done: None,
+            playlists_done: None,
             catalog_at: None,
         }
     }
@@ -370,6 +385,8 @@ pub struct Fill {
     ids: JellyfinIds,
     /// The catalog revision the last finished catalog pass read.
     done: Option<i64>,
+    /// The playlists topic revision the last finished playlist pass covered.
+    playlists_done: Option<u64>,
     /// When the last catalog pass started.
     catalog_at: Option<Instant>,
 }
@@ -407,6 +424,7 @@ impl Fill {
     /// stays.
     fn rest(&mut self) {
         self.done = None;
+        self.playlists_done = None;
         self.catalog_at = None;
         self.ids
             .progress
@@ -424,21 +442,29 @@ impl Fill {
 
     /// One pass: store the ids of every item that has none. The catalog
     /// part runs on the first pass and whenever the catalog revision moved
-    /// since the last pass that finished it; playlists are looked at every
-    /// pass. Marked covered only once every chunk has committed.
+    /// since the last pass that finished it; playlists run on the first pass
+    /// and whenever the playlists topic moved. Marked covered only once every
+    /// chunk has committed.
     pub async fn pass(&mut self) -> Result<PassReport, IdsError> {
-        let start = self.ids.commits();
+        let (start_cat, start_pl) = self.ids.relevant_revision();
         let revision = self.revision().await?;
         let catalog = self.catalog_due(revision);
+        let playlists = self.playlists_done != Some(start_pl);
         let begun = Instant::now();
         let (mut pictures, mut others, mut aliases) = (Vec::new(), Vec::new(), Vec::new());
         if catalog {
             self.catalog_items(&mut pictures, &mut others, &mut aliases)
                 .await?;
+        } else if playlists {
+            for id in self.list(sql::NEW_PLAYLIST_FILES).await? {
+                others.push(vec![self.current(IdKind::Track, id)]);
+            }
         }
-        for statement in [sql::NEW_PLAYLISTS, sql::NEW_SMART_PLAYLISTS] {
-            for id in self.list(statement).await? {
-                others.push(vec![self.current(IdKind::Playlist, id)]);
+        if playlists {
+            for statement in [sql::NEW_PLAYLISTS, sql::NEW_SMART_PLAYLISTS] {
+                for id in self.list(statement).await? {
+                    others.push(vec![self.current(IdKind::Playlist, id)]);
+                }
             }
         }
         let mut rows = 0;
@@ -455,8 +481,14 @@ impl Fill {
             self.done = Some(revision);
             self.catalog_at = Some(begun);
         }
+        if playlists {
+            self.playlists_done = Some(start_pl);
+        }
         self.ids.progress.send_modify(|progress| {
-            progress.covered = Some(progress.covered.map_or(start, |seen| seen.max(start)));
+            progress.covered = Some(match progress.covered {
+                Some((cat, pl)) => (cat.max(start_cat), pl.max(start_pl)),
+                None => (start_cat, start_pl),
+            });
             progress.exceptions = Some(exceptions);
         });
         Ok(PassReport { catalog, rows })

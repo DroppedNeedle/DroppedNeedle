@@ -70,8 +70,8 @@
 				message: chosen === TOP ? 'Moved to the top level' : 'Moved to the folder',
 				type: 'success'
 			});
-		} catch (_e) {
-			toastStore.show({ message: "Couldn't move the playlist", type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't move the playlist");
 		}
 	}
 </script>
@@ -98,7 +98,7 @@
 	{#snippet actions()}
 		<Button variant="ghost" disabled={move.isPending} onclick={() => (open = false)}>Cancel</Button>
 		<Button
-			variant="accent"
+			variant="primary"
 			loading={move.isPending}
 			disabled={!folders.data}
 			onclick={() => void save()}

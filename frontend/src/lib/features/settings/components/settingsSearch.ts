@@ -8,7 +8,6 @@ import {
 	Bell,
 	Blocks,
 	CalendarClock,
-	CloudDownload,
 	Code,
 	CopyCheck,
 	Database,
@@ -22,7 +21,6 @@ import {
 	Gauge,
 	Gem,
 	Gift,
-	Globe,
 	HardDrive,
 	Heart,
 	HeartPulse,
@@ -40,13 +38,10 @@ import {
 	LogIn,
 	MapPin,
 	MicVocal,
-	PackagePlus,
 	Palette,
 	Puzzle,
-	Radio,
 	RefreshCw,
 	RotateCcw,
-	Rss,
 	Search,
 	ShieldCheck,
 	ShoppingBag,
@@ -60,9 +55,18 @@ import {
 	Users,
 	Webhook
 } from 'lucide-svelte';
+import DeezerIcon from '$lib/media/icons/DeezerIcon.svelte';
+import GitHubIcon from '$lib/media/icons/GitHubIcon.svelte';
 import JellyfinIcon from '$lib/media/icons/JellyfinIcon.svelte';
+import LastFmIcon from '$lib/media/icons/LastFmIcon.svelte';
+import LidarrIcon from '$lib/media/icons/LidarrIcon.svelte';
+import ListenBrainzIcon from '$lib/media/icons/ListenBrainzIcon.svelte';
+import MusicBrainzIcon from '$lib/media/icons/MusicBrainzIcon.svelte';
 import NavidromeIcon from '$lib/media/icons/NavidromeIcon.svelte';
+import NzbgetIcon from '$lib/media/icons/NzbgetIcon.svelte';
 import PlexIcon from '$lib/media/icons/PlexIcon.svelte';
+import SabnzbdIcon from '$lib/media/icons/SabnzbdIcon.svelte';
+import SlskdIcon from '$lib/media/icons/SlskdIcon.svelte';
 import SpotifyIcon from '$lib/media/icons/SpotifyIcon.svelte';
 import YouTubeIcon from '$lib/media/icons/YouTubeIcon.svelte';
 import {
@@ -137,7 +141,7 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 	},
 	'musicbrainz-source': {
 		label: 'MusicBrainz source',
-		icon: Globe,
+		icon: MusicBrainzIcon,
 		words: 'musicbrainz metadata mirror brainzmash mb source community official server',
 		settings: [
 			['MusicBrainz data source', 'brainzmash official mirror community'],
@@ -205,7 +209,7 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 	},
 	slskd: {
 		label: 'slskd',
-		icon: Radio,
+		icon: SlskdIcon,
 		words: 'soulseek p2p download client use enable',
 		settings: [
 			['slskd URL', 'address'],
@@ -216,7 +220,7 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 	},
 	sabnzbd: {
 		label: 'SABnzbd',
-		icon: Rss,
+		icon: SabnzbdIcon,
 		words: 'usenet nzb download client use enable',
 		settings: [
 			['SABnzbd URL', 'address'],
@@ -227,7 +231,7 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 	},
 	nzbget: {
 		label: 'NZBGet',
-		icon: Rss,
+		icon: NzbgetIcon,
 		words: 'usenet nzb download client use enable',
 		settings: [
 			['NZBGet URL', 'address'],
@@ -239,7 +243,7 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 	},
 	deemix: {
 		label: 'Deemix',
-		icon: AudioLines,
+		icon: DeezerIcon,
 		words: 'deezer arl download client use enable',
 		settings: [
 			['Deemix URL', 'address'],
@@ -286,6 +290,17 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 			['Scan every (hours)'],
 			['Albums per scan'],
 			['Upgrade until quality reaches', 'cutoff']
+		]
+	},
+	'audio-verification': {
+		label: 'Audio verification',
+		icon: ShieldCheck,
+		words: 'forensics fake flac transcode md5 checksum dynamic range dr14 loudness war',
+		settings: [
+			['Fake-FLAC / transcode check', 'spectral cutoff upsample'],
+			['Corrupt FLAC checksum (MD5)', 'bitrot streaminfo'],
+			['Protect dynamic range on upgrades', 'dr drop remaster'],
+			['Max allowed drop', 'dr threshold']
 		]
 	},
 	'picking-a-copy': {
@@ -372,13 +387,13 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 	},
 	lastfm: {
 		label: 'Last.fm',
-		icon: Radio,
+		icon: LastFmIcon,
 		words: 'lastfm scrobble scrobbling now playing',
 		settings: [['Allow Last.fm scrobbling'], ['API key'], ['Shared secret']]
 	},
 	listenbrainz: {
 		label: 'ListenBrainz',
-		icon: AudioLines,
+		icon: ListenBrainzIcon,
 		words: 'recommendations scrobble popular lists genres',
 		settings: [['ListenBrainz recommendations']]
 	},
@@ -412,7 +427,7 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 	},
 	'lidarr-import': {
 		label: 'Lidarr import',
-		icon: CloudDownload,
+		icon: LidarrIcon,
 		words: 'lidarr monitored artists follow sync',
 		settings: [['Lidarr URL', 'address'], ['Lidarr API key'], ['Import artists', 'artist sync']]
 	},
@@ -482,7 +497,7 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 		settings: [
 			['Issuer URL'],
 			['Client ID'],
-			['Client Secret'],
+			['Client secret'],
 			['Redirect URI'],
 			['Scopes'],
 			['Allow login with SSO'],
@@ -497,8 +512,11 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 	'share-links': {
 		label: 'Share links',
 		icon: Link,
-		words: 'share guest jam link',
-		settings: [['Longest a link lasts', 'expire days']]
+		words: 'share guest jam link soundiiz save playlist',
+		settings: [
+			['Longest a link lasts', 'expire days'],
+			['Save to a music service', 'soundiiz spotify apple youtube']
+		]
 	},
 	'music-apps': {
 		label: 'Music apps',
@@ -611,8 +629,14 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 	retention: {
 		label: 'Retention',
 		icon: History,
-		words: 'history clean up prune advanced',
-		settings: [['Request History (days)'], ['Ignored Albums (days)'], ['Clean-up Interval (hours)']]
+		words: 'history clean up prune advanced unheld recycle nobody songs',
+		settings: [
+			['Request History (days)'],
+			['Ignored Albums (days)'],
+			['Clean-up Interval (hours)'],
+			['Auto-recycle songs nobody has', 'unheld songs recycle bin'],
+			['Wait before recycling (days)', 'unheld grace period']
+		]
 	},
 	'public-address': {
 		label: 'Public address',
@@ -630,7 +654,7 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 		label: 'HTTPS only (HSTS)',
 		icon: Lock,
 		words: 'http strict transport security https hsts',
-		settings: [['Max-Age (seconds)'], ['Include Subdomains'], ['Preload']]
+		settings: [['Max-Age (seconds)'], ['Include subdomains'], ['Preload']]
 	},
 	'installed-plugins': {
 		label: 'Installed',
@@ -639,7 +663,7 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 	},
 	'install-plugin': {
 		label: 'Install from GitHub',
-		icon: PackagePlus,
+		icon: GitHubIcon,
 		words: 'install plugin'
 	},
 	version: {

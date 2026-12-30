@@ -17,6 +17,7 @@
 
 pub mod fields;
 pub mod fingerprint;
+pub mod forensics;
 pub mod loudness;
 pub mod lyrics;
 pub mod mpeg_length;
@@ -33,7 +34,7 @@ pub use read::{
 };
 pub use save::{
     CapturedAtom, CapturedTags, CapturedValue, FieldDocument, Refusal, SaveReport, TagEdit,
-    document_from_captured, read_document, read_fields, save_tags,
+    document_from_captured, read_document, read_fields,
 };
 
 use std::fs::File;

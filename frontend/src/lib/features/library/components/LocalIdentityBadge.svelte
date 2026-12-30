@@ -54,8 +54,8 @@
 
 <div class="{showDescription ? 'space-y-1.5' : 'inline-flex'} {className}">
 	<span
-		class="badge badge-outline gap-1.5 border-base-content/20 bg-base-100/90 text-base-content/75 shadow-sm {compact
-			? 'badge-sm text-[0.65rem]'
+		class="badge badge-outline gap-1.5 border-edge bg-base-100 text-muted {compact
+			? 'badge-sm'
 			: ''}"
 		aria-label={`${content.label}. ${content.description}`}
 		title={content.description}

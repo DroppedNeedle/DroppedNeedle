@@ -84,7 +84,6 @@ pub(super) fn snapshot_fills_in_on_apply(snapshot: &Snapshot) -> bool {
         && !intent.direct_apply
         && intent.tag_edit.is_none()
         && intent.edition.is_none()
-        && intent.duplicate.is_none()
 }
 
 impl Management {
@@ -119,6 +118,16 @@ impl Management {
         worker: &str,
     ) -> Result<Filled, ManagementError> {
         let job_id = snapshot.job.id.as_str();
+        if let Some(finished) = settle_leftover_fill_in(
+            &self.parts.db,
+            &self.parts.active_staged,
+            job_id,
+            ordinal,
+            worker,
+            self.parts.clock.now_secs(),
+        )? {
+            return Ok(finished);
+        }
         let (earlier, reviewed) =
             self.parts
                 .db
@@ -254,11 +263,13 @@ impl Management {
             tracing::info!(job_id, ordinal, why, "album written as reviewed");
             return Ok(left_out());
         }
-        for (filled, reviewed) in filled.iter_mut().zip(&reviewed) {
-            filled.ordinal = reviewed.ordinal;
-        }
         let now = self.parts.clock.now_secs();
-        let stored =
+        let cleared_deferred = !album_will_fetch_on_apply(&reviewed).is_empty()
+            && album_will_fetch_on_apply(&filled).is_empty();
+        let stored = if reviewed.len() + filled.len() <= store::PLAN_ITEM_CHUNK_SIZE {
+            for (filled, reviewed) in filled.iter_mut().zip(&reviewed) {
+                filled.ordinal = reviewed.ordinal;
+            }
             self.parts
                 .db
                 .write_blocking(Lane::Background, "management.fill_in", |tx| {
@@ -268,6 +279,9 @@ impl Management {
                     let current = store::snapshot(tx, job_id)?.ok_or(ManagementError::NotFound(
                         "This management job does not exist.",
                     ))?;
+                    if current.staging_cursor.is_some() {
+                        return Ok(false);
+                    }
                     store::delete_bundle_items(tx, job_id, ordinal)?;
                     store::insert_items(tx, job_id, &current, &filled, now)?;
                     let mut summary = current.summary();
@@ -277,15 +291,27 @@ impl Management {
                     for item in &filled {
                         summary.count(item);
                     }
-                    if !album_will_fetch_on_apply(&reviewed).is_empty()
-                        && album_will_fetch_on_apply(&filled).is_empty()
-                    {
+                    if cleared_deferred {
                         summary.deferred_bundle_count = (summary.deferred_bundle_count - 1).max(0);
                     }
                     store::update_snapshot_summary(tx, job_id, &summary, now)?;
                     store::bump_plan_changed(tx, job_id)?;
                     Ok(true)
-                })?;
+                })?
+        } else {
+            store_fill_in_chunked(
+                &self.parts.db,
+                &self.parts.boot_id,
+                &self.parts.active_staged,
+                job_id,
+                ordinal,
+                worker,
+                &reviewed,
+                &mut filled,
+                cleared_deferred,
+                now,
+            )?
+        };
         if !stored {
             return Ok(Filled::LeaseLost);
         }
@@ -299,6 +325,331 @@ impl Management {
                     && (!live.contains(*source) || unanswered.contains(*source))
             }))),
         })
+    }
+}
+
+/// Clean up or complete any leftover `fill_in:`/`fill_in_swap:` cursor on
+/// `job_id` left behind by a paused or evicted worker in the same process,
+/// even when the cursor belongs to a different bundle ordinal than `ordinal`.
+/// Returns `Some(...)` when the swap was already complete for `ordinal` or the
+/// worker lost its lease.
+fn settle_leftover_fill_in(
+    db: &droppedneedle_kernel::db::Db,
+    active_staged: &store::ActiveStaged,
+    job_id: &str,
+    ordinal: i64,
+    worker: &str,
+    now: f64,
+) -> Result<Option<Filled>, ManagementError> {
+    let mut active_guard = active_staged.enter(job_id);
+    let cursor = db.read_blocking("management.fill_in_cursor", |conn| {
+        Ok::<_, ManagementError>(store::snapshot(conn, job_id)?.and_then(|s| s.staging_cursor))
+    })?;
+    let Some(cursor) = cursor else {
+        return Ok(None);
+    };
+    let Some(parsed) = store::parse_staging_cursor(&cursor) else {
+        return Ok(None);
+    };
+    match parsed {
+        store::StagingCursor::FillIn {
+            bundle_ordinal,
+            next_ordinal,
+            ..
+        } => {
+            let rolled =
+                rollback_fill_in_stage(db, job_id, bundle_ordinal, next_ordinal, worker, &cursor);
+            match rolled {
+                Ok(true) => Ok(None),
+                Ok(false) => {
+                    active_guard.mark_unsettled();
+                    Ok(Some(Filled::LeaseLost))
+                }
+                Err(error) => {
+                    active_guard.mark_unsettled();
+                    Err(error)
+                }
+            }
+        }
+        store::StagingCursor::FillInSwap {
+            bundle_ordinal,
+            next_ordinal,
+            ..
+        } => {
+            let finished = finish_fill_in_swap(
+                db,
+                job_id,
+                bundle_ordinal,
+                next_ordinal,
+                worker,
+                &cursor,
+                now,
+            );
+            match finished {
+                Ok(true) => {
+                    if bundle_ordinal == ordinal {
+                        Ok(Some(Filled::Done {
+                            looked: true,
+                            left_out: None,
+                        }))
+                    } else {
+                        Ok(None)
+                    }
+                }
+                Ok(false) => {
+                    active_guard.mark_unsettled();
+                    Ok(Some(Filled::LeaseLost))
+                }
+                Err(error) => {
+                    active_guard.mark_unsettled();
+                    Err(error)
+                }
+            }
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Stage replacement items out-of-band at `ordinal >= next_ordinal`, keep
+/// `reviewed` untouched until all insert chunks finish, then swap via
+/// `fill_in_swap:` in `<= 500`-row delete chunks.
+#[allow(clippy::too_many_arguments)]
+fn store_fill_in_chunked(
+    db: &droppedneedle_kernel::db::Db,
+    boot_id: &str,
+    active_staged: &store::ActiveStaged,
+    job_id: &str,
+    ordinal: i64,
+    worker: &str,
+    reviewed: &[PlannedItem],
+    filled: &mut [PlannedItem],
+    cleared_deferred: bool,
+    now: f64,
+) -> Result<bool, ManagementError> {
+    let mut active_guard = active_staged.enter(job_id);
+    let first_end = store::PLAN_ITEM_CHUNK_SIZE.min(filled.len());
+    let first = db.write_blocking(Lane::Background, "management.fill_in", |tx| {
+        if !jobs::holds(tx, job_id, worker)? {
+            return Ok::<_, ManagementError>(None);
+        }
+        let current = store::snapshot(tx, job_id)?.ok_or(ManagementError::NotFound(
+            "This management job does not exist.",
+        ))?;
+        if current.staging_cursor.is_some() {
+            return Ok(None);
+        }
+        let next_ordinal = store::max_plan_ordinal(tx, job_id)? + 1;
+        let stage_cursor = store::fill_in_staging_cursor(boot_id, ordinal, next_ordinal);
+        for (idx, item) in filled.iter_mut().enumerate() {
+            item.ordinal = next_ordinal + idx as i64;
+            item.bundle_ordinal = ordinal;
+        }
+        store::set_staging_cursor(tx, job_id, Some(&stage_cursor))?;
+        store::insert_items(tx, job_id, &current, &filled[..first_end], now)?;
+        Ok(Some((current, next_ordinal, stage_cursor)))
+    })?;
+    let Some((staged_snap, next_ordinal, stage_cursor)) = first else {
+        return Ok(false);
+    };
+
+    for start in (first_end..filled.len()).step_by(store::PLAN_ITEM_CHUNK_SIZE) {
+        let end = (start + store::PLAN_ITEM_CHUNK_SIZE).min(filled.len());
+        let chunk = &filled[start..end];
+        let kept = db.write_blocking(Lane::Background, "management.fill_in", |tx| {
+            if !jobs::holds(tx, job_id, worker)? {
+                return Ok::<_, ManagementError>(false);
+            }
+            let current = store::snapshot(tx, job_id)?.ok_or(ManagementError::NotFound(
+                "This management job does not exist.",
+            ))?;
+            if current.staging_cursor.as_deref() != Some(stage_cursor.as_str()) {
+                return Ok(false);
+            }
+            store::insert_items(tx, job_id, &staged_snap, chunk, now)?;
+            Ok(true)
+        });
+        match kept {
+            Ok(true) => {}
+            Ok(false) => {
+                active_guard.mark_unsettled();
+                return Ok(false);
+            }
+            Err(error) => {
+                if !matches!(
+                    rollback_fill_in_stage(
+                        db,
+                        job_id,
+                        ordinal,
+                        next_ordinal,
+                        worker,
+                        &stage_cursor
+                    ),
+                    Ok(true)
+                ) {
+                    active_guard.mark_unsettled();
+                }
+                return Err(error);
+            }
+        }
+    }
+
+    let swap_cursor = store::fill_in_swap_cursor(boot_id, ordinal, next_ordinal);
+    let started_swap = db.write_blocking(Lane::Background, "management.fill_in_swap", |tx| {
+        if !jobs::holds(tx, job_id, worker)? {
+            return Ok::<_, ManagementError>(None);
+        }
+        let current = store::snapshot(tx, job_id)?.ok_or(ManagementError::NotFound(
+            "This management job does not exist.",
+        ))?;
+        if !store::swap_staging_cursor(tx, job_id, &stage_cursor, Some(&swap_cursor))? {
+            return Ok(None);
+        }
+        let mut summary = current.summary();
+        for item in reviewed {
+            summary.uncount(item);
+        }
+        for item in filled.iter() {
+            summary.count(item);
+        }
+        if cleared_deferred {
+            summary.deferred_bundle_count = (summary.deferred_bundle_count - 1).max(0);
+        }
+        store::update_snapshot_summary(tx, job_id, &summary, now)?;
+        store::delete_bundle_items_before_chunk(
+            tx,
+            job_id,
+            ordinal,
+            next_ordinal,
+            store::PLAN_ITEM_CHUNK_SIZE,
+            &swap_cursor,
+        )?;
+        let more = store::has_bundle_items_before(tx, job_id, ordinal, next_ordinal)?;
+        if !more {
+            store::swap_staging_cursor(tx, job_id, &swap_cursor, None)?;
+            let buckets = store::preview_album_bucket_counts(tx, job_id)?;
+            summary.ready_bundle_count = buckets.ready;
+            summary.needs_call_bundle_count = buckets.needs_call;
+            summary.organized_bundle_count = buckets.organized;
+            summary.deferred_bundle_count = buckets.deferred;
+            summary.deferred_no_change_bundle_count = buckets.deferred_no_change;
+            store::update_snapshot_summary(tx, job_id, &summary, now)?;
+            store::bump_plan_changed(tx, job_id)?;
+        }
+        Ok(Some(more))
+    });
+    let more = match started_swap {
+        Ok(Some(more)) => more,
+        Ok(None) => {
+            active_guard.mark_unsettled();
+            return Ok(false);
+        }
+        Err(error) => {
+            if !matches!(
+                rollback_fill_in_stage(db, job_id, ordinal, next_ordinal, worker, &stage_cursor),
+                Ok(true)
+            ) {
+                active_guard.mark_unsettled();
+            }
+            return Err(error);
+        }
+    };
+    if !more {
+        return Ok(true);
+    }
+    let finished =
+        finish_fill_in_swap(db, job_id, ordinal, next_ordinal, worker, &swap_cursor, now);
+    if !matches!(finished, Ok(true)) {
+        active_guard.mark_unsettled();
+    }
+    finished
+}
+
+fn rollback_fill_in_stage(
+    db: &droppedneedle_kernel::db::Db,
+    job_id: &str,
+    ordinal: i64,
+    next_ordinal: i64,
+    worker: &str,
+    stage_cursor: &str,
+) -> Result<bool, ManagementError> {
+    loop {
+        let step = db.write_blocking(Lane::Background, "management.fill_in_rollback", |tx| {
+            if !jobs::holds(tx, job_id, worker)? {
+                return Ok::<_, ManagementError>(None);
+            }
+            Ok(Some(store::delete_bundle_items_from_chunk(
+                tx,
+                job_id,
+                ordinal,
+                next_ordinal,
+                store::PLAN_ITEM_CHUNK_SIZE,
+                stage_cursor,
+            )?))
+        })?;
+        match step {
+            None => return Ok(false),
+            Some(deleted) if deleted < store::PLAN_ITEM_CHUNK_SIZE => break,
+            Some(_) => {}
+        }
+    }
+    db.write_blocking(
+        Lane::Background,
+        "management.fill_in_rollback_clear",
+        |tx| {
+            if !jobs::holds(tx, job_id, worker)? {
+                return Ok::<_, ManagementError>(false);
+            }
+            store::swap_staging_cursor(tx, job_id, stage_cursor, None)?;
+            Ok(true)
+        },
+    )
+}
+
+fn finish_fill_in_swap(
+    db: &droppedneedle_kernel::db::Db,
+    job_id: &str,
+    ordinal: i64,
+    next_ordinal: i64,
+    worker: &str,
+    swap_cursor: &str,
+    now: f64,
+) -> Result<bool, ManagementError> {
+    loop {
+        let step = db.write_blocking(Lane::Background, "management.fill_in_swap", |tx| {
+            if !jobs::holds(tx, job_id, worker)? {
+                return Ok::<_, ManagementError>(None);
+            }
+            let deleted = store::delete_bundle_items_before_chunk(
+                tx,
+                job_id,
+                ordinal,
+                next_ordinal,
+                store::PLAN_ITEM_CHUNK_SIZE,
+                swap_cursor,
+            )?;
+            if store::has_bundle_items_before(tx, job_id, ordinal, next_ordinal)? {
+                return Ok(if deleted == 0 { None } else { Some(false) });
+            }
+            if store::swap_staging_cursor(tx, job_id, swap_cursor, None)? {
+                if let Some(snap) = store::snapshot(tx, job_id)? {
+                    let mut summary = snap.summary();
+                    let buckets = store::preview_album_bucket_counts(tx, job_id)?;
+                    summary.ready_bundle_count = buckets.ready;
+                    summary.needs_call_bundle_count = buckets.needs_call;
+                    summary.organized_bundle_count = buckets.organized;
+                    summary.deferred_bundle_count = buckets.deferred;
+                    summary.deferred_no_change_bundle_count = buckets.deferred_no_change;
+                    store::update_snapshot_summary(tx, job_id, &summary, now)?;
+                }
+                store::bump_plan_changed(tx, job_id)?;
+            }
+            Ok(Some(true))
+        })?;
+        match step {
+            None => return Ok(false),
+            Some(true) => return Ok(true),
+            Some(false) => {}
+        }
     }
 }
 
@@ -622,4 +973,244 @@ fn differs(
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::jobs::OperationKind;
+    use crate::management::models::{DesiredDocument, ItemDiff, ItemFacts, Revisions, Summary};
+    use droppedneedle_kernel::db::{Db, DbError};
+
+    fn item(ordinal: i64, deferred: &[&str]) -> PlannedItem {
+        PlannedItem {
+            ordinal,
+            bundle_ordinal: 0,
+            album_id: "al-fill".to_owned(),
+            artist_id: None,
+            album_revision: 1,
+            track_id: None,
+            source_root: "r1".to_owned(),
+            source_rel: format!("Artist/Box/{ordinal:04}.flac"),
+            dest_root: Some("r1".to_owned()),
+            dest_rel: Some(format!("Artist/Box/{ordinal:04}.flac")),
+            eligibility: Eligibility::Eligible,
+            estimated_bytes: 0,
+            fingerprint: format!("fp-{ordinal:04}"),
+            desired: DesiredDocument::default(),
+            diff: ItemDiff {
+                deferred_sources: deferred.iter().map(|s| (*s).to_owned()).collect(),
+                ..ItemDiff::default()
+            },
+            facts: ItemFacts::default(),
+        }
+    }
+
+    #[test]
+    fn fill_in_chunked_over_500_is_atomic_on_crash_and_swaps_cleanly() {
+        let dir = droppedneedle_kernel::test_support::ScratchDir::new("mgmt-fill-in-505").unwrap();
+        let path = dir.path().join("app.db");
+        droppedneedle_kernel::test_support::template::copy_to(&path).unwrap();
+        let db = Db::open_for_tests(&path).unwrap();
+
+        db.write_blocking(Lane::Foreground, "test.seed_fill_in", |tx| {
+            tx.execute_batch(
+                "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at)
+                   VALUES ('ar-fill', 'Artist', 'artist', 'person', 1, 1);
+                 INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+                   album_artist_id, grouping_source, created_at, updated_at)
+                   VALUES ('al-fill', 'r1', 'g-fill', 'Box', 'box', 'ar-fill', 'automatic', 1, 1);",
+            )?;
+            Ok::<_, DbError>(())
+        })
+        .unwrap();
+
+        let count = store::PLAN_ITEM_CHUNK_SIZE + 5;
+        let reviewed: Vec<PlannedItem> = (0..count as i64)
+            .map(|ord| item(ord, &["listenbrainz"]))
+            .collect();
+        let mut filled: Vec<PlannedItem> = (0..count as i64).map(|ord| item(ord, &[])).collect();
+        let summary = Summary {
+            bundle_count: 1,
+            item_count: count as i64,
+            deferred_bundle_count: 1,
+            ..Summary::default()
+        };
+        let revisions = Revisions {
+            profile: "p1".to_owned(),
+            settings: "s1".to_owned(),
+            naming: "n1".to_owned(),
+            policy: "pol1".to_owned(),
+            overrides: "ov1".to_owned(),
+        };
+        let intent = JobIntent::default();
+        let new_job = store::NewJob {
+            id: "job-fill-505",
+            requested_by: None,
+            idempotency_key: None,
+            mode: JobMode::Apply.as_str(),
+            selection_json: "{}",
+            profile_snapshot_json: "{}",
+            revisions: &revisions,
+            catalog_revision: 1,
+            now: 100.0,
+            expires_at: 200.0,
+            target_root_id: None,
+            linked_job_id: None,
+            summary: &summary,
+            origin: Origin::Manual,
+            intent: &intent,
+            proposed_settings_revision: None,
+        };
+
+        db.write_blocking(Lane::Foreground, "test.insert_fill_job", |tx| {
+            store::insert_ready_job(tx, &new_job, &reviewed[..500])?;
+            let snap = store::snapshot(tx, "job-fill-505")?.expect("snap");
+            store::insert_items(tx, "job-fill-505", &snap, &reviewed[500..], 100.0)?;
+            tx.execute(
+                "UPDATE library_management_job_snapshots SET phase = 'applying' WHERE job_id = 'job-fill-505'",
+                [],
+            )?;
+            tx.execute(
+                "UPDATE library_operation_jobs SET state = 'queued' WHERE id = 'job-fill-505'",
+                [],
+            )?;
+            Ok::<_, ManagementError>(())
+        })
+        .unwrap();
+
+        // A. Simulate crash mid-fill-in under a foreign boot_id: 500 staged rows
+        // written at ordinal >= 505. Startup recovery must drop only the staged
+        // rows and preserve all 505 reviewed rows intact.
+        let foreign_cursor = store::fill_in_staging_cursor("boot-old", 0, count as i64);
+        db.write_blocking(Lane::Background, "test.seed_crashed_fill_in", |tx| {
+            let snap = store::snapshot(tx, "job-fill-505")?.expect("snap");
+            let staged: Vec<PlannedItem> =
+                (0..500_i64).map(|i| item(count as i64 + i, &[])).collect();
+            store::set_staging_cursor(tx, "job-fill-505", Some(&foreign_cursor))?;
+            store::insert_items(tx, "job-fill-505", &snap, &staged, 101.0)?;
+            Ok::<_, ManagementError>(())
+        })
+        .unwrap();
+        let active_staged = store::ActiveStaged::default();
+        store::recover_staged_jobs(&db, "boot-live", &active_staged, 102.0)
+            .expect("recover crashed fill_in");
+        db.read_blocking("test.verify_crashed_fill_in", |conn| {
+            let snap = store::snapshot(conn, "job-fill-505")?.expect("snap");
+            assert!(snap.staging_cursor.is_none());
+            let items = store::bundle_items(conn, "job-fill-505", 0)?;
+            assert_eq!(items.len(), count);
+            assert!(
+                items
+                    .iter()
+                    .all(|it| it.ordinal < count as i64
+                        && it.diff.deferred_sources == ["listenbrainz"]),
+                "crash rollback must leave original reviewed bundle untouched"
+            );
+            Ok::<_, ManagementError>(())
+        })
+        .unwrap();
+
+        // Claim the job as worker "w1".
+        let claimed = db
+            .write_blocking(Lane::Background, "test.claim_fill_in", |tx| {
+                Ok::<_, DbError>(jobs::claim(
+                    tx,
+                    OperationKind::LibraryManagement,
+                    "w1",
+                    103.0,
+                )?)
+            })
+            .unwrap()
+            .expect("claimed job");
+        assert_eq!(claimed.id, "job-fill-505");
+
+        // B. Wrong worker loses lease without mutating staged rows or cursor.
+        let lost = store_fill_in_chunked(
+            &db,
+            "boot-live",
+            &active_staged,
+            "job-fill-505",
+            0,
+            "stale-worker",
+            &reviewed,
+            &mut filled,
+            true,
+            103.0,
+        )
+        .expect("lease check");
+        assert!(!lost);
+
+        // C. In-process leftover fill_in: cursor is rolled back even when
+        // triggered while processing a different bundle ordinal.
+        let live_cursor = store::fill_in_staging_cursor("boot-live", 0, count as i64);
+        db.write_blocking(Lane::Background, "test.seed_leftover_fill_in", |tx| {
+            let snap = store::snapshot(tx, "job-fill-505")?.expect("snap");
+            let mut extra = item(count as i64, &[]);
+            extra.ordinal = count as i64;
+            store::set_staging_cursor(tx, "job-fill-505", Some(&live_cursor))?;
+            store::insert_items(tx, "job-fill-505", &snap, &[extra], 103.0)?;
+            Ok::<_, ManagementError>(())
+        })
+        .unwrap();
+        assert!(
+            settle_leftover_fill_in(&db, &active_staged, "job-fill-505", 7, "w1", 103.0)
+                .expect("settle leftover for mismatched bundle ordinal")
+                .is_none()
+        );
+        db.read_blocking("test.verify_leftover_cleared", |conn| {
+            let snap = store::snapshot(conn, "job-fill-505")?.expect("snap");
+            assert!(snap.staging_cursor.is_none());
+            assert_eq!(store::bundle_items(conn, "job-fill-505", 0)?.len(), count);
+            Ok::<_, ManagementError>(())
+        })
+        .unwrap();
+
+        // C2. finish_fill_in_swap terminates with Ok(false) when the cursor
+        // changed externally and deletes 0 rows while old rows remain.
+        let stale_swap_cursor = store::fill_in_swap_cursor("boot-live", 0, count as i64);
+        let completed = finish_fill_in_swap(
+            &db,
+            "job-fill-505",
+            0,
+            count as i64,
+            "w1",
+            &stale_swap_cursor,
+            103.0,
+        )
+        .expect("finish_fill_in_swap terminates on mismatched cursor");
+        assert!(!completed);
+
+        // D. Completed multi-chunk fill-in swaps atomically and clears
+        // deferred_bundle_count once.
+        let stored = store_fill_in_chunked(
+            &db,
+            "boot-live",
+            &active_staged,
+            "job-fill-505",
+            0,
+            "w1",
+            &reviewed,
+            &mut filled,
+            true,
+            104.0,
+        )
+        .expect("store_fill_in_chunked succeeds");
+        assert!(stored);
+        db.read_blocking("test.verify_filled", |conn| {
+            let snap = store::snapshot(conn, "job-fill-505")?.expect("snap");
+            assert!(snap.staging_cursor.is_none());
+            assert_eq!(snap.summary().deferred_bundle_count, 0);
+            let items = store::bundle_items(conn, "job-fill-505", 0)?;
+            assert_eq!(items.len(), count);
+            assert!(
+                items
+                    .iter()
+                    .all(|it| it.ordinal >= count as i64 && it.diff.deferred_sources.is_empty()),
+                "completed fill-in must atomically replace all old reviewed rows"
+            );
+            Ok::<_, ManagementError>(())
+        })
+        .unwrap();
+    }
 }

@@ -4,6 +4,7 @@
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { withBasePath } from '$lib/utils/basePath';
+	import { shouldFollowRowClick } from '$lib/utils/rowClick';
 	import MediaTileSkeleton from '$lib/media/MediaTileSkeleton.svelte';
 	import ArtistImage from '$lib/media/ArtistImage.svelte';
 	import LocalIdentityBadge from '$lib/features/library/components/LocalIdentityBadge.svelte';
@@ -18,6 +19,7 @@
 	import Input from '$lib/ui/Input.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import ScrollRail from '$lib/ui/ScrollRail.svelte';
+	import SelectField from '$lib/ui/SelectField.svelte';
 	import VirtualRows, { type VirtualRange } from '$lib/ui/VirtualRows.svelte';
 	import Tabs, { type TabItem } from '$lib/ui/Tabs.svelte';
 	import {
@@ -364,13 +366,35 @@
 		setParams({ q: null });
 	}
 
-	function handleSortChange(event: Event): void {
-		const [sort, order] = (event.target as HTMLSelectElement).value.split(':') as [
-			Sort,
-			'asc' | 'desc'
-		];
+	function handleSortChange(value: string): void {
+		const [sort, order] = value.split(':') as [Sort, 'asc' | 'desc'];
 		setSort(sort, order);
 	}
+
+	const sortOptions = $derived([
+		...(browse.favorites ? [{ value: 'hearted:asc', label: 'Recently favourited' }] : []),
+		{ value: 'name:asc', label: 'Name A-Z' },
+		{ value: 'name:desc', label: 'Name Z-A' },
+		...(browse.scope === 'album_artists'
+			? [
+					{ value: 'album_count:desc', label: 'Most releases' },
+					{ value: 'album_count:asc', label: 'Fewest releases' }
+				]
+			: [
+					{ value: 'appearance_count:desc', label: 'Most appearances' },
+					{ value: 'appearance_count:asc', label: 'Fewest appearances' }
+				]),
+		{ value: 'my_plays:desc', label: 'Most played by me' },
+		{ value: 'my_plays:asc', label: 'Least played by me' },
+		...(canSeeServerPlays
+			? [
+					{ value: 'server_plays:desc', label: 'Most played on server' },
+					{ value: 'server_plays:asc', label: 'Least played on server' }
+				]
+			: []),
+		{ value: 'date_added:desc', label: 'Recently added' },
+		{ value: 'date_added:asc', label: 'Oldest added' }
+	]);
 
 	function setSort(sort: Sort, order: 'asc' | 'desc'): void {
 		setParams({ sort, order: order === 'asc' ? null : order });
@@ -409,6 +433,25 @@
 	function clearRules(): void {
 		setParams({ rules: null });
 	}
+
+	function clearAllFilters(): void {
+		searchInput = '';
+		clearTimeout(searchTimeout);
+		setParams({
+			q: null,
+			rules: null,
+			min_tracks: null,
+			tracks_mode: null,
+			rating: null,
+			rating_mode: null,
+			...(mode === 'all' ? { favorites: null } : {}),
+			...(mode === 'all' && browse.favorites ? { sort: null, order: null } : {})
+		});
+	}
+
+	function handleRowClick(event: MouseEvent, href: string): void {
+		if (shouldFollowRowClick(event)) void goto(href);
+	}
 </script>
 
 <ListPageHeader
@@ -424,7 +467,7 @@
 	<LibraryViewSwitch value={view} onchange={(show) => setParams({ show })} />
 {/snippet}
 
-<main class="px-4 pb-10 sm:px-6 lg:px-8">
+<div class="px-4 pb-10 sm:px-6 lg:px-8">
 	{@render tabs?.()}
 
 	<Tabs
@@ -462,33 +505,17 @@
 					? 'max-sm:flex-wrap'
 					: ''}"
 			>
-				<select
-					class="select dn-toolbar__select min-w-0 max-sm:pe-7 max-sm:text-sm {tableLayout
+				<SelectField
+					bare
+					label="Sort artists"
+					class="dn-toolbar__select min-w-0 max-sm:pe-7 max-sm:text-sm {tableLayout
 						? 'max-sm:basis-full'
 						: 'max-sm:flex-1'}"
-					value="{browse.sortBy}:{browse.sortOrder}"
-					onchange={handleSortChange}
-					aria-label="Sort artists"
-				>
-					{#if browse.favorites}<option value="hearted:asc">Recently favourited</option>{/if}
-					<option value="name:asc">Name A-Z</option>
-					<option value="name:desc">Name Z-A</option>
-					{#if browse.scope === 'album_artists'}
-						<option value="album_count:desc">Most releases</option>
-						<option value="album_count:asc">Fewest releases</option>
-					{:else}
-						<option value="appearance_count:desc">Most appearances</option>
-						<option value="appearance_count:asc">Fewest appearances</option>
-					{/if}
-					<option value="my_plays:desc">Most played by me</option>
-					<option value="my_plays:asc">Least played by me</option>
-					{#if canSeeServerPlays}
-						<option value="server_plays:desc">Most played on server</option>
-						<option value="server_plays:asc">Least played on server</option>
-					{/if}
-					<option value="date_added:desc">Recently added</option>
-					<option value="date_added:asc">Oldest added</option>
-				</select>
+					options={sortOptions}
+					bind:value={
+						() => `${browse.sortBy}:${browse.sortOrder}`, (next) => handleSortChange(next)
+					}
+				/>
 				<IconButton
 					variant="ghost"
 					icon={tableLayout ? LayoutGrid : List}
@@ -559,12 +586,6 @@
 			/>
 		{/if}
 
-		<p class="mb-4 font-mono text-xs tracking-wider text-muted uppercase">
-			{browse.scope === 'album_artists'
-				? 'The artists who own releases in your library'
-				: 'Guests, featured artists and track-level credits'}
-		</p>
-
 		<QueryBoundary
 			query={firstBlock}
 			what="your artists"
@@ -607,7 +628,13 @@
 								: browse.scope === 'album_artists'
 									? 'Album artists appear here as releases are added to your library.'
 									: 'Track-level guests and featured artists will appear here.'}
-					/>
+					>
+						{#snippet actions()}
+							{#if browse.q || filtered}
+								<Button variant="outline" size="sm" onclick={clearAllFilters}>Clear filters</Button>
+							{/if}
+						{/snippet}
+					</EmptyState>
 				{/if}
 			{/snippet}
 			<div class="flex items-start gap-2">
@@ -655,17 +682,16 @@
 							{#if tableLayout && artist}
 								{@const plays = playsAt(index, artist)}
 								{@const serverPlays = serverPlaysAt(index, artist)}
+								{@const href = artistHref(artist.artist_mbid ?? artist.id)}
 								{#if wide.current}
 									<div
 										role="presentation"
-										class="grid h-11 items-center gap-3 px-3 text-sm"
+										class="grid h-11 cursor-pointer items-center gap-3 px-3 text-sm transition-colors hover:bg-neutral"
 										style:grid-template-columns={tableColumns}
+										onclick={(event) => handleRowClick(event, href)}
 									>
 										<div role="cell" class="min-w-0">
-											<a
-												href={artistHref(artist.artist_mbid ?? artist.id)}
-												class="block truncate font-semibold hover:underline"
-											>
+											<a {href} class="block truncate font-semibold hover:underline">
 												{artist.name}
 											</a>
 										</div>
@@ -679,12 +705,13 @@
 									{@const shown = columns
 										.map((column) => cell(column, artist, plays, serverPlays))
 										.filter(Boolean)}
-									<div role="presentation" class="flex h-14 flex-col justify-center px-3">
+									<div
+										role="presentation"
+										class="flex h-14 cursor-pointer flex-col justify-center px-3 transition-colors hover:bg-neutral"
+										onclick={(event) => handleRowClick(event, href)}
+									>
 										<div role="cell" class="min-w-0">
-											<a
-												href={artistHref(artist.artist_mbid ?? artist.id)}
-												class="block truncate text-sm font-semibold hover:underline"
-											>
+											<a {href} class="block truncate text-sm font-semibold hover:underline">
 												{artist.name}
 											</a>
 										</div>
@@ -775,7 +802,7 @@
 			</div>
 		</QueryBoundary>
 	</Tabs>
-</main>
+</div>
 
 <RuleFilterSheet
 	bind:open={rulesOpen}

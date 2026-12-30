@@ -1,9 +1,5 @@
 //! Local album art lookups.
 
-// `sql!` joins one token per part, so a part built by a definition macro
-// is written in parentheses.
-#![allow(unused_parens, clippy::double_parens)]
-
 /// The tracks that can place art row `w` in its library folder, as a JSON
 /// array of `[file_path, relative_path]` pairs: the `embedded` alias, the
 /// track holding the picture, for embedded art, else every indexed track
@@ -45,7 +41,7 @@ droppedneedle_kernel::sql! {
           LEFT JOIN local_tracks t ON t.id = w.source_locator AND w.source = 'embedded' \
           AND t.availability = 'indexed' \
           WHERE w.local_album_id = a.id \
-          AND ((w.source = 'folder' AND w.source_locator IS NOT NULL) \
+          AND ((w.source IN ('folder', 'manual') AND w.source_locator IS NOT NULL) \
            OR (w.source = 'embedded' AND t.file_path IS NOT NULL))) AS has_local_art \
          FROM local_albums a \
          LEFT JOIN local_album_external_identities ae ON ae.local_album_id = a.id \
@@ -60,18 +56,20 @@ droppedneedle_kernel::sql! {
     /// The art of the albums identified as one release group.
     pub(super) ART_OF_GROUP = ART_SELECT
         + " JOIN local_album_external_identities ae ON ae.local_album_id = w.local_album_id \
-         WHERE ae.release_group_mbid = ?1 ORDER BY w.local_album_id";
+         WHERE lower(ae.release_group_mbid) = lower(?1) \
+         ORDER BY w.source = 'manual' DESC, w.local_album_id";
     /// The art of the albums identified as one exact release.
     pub(super) ART_OF_RELEASE = ART_SELECT
         + " JOIN local_album_external_identities ae ON ae.local_album_id = w.local_album_id \
-         WHERE ae.release_mbid = ?1 ORDER BY w.local_album_id";
+         WHERE lower(ae.release_mbid) = lower(?1) \
+         ORDER BY w.source = 'manual' DESC, w.local_album_id";
     /// The art of a library artist's albums: albums under the artist's name
     /// before ones that only credit them, studio albums before compilations,
     /// then the newest release, then the latest added.
     pub(super) ART_OF_ARTIST = ART_SELECT
         + " WHERE w.local_album_id IN (SELECT id FROM local_albums WHERE album_artist_id = ?1 \
          UNION SELECT local_album_id FROM local_album_artists WHERE local_artist_id = ?1) \
-         AND a.has_indexed_track = 1 AND w.source IN ('folder', 'embedded') \
+         AND a.has_indexed_track = 1 AND w.source IN ('folder', 'embedded', 'manual') \
          ORDER BY a.album_artist_id = ?1 DESC, a.is_compilation, \
          a.year IS NULL, a.year DESC, a.created_at DESC, a.id LIMIT 40";
     pub(super) row ArtColumns for [ART_OF_ALBUM, ART_OF_GROUP, ART_OF_RELEASE, ART_OF_ARTIST] {

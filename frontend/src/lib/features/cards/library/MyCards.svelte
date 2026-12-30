@@ -10,8 +10,8 @@
 	no code: anyone may make, place and edit their own.
 -->
 <script lang="ts">
-	import { ApiError } from '$lib/api/errors';
-	import { toastStore } from '$lib/stores/toast';
+	import { ApiError, SessionExpiredError, splitErrorRef, withErrorRef } from '$lib/api/errors';
+	import { safeErrorMessage, toastStore } from '$lib/stores/toast';
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import {
@@ -124,13 +124,7 @@
 				action: { label: 'Copy to clipboard', run: () => copyFile(card) }
 			});
 		} catch (error) {
-			toastStore.show({
-				message:
-					error instanceof ApiError && error.status < 500
-						? error.message
-						: "Couldn't export the card. Try again.",
-				type: 'error'
-			});
+			toastStore.fromError(error, "Couldn't export the card. Try again.");
 		}
 	}
 
@@ -160,10 +154,25 @@
 	async function confirmDelete() {
 		const card = deleting;
 		if (!card) return;
-		if (card.scope === 'house') await removeHouse.mutateAsync(card.id);
-		else await removePersonal.mutateAsync(card.id);
-		ondeleted(card);
-		toastStore.show({ message: `${card.title} deleted`, type: 'success' });
+		try {
+			if (card.scope === 'house') await removeHouse.mutateAsync(card.id);
+			else await removePersonal.mutateAsync(card.id);
+			ondeleted(card);
+			toastStore.show({ message: `${card.title} deleted`, type: 'success' });
+		} catch (error) {
+			if (error instanceof SessionExpiredError) {
+				deleting = null;
+				return;
+			}
+			const fallback = `Couldn't delete ${card.title}. Try again.`;
+			const base = safeErrorMessage(error, fallback);
+			const message =
+				error instanceof ApiError && error.errorRef && !splitErrorRef(base).ref
+					? withErrorRef(base, error.errorRef)
+					: base;
+			toastStore.fromError(error, fallback);
+			throw new Error(message, { cause: error });
+		}
 	}
 </script>
 
@@ -267,7 +276,7 @@
 	}
 	.dn-my-cards__count {
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-weight: 600;
 		font-variant-numeric: tabular-nums;
 		letter-spacing: 0.1em;

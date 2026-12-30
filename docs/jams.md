@@ -30,7 +30,7 @@ The queue button and the Jam button in the top bar open the same list. You can p
 - **Songs people add wait for your OK.** Let one in, let all in, or turn one down. "Approve songs first" in the Jam's settings turns that off. Songs already waiting go on waiting.
 - **What others ask for plays before the rest of your own songs,** in the order it was asked for. If you pick a song further down, the requests you passed play right after it.
 - **Add to Queue** puts your songs at the end, **Play Next** right after the one playing. **Play** on a song or an album puts it next and starts it.
-- Shuffle, Repeat and Skip by rating are off during a Jam, so no one's song is passed over.
+- Shuffle, Repeat, Skip by rating, and Queue DJ are paused during a Jam so no one's song is passed over or auto-filled over the shared queue. On the Listening Room turntable and player bar, the Queue DJ control explains that it is unavailable while a Jam is active and resumes automatically once the Jam ends.
 
 ## Which device plays
 

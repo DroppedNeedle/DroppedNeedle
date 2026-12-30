@@ -17,6 +17,7 @@ mod held_add;
 mod intake;
 mod mixes;
 mod recovery;
+mod scheduled;
 mod views;
 
 pub use decisions::{BatchCancelled, Decided};
@@ -24,8 +25,10 @@ pub(crate) use held_add::{Held, add_any_held, add_held_albums, add_held_tracks, 
 pub use intake::{FollowIntake, FollowRelease};
 pub use mixes::MixDecided;
 pub use recovery::RequestRecovery;
+pub(crate) use scheduled::{normalize_future_release_date, parse_utc_midnight, today_utc};
 
 use std::sync::Arc;
+use tokio::sync::watch;
 
 use super::RequestsState;
 use super::error::RequestsError;
@@ -73,6 +76,8 @@ pub struct RequestsService {
     readiness: super::state::AcquireReadiness,
     /// Users' notices.
     events: droppedneedle_kernel::events::EventHub,
+    /// Wake signal for the zero-polling scheduled-requests supervisor loop.
+    scheduled_wake: Arc<watch::Sender<u64>>,
 }
 
 /// A dispatch read failure as a server fault (the cause goes to the log).
@@ -154,6 +159,7 @@ fn fresh_record(
         auto_download_artist: false,
         reviewed_by_name: None,
         reviewed_at: None,
+        scheduled_for: None,
     }
 }
 
@@ -233,6 +239,7 @@ impl RequestsService {
             upgrade_policy: state.upgrade_policy.clone(),
             readiness: state.readiness.clone(),
             events: state.events.clone(),
+            scheduled_wake: state.scheduled_wake.clone(),
         }
     }
 

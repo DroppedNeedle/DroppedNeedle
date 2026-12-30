@@ -10,14 +10,16 @@ export type Problem = components['schemas']['Problem'];
 export type ProblemKind = components['schemas']['ProblemKind'];
 export type ProblemSeverity = components['schemas']['ProblemSeverity'];
 
-/** What is wrong now. Admin only; looked at again every minute and on focus. */
-export const getAdminProblemsQuery = () =>
+/** What is wrong now. Admin only; safety-polled every 5 minutes while visible. */
+export const getAdminProblemsQuery = (options?: { refetchOnMount?: boolean | 'always' }) =>
 	createQuery(() => ({
 		enabled: authStore.isAdmin,
 		queryKey: ProblemsQueryKeyFactory.list(),
 		queryFn: ({ signal }) => api.v3.GET(v3('/api/v3/admin/problems'), { signal }),
-		refetchInterval: 60_000,
-		refetchOnWindowFocus: true
+		refetchInterval: 5 * 60_000,
+		refetchIntervalInBackground: false,
+		refetchOnWindowFocus: false,
+		...(options?.refetchOnMount !== undefined ? { refetchOnMount: options.refetchOnMount } : {})
 	}));
 
 /** Counts by severity. */

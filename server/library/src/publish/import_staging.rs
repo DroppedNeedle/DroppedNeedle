@@ -54,6 +54,26 @@ pub(crate) fn staging_settled(
     Ok(!unsettled)
 }
 
+/// Content hashes (lower-case hex SHA-256) of files staged under `task_dir`
+/// that reached the library, once every publish from `task_dir` is settled;
+/// `None` while any write from `task_dir` still waits on recovery or attention.
+pub(crate) fn staging_placed_sources(
+    conn: &rusqlite::Connection,
+    task_dir: &str,
+) -> rusqlite::Result<Option<std::collections::HashSet<String>>> {
+    if !staging_settled(conn, task_dir)? {
+        return Ok(None);
+    }
+    let base = task_dir.trim_end_matches('/');
+    let lower = format!("{base}/");
+    let upper = format!("{base}0");
+    let mut stmt = conn.prepare_cached(crate::publish::sql::STAGING_PLACED_SOURCES.text())?;
+    let hashes = stmt
+        .query_map([&lower, &upper], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<std::collections::HashSet<String>>>()?;
+    Ok(Some(hashes))
+}
+
 /// Whether a publish that took files from `task_dir` needs a person: it
 /// needs attention and nobody has closed it yet.
 pub(crate) fn staging_needs_attention(
@@ -140,5 +160,116 @@ pub(crate) fn remove_staging(dir: &Path) {
         && std::fs::remove_dir(parent).is_err()
     {
         tracing::debug!("import staging parent kept: other imports use it");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn staging_placed_sources_enforces_exact_prefix_boundaries() {
+        let dir = droppedneedle_kernel::test_support::ScratchDir::new("staging-placed").unwrap();
+        let path = dir.path().join("app.db");
+        droppedneedle_kernel::test_support::template::copy_to(&path).unwrap();
+        let conn = rusqlite::Connection::open(&path).unwrap();
+
+        conn.execute(
+            "INSERT INTO library_publish_operations (bundle_id, bundle_json, created_at) \
+             VALUES ('b-1', '{}', 1000)",
+            [],
+        )
+        .unwrap();
+        let task_dir = staging_rel("task_1");
+        let rows = [
+            (
+                "j-1",
+                format!("{task_dir}/01.flac"),
+                Some("sha-a"),
+                "committed",
+            ),
+            (
+                "j-2",
+                format!("{task_dir}/sub/02.flac"),
+                Some("sha-b"),
+                "cleaned",
+            ),
+            (
+                "j-3",
+                format!("{task_dir}/03.flac"),
+                Some("sha-c"),
+                "cleanup_pending",
+            ),
+            // Sibling prefixes and exact dir without slash must NOT match.
+            (
+                "j-sib0",
+                format!("{task_dir}0/01.flac"),
+                Some("sha-sib0"),
+                "cleaned",
+            ),
+            (
+                "j-sib10",
+                format!("{task_dir}_2/01.flac"),
+                Some("sha-sib10"),
+                "cleaned",
+            ),
+            (
+                "j-sibdash",
+                format!("{task_dir}-2/01.flac"),
+                Some("sha-sibdash"),
+                "cleaned",
+            ),
+            ("j-exact", task_dir.clone(), Some("sha-exact"), "cleaned"),
+            // NULL hash and compensated state must NOT match.
+            ("j-null", format!("{task_dir}/04.flac"), None, "cleaned"),
+            (
+                "j-comp",
+                format!("{task_dir}/05.flac"),
+                Some("sha-comp"),
+                "compensated",
+            ),
+        ];
+        for (id, source_rel, sha, state) in rows {
+            conn.execute(
+                "INSERT INTO library_publish_journal \
+                 (id, bundle_id, seq, kind, source_root, source_rel, dest_root, dest_rel, \
+                  staged, source_sha256, staged_sha256, state) \
+                 VALUES (?1, 'b-1', 0, 'add', 'r1', ?2, 'r1', 'dst.flac', 'staged.flac', ?3, 'dst-sha', ?4)",
+                rusqlite::params![id, source_rel, sha, state],
+            )
+            .unwrap();
+        }
+
+        // While j-1 is still 'committed', the staging folder is not yet settled,
+        // so staging_placed_sources returns None while the index query itself
+        // still includes committed rows.
+        assert!(staging_placed_sources(&conn, &task_dir).unwrap().is_none());
+        let direct_placed: std::collections::HashSet<String> = conn
+            .prepare(crate::publish::sql::STAGING_PLACED_SOURCES.text())
+            .unwrap()
+            .query_map([format!("{task_dir}/"), format!("{task_dir}0")], |row| {
+                row.get::<_, String>(0)
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let expected: std::collections::HashSet<String> = ["sha-a", "sha-b", "sha-c"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(direct_placed, expected);
+
+        // Once j-1 moves to cleanup_pending, the staging folder is settled and
+        // staging_placed_sources returns the exact same set, excluding sibling
+        // prefixes, exact path without slash, NULL hashes, and compensated rows.
+        conn.execute(
+            "UPDATE library_publish_journal SET state = 'cleanup_pending' WHERE id = 'j-1'",
+            [],
+        )
+        .unwrap();
+        let placed = staging_placed_sources(&conn, &task_dir)
+            .unwrap()
+            .expect("bundle is settled");
+        assert_eq!(placed, expected);
     }
 }

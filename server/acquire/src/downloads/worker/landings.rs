@@ -17,12 +17,16 @@
 //! only once the candidates run out. A single found only as its album's
 //! track is held at once.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 use super::{Attempt, DownloadWorker, Pass, handled_count};
 use crate::downloads::quarantine::QuarantineReason;
-use crate::downloads::sources::{DownloadSource, SourceError, SourceHandle};
+use crate::downloads::sources::{
+    DownloadSource, SoulseekScope, SourceError, SourceHandle, soulseek_scopes,
+    soulseek_scopes_conflict,
+};
 use crate::downloads::state::{AttemptState, TaskStatus};
 use crate::downloads::store::{AttemptRow, ReimportStart, StoreError, TaskOutcome, TaskRow};
 use crate::landing::specs::Disposition;
@@ -66,21 +70,23 @@ pub(super) struct Landings {
 pub enum ReimportError {
     /// Imports or the task's download client are not set up.
     Unavailable(String),
+    /// Shutdown closed landings before the reimport could start.
+    Busy(String),
     /// The journal could not be read or written.
     Journal(String),
 }
 
-/// One task's place in the in-flight set, given back when dropped (also
+/// One task's place in the in-flight map, given back when dropped (also
 /// when a landing task panics).
 pub(super) struct InFlight {
-    set: Arc<Mutex<HashSet<String>>>,
+    map: Arc<Mutex<HashMap<String, Vec<SoulseekScope>>>>,
     task_id: String,
 }
 
 impl Drop for InFlight {
     fn drop(&mut self) {
-        if let Ok(mut set) = self.set.lock() {
-            set.remove(&self.task_id);
+        if let Ok(mut map) = self.map.lock() {
+            map.remove(&self.task_id);
         }
     }
 }
@@ -98,20 +104,40 @@ impl DownloadWorker {
     pub(super) fn landing_in_flight(&self, task_id: &str) -> bool {
         self.in_flight
             .lock()
-            .map(|set| set.contains(task_id))
+            .map(|map| map.contains_key(task_id))
             .unwrap_or(true)
+    }
+
+    /// Whether any other in-flight landing currently holds a Soulseek scope
+    /// conflicting with `scopes`. Fails closed if the mutex is poisoned.
+    pub(super) fn in_flight_soulseek_conflict(
+        &self,
+        exclude_task_id: &str,
+        scopes: &[SoulseekScope],
+    ) -> bool {
+        let Ok(map) = self.in_flight.lock() else {
+            return true;
+        };
+        map.iter().any(|(task_id, other_scopes)| {
+            task_id != exclude_task_id && soulseek_scopes_conflict(scopes, other_scopes)
+        })
     }
 
     /// Take the task's in-flight slot; `None` when a landing holds it or
     /// the landing list closed, so nothing moves a task to `processing`
     /// after shutdown began.
-    pub(super) fn claim(&self, task_id: &str) -> Option<InFlight> {
+    pub(super) fn claim(&self, task_id: &str, handle: Option<&SourceHandle>) -> Option<InFlight> {
         if self.lock_landings().closed {
             return None;
         }
-        let mut set = self.in_flight.lock().ok()?;
-        set.insert(task_id.to_owned()).then(|| InFlight {
-            set: self.in_flight.clone(),
+        let mut map = self.in_flight.lock().ok()?;
+        if map.contains_key(task_id) {
+            return None;
+        }
+        let scopes = handle.map(soulseek_scopes).unwrap_or_default();
+        map.insert(task_id.to_owned(), scopes);
+        Some(InFlight {
+            map: self.in_flight.clone(),
             task_id: task_id.to_owned(),
         })
     }
@@ -122,8 +148,8 @@ impl DownloadWorker {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Start no landing from now on (shutdown).
-    pub(super) fn close_landings(&self) {
+    /// Start no landing from now on (shutdown, tests).
+    pub fn close_landings(&self) {
         self.lock_landings().closed = true;
     }
 
@@ -208,7 +234,7 @@ impl DownloadWorker {
         handle: &SourceHandle,
         now: f64,
     ) {
-        let Some(slot) = self.claim(&task.id) else {
+        let Some(slot) = self.claim(&task.id, Some(handle)) else {
             return;
         };
         let need_task = task.status != TaskStatus::Processing;
@@ -290,7 +316,7 @@ impl DownloadWorker {
             self.touch_poll(&task.id, pass.now).await;
             return true;
         }
-        let Some(slot) = self.claim(&task.id) else {
+        let Some(slot) = self.claim(&task.id, Some(&handle)) else {
             return true;
         };
         // With the slot held nothing else can land this task; only a task
@@ -339,6 +365,26 @@ impl DownloadWorker {
         true
     }
 
+    fn spawn_tracked<F>(self: &Arc<Self>, slot: InFlight, future: F) -> bool
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let mut landings = self.lock_landings();
+        if landings.closed {
+            // Drop `landings` before `slot`, whose Drop locks `in_flight`.
+            drop(landings);
+            drop(slot);
+            return false;
+        }
+        let join = tokio::spawn(async move {
+            let _slot = slot;
+            future.await;
+        });
+        landings.tasks.retain(|task| !task.is_finished());
+        landings.tasks.push(join);
+        true
+    }
+
     pub(super) fn spawn_landing(
         self: &Arc<Self>,
         slot: InFlight,
@@ -348,21 +394,12 @@ impl DownloadWorker {
         handle: SourceHandle,
         origin: Origin,
     ) {
-        let mut landings = self.lock_landings();
-        if landings.closed {
-            // Shutting down: the task stays `processing` and its landing
-            // resumes on the next start, as after a crash.
-            return;
-        }
         let worker = self.clone();
-        let join = tokio::spawn(async move {
-            let _slot = slot;
+        self.spawn_tracked(slot, async move {
             worker
                 .run_landing(&task, &attempt, &source, &handle, origin)
                 .await;
         });
-        landings.tasks.retain(|task| !task.is_finished());
-        landings.tasks.push(join);
     }
 
     /// One landing, start to settle.
@@ -434,13 +471,19 @@ impl DownloadWorker {
                     .await;
             }
             LandingResult::Held {
-                code: Reason::AlbumVersionOnly | Reason::NotChosenEdition,
+                code:
+                    Reason::AlbumVersionOnly
+                    | Reason::NotChosenEdition
+                    | Reason::SuspectTranscode
+                    | Reason::LowerDynamicRange
+                    | Reason::Corrupt,
                 ..
             } => {
-                // Only the album's track was found for a single, or a pinned
+                // Only the album's track was found for a single, a pinned
                 // edition was held for the person (read-only tags or a manual
-                // pick of another edition): stop here without failing over or
-                // quarantining the source.
+                // pick of another edition), or an opt-in forensic / DR check
+                // held the batch for human review: stop here without failing
+                // over or quarantining the source.
                 self.settle_short(task, attempt, &report.result, report.files_unheld > 0, now)
                     .await;
             }
@@ -886,50 +929,53 @@ impl DownloadWorker {
         };
         // The slot is held before the task turns `processing`, so no pass
         // can see a processing task without its landing.
-        let Some(slot) = self.claim(task_id) else {
+        let Some(slot) = self.claim(task_id, Some(&handle)) else {
+            if self.lock_landings().closed {
+                return Err(ReimportError::Busy("server is shutting down".to_owned()));
+            }
             return Ok(None);
         };
-        let was_partial = task.status == TaskStatus::Partial;
         let now = self.now_unix_f64();
-        let begun = {
-            let task_id = task_id.to_owned();
-            let attempt_id = attempt.row.id.clone();
-            self.journal
-                .run_foreground("downloads.reimport", move |store| {
-                    store.begin_reimport(&task_id, &attempt_id, now)
-                })
-                .await
-                .map_err(|error| ReimportError::Journal(error.to_string()))?
-        };
-        match begun {
-            ReimportStart::Begun => {}
-            ReimportStart::NotReimportable => return Ok(None),
-            ReimportStart::FilesGone => {
-                return Err(ReimportError::Unavailable(
-                    "The download's files were cleaned up, so it can't be imported again."
-                        .to_owned(),
-                ));
-            }
-        }
-        let task = self
-            .journal
-            .read_task(task_id)
-            .await
-            .map_err(|error| ReimportError::Journal(error.to_string()))?
-            .unwrap_or(task);
-        let row = self
-            .attempts(task_id)
-            .await
-            .and_then(|fresh| {
-                fresh
-                    .into_iter()
-                    .find(|fresh| fresh.row.id == attempt.row.id)
-            })
-            .map(|fresh| fresh.row)
-            .unwrap_or_else(|| attempt.row.clone());
+        let (tx, rx) = tokio::sync::oneshot::channel();
         let worker = self.clone();
-        let landed = tokio::spawn(async move {
-            let _slot = slot;
+        let owned_task_id = task_id.to_owned();
+        let attempt_id = attempt.row.id.clone();
+        // Run begin_reimport + landing inside one tracked landing task so a
+        // client disconnect cannot strand the task mid-queue and shutdown
+        // waits for it before closing SQLite.
+        let started = self.spawn_tracked(slot, async move {
+            let begun = {
+                let task_id = owned_task_id.clone();
+                let attempt_id = attempt_id.clone();
+                worker
+                    .journal
+                    .run_foreground("downloads.reimport", move |store| {
+                        store.begin_reimport(&task_id, &attempt_id, now)
+                    })
+                    .await
+            };
+            let (task, row, was_partial) = match begun {
+                Ok(ReimportStart::Begun {
+                    task,
+                    attempt,
+                    was_partial,
+                }) => (task, attempt, was_partial),
+                Ok(ReimportStart::NotReimportable) => {
+                    let _ = tx.send(Ok(None));
+                    return;
+                }
+                Ok(ReimportStart::FilesGone) => {
+                    let _ = tx.send(Err(ReimportError::Unavailable(
+                        "The download's files were cleaned up, so it can't be imported again."
+                            .to_owned(),
+                    )));
+                    return;
+                }
+                Err(error) => {
+                    let _ = tx.send(Err(ReimportError::Journal(error.to_string())));
+                    return;
+                }
+            };
             worker
                 .run_landing(
                     &task,
@@ -939,16 +985,26 @@ impl DownloadWorker {
                     Origin::Reimport { was_partial },
                 )
                 .await;
+            let final_task = worker
+                .journal
+                .read_task(&owned_task_id)
+                .await
+                .map_err(|error| ReimportError::Journal(error.to_string()));
+            let _ = tx.send(final_task);
         });
-        // The landing runs on its own task, so a client that hangs up
-        // never stops it half way.
-        if let Err(error) = landed.await {
-            tracing::warn!(task_id, %error, "reimport landing ended abnormally");
+        if !started {
+            return Err(ReimportError::Busy("server is shutting down".to_owned()));
         }
-        self.journal
-            .read_task(task_id)
-            .await
-            .map_err(|error| ReimportError::Journal(error.to_string()))
+        match rx.await {
+            Ok(result) => result,
+            Err(_) => {
+                tracing::warn!(task_id, "reimport landing ended abnormally");
+                self.journal
+                    .read_task(task_id)
+                    .await
+                    .map_err(|error| ReimportError::Journal(error.to_string()))
+            }
+        }
     }
 }
 

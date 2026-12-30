@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-unsafe-function-type */
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest';
 import type { QueueItem } from '$lib/features/player/playback/types';
+import { makeQueueItem, signInAs, stubLocalStorage } from '$lib/test/fixtures';
 
 type StateCallback = (state: import('$lib/features/player/playback/types').PlaybackState) => void;
 type ProgressCallback = (currentTime: number, duration: number) => void;
@@ -14,6 +15,7 @@ let serverAnswers = true;
 let versionAsks = 0;
 
 vi.mock('$lib/features/player/playback/createSource', () => ({
+	ensureSourceModule: vi.fn(async () => undefined),
 	createPlaybackSource: vi.fn(() => {
 		capturedStateCallbacks = [];
 		capturedProgressCallbacks = [];
@@ -50,19 +52,10 @@ vi.mock('$lib/features/player/playback/playbackGateway', async (importActual) =>
 	stopPlaybackSession: vi.fn(async () => undefined)
 }));
 
-const storage = new Map<string, string>();
-vi.stubGlobal('localStorage', {
-	getItem: vi.fn((key: string) => (storage.has(key) ? storage.get(key)! : null)),
-	setItem: vi.fn((key: string, value: string) => {
-		storage.set(key, value);
-	}),
-	removeItem: vi.fn((key: string) => {
-		storage.delete(key);
-	}),
-	clear: vi.fn(() => {
-		storage.clear();
-	})
-});
+const storage = stubLocalStorage();
+function reattachLocalStorage(): void {
+	vi.stubGlobal('localStorage', storage);
+}
 
 vi.mock('$lib/stores/toast', () => ({
 	toastStore: {
@@ -128,20 +121,12 @@ import {
 
 function makeItem(overrides: Partial<QueueItem> = {}): QueueItem {
 	const id = overrides.trackSourceId ?? `vid-${Math.random().toString(36).slice(2, 6)}`;
-	return {
+	return makeQueueItem({
 		trackSourceId: id,
-		trackName: overrides.trackName ?? 'Test Track',
-		artistName: overrides.artistName ?? 'Test Artist',
-		trackNumber: overrides.trackNumber ?? 1,
-		albumId: overrides.albumId ?? 'album-1',
-		albumName: overrides.albumName ?? 'Test Album',
-		coverUrl: overrides.coverUrl ?? null,
-		sourceType: overrides.sourceType ?? 'local',
-		availableSources: overrides.availableSources ?? ['local', 'jellyfin'],
-		sourceIds: overrides.sourceIds ?? { local: id, jellyfin: id },
-		duration: overrides.duration,
+		availableSources: ['local', 'jellyfin'],
+		sourceIds: { local: id, jellyfin: id },
 		...overrides
-	};
+	});
 }
 
 function makeItems(count: number): QueueItem[] {
@@ -491,17 +476,7 @@ describe('playerStore queue methods', () => {
 	});
 
 	describe('repeat', () => {
-		const signIn = (id: string) =>
-			authStore.setUser({
-				id,
-				display_name: id,
-				role: 'user',
-				email: null,
-				avatar_url: null,
-				username: id,
-				username_display: id,
-				providers: ['local']
-			});
+		const signIn = (id: string) => signInAs('user', { id, display_name: id });
 		const repeatAs = (mode: string) => {
 			for (let i = 0; i < 3 && playerStore.repeatMode !== mode; i++) playerStore.cycleRepeat();
 			expect(playerStore.repeatMode).toBe(mode);
@@ -687,18 +662,7 @@ describe('Jellyfin session lifecycle', () => {
 	afterEach(() => {
 		vi.useRealTimers();
 		vi.unstubAllGlobals();
-		vi.stubGlobal('localStorage', {
-			getItem: vi.fn((key: string) => (storage.has(key) ? storage.get(key)! : null)),
-			setItem: vi.fn((key: string, value: string) => {
-				storage.set(key, value);
-			}),
-			removeItem: vi.fn((key: string) => {
-				storage.delete(key);
-			}),
-			clear: vi.fn(() => {
-				storage.clear();
-			})
-		});
+		reattachLocalStorage();
 	});
 
 	function makeJellyfinItem(overrides: Partial<QueueItem> = {}): QueueItem {
@@ -792,18 +756,7 @@ describe('beforeunload beacon', () => {
 	afterEach(() => {
 		vi.useRealTimers();
 		vi.unstubAllGlobals();
-		vi.stubGlobal('localStorage', {
-			getItem: vi.fn((key: string) => (storage.has(key) ? storage.get(key)! : null)),
-			setItem: vi.fn((key: string, value: string) => {
-				storage.set(key, value);
-			}),
-			removeItem: vi.fn((key: string) => {
-				storage.delete(key);
-			}),
-			clear: vi.fn(() => {
-				storage.clear();
-			})
-		});
+		reattachLocalStorage();
 	});
 
 	function makeJellyfinItem(overrides: Partial<QueueItem> = {}): QueueItem {
@@ -856,18 +809,7 @@ describe('track failure reporting', () => {
 	afterEach(() => {
 		vi.useRealTimers();
 		vi.unstubAllGlobals();
-		vi.stubGlobal('localStorage', {
-			getItem: vi.fn((key: string) => (storage.has(key) ? storage.get(key)! : null)),
-			setItem: vi.fn((key: string, value: string) => {
-				storage.set(key, value);
-			}),
-			removeItem: vi.fn((key: string) => {
-				storage.delete(key);
-			}),
-			clear: vi.fn(() => {
-				storage.clear();
-			})
-		});
+		reattachLocalStorage();
 	});
 
 	function fireCurrentTrackError(): void {
@@ -1294,5 +1236,33 @@ describe('track failure reporting', () => {
 		expect(playerStore.queue.map((item) => item.trackSourceId)).toEqual(['vid-1']);
 		expect(playerStore.currentIndex).toBe(0);
 		expect(playerStore.nowPlaying?.trackName).toBe('Track 2');
+	});
+
+	it('reinserts a removed played track before current in both linear and shuffled queues', async () => {
+		playerStore.playQueue(singleSourceItems(3), 1);
+		await vi.advanceTimersByTimeAsync(0);
+		const played = playerStore.queue[0];
+		const playIdBefore = playerStore.playId;
+
+		playerStore.removeFromQueue(0);
+		expect(playerStore.currentIndex).toBe(0);
+		expect(playerStore.reinsertBeforeCurrent(played, 0)).toBe(true);
+		expect(playerStore.queue.map((item) => item.trackSourceId)).toEqual([
+			'vid-0',
+			'vid-1',
+			'vid-2'
+		]);
+		expect(playerStore.currentIndex).toBe(1);
+		expect(playerStore.playId).toBe(playIdBefore);
+
+		playerStore.toggleShuffle();
+		const shuffledCurPos = playerStore.shuffleOrder.indexOf(playerStore.currentIndex);
+		expect(shuffledCurPos).toBe(1);
+		const extra = makeQueueItem({ trackSourceId: 'vid-extra', trackName: 'Extra' });
+		expect(playerStore.reinsertBeforeCurrent(extra, 0)).toBe(true);
+		const restoredPos = playerStore.shuffleOrder.indexOf(playerStore.currentIndex);
+		expect(restoredPos).toBe(2);
+		expect(playerStore.queue[playerStore.shuffleOrder[0]]?.trackSourceId).toBe('vid-extra');
+		expect(playerStore.playId).toBe(playIdBefore);
 	});
 });

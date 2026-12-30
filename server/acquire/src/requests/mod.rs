@@ -48,6 +48,7 @@ pub fn routes() -> Routes<RequestsState> {
         .user(routes!(active_handler))
         .user(routes!(active_count_handler))
         .user(routes!(cancel_one_handler))
+        .user(routes!(dispatch_now_handler))
         .user(routes!(retry_one_handler))
         .user(routes!(from_album_handler))
         .user(routes!(history_handler))
@@ -59,6 +60,11 @@ pub fn routes() -> Routes<RequestsState> {
         .user(routes!(wanted_remove_handler))
         .user(routes!(wanted_clear_finished_handler))
         .user(routes!(add_to_library_handler, remove_from_library_handler))
+        .user(routes!(restore_to_library_handler))
+        .user(routes!(
+            add_tracks_to_library_handler,
+            remove_tracks_from_library_handler
+        ))
         .admin(routes!(approvals_handler))
         .admin(routes!(approvals_count_handler))
         .admin(routes!(approval_cards_handler))
@@ -74,8 +80,9 @@ pub fn routes() -> Routes<RequestsState> {
         .user(routes!(get_batch, remove_batch))
 }
 
-/// The Weekly Mix routes that drive the mix builder: an admin's reject or
-/// revoke, which also turns the toggle off, and a user's refresh.
+/// The routes that drive the mix builder: an admin's Weekly Mix reject or
+/// revoke, which also turns the toggle off, a user's refresh, and a user's
+/// ListenBrainz playlist list and import.
 pub fn mix_routes() -> Routes<MixRoutes> {
     use views::*;
 
@@ -83,4 +90,6 @@ pub fn mix_routes() -> Routes<MixRoutes> {
         .admin(routes!(reject_mix_handler))
         .admin(routes!(revoke_mix_handler))
         .user(routes!(refresh_mix_handler))
+        .user(routes!(listenbrainz_playlists_handler))
+        .user(routes!(import_listenbrainz_playlist_handler))
 }

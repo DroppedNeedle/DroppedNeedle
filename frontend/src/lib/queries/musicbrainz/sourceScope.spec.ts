@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('$app/environment', () => ({ browser: true }));
 
-import { authStore, type AuthUser } from '$lib/stores/authStore.svelte';
+import { authStore } from '$lib/stores/authStore.svelte';
+import { signInAs, stubLocalStorage } from '$lib/test/fixtures';
 import {
 	getMusicBrainzSourceScope,
 	musicBrainzSourceStamp,
@@ -12,18 +13,10 @@ import {
 	watchMusicBrainzSourceScope
 } from './sourceScope.svelte';
 
-const storage = new Map<string, string>();
+let storage: Map<string, string>;
 
 beforeEach(() => {
-	storage.clear();
-	Object.defineProperty(globalThis, 'localStorage', {
-		configurable: true,
-		value: {
-			getItem: (key: string) => storage.get(key) ?? null,
-			setItem: (key: string, value: string) => storage.set(key, value),
-			removeItem: (key: string) => storage.delete(key)
-		}
-	});
+	storage = stubLocalStorage().store;
 	authStore.clear();
 	resetMusicBrainzSourceScope();
 });
@@ -32,18 +25,7 @@ afterEach(() => {
 	authStore.clear();
 });
 
-function user(id: string): AuthUser {
-	return {
-		id,
-		display_name: id,
-		role: 'admin',
-		email: `${id}@example.test`,
-		avatar_url: null,
-		username: id,
-		username_display: id,
-		providers: []
-	};
-}
+const signIn = (id: string) => signInAs('admin', { id, email: `${id}@example.test` });
 
 function persistScope(
 	userId: string,
@@ -62,7 +44,7 @@ describe('MusicBrainz source scope', () => {
 		persistScope('user-a', 'mirror', 'mirror-a', 7);
 		persistScope('user-b', 'community', 'community-b', 9);
 
-		authStore.setUser(user('user-a'));
+		signIn('user-a');
 		const firstScope = getMusicBrainzSourceScope();
 		expect(firstScope).toEqual({
 			userId: 'user-a',
@@ -79,7 +61,7 @@ describe('MusicBrainz source scope', () => {
 			generation: 7
 		});
 
-		authStore.setUser(user('user-b'));
+		signIn('user-b');
 		expect(getMusicBrainzSourceScope()).toEqual({
 			userId: 'user-b',
 			sourceMode: 'community',
@@ -97,7 +79,7 @@ describe('MusicBrainz source scope', () => {
 			generation: 7
 		};
 		persistScope('user-b', 'community', 'community-b', 9);
-		authStore.setUser(user('user-b'));
+		signIn('user-b');
 		setMusicBrainzSourceScope(activeScope, 'user-a');
 
 		let notificationCount = 0;
@@ -122,7 +104,7 @@ describe('MusicBrainz source scope', () => {
 	});
 
 	it('keeps the in-memory scope valid when localStorage persistence fails', () => {
-		authStore.setUser(user('user-a'));
+		signIn('user-a');
 		Object.defineProperty(globalThis, 'localStorage', {
 			configurable: true,
 			value: {
@@ -148,7 +130,7 @@ describe('MusicBrainz source scope', () => {
 	});
 
 	it('refreshes from a cross-tab storage event and cleans up its listener', () => {
-		authStore.setUser(user('user-a'));
+		signIn('user-a');
 		setMusicBrainzSourceScope(
 			{ source_mode: 'official', source_id: 'official-a', generation: 3 },
 			'user-a'
@@ -221,15 +203,15 @@ describe('MusicBrainz source scope', () => {
 	});
 
 	it('derives admin and trusted guards from the authenticated role', () => {
-		authStore.setUser(user('admin'));
+		signIn('admin');
 		expect(authStore.isAdmin).toBe(true);
 		expect(authStore.isTrusted).toBe(true);
 
-		authStore.setUser({ ...user('trusted'), role: 'trusted' });
+		signInAs('trusted', { id: 'trusted' });
 		expect(authStore.isAdmin).toBe(false);
 		expect(authStore.isTrusted).toBe(true);
 
-		authStore.setUser({ ...user('user'), role: 'user' });
+		signInAs('user', { id: 'user' });
 		expect(authStore.isAdmin).toBe(false);
 		expect(authStore.isTrusted).toBe(false);
 	});

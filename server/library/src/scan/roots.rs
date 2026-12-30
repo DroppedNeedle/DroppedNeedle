@@ -417,21 +417,32 @@ impl Overlap {
 /// automatic management keeps the files; otherwise the first saved wins.
 /// Blocking: it resolves every root on disk.
 pub fn overlaps(roots: &[LibraryRoot]) -> Vec<Overlap> {
-    use crate::publish::paths::{ResolvedRoot, left_out};
-    let resolved: Vec<ResolvedRoot> = roots
-        .iter()
-        .map(|root| ResolvedRoot::of(&root.id, &root.path))
-        .collect();
-    let left_out = left_out(&resolved);
+    let resolved = crate::publish::paths::resolve_library_roots(roots, &|_| false);
+    overlaps_resolved(roots, &resolved)
+}
+
+/// [`overlaps`] computed over pre-resolved roots (so callers can skip wedged
+/// mounts or bound cross-root canonicalization off the hot path).
+pub fn overlaps_resolved(
+    roots: &[LibraryRoot],
+    resolved: &[crate::publish::paths::ResolvedRoot],
+) -> Vec<Overlap> {
+    use crate::publish::paths::left_out;
+    let left_out = left_out(resolved);
+    let root_for = |id: &str| roots.iter().find(|root| root.id == id);
     // A root's rules are written against its configured path, so the
     // shared folder is read there.
     let rank = |index: usize, shared: &Path| {
-        let excluded = resolved[index]
-            .real
-            .as_deref()
-            .and_then(|real| shared.strip_prefix(real).ok())
-            .map(|below| roots[index].path.join(below))
-            .is_none_or(|at| roots[index].policy_for(&at) == EffectivePolicy::Excluded);
+        let excluded = root_for(&resolved[index].id)
+            .and_then(|configured| {
+                resolved[index]
+                    .real
+                    .as_deref()
+                    .and_then(|real| shared.strip_prefix(real).ok())
+                    .map(|below| configured.path.join(below))
+                    .map(|at| configured.policy_for(&at) == EffectivePolicy::Excluded)
+            })
+            .unwrap_or(true);
         (excluded, left_out.contains(&resolved[index].id), index)
     };
     let mut found = Vec::new();
@@ -485,6 +496,18 @@ pub fn overlaps(roots: &[LibraryRoot]) -> Vec<Overlap> {
 /// Blocking: it resolves every root on disk.
 pub fn yielded_by(roots: &[LibraryRoot], root_id: &str) -> Vec<Overlap> {
     overlaps(roots)
+        .into_iter()
+        .filter(|overlap| overlap.yields == root_id)
+        .collect()
+}
+
+/// The [`overlaps_resolved`] in which `root_id` yields its shared files.
+pub fn yielded_by_resolved(
+    roots: &[LibraryRoot],
+    resolved: &[crate::publish::paths::ResolvedRoot],
+    root_id: &str,
+) -> Vec<Overlap> {
+    overlaps_resolved(roots, resolved)
         .into_iter()
         .filter(|overlap| overlap.yields == root_id)
         .collect()

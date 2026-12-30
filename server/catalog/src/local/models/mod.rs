@@ -22,34 +22,15 @@ use utoipa::ToSchema;
 
 use super::stores::{AlbumRecord, ArtistRecord, TrackRecord};
 
+pub use droppedneedle_library::holdings::LibraryPlace;
+use droppedneedle_library::tags::forensics::{
+    AlbumIntegrityStatus, FlacMd5Status, TranscodeVerdict,
+};
+
 /// `linked` when an identity row exists, else `local_only`.
 fn identity_state(linked: bool) -> String {
     if linked { "linked" } else { "local_only" }.to_owned()
 }
-
-/// Where an album stands in the caller's library, best first.
-#[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, ToSchema,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum LibraryPlace {
-    /// In their library.
-    Yours,
-    /// Asked for, waiting for an administrator.
-    Waiting,
-    /// On the server, not in their library.
-    OnServer,
-    /// Not on the server.
-    #[default]
-    NotHeld,
-}
-
-droppedneedle_kernel::spelled!(LibraryPlace {
-    Yours => "yours",
-    Waiting => "waiting",
-    OnServer => "on_server",
-    NotHeld => "not_held",
-});
 
 /// One catalog album.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -76,6 +57,11 @@ pub struct AlbumView {
     pub guess_contradicted: bool,
     /// Streamable tracks on this album.
     pub track_count: u64,
+    /// How many of them the caller's library holds, when that is fewer though
+    /// the album is `yours`: they have only some of its songs, or took some
+    /// out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mine_track_count: Option<u64>,
     /// Tracks the album's edition has: the matched MusicBrainz release's
     /// tracklist while the catalog holds it, else the totals its files'
     /// tags give; a guess the files' tags contradict counts by its tags.
@@ -98,9 +84,12 @@ pub struct AlbumView {
     pub year: Option<i64>,
     /// True for compilations and various-artists sets.
     pub is_compilation: bool,
-    /// True when the album has art of its own: a folder image or an
-    /// embedded picture.
+    /// True when the album has art of its own: a manual, folder, or embedded
+    /// picture.
     pub cover_available: bool,
+    /// Local artwork version when the album has local or manual art (`?v=` cache key).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_version: Option<i64>,
     /// True when the server knows the cover routes the web UI would ask
     /// have nothing: no art of its own, and no release group, or one whose
     /// cover is known missing with no other copy's art standing in. False
@@ -130,6 +119,18 @@ pub struct AlbumView {
     /// album detail and copy listings for administrators only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder_path: Option<String>,
+    /// Mean DR14 dynamic range score across v3-measured indexed tracks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dr_score: Option<f64>,
+    /// Minimum track DR14 score across v3-measured indexed tracks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dr_min: Option<f64>,
+    /// Maximum track DR14 score across v3-measured indexed tracks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dr_max: Option<f64>,
+    /// Compact album mastering integrity status (`corrupt | suspect | padded | verified`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub integrity_status: Option<AlbumIntegrityStatus>,
 }
 
 /// A library album with whether the caller favorited it, whether its cover
@@ -149,6 +150,7 @@ impl From<(AlbumRecord, bool, bool, LibraryPlace)> for AlbumView {
             identity_state: identity_state(album.linked),
             guess_contradicted: album.guess_contradicted,
             track_count: album.track_count,
+            mine_track_count: None,
             expected_track_count: None,
             unowned_count: None,
             total_duration_seconds: album.total_duration_seconds,
@@ -158,6 +160,7 @@ impl From<(AlbumRecord, bool, bool, LibraryPlace)> for AlbumView {
             year: album.year,
             is_compilation: album.is_compilation,
             cover_available: album.cover_available,
+            cover_version: album.art_version,
             art_missing,
             date_added: album.date_added,
             favorite,
@@ -167,6 +170,10 @@ impl From<(AlbumRecord, bool, bool, LibraryPlace)> for AlbumView {
             sample_track_title: None,
             edition_label: None,
             folder_path: None,
+            dr_score: album.dr_score,
+            dr_min: album.dr_min,
+            dr_max: album.dr_max,
+            integrity_status: album.integrity_status,
         }
     }
 }
@@ -368,13 +375,41 @@ pub struct TrackView {
     pub art_missing: bool,
     /// True when the caller favorited this track.
     pub favorite: bool,
-    /// Where the owning album stands in the caller's library.
+    /// Where the song stands in the caller's library: as its album does, but
+    /// for a song they took out, lack or wait for.
     pub place: LibraryPlace,
     /// The track row's revision, which its removal echoes.
     pub row_revision: i64,
     /// Library-relative file path. Administrators only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relative_path: Option<String>,
+    /// Pleasurize/TT DR14 dynamic range score (v3 measurement).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dr_score: Option<f64>,
+    /// EBU R128 Loudness Range (LRA) in LU (v3 measurement).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lra_lu: Option<f64>,
+    /// ITU-R BS.1770-4 oversampled true peak in dBTP (v3 measurement).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub true_peak_dbtp: Option<f64>,
+    /// Peak-to-Loudness Ratio (`true_peak_dbtp - integrated_lufs`) in dB (v3 measurement).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plr_db: Option<f64>,
+    /// MSB-normalized effective bit depth (v3 measurement).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_bit_depth: Option<u8>,
+    /// FLAC STREAMINFO MD5 verification status (v3 measurement).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flac_md5_status: Option<FlacMd5Status>,
+    /// Spectral cutoff / transcode verdict (v3 measurement).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcode_verdict: Option<TranscodeVerdict>,
+    /// Measured upper spectral cutoff in Hz (v3 measurement).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spectral_cutoff_hz: Option<i64>,
+    /// True when a >=24-bit integer lossless container holds <=16-bit PCM.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bit_depth_padded: Option<bool>,
 }
 
 /// A library track with whether the caller favorited it, whether its album's
@@ -424,6 +459,15 @@ impl From<(TrackRecord, bool, bool, LibraryPlace, bool)> for TrackView {
             place,
             row_revision: track.row_revision,
             relative_path,
+            dr_score: track.dr_score,
+            lra_lu: track.lra_lu,
+            true_peak_dbtp: track.true_peak_dbtp,
+            plr_db: track.plr_db,
+            effective_bit_depth: track.effective_bit_depth,
+            flac_md5_status: track.flac_md5_status,
+            transcode_verdict: track.transcode_verdict,
+            spectral_cutoff_hz: track.spectral_cutoff_hz,
+            bit_depth_padded: track.bit_depth_padded,
         }
     }
 }

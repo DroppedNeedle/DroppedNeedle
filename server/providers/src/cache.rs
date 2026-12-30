@@ -68,11 +68,17 @@ pub enum Source {
     /// What a song link's service (Apple Music, Spotify, YouTube) says
     /// about its song.
     SongLinks,
+    /// Cover Art Archive on-demand image listings for the cover picker.
+    #[serde(rename = "cover_art_archive")]
+    CoverArtArchive,
+    /// AcoustID fingerprint lookups.
+    #[serde(rename = "acoustid")]
+    AcoustId,
 }
 
 impl Source {
     /// Every source.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 12] = [
         Self::MusicBrainz,
         Self::ListenBrainz,
         Self::AudioDb,
@@ -83,6 +89,8 @@ impl Source {
         Self::Lrclib,
         Self::Previews,
         Self::SongLinks,
+        Self::CoverArtArchive,
+        Self::AcoustId,
     ];
 
     /// The name keys start with and stats report.
@@ -99,6 +107,8 @@ impl Source {
             Self::Lrclib => "lrclib",
             Self::Previews => "previews",
             Self::SongLinks => "song_links",
+            Self::CoverArtArchive => "cover_art_archive",
+            Self::AcoustId => "acoustid",
         }
     }
 
@@ -278,6 +288,18 @@ impl Policy {
         fresh: Duration::from_secs(7 * 24 * HOUR),
         miss: Duration::from_secs(24 * HOUR),
     };
+    /// Cover Art Archive image listings, fetched on demand when a curator opens
+    /// the cover picker: 24 hours fresh, 7 days negative cache on 404.
+    pub const COVER_ART_INDEX: Self = Self {
+        fresh: Duration::from_secs(24 * HOUR),
+        miss: Duration::from_secs(7 * 24 * HOUR),
+    };
+    /// AcoustID fingerprint lookups: 7 days fresh, 24 hours negative cache on
+    /// confirmed empty answers (never cached on missing/refused keys or errors).
+    pub const ACOUSTID: Self = Self {
+        fresh: Duration::from_secs(7 * 24 * HOUR),
+        miss: Duration::from_secs(24 * HOUR),
+    };
 }
 
 /// What a fetch found.
@@ -354,6 +376,10 @@ pub struct ProviderCacheStore {
     clock: Arc<dyn Clock>,
     flights: Arc<Mutex<Flights>>,
     batch_flights: Arc<Mutex<BatchFlights>>,
+    #[cfg(test)]
+    batch_joined_keys: Arc<Mutex<std::collections::HashSet<String>>>,
+    #[cfg(test)]
+    batch_joined: Arc<tokio::sync::Notify>,
     next: Arc<AtomicU64>,
     /// Differs per start, so installs that upgrade together do not spread
     /// their rows the same way.
@@ -421,6 +447,10 @@ impl ProviderCacheStore {
             clock,
             flights: Arc::new(Mutex::new(HashMap::new())),
             batch_flights: Arc::new(Mutex::new(HashMap::new())),
+            #[cfg(test)]
+            batch_joined_keys: Arc::new(Mutex::new(std::collections::HashSet::new())),
+            #[cfg(test)]
+            batch_joined: Arc::new(tokio::sync::Notify::new()),
             next: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -659,29 +689,32 @@ impl ProviderCacheStore {
 
     /// The fresh answers held for `ids`, each under `key_of(id)`, and the
     /// ids that need asking. An id with a fresh "nothing there" is in
-    /// neither. Never dials out.
+    /// neither. Never dials out. Reads chunk at 500 keys per SQLite turn.
     pub async fn held_each<T: DeserializeOwned>(
         &self,
         ids: &[String],
         key_of: impl Fn(&str) -> CacheKey,
     ) -> (HashMap<String, T>, Vec<String>) {
+        const BATCH_CHUNK: usize = 500;
         if ids.is_empty() {
             return (HashMap::new(), Vec::new());
         }
         let now = self.clock.now_ms();
-        let keys: Vec<CacheKey> = ids.iter().map(|id| key_of(id)).collect();
-        let names: Vec<&str> = keys.iter().map(CacheKey::as_str).collect();
-        let rows = self.db.get_many(&names).await;
         let mut held = HashMap::new();
         let mut missing = Vec::new();
-        for (id, row) in ids.iter().zip(rows) {
-            let fresh = row.filter(|row| row.keep_until > now && row.fresh_until > now);
-            match fresh.as_ref().and_then(decode::<T>) {
-                Some(Some(value)) => {
-                    held.insert(id.clone(), value);
+        for chunk in ids.chunks(BATCH_CHUNK) {
+            let keys: Vec<CacheKey> = chunk.iter().map(|id| key_of(id)).collect();
+            let names: Vec<&str> = keys.iter().map(CacheKey::as_str).collect();
+            let rows = self.db.get_many(&names).await;
+            for (id, row) in chunk.iter().zip(rows) {
+                let fresh = row.filter(|row| row.keep_until > now && row.fresh_until > now);
+                match fresh.as_ref().and_then(decode::<T>) {
+                    Some(Some(value)) => {
+                        held.insert(id.clone(), value);
+                    }
+                    Some(None) => {}
+                    None => missing.push(id.clone()),
                 }
-                Some(None) => {}
-                None => missing.push(id.clone()),
             }
         }
         (held, missing)
@@ -749,6 +782,17 @@ impl ProviderCacheStore {
                     if let Some(rx) = map.get(key.as_str()) {
                         in_flight.push((id.clone(), rx.clone()));
                     }
+                }
+                #[cfg(test)]
+                if !in_flight.is_empty() {
+                    let mut joined = self
+                        .batch_joined_keys
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    for (id, _) in &in_flight {
+                        joined.insert(key_of(id).as_str().to_owned());
+                    }
+                    self.batch_joined.notify_waiters();
                 }
                 if in_flight.is_empty() {
                     let mut keys = Vec::with_capacity(missing.len());
@@ -849,6 +893,36 @@ impl ProviderCacheStore {
         self.kept(key).await.as_ref().and_then(decode)
     }
 
+    /// Any fresh answer held for `key`, found or "nothing there". Never dials out.
+    pub async fn peek_fresh<T: DeserializeOwned>(&self, key: &CacheKey) -> Option<Option<T>> {
+        let now = self.clock.now_ms();
+        self.kept(key)
+            .await
+            .filter(|row| row.fresh_until > now)
+            .as_ref()
+            .and_then(decode)
+    }
+
+    /// Any answer held for `key` whose age fits within `max_age` (for found
+    /// rows) or whose own miss TTL is still fresh (so short negative caches
+    /// never stretch to a longer caller window). Never dials out.
+    pub async fn peek_within<T: DeserializeOwned>(
+        &self,
+        key: &CacheKey,
+        max_age: Duration,
+    ) -> Option<Option<T>> {
+        let now = self.clock.now_ms();
+        let max_age_ms = duration_ms(max_age);
+        self.kept(key)
+            .await
+            .filter(|row| match row.kind {
+                CacheKind::Found => now.saturating_sub(row.fetched_at) < max_age_ms,
+                CacheKind::Missing => row.fresh_until > now,
+            })
+            .as_ref()
+            .and_then(decode)
+    }
+
     /// Whether a lookup of `key` is settled without asking: a found row
     /// inside its keep time that reads as `T`, or a fresh "nothing there".
     /// A stale "nothing there", and a row that does not read, are asked
@@ -861,23 +935,26 @@ impl ProviderCacheStore {
         })
     }
 
-    /// [`Self::peek`] for each of `keys`, in order, in one read.
+    /// [`Self::peek`] for each of `keys`, in order, chunked at 500 keys per
+    /// SQLite read turn.
     pub async fn peek_many<T: DeserializeOwned>(
         &self,
         keys: &[CacheKey],
     ) -> Vec<Option<Option<T>>> {
+        const BATCH_CHUNK: usize = 500;
         let now = self.clock.now_ms();
-        let names: Vec<&str> = keys.iter().map(CacheKey::as_str).collect();
-        self.db
-            .get_many(&names)
-            .await
-            .into_iter()
-            .map(|row| {
-                row.filter(|row| row.keep_until > now)
-                    .as_ref()
-                    .and_then(decode)
-            })
-            .collect()
+        let mut out = Vec::with_capacity(keys.len());
+        for chunk in keys.chunks(BATCH_CHUNK) {
+            let names: Vec<&str> = chunk.iter().map(CacheKey::as_str).collect();
+            for row in self.db.get_many(&names).await {
+                out.push(
+                    row.filter(|row| row.keep_until > now)
+                        .as_ref()
+                        .and_then(decode),
+                );
+            }
+        }
+        out
     }
 
     /// Whether a row under `key`, found or "nothing there", is inside its
@@ -1089,10 +1166,18 @@ mod tests {
     async fn fetch_each_coalesces_concurrent_overlapping_ids() {
         use std::sync::atomic::AtomicUsize;
 
+        struct ReleaseOnDrop(Arc<tokio::sync::Notify>);
+        impl Drop for ReleaseOnDrop {
+            fn drop(&mut self) {
+                self.0.notify_waiters();
+            }
+        }
+
         let (store, _) = store();
         let calls = Arc::new(AtomicUsize::new(0));
         let asked_a = Arc::new(AtomicUsize::new(0));
         let gate = Arc::new(tokio::sync::Notify::new());
+        let _release_gate = ReleaseOnDrop(Arc::clone(&gate));
         let entered = Arc::new(tokio::sync::Notify::new());
 
         let s1 = store.clone();
@@ -1111,8 +1196,13 @@ mod tests {
                     if missing.iter().any(|id| id == "a") {
                         a1.fetch_add(1, Ordering::SeqCst);
                     }
+                    let released = g1.notified();
+                    tokio::pin!(released);
+                    released.as_mut().enable();
                     e1.notify_one();
-                    g1.notified().await;
+                    tokio::time::timeout(Duration::from_secs(5), released)
+                        .await
+                        .expect("test released first batch fetch");
                     let map: HashMap<String, u32> = missing
                         .into_iter()
                         .map(|id| (id.clone(), if id == "a" { 10 } else { 20 }))
@@ -1123,7 +1213,9 @@ mod tests {
             .await
         });
 
-        entered.notified().await;
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .expect("first batch fetch entered");
 
         let s2 = store.clone();
         let c2 = Arc::clone(&calls);
@@ -1147,8 +1239,26 @@ mod tests {
             .await
         });
 
-        tokio::time::sleep(Duration::from_millis(25)).await;
-        gate.notify_one();
+        let key_a = CacheKey::new(Source::ListenBrainz, &["batch_test", "a"]);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let notified = store.batch_joined.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                let joined = store
+                    .batch_joined_keys
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .contains(key_a.as_str());
+                if joined {
+                    break;
+                }
+                notified.await;
+            }
+        })
+        .await
+        .expect("second batch coalesced onto overlapping id 'a'");
+        gate.notify_waiters();
 
         let r1 = first.await.unwrap().unwrap();
         let r2 = second.await.unwrap().unwrap();
@@ -1191,5 +1301,73 @@ mod tests {
             )
             .await;
         assert_eq!(outage, Err("503 unavailable".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn peek_within_and_chunked_batch_reads() {
+        let (store, clock) = store();
+        let found_key = CacheKey::new(Source::MusicBrainz, &["ns", "artist_rgs", "found"]);
+        let miss_key = CacheKey::new(Source::MusicBrainz, &["ns", "artist_rgs", "miss"]);
+        store.keep(
+            &found_key,
+            Policy::DISCOGRAPHY,
+            &Fetched::Found("ok".to_owned()),
+        );
+        store.keep(&miss_key, Policy::DISCOGRAPHY, &Fetched::<String>::Missing);
+        settle(&store).await;
+
+        let seven_days = Duration::from_secs(7 * 24 * 3_600);
+        // Advance 4 days: past 3-day DISCOGRAPHY fresh TTL, inside 7-day window.
+        clock.advance(4 * 24 * 3_600 * 1_000);
+        assert_eq!(
+            store.peek_within::<String>(&found_key, seven_days).await,
+            Some(Some("ok".to_owned())),
+            "found row inside max_age is accepted past its 3d fresh TTL"
+        );
+        assert_eq!(
+            store.peek_within::<String>(&miss_key, seven_days).await,
+            None,
+            "6h miss must not stretch to 7d max_age"
+        );
+
+        // Advance past 7 days total: found row is now outside max_age.
+        clock.advance(4 * 24 * 3_600 * 1_000);
+        assert_eq!(
+            store.peek_within::<String>(&found_key, seven_days).await,
+            None,
+            "found row older than max_age must miss"
+        );
+
+        // > 500 keys chunk cleanly in both peek_many and held_each.
+        let ids: Vec<String> = (0..525).map(|i| format!("id-{i:04}")).collect();
+        let keys: Vec<CacheKey> = ids
+            .iter()
+            .map(|id| CacheKey::new(Source::MusicBrainz, &["batch", id]))
+            .collect();
+        for (i, key) in keys.iter().enumerate() {
+            if i % 3 == 0 {
+                store.keep(key, Policy::RECORDING_TO_GROUP, &Fetched::Found(i as u32));
+            } else if i % 3 == 1 {
+                store.keep(key, Policy::RECORDING_TO_GROUP, &Fetched::<u32>::Missing);
+            }
+        }
+        settle(&store).await;
+
+        let peeked = store.peek_many::<u32>(&keys).await;
+        assert_eq!(peeked.len(), 525);
+        assert_eq!(peeked[0], Some(Some(0)));
+        assert_eq!(peeked[1], Some(None));
+        assert_eq!(peeked[2], None);
+        assert_eq!(peeked[522], Some(Some(522)));
+
+        let (held, missing) = store
+            .held_each::<u32>(&ids, |id| {
+                CacheKey::new(Source::MusicBrainz, &["batch", id])
+            })
+            .await;
+        assert_eq!(held.len(), 175);
+        assert_eq!(missing.len(), 175);
+        assert_eq!(held.get("id-0522"), Some(&522));
+        assert!(missing.iter().any(|id| id == "id-0524"));
     }
 }

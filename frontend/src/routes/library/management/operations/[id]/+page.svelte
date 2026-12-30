@@ -22,7 +22,7 @@
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
-	import PageHeader from '$lib/ui/PageHeader.svelte';
+	import ListPageHeader from '$lib/ui/ListPageHeader.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import Receipt, { type ReceiptSection } from '$lib/ui/Receipt.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
@@ -45,8 +45,8 @@
 
 	let undoConfirmOpen = $state(false);
 	let mixedUndoOpen = $state(false);
-	let mixedBlocked = $state<LibraryManagementUndoBlockedBundle[]>([]);
-	let mixedClean = $state<LibraryManagementUndoCleanBundle[]>([]);
+	let mixedBlocked = $state.raw<LibraryManagementUndoBlockedBundle[]>([]);
+	let mixedClean = $state.raw<LibraryManagementUndoCleanBundle[]>([]);
 
 	const detail = $derived(opQuery.data ?? null);
 	const items = $derived(resultsQuery.data?.pages.flatMap((page) => page.items) ?? []);
@@ -198,19 +198,21 @@
 <svelte:head><title>Run details - DroppedNeedle</title></svelte:head>
 
 <div class="min-h-[calc(100vh-200px)] pb-16">
-	<PageHeader
-		subtitle={detail
+	<ListPageHeader
+		compact
+		title="Run details"
+		lede={detail
 			? `${isAutomatic ? 'Automatic' : 'Manual'} · ${detail.profile_name}`
 			: 'Loading run details...'}
-		backHref="/library/management?tab=activity"
+		backHref={withBasePath('/library/management?tab=activity')}
 		backLabel="Back to Activity"
+		backStyle="link"
 	>
-		{#snippet title()}Run details{/snippet}
 		{#snippet actions()}
 			{#if canRetry}
 				<Button
 					variant="outline"
-					size="sm"
+					size="display-sm"
 					icon={RotateCcw}
 					loading={replanFailed.isPending}
 					onclick={() => void handleRetry()}
@@ -219,14 +221,19 @@
 				</Button>
 			{/if}
 			{#if canUndo}
-				<Button variant="outline" size="sm" icon={Undo2} onclick={() => (undoConfirmOpen = true)}>
+				<Button
+					variant="outline"
+					size="display-sm"
+					icon={Undo2}
+					onclick={() => (undoConfirmOpen = true)}
+				>
 					Undo...
 				</Button>
 			{/if}
 		{/snippet}
-	</PageHeader>
+	</ListPageHeader>
 
-	<div class="mx-auto max-w-4xl space-y-5 px-4 sm:px-6 lg:px-8">
+	<div class="mx-auto max-w-4xl space-y-5 px-4 pt-2 sm:px-6 lg:px-8">
 		<QueryBoundary query={opQuery} what="this run">
 			{#snippet loading()}
 				<div class="skeleton h-40 w-full rounded-box"></div>
@@ -241,8 +248,8 @@
 				<section class="space-y-2">
 					<h2 class="font-mono text-xs font-semibold tracking-wider text-muted uppercase">
 						Albums ({totalAlbumCount}){#if totalAlbumCount > albumDiffs.length && albumDiffs.length > 0}
-							<span class="ml-1 font-normal normal-case">
-								(showing first {albumDiffs.length})
+							<span class="ml-1 font-normal normal-case tabular-nums">
+								(showing {albumDiffs.length} of {totalAlbumCount})
 							</span>
 						{/if}
 					</h2>
@@ -250,11 +257,11 @@
 						{#if albumDiffs.length === 0}
 							<p class="p-4 text-sm text-muted">No file changes recorded for this run.</p>
 						{:else}
-							<ul class="divide-y divide-base-content/10">
+							<ul class="divide-y divide-line">
 								{#each albumDiffs as diff (diff.key)}
 									<li class="space-y-1 px-4 py-3 text-sm">
 										<div class="flex items-center justify-between gap-2">
-											<span class="font-medium text-title">{diff.title}</span>
+											<span class="font-medium text-base-content">{diff.title}</span>
 											{#if diff.failedCount > 0}
 												<StatusChip size="xs" tone="error">{diff.failedCount} failed</StatusChip>
 											{:else if diff.skippedCount > 0}
@@ -262,7 +269,7 @@
 													{diff.skippedCount} skipped
 												</StatusChip>
 											{:else}
-												<span class="text-xs text-muted">
+												<span class="text-xs tabular-nums text-muted">
 													{diff.fileCount}
 													{diff.fileCount === 1 ? 'file' : 'files'}
 												</span>
@@ -273,7 +280,7 @@
 												{diff.sourceFolder || 'Library'}
 												{#if diff.destFolder && diff.destFolder !== diff.sourceFolder}
 													<ArrowRight class="mx-1 inline size-3" aria-hidden="true" />
-													<span class="text-title">{diff.destFolder}</span>
+													<span class="text-base-content">{diff.destFolder}</span>
 												{/if}
 											</p>
 										{/if}
@@ -282,9 +289,21 @@
 							</ul>
 						{/if}
 					</Card>
+					{#if resultsQuery.hasNextPage}
+						<div class="flex justify-center pt-1">
+							<Button
+								variant="outline"
+								size="sm"
+								loading={resultsQuery.isFetchingNextPage}
+								onclick={() => void resultsQuery.fetchNextPage()}
+							>
+								Load more
+							</Button>
+						</div>
+					{/if}
 				</section>
 
-				<details class="group rounded-box border border-base-content/10">
+				<details class="group rounded-box border border-line">
 					<summary
 						class="flex cursor-pointer list-none items-center justify-between px-4 py-2.5 text-xs font-medium text-muted"
 					>
@@ -294,9 +313,7 @@
 							aria-hidden="true"
 						/>
 					</summary>
-					<div
-						class="space-y-1 border-t border-base-content/10 px-4 py-2.5 font-mono text-xs text-muted"
-					>
+					<div class="space-y-1 border-t border-line px-4 py-2.5 font-mono text-xs text-muted">
 						<p>Run ID: {loadedDetail.job_id}</p>
 						<p>Mode: {loadedDetail.mode}</p>
 						<p>Origin: {loadedDetail.origin}</p>

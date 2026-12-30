@@ -4,9 +4,6 @@
 //! the async runtime, the listener and the stop signal. Everything the
 //! server is made of is wired in `droppedneedle::bootstrap`.
 
-#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
-
 mod health_check;
 
 use droppedneedle::{bootstrap, docs::ApiDoc, upgrade_mode::ToolCommand};
@@ -44,9 +41,10 @@ const TOOLING_ROUTES_ARG: &str = "--tooling-routes";
 fn tune_allocator() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
-        // Safety: mallopt only adjusts global tuning knobs; the parameters
+        // SAFETY: mallopt only adjusts global tuning knobs; the parameters
         // are valid and failure is a non-fatal 0 return.
         let arena_result = unsafe { libc::mallopt(libc::M_ARENA_MAX, 1) };
+        // SAFETY: as above; M_TRIM_THRESHOLD adjusts a global glibc malloc knob.
         let trim_result = unsafe { libc::mallopt(libc::M_TRIM_THRESHOLD, 128 * 1024) };
         if arena_result == 0 || trim_result == 0 {
             tracing::debug!("allocator tuning not applied; running on malloc defaults");

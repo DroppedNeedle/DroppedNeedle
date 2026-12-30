@@ -149,22 +149,28 @@ pub struct SpotifyPlaylistListResponse {
     pub playlists: Vec<SpotifyPlaylistItem>,
     /// The caller's Liked Songs.
     pub liked_songs: SpotifyLikedSongs,
+    /// The caller's saved albums.
+    pub saved_albums: SpotifySavedAlbums,
+    /// The artists the caller follows.
+    pub followed_artists: SpotifyFollowedArtists,
 }
 
-/// Whether a Spotify link may read Liked Songs.
+/// Whether the caller's Spotify link carries the OAuth scope for an import
+/// surface. A link made before a scope was added keeps working for other
+/// surfaces until the user reconnects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum LikedSongsAccess {
-    /// The link was granted Liked Songs.
+pub enum SpotifyScopeAccess {
+    /// The link carries the required scope.
     Ready,
-    /// The link was made before Liked Songs could be read: connect again.
+    /// The link predates the scope; the user must connect Spotify again.
     NeedsReconnect,
 }
 
-impl LikedSongsAccess {
-    /// What `link` may do.
-    pub fn of(link: &super::spotify_oauth::SpotifyConnection) -> Self {
-        if link.reads_liked_songs() {
+impl SpotifyScopeAccess {
+    /// Access for a link based on whether it carries the required scope.
+    pub fn from_ready(ready: bool) -> Self {
+        if ready {
             Self::Ready
         } else {
             Self::NeedsReconnect
@@ -176,13 +182,41 @@ impl LikedSongsAccess {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct SpotifyLikedSongs {
     /// Whether the link may read them.
-    pub access: LikedSongsAccess,
+    pub access: SpotifyScopeAccess,
     /// How many there are, when the link may read them.
     pub track_count: Option<i64>,
     /// Internal playlist id when already imported, else null.
     pub imported_playlist_id: Option<String>,
     /// The imported playlist is kept in sync.
     pub synced: bool,
+}
+
+/// The caller's saved albums, as the Import page lists them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct SpotifySavedAlbums {
+    /// Whether the link may read them: the permission Liked Songs needs.
+    pub access: SpotifyScopeAccess,
+    /// How many there are, when the link may read them.
+    pub album_count: Option<i64>,
+    /// An import of them is queued or running.
+    pub importing: bool,
+    /// Why the latest import failed, when it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<super::jobs::ImportFailureReason>,
+}
+
+/// The artists the caller follows on Spotify, as the Import page lists them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct SpotifyFollowedArtists {
+    /// Whether the link may read them (`user-follow-read`).
+    pub access: SpotifyScopeAccess,
+    /// How many there are, when the link may read them.
+    pub artist_count: Option<i64>,
+    /// An import of them is queued or running.
+    pub importing: bool,
+    /// Why the latest import failed, when it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<super::jobs::ImportFailureReason>,
 }
 
 /// The caller's own Spotify link.
@@ -192,8 +226,10 @@ pub struct SpotifyLink {
     pub linked: bool,
     /// The Spotify account's display name, when linked.
     pub username: Option<String>,
-    /// Whether the link may read Liked Songs; null when not linked.
-    pub liked_songs: Option<LikedSongsAccess>,
+    /// Whether the link may read Liked Songs and saved albums; null when not linked.
+    pub liked_songs: Option<SpotifyScopeAccess>,
+    /// Whether the link may read followed artists; null when not linked.
+    pub followed_artists: Option<SpotifyScopeAccess>,
 }
 
 /// Import start.

@@ -563,7 +563,7 @@ export const getLibraryAlbumCopiesQuery = (
 		};
 	});
 
-const ALBUM_TRACKS_PAGE = { limit: 500 };
+const ALBUM_TRACKS_PAGE = { limit: 1000 };
 
 export const getLibraryAlbumTracksQuery = (getAlbumId: Getter<string>) =>
 	createQuery(() => {

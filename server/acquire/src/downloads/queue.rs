@@ -11,12 +11,13 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::journal::Journal;
-use super::queue_rows::{ActivitySummary, ListFilter, QueueTask, Stopped, TaskFacts, Viewer};
+use super::queue_rows::{
+    ActivitySummary, HELD_CHECK_CHUNK, ListFilter, QueueTask, Stopped, TaskFacts, Viewer,
+};
 use super::reasons::{DecisionReason, task_reason};
 use super::state::TaskStatus;
 use super::store::{QuarantineRow, TaskRow};
 use super::watchdog::RetryPolicy;
-use crate::dispatch::DispatchOrigin;
 use crate::downloads::worker::{DownloadWorker, NextSourceError, RetryError};
 use crate::probes::{DownloadClientIssue, ProbeCache, all_sources_blocked, blocking_client_issues};
 use crate::reason::Reason;
@@ -55,8 +56,6 @@ pub struct TaskView {
     pub next_retry_at: Option<f64>,
     /// Automatic retries allowed in all (0 when auto-retry is off).
     pub retry_max: i64,
-    /// The whole retry backoff schedule in minutes.
-    pub retry_ladder_minutes: Vec<i64>,
     /// Sources a task may try in all.
     pub attempt_total: i64,
     /// Why the task sits where it does, when it needs saying.
@@ -76,13 +75,15 @@ pub struct DownloadQueue {
 
 /// Whether the retry sweep will pick the task up again by itself.
 fn will_auto_retry(policy: &RetryPolicy, task: &TaskRow, held: bool) -> Option<f64> {
-    if held || task.origin == DispatchOrigin::Upgrade {
+    if held {
         return None;
     }
     policy.next_retry_at(
         u32::try_from(task.retry_count.max(0)).unwrap_or(u32::MAX),
         task.completed_at.unwrap_or(task.updated_at),
         task.status.as_str(),
+        task.outcome_code,
+        task.origin,
     )
 }
 
@@ -115,6 +116,15 @@ impl DownloadQueue {
         } else {
             (Vec::new(), paused)
         }
+    }
+
+    /// The whole retry backoff schedule in minutes, or empty while download
+    /// settings cannot be read.
+    pub fn retry_ladder_minutes(&self) -> Vec<i64> {
+        self.worker
+            .current_config()
+            .map(|config| config.retry.ladder_minutes())
+            .unwrap_or_default()
     }
 
     /// The viewer's tasks, active first then newest first, with their reasons,
@@ -205,7 +215,8 @@ impl DownloadQueue {
     }
 
     /// Hide the viewer's settled tasks that will not run again from the
-    /// Downloads page (`DownloadStore::clear_history`), either for one album
+    /// Downloads page (`DownloadStore::clear_history_candidates` +
+    /// `DownloadStore::hide_cleared_candidates`), either for one album
     /// when `release_group_mbid` is given or for the whole queue otherwise;
     /// nothing is deleted. While the download settings do not read, nothing
     /// is hidden: which failures still retry cannot be told.
@@ -221,20 +232,42 @@ impl DownloadQueue {
             .retry;
         let owner = viewer.owner_filter().map(str::to_owned);
         let release_group_mbid = release_group_mbid.map(str::to_owned);
-        let clock = self.journal.db().clock().clone();
-        let cleared = self
+        let read_policy = policy.clone();
+        let candidates = self
             .journal
-            .run_foreground("downloads.clear", move |store| {
-                store.clear_history(
+            .read_long("downloads.clear.candidates", move |store| {
+                store.clear_history_candidates(
                     owner.as_deref(),
                     release_group_mbid.as_deref(),
-                    i64::from(policy.auto_retry_max()),
-                    |task| will_auto_retry(&policy, task, false).is_some(),
-                    crate::db::unix_secs_f64(clock.as_ref()),
+                    &read_policy,
                 )
             })
             .await
             .map_err(unavailable)?;
+        if candidates.is_empty() {
+            return Ok(0);
+        }
+        let use_background = candidates.len() > HELD_CHECK_CHUNK;
+        let clock = self.journal.db().clock().clone();
+        let mut cleared = 0;
+        for chunk in candidates.chunks(HELD_CHECK_CHUNK) {
+            let chunk_ids = chunk.to_vec();
+            let chunk_policy = policy.clone();
+            let chunk_clock = clock.clone();
+            let write = move |store: &super::store::DownloadStore<'_>| {
+                store.hide_cleared_candidates(
+                    &chunk_ids,
+                    &chunk_policy,
+                    crate::db::unix_secs_f64(chunk_clock.as_ref()),
+                )
+            };
+            cleared += if use_background {
+                self.journal.run("downloads.clear", write).await
+            } else {
+                self.journal.run_foreground("downloads.clear", write).await
+            }
+            .map_err(unavailable)?;
+        }
         if cleared > 0 {
             tracing::info!(user_id = %viewer.user_id, cleared, "downloads hidden by clear");
         }
@@ -405,17 +438,11 @@ impl DownloadQueue {
         // While the download settings do not read, the views leave the
         // retry schedule out instead of failing the page.
         let config = self.worker.current_config();
-        let retry_max = config
-            .as_ref()
-            .map_or(0, |config| i64::from(config.retry.auto_retry_max()));
-        let ladder = config
-            .as_ref()
-            .map(|config| config.retry.ladder_minutes())
-            .unwrap_or_default();
         let attempt_total = config
             .as_ref()
             .map(|config| config.max_failover_attempts)
             .unwrap_or_default();
+        let settings_readable = self.worker.settings_readable();
         let no_source = !self.worker.readiness().can_acquire();
         let library_wait = self.worker.library_wait();
         Ok(rows
@@ -436,8 +463,13 @@ impl DownloadQueue {
                 // A library wait says more than a copy that gave way.
                 .filter(|reason| *reason != Reason::QueueGaveWay || library_wait.is_none())
                 .or_else(|| {
-                    if row.task.status == TaskStatus::Queued && no_source {
-                        return Some(Reason::NoDownloadSource);
+                    if row.task.status == TaskStatus::Queued {
+                        if !settings_readable {
+                            return Some(Reason::SettingsUnreadable);
+                        }
+                        if no_source {
+                            return Some(Reason::NoDownloadSource);
+                        }
                     }
                     if row.task.status.is_terminal() {
                         return None;
@@ -449,6 +481,13 @@ impl DownloadQueue {
                 });
                 // Tasks paused on a held-file review show no countdown: it
                 // would never fire.
+                let retry_max = config.as_ref().map_or(0, |config| {
+                    i64::from(
+                        config
+                            .retry
+                            .effective_max_attempts(row.task.outcome_code, row.task.origin),
+                    )
+                });
                 let next_retry_at = config.as_ref().and_then(|config| {
                     will_auto_retry(&config.retry, &row.task, facts.held_for_review)
                 });
@@ -457,7 +496,6 @@ impl DownloadQueue {
                     facts,
                     next_retry_at,
                     retry_max,
-                    retry_ladder_minutes: ladder.clone(),
                     attempt_total,
                     reason,
                     reason_text,

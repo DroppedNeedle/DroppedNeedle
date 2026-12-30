@@ -41,14 +41,13 @@
 //!   `Retry-After: 1`.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
 use thiserror::Error;
 use tokio::io::AsyncReadExt as _;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use super::engine::ChunkStream;
 use super::leases::{OwnedDirectLease, TranscodeGate, TranscodeLease};
@@ -81,7 +80,7 @@ pub fn default_bitrate_kbps(format: &str) -> i64 {
 /// [`MIN_BITRATE_KBPS`].
 pub fn out_bitrate_kbps(format: &str, client_cap_kbps: Option<i64>, server_max_kbps: i64) -> i64 {
     let wanted = match client_cap_kbps {
-        Some(cap) if cap > 0 => cap,
+        Some(cap) if cap > 0 && cap < UNCAPPED_SENTINEL_KBPS => cap,
         _ => default_bitrate_kbps(format),
     };
     wanted.min(server_max_kbps).max(MIN_BITRATE_KBPS)
@@ -90,9 +89,34 @@ pub fn out_bitrate_kbps(format: &str, client_cap_kbps: Option<i64>, server_max_k
 /// Lowest output bitrate, in kbps.
 pub const MIN_BITRATE_KBPS: i64 = 64;
 
-/// "No cap" sentinel for a 0 or unset client bitrate.
-/// Finamp sends 999999999 to mean uncapped, which lands under this the same way.
-pub const NO_CAP_BITRATE_KBPS: i64 = 1_000_000_000;
+/// Client bitrate ceilings at or above this threshold (100 Mbps) are treated as
+/// uncapped sentinels (e.g. Finamp's `999999999`).
+pub const UNCAPPED_SENTINEL_KBPS: i64 = 100_000;
+
+/// Effective source bitrate in kbps: the stored tag bitrate when positive, else
+/// derived from `file_size_bytes` and `duration_seconds` when both are positive
+/// and the estimate fits within `1..=(i64::MAX / 1000)` so downstream bps
+/// conversions never overflow or saturate.
+pub fn effective_bitrate_kbps(
+    bitrate_kbps: Option<i64>,
+    file_size_bytes: Option<u64>,
+    duration_seconds: f64,
+) -> Option<i64> {
+    if let Some(kbps) = bitrate_kbps.filter(|&k| k > 0) {
+        return Some(kbps);
+    }
+    let bytes = file_size_bytes.filter(|&n| n > 0)?;
+    if !duration_seconds.is_finite() || duration_seconds <= 0.0 {
+        return None;
+    }
+    let est = ((bytes as f64) * 8.0 / duration_seconds / 1000.0).round();
+    let max_kbps = i64::MAX / 1000;
+    if !est.is_finite() || !(1.0..=(max_kbps as f64)).contains(&est) {
+        return None;
+    }
+    let derived = est as i64;
+    (derived > 0 && derived <= max_kbps).then_some(derived)
+}
 
 /// Stream read size (64 KiB).
 pub const STREAM_CHUNK_SIZE: usize = 64 * 1024;
@@ -168,6 +192,9 @@ pub struct TrackInfo {
     pub bitrate_kbps: Option<i64>,
     /// Source duration in seconds.
     pub duration_seconds: f64,
+    /// Source file size in bytes, when known, used to derive bitrate when
+    /// `bitrate_kbps` is absent or zero.
+    pub file_size_bytes: Option<u64>,
 }
 
 /// The settings fields `decide()` reads. Minimal mirror of the `connect_apps`
@@ -288,15 +315,25 @@ pub fn decide(
     }
 
     let client_ceiling = match max_bitrate_kbps {
-        Some(capped) if capped > 0 => capped,
-        _ => NO_CAP_BITRATE_KBPS,
+        Some(capped) if capped > 0 && capped < UNCAPPED_SENTINEL_KBPS => Some(capped),
+        _ => None,
     };
     let source_format = track.file_format.to_lowercase();
     let requested = requested_format.unwrap_or("").to_lowercase();
     let codec_mismatch = !requested.is_empty() && requested != "raw" && requested != source_format;
-    let over_ceiling = client_ceiling < track.bitrate_kbps.unwrap_or(0);
+    let source_kbps = effective_bitrate_kbps(
+        track.bitrate_kbps,
+        track.file_size_bytes,
+        track.duration_seconds,
+    );
+    let over_ceiling = match (client_ceiling, source_kbps) {
+        (Some(cap), Some(src)) => cap < src,
+        (Some(_), None) => true,
+        (None, _) => false,
+    };
+    let seek_requested = start_seconds.is_finite() && start_seconds > 0.0;
 
-    if !codec_mismatch && !over_ceiling {
+    if !codec_mismatch && !over_ceiling && !seek_requested {
         return StreamPlan::Direct {
             source_duration_seconds: duration,
         };
@@ -309,15 +346,15 @@ pub fn decide(
         "flac" => OutFormat::Flac,
         _ => settings.default_format,
     };
-    let bitrate = out_bitrate_kbps(
-        out_format.name(),
-        max_bitrate_kbps,
-        settings.max_bitrate_kbps,
-    );
+    let bitrate = out_bitrate_kbps(out_format.name(), client_ceiling, settings.max_bitrate_kbps);
     StreamPlan::Transcode {
         out_format,
         out_bitrate_kbps: bitrate,
-        start_seconds: start_seconds.max(0.0),
+        start_seconds: if start_seconds.is_finite() {
+            start_seconds.max(0.0)
+        } else {
+            0.0
+        },
         source_duration_seconds: duration,
     }
 }
@@ -435,6 +472,7 @@ pub fn estimate_size(plan: &StreamPlan) -> Option<u64> {
 
 /// The first `ffmpeg` executable on `PATH`, or `None` when there is none.
 /// The server looks once, at boot; whether it found one is whether it can transcode.
+#[allow(clippy::disallowed_methods)] // Probes PATH at boot to locate the ffmpeg binary.
 pub fn ffmpeg_on_path() -> Option<PathBuf> {
     std::env::var_os("PATH").and_then(|paths| {
         std::env::split_paths(&paths)
@@ -481,6 +519,9 @@ pub enum TranscodeError {
     /// ffmpeg I/O failed. The detail is a static context string, never a path.
     #[error("transcode I/O failed: {0}")]
     Io(String),
+    /// ffmpeg exited unsuccessfully or timed out waiting to exit.
+    #[error("ffmpeg failed: {0}")]
+    Failed(String),
     /// `stream` was called with a direct plan; a programming error, since the
     /// gateway serves direct plans itself without touching this engine.
     #[error("plan is direct; nothing to transcode")]
@@ -505,8 +546,8 @@ pub trait FfmpegChild: Send + 'static {
     ) -> impl Future<Output = Result<Option<Vec<u8>>, TranscodeError>> + Send;
 
     /// Settle after EOF: wait for the exit (at most [`EXIT_WAIT`], then
-    /// kill) and log a nonzero one with the captured stderr.
-    fn finish(&mut self) -> impl Future<Output = ()> + Send;
+    /// kill) and report any nonzero status, wait error, or exit timeout.
+    fn finish(&mut self) -> impl Future<Output = Result<(), TranscodeError>> + Send;
 
     /// Kill the child and wait until it is reaped.
     fn stop(&mut self) -> impl Future<Output = ()> + Send;
@@ -628,9 +669,10 @@ impl FfmpegChild for ProcessChild {
         }
     }
 
-    async fn finish(&mut self) {
+    async fn finish(&mut self) -> Result<(), TranscodeError> {
         match tokio::time::timeout(EXIT_WAIT, self.child.wait()).await {
-            Ok(Ok(status)) if !status.success() => {
+            Ok(Ok(status)) if status.success() => Ok(()),
+            Ok(Ok(status)) => {
                 let detail = self
                     .stderr_text
                     .lock()
@@ -641,10 +683,26 @@ impl FfmpegChild for ProcessChild {
                     stderr = %detail,
                     "ffmpeg exited nonzero",
                 );
+                let reason = match status.code() {
+                    Some(code) => format!("exited with status {code}"),
+                    None => "terminated by signal".to_owned(),
+                };
+                Err(TranscodeError::Failed(reason))
             }
-            Ok(Ok(_)) => {}
-            Ok(Err(error)) => tracing::warn!(%error, "ffmpeg exit could not be read"),
-            Err(_) => self.stop().await,
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "ffmpeg exit could not be read");
+                Err(TranscodeError::Io(sanitized_io_detail(&error)))
+            }
+            Err(_) => {
+                tracing::warn!(
+                    timeout_seconds = EXIT_WAIT.as_secs(),
+                    "ffmpeg did not exit after stdout EOF",
+                );
+                self.stop().await;
+                Err(TranscodeError::Failed(
+                    "timed out waiting for exit".to_owned(),
+                ))
+            }
         }
     }
 
@@ -743,21 +801,20 @@ struct Held {
 /// for a whole one.
 fn start<C: FfmpegChild>(child: C, held: Held) -> ChunkStream {
     let (chunks, receiver) = mpsc::channel(1);
-    let complete = Arc::new(AtomicBool::new(false));
-    tokio::spawn(pump(child, chunks, held, Arc::clone(&complete)));
-    futures_util::stream::unfold(Some(receiver), move |state| {
-        let complete = Arc::clone(&complete);
-        async move {
-            let mut receiver = state?;
-            match receiver.recv().await {
-                Some(Ok(bytes)) => Some((Ok(bytes), Some(receiver))),
-                Some(Err(error)) => Some((Err(std::io::Error::other(error.to_string())), None)),
-                None if complete.load(Ordering::Acquire) => None,
-                None => Some((
-                    Err(std::io::Error::other(TranscodeError::Idle.to_string())),
+    let (terminal_tx, terminal_rx) = oneshot::channel();
+    tokio::spawn(pump(child, chunks, held, terminal_tx));
+    futures_util::stream::unfold(Some((receiver, terminal_rx)), move |state| async move {
+        let (mut receiver, terminal_rx) = state?;
+        match receiver.recv().await {
+            Some(bytes) => Some((Ok(bytes), Some((receiver, terminal_rx)))),
+            None => match terminal_rx.await {
+                Ok(Ok(())) => None,
+                Ok(Err(error)) => Some((Err(std::io::Error::other(error.to_string())), None)),
+                Err(_) => Some((
+                    Err(std::io::Error::other("transcode task stopped unexpectedly")),
                     None,
                 )),
-            }
+            },
         }
     })
     .fuse()
@@ -777,13 +834,14 @@ enum End {
 }
 
 /// Move ffmpeg's stdout into `chunks` until EOF, failure, a dropped body or
-/// the idle deadline, then settle or stop the child and drop `held`. It
-/// logs how it ended when that was not EOF or a dropped body.
+/// the idle deadline, then settle or stop the child, drop `held`, and deliver
+/// the terminal status on `terminal`. It logs how it ended when that was not
+/// a successful EOF or a dropped body.
 async fn pump<C: FfmpegChild>(
     mut child: C,
-    chunks: mpsc::Sender<Result<Vec<u8>, TranscodeError>>,
+    chunks: mpsc::Sender<Vec<u8>>,
     held: Held,
-    complete: Arc<AtomicBool>,
+    terminal: oneshot::Sender<Result<(), TranscodeError>>,
 ) {
     let end = loop {
         let read = tokio::select! {
@@ -796,7 +854,7 @@ async fn pump<C: FfmpegChild>(
             Ok(Err(error)) => break End::Failed(error),
             Err(_) => break End::Failed(TranscodeError::ReadTimeout),
         };
-        match tokio::time::timeout(IDLE_DEADLINE, chunks.send(Ok(bytes))).await {
+        match tokio::time::timeout(IDLE_DEADLINE, chunks.send(bytes)).await {
             Ok(Ok(())) => {}
             Ok(Err(_)) => break End::Gone,
             Err(_) => break End::Idle,
@@ -804,9 +862,12 @@ async fn pump<C: FfmpegChild>(
     };
     match end {
         End::Eof => {
-            child.finish().await;
+            let outcome = child.finish().await;
+            if let Err(ref error) = outcome {
+                tracing::warn!(%error, "transcode exited unsuccessfully");
+            }
             drop(held);
-            complete.store(true, Ordering::Release);
+            let _ = terminal.send(outcome);
         }
         End::Gone => {
             child.stop().await;
@@ -816,7 +877,7 @@ async fn pump<C: FfmpegChild>(
             tracing::warn!(%error, "transcode failed");
             child.stop().await;
             drop(held);
-            let _ = chunks.try_send(Err(error));
+            let _ = terminal.send(Err(error));
         }
         End::Idle => {
             tracing::info!(
@@ -825,6 +886,7 @@ async fn pump<C: FfmpegChild>(
             );
             child.stop().await;
             drop(held);
+            let _ = terminal.send(Err(TranscodeError::Idle));
         }
     }
 }

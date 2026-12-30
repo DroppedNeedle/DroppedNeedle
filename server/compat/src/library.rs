@@ -20,7 +20,7 @@ use droppedneedle_catalog::collections::store::play_marks::MarkScope;
 use droppedneedle_catalog::collections::store::playlists::NewEntry;
 use droppedneedle_catalog::collections::store::ratings::{ItemRating, RatedKind};
 use droppedneedle_catalog::collections::{CollectionsState, error::CollectionsError};
-use droppedneedle_catalog::jam::{JamError, JamService};
+use droppedneedle_catalog::jam::JamService;
 use droppedneedle_catalog::local::edition_tracks::album_tracks;
 use droppedneedle_catalog::local::player::{
     AlbumArtistCredit, AlbumOrder, AlbumQuery, PlayStat, PlayedValues, PlayerAlbum, PlayerIds,
@@ -28,15 +28,16 @@ use droppedneedle_catalog::local::player::{
 };
 use droppedneedle_catalog::local::store::LocalCatalog;
 use droppedneedle_catalog::local::stores::{
-    ArtistRecord, ArtistScope, ArtistSort, GenreRecord, LyricsPort, StoreError,
+    ArtistRecord, ArtistScope, ArtistSort, GenreRecord, LyricsPort,
 };
 use droppedneedle_catalog::local::view::LibraryView;
 use droppedneedle_catalog::metadata::Catalog;
 use droppedneedle_catalog::metadata::song_links;
 use droppedneedle_kernel::db::DbError;
-use droppedneedle_kernel::error::{ApiError, Unavailable};
 use droppedneedle_library::tags::lyrics::Lyrics;
 
+pub use crate::error::CompatError;
+pub(crate) use crate::error::api_error;
 use crate::sound::CompatSound;
 use crate::sql;
 use crate::user_settings::UserSettings;
@@ -45,164 +46,6 @@ use droppedneedle_catalog::discover::listening::kept_neighbours;
 use droppedneedle_kernel::platform::Platform;
 use droppedneedle_kernel::runtime_config::sections::SoundAnalysisSettings;
 use droppedneedle_library::sound::SoundAnalysis;
-
-/// A compat read or write failed. Client faults keep their kind so each
-/// protocol answers its own code (Subsonic 70/50/10/0, Jellyfin
-/// 404/403/400/409); server faults go to the log only and answer the
-/// fixed internal message, a busy database as 503 with `Retry-After` and
-/// anything else as 500.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CompatError {
-    /// The item does not exist (or is another user's private playlist).
-    NotFound,
-    /// The item is not the caller's to change.
-    Forbidden,
-    /// Bad input; the message is user-safe.
-    Invalid(String),
-    /// Valid input against the wrong state; the message is user-safe.
-    Conflict(String),
-    /// The database was too busy to answer in time; the text is for the
-    /// log only.
-    Busy(String),
-    /// Server fault; the text is for the log only.
-    Internal(String),
-}
-
-impl std::fmt::Display for CompatError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NotFound => f.write_str("not found"),
-            Self::Forbidden => f.write_str("not allowed"),
-            Self::Invalid(message)
-            | Self::Conflict(message)
-            | Self::Busy(message)
-            | Self::Internal(message) => f.write_str(message),
-        }
-    }
-}
-
-/// A compat failure as a `/api/v3` route answers it: busy as 503, a
-/// missing item as 404, anything else as 500.
-pub(crate) fn api_error(error: CompatError) -> ApiError {
-    match error {
-        CompatError::Busy(cause) => ApiError::unavailable(Unavailable::ServerBusy, cause),
-        CompatError::NotFound => ApiError::not_found(),
-        other => ApiError::internal(format!("compat read failed: {other:?}")),
-    }
-}
-
-impl From<DbError> for CompatError {
-    fn from(error: DbError) -> Self {
-        match error {
-            DbError::Busy { .. } => Self::Busy(error.to_string()),
-            other => Self::Internal(other.to_string()),
-        }
-    }
-}
-
-impl From<StoreError> for CompatError {
-    fn from(error: StoreError) -> Self {
-        match error {
-            StoreError::Busy(_) => Self::Busy(error.to_string()),
-            StoreError::Internal(_) => Self::Internal(error.to_string()),
-        }
-    }
-}
-
-impl From<droppedneedle_catalog::collections::db::StoreError> for CompatError {
-    fn from(error: droppedneedle_catalog::collections::db::StoreError) -> Self {
-        use droppedneedle_catalog::collections::db::StoreError as CollectionsStoreError;
-        match error {
-            CollectionsStoreError::Busy(_) => Self::Busy(error.to_string()),
-            CollectionsStoreError::Internal(_) => Self::Internal(error.to_string()),
-        }
-    }
-}
-
-impl From<CollectionsError> for CompatError {
-    fn from(error: CollectionsError) -> Self {
-        match error {
-            CollectionsError::NotFound => Self::NotFound,
-            CollectionsError::Forbidden { .. } => Self::Forbidden,
-            CollectionsError::InvalidInput { message } => Self::Invalid(message),
-            CollectionsError::Conflict { message } => Self::Conflict(message),
-            CollectionsError::Busy { operation } => {
-                Self::Busy(format!("collections database busy during {operation}"))
-            }
-            CollectionsError::Internal { cause } => {
-                Self::Internal(format!("collections failed: {cause}"))
-            }
-        }
-    }
-}
-
-impl From<JamError> for CompatError {
-    fn from(error: JamError) -> Self {
-        match error {
-            JamError::NotFound => Self::NotFound,
-            JamError::NotAllowed(_) => Self::Forbidden,
-            // A conflict too: it would go out as code 0, which Feishin takes
-            // for a success, so a full Jam would seem to have taken the song.
-            JamError::Invalid(_) | JamError::PlaysElsewhere | JamError::Conflict(_) => {
-                Self::Invalid(error.to_string())
-            }
-            JamError::Db(error) => error.into(),
-            JamError::Library(error) => error.into(),
-        }
-    }
-}
-
-impl CompatError {
-    /// The Subsonic code and user-safe message for a client fault (not
-    /// found, not allowed, bad input); `None` for a server fault, which is
-    /// logged and answered with code 0 and the fixed message.
-    pub fn client_error(&self) -> Option<(u8, String)> {
-        use crate::subsonic::error::{GENERIC, NOT_AUTHORIZED, NOT_FOUND, PARAM_MISSING};
-        match self {
-            Self::NotFound => Some((NOT_FOUND, "The requested data was not found.".to_owned())),
-            Self::Forbidden => Some((
-                NOT_AUTHORIZED,
-                "User is not authorized for the given operation.".to_owned(),
-            )),
-            Self::Invalid(message) => Some((PARAM_MISSING, message.clone())),
-            Self::Conflict(message) => Some((GENERIC, message.clone())),
-            Self::Busy(_) | Self::Internal(_) => None,
-        }
-    }
-
-    /// The error of a step taken after the request already wrote. A busy
-    /// answer tells an app nothing was done and to ask again, which would
-    /// repeat the write, so busy here answers as a failure.
-    pub fn after_write(self) -> Self {
-        match self {
-            Self::Busy(cause) => Self::Internal(format!("{cause}, after the request wrote")),
-            other => other,
-        }
-    }
-}
-
-impl From<CompatError> for crate::jellyfin::views::WriteRefusal {
-    fn from(error: CompatError) -> Self {
-        use crate::jellyfin::views::WriteRefusal;
-        match error {
-            CompatError::NotFound => WriteRefusal::NotFound,
-            CompatError::Forbidden => WriteRefusal::Forbidden,
-            CompatError::Invalid(_) => WriteRefusal::Invalid,
-            CompatError::Conflict(_) => WriteRefusal::Conflict,
-            CompatError::Busy(cause) => WriteRefusal::Busy(cause),
-            CompatError::Internal(cause) => WriteRefusal::Failed(cause),
-        }
-    }
-}
-
-impl From<CompatError> for crate::jellyfin::views::ReadFailed {
-    fn from(error: CompatError) -> Self {
-        match error {
-            CompatError::Busy(cause) => Self::Busy(cause),
-            other => Self::Failed(other.to_string()),
-        }
-    }
-}
 
 /// Cover bytes plus content type.
 pub type ImageBytes = (Vec<u8>, String);
@@ -265,42 +108,6 @@ const TILE_SOURCE_SIZE: &str = "500";
 const TILE_ENTRIES: usize = 100;
 /// Albums asked for a cover before giving up on a full grid.
 const TILE_ALBUMS: usize = 8;
-/// Largest cover decoded for a tile, a decompression-bomb guard.
-const TILE_MAX_PIXELS: u64 = 40_000_000;
-
-/// Four covers as one square JPEG, two by two in order, each cropped to
-/// fill its tile. None when a cover is too large or does not decode.
-fn tile_covers(covers: &[ImageBytes]) -> Option<ImageBytes> {
-    use image::{ImageReader, RgbImage, codecs::jpeg::JpegEncoder, imageops};
-    use std::io::Cursor;
-
-    let mut canvas = RgbImage::new(TILE_SIDE * 2, TILE_SIDE * 2);
-    for (index, (bytes, _)) in (0u32..).zip(covers.iter().take(TILE_COUNT)) {
-        let format = image::guess_format(bytes).ok()?;
-        let (width, height) = ImageReader::with_format(Cursor::new(bytes), format)
-            .into_dimensions()
-            .ok()?;
-        if u64::from(width) * u64::from(height) > TILE_MAX_PIXELS {
-            return None;
-        }
-        let tile = ImageReader::with_format(Cursor::new(bytes), format)
-            .decode()
-            .ok()?
-            .resize_to_fill(TILE_SIDE, TILE_SIDE, imageops::FilterType::Triangle)
-            .to_rgb8();
-        imageops::replace(
-            &mut canvas,
-            &tile,
-            i64::from(index % 2 * TILE_SIDE),
-            i64::from(index / 2 * TILE_SIDE),
-        );
-    }
-    let mut out = Vec::new();
-    canvas
-        .write_with_encoder(JpegEncoder::new_with_quality(&mut out, 85))
-        .ok()?;
-    Some((out, "image/jpeg".to_owned()))
-}
 
 /// The version an album's cover id carries: eight hex digits of what
 /// chooses the picture the cover read serves, so a change to any of them
@@ -346,7 +153,7 @@ impl CompatLibrary {
                 db.clone(),
                 platform.clock.clone(),
             ),
-            facts: KeptFacts::new(db.clone(), platform.clock.clone()),
+            facts: catalog_setup.metadata.catalog.facts().clone(),
             catalog: catalog_setup.local.catalog.clone(),
             collections: catalog_setup.collections.clone(),
             jams: catalog_setup.jams.clone(),
@@ -380,6 +187,48 @@ impl CompatLibrary {
         Ok((artists, total))
     }
 
+    /// Hydrate curated sound tag labels (`library_track_sound_tags`) for a
+    /// page of tracks in one batched SQLite read. Returns an empty map with
+    /// zero DB work when sound analysis is disabled or `track_ids` is empty.
+    pub async fn track_sound_tags(
+        &self,
+        track_ids: &[String],
+    ) -> Result<HashMap<String, Vec<String>>, CompatError> {
+        if track_ids.is_empty() || !self.sound.is_enabled() {
+            return Ok(HashMap::new());
+        }
+        let ids_json = serde_json::to_string(track_ids)
+            .map_err(|err| CompatError::Internal(err.to_string()))?;
+        let rows = self
+            .sound
+            .db()
+            .read("compat.track_sound_tags", move |conn| {
+                let version = droppedneedle_library::sound::serving_version_on(conn)?;
+                let mut stmt = conn.prepare_cached(sql::TRACK_SOUND_TAGS.text())?;
+                let rows = stmt
+                    .query_map(
+                        rusqlite::params![version, ids_json],
+                        sql::TrackSoundTagRow::read,
+                    )?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok::<_, DbError>(rows)
+            })
+            .await?;
+        let mut out: HashMap<String, Vec<String>> = HashMap::new();
+        for row in rows {
+            let entry = out.entry(row.local_track_id).or_default();
+            if entry.len() >= 5 {
+                continue;
+            }
+            let label = droppedneedle_library::sound::CuratedSoundTag::from_slug(&row.tag_slug)
+                .map_or(row.tag_slug, |tag| tag.label().to_owned());
+            if !entry.contains(&label) {
+                entry.push(label);
+            }
+        }
+        Ok(out)
+    }
+
     /// The library tracks a sound search grows from for `seed`: a track
     /// itself, an album's tracks, an artist's first [`ARTIST_SEED_TRACKS`]
     /// in album order of those `view` keeps.
@@ -389,8 +238,8 @@ impl CompatLibrary {
         seed: SoundSeed<'_>,
     ) -> Result<Vec<String>, CompatError> {
         let tracks = match seed {
-            SoundSeed::Track(id) => return Ok(vec![id.to_owned()]),
-            SoundSeed::Album(id) => self.album_tracks(id).await?,
+            SoundSeed::Track(id) => self.tracks_in_order(view, &[id.to_owned()]).await?,
+            SoundSeed::Album(id) => self.album_tracks_for(view, id).await?,
             SoundSeed::Artist(id) => {
                 let query = TrackQuery {
                     artist_ids: vec![id.to_owned()],
@@ -407,7 +256,7 @@ impl CompatLibrary {
     /// `view` belongs to, in a station's walking order; empty while the
     /// sound engine does not answer apps, finds nothing near enough or its
     /// sounds fail to load (a busy database stays an error). The engine
-    /// searches every track; the caller keeps those `view` keeps.
+    /// pre-filters candidates by the person's library (`AlbumAllow`).
     pub async fn sound_similar(
         &self,
         view: &LibraryView,
@@ -491,9 +340,20 @@ impl CompatLibrary {
 
     /// One album, by id: whatever the caller's library holds.
     pub async fn album(&self, id: &str) -> Result<Option<PlayerAlbum>, CompatError> {
+        self.album_for(&LibraryView::everything(), id).await
+    }
+
+    /// One album, by id, keeping it even outside `person`'s library while
+    /// trimming its song count and runtime to what `person` sees on albums of
+    /// theirs.
+    pub async fn album_for(
+        &self,
+        person: &LibraryView,
+        id: &str,
+    ) -> Result<Option<PlayerAlbum>, CompatError> {
         Ok(self
             .catalog
-            .albums_by_ids(&LibraryView::everything(), &[id.to_owned()])
+            .albums_by_ids(&LibraryView::everything(), person, &[id.to_owned()])
             .await?
             .into_iter()
             .next())
@@ -506,9 +366,20 @@ impl CompatLibrary {
         view: &LibraryView,
         ids: &[String],
     ) -> Result<Vec<PlayerAlbum>, CompatError> {
+        self.albums_in_order_for(view, view, ids).await
+    }
+
+    /// The albums among `ids` that `view` keeps, in the order asked, with
+    /// song counts trimmed to what `person` sees on albums of theirs.
+    pub async fn albums_in_order_for(
+        &self,
+        view: &LibraryView,
+        person: &LibraryView,
+        ids: &[String],
+    ) -> Result<Vec<PlayerAlbum>, CompatError> {
         let mut by_id = self
             .catalog
-            .albums_by_ids(view, ids)
+            .albums_by_ids(view, person, ids)
             .await?
             .into_iter()
             .map(|album| (album.record.id.clone(), album))
@@ -595,6 +466,11 @@ impl CompatLibrary {
         self.shuffles.albums(caller, query, offset)
     }
 
+    /// The caller's shuffle seed for a random artist page at `offset`.
+    pub fn artist_shuffle(&self, caller: &str, filter: &str, offset: u64) -> u32 {
+        self.shuffles.artists(caller, filter, offset)
+    }
+
     /// One page of the album artists `view` keeps without the total: name
     /// order, or insertion order when `natural`.
     pub async fn album_artist_page(
@@ -624,6 +500,26 @@ impl CompatLibrary {
             .catalog
             .tracks(view, query, order, limit, offset)
             .await?)
+    }
+
+    /// [`Self::album_tracks`] for the person of `view`: the songs they have of
+    /// an album of theirs, all of any other.
+    pub async fn album_tracks_for(
+        &self,
+        view: &LibraryView,
+        album_id: &str,
+    ) -> Result<Vec<PlayerTrack>, CompatError> {
+        let tracks = self.album_tracks(album_id).await?;
+        Ok(self.catalog.without_hidden(view, tracks).await?)
+    }
+
+    /// Drop the tracks of `rows` that `view` hides though it shows their album.
+    pub async fn without_hidden(
+        &self,
+        view: &LibraryView,
+        rows: Vec<PlayerTrack>,
+    ) -> Result<Vec<PlayerTrack>, CompatError> {
+        Ok(self.catalog.without_hidden(view, rows).await?)
     }
 
     /// An album's tracks in disc and track order, by its id: whatever the
@@ -1092,9 +988,7 @@ impl CompatLibrary {
             return Ok(covers.into_iter().next());
         }
         let first = covers.first().cloned();
-        let tiled = tokio::task::spawn_blocking(move || tile_covers(&covers))
-            .await
-            .map_err(|error| CompatError::Internal(format!("playlist cover task: {error}")))?;
+        let tiled = self.artwork.playlist_mosaic(covers, TILE_SIDE).await;
         Ok(tiled.or(first))
     }
 
@@ -1167,7 +1061,7 @@ impl CompatLibrary {
             .db
             .read("compat.artist_art", move |conn| {
                 let found = conn
-                    .prepare(sql::ARTISTS_WITH_LOCAL_ART.text())?
+                    .prepare_cached(sql::ARTISTS_WITH_LOCAL_ART.text())?
                     .query_map([&ids], |row| row.get(0))?
                     .collect::<rusqlite::Result<HashSet<String>>>()?;
                 Ok(found)

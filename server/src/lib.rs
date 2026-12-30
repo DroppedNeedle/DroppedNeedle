@@ -12,12 +12,9 @@
 //! boot and injected by constructor. No global singletons.
 //!
 //! Panic-based handling of runtime failure is banned: `unwrap`, `expect` and
-//! `panic!` are denied in non-test code, so fallible paths return typed
-//! errors. Unit tests keep the idiomatic asserts via the `cfg(test)` allow
-//! below; integration tests are separate crates and unaffected.
-
-#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+//! `panic!` are denied in non-test code by the workspace lints in
+//! `server/Cargo.toml` (with tests allowed via `server/clippy.toml`), so
+//! fallible paths return typed errors.
 
 pub mod admin;
 pub mod app;

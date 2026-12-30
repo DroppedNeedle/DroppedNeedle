@@ -402,40 +402,74 @@ impl HistoryStore {
         Ok(started)
     }
 
-    /// Replace `user_id`'s history with one from `account`'s: the listens
-    /// kept go, their import and read jobs are cancelled and an export is
-    /// asked for, in one write; then their files waiting to be read are
-    /// deleted.
+    /// Replace `user_id`'s history with one from `account`'s: mark forgotten
+    /// and cancel jobs in a short foreground write, drain imported listens in
+    /// bounded 500-row background chunks, then open the replacement export and
+    /// delete unread files.
     pub(crate) async fn replace_account(
         &self,
         user_id: &str,
         account: &str,
     ) -> Result<(), JobError> {
-        let (user, account, now) = (user_id.to_owned(), account.to_owned(), self.now());
+        const CHUNK_LIMIT: usize = 500;
+        let (user, now) = (user_id.to_owned(), self.now());
         let jobs = self.jobs.clone();
-        self.db
-            .write(Lane::Foreground, "history-replace", move |tx| {
-                tx.execute(sql::FORGET_LISTENS.text(), [&user])?;
-                if !first_export(tx, &user, &account, now)? {
-                    tx.execute(
-                        sql::REPLACE_ACCOUNT.text(),
-                        params![
-                            user,
-                            HistoryImportState::Pending,
-                            HistoryImportSource::Export,
-                            account,
-                            Millis(now)
-                        ],
-                    )?;
-                }
+        let started_at: Millis = self
+            .db
+            .write(Lane::Foreground, "history-replace-start", move |tx| {
+                tx.prepare_cached(sql::FORGET_IMPORT.text())?
+                    .execute(params![user, HistoryImportState::Forgotten, Millis(now)])?;
+                let row = tx
+                    .prepare_cached(sql::IMPORT_ROW.text())?
+                    .query_row([&user], sql::ImportRow::read)?;
                 jobs.cancel(tx, KIND, &user)?;
                 jobs.cancel(tx, sync::KIND, &user)?;
-                jobs.enqueue(tx, KIND, &user, &IMPORT_JOB)?;
-                Ok::<_, JobError>(())
+                Ok::<_, JobError>(row.updated_at)
             })
             .await?;
-        self.jobs.wake();
-        self.remove_unread(user_id).await;
+        loop {
+            let user = user_id.to_owned();
+            let deleted = self
+                .db
+                .write(Lane::Background, "history-replace-chunk", move |tx| {
+                    Ok::<_, JobError>(
+                        tx.prepare_cached(sql::FORGET_LISTENS_CHUNK.text())?
+                            .execute([&user])?,
+                    )
+                })
+                .await?;
+            if deleted < CHUNK_LIMIT {
+                break;
+            }
+        }
+        let (user, account, now) = (user_id.to_owned(), account.to_owned(), self.now());
+        let jobs = self.jobs.clone();
+        let replaced = self
+            .db
+            .write(Lane::Foreground, "history-replace", move |tx| {
+                let updated_at = Millis(now.max(started_at.0));
+                let changed = tx
+                    .prepare_cached(sql::REPLACE_ACCOUNT.text())?
+                    .execute(params![
+                        user,
+                        HistoryImportState::Pending,
+                        HistoryImportSource::Export,
+                        account,
+                        updated_at,
+                        started_at
+                    ])?;
+                if changed > 0 {
+                    jobs.cancel(tx, KIND, &user)?;
+                    jobs.cancel(tx, sync::KIND, &user)?;
+                    jobs.enqueue(tx, KIND, &user, &IMPORT_JOB)?;
+                }
+                Ok::<_, JobError>(changed > 0)
+            })
+            .await?;
+        if replaced {
+            self.jobs.wake();
+            self.remove_unread(user_id).await;
+        }
         Ok(())
     }
 
@@ -912,24 +946,40 @@ impl HistoryStore {
             .await
     }
 
-    /// Forget `user_id`'s imported history in one write (see
-    /// [`super::forget`]), then delete their files waiting to be read.
+    /// Forget `user_id`'s imported history (see [`super::forget`]): mark the
+    /// import header forgotten and cancel jobs in a short foreground write,
+    /// then drain imported listens in 500-row background chunks and delete
+    /// unread files.
     pub(crate) async fn forget(&self, user_id: &str) -> Result<usize, ForgetError> {
+        const CHUNK_LIMIT: usize = 500;
         let (user, now) = (user_id.to_owned(), self.now());
         let jobs = self.jobs.clone();
-        let removed = self
-            .db
+        self.db
             .write(Lane::Foreground, "history-forget", move |tx| {
-                let removed = tx.execute(sql::FORGET_LISTENS.text(), [&user])?;
-                tx.execute(
-                    sql::FORGET_IMPORT.text(),
-                    params![user, HistoryImportState::Forgotten, Millis(now)],
-                )?;
+                tx.prepare_cached(sql::FORGET_IMPORT.text())?
+                    .execute(params![user, HistoryImportState::Forgotten, Millis(now)])?;
                 jobs.cancel(tx, KIND, &user)?;
                 jobs.cancel(tx, sync::KIND, &user)?;
-                Ok::<_, ForgetError>(removed)
+                Ok::<_, ForgetError>(())
             })
             .await?;
+        let mut removed = 0usize;
+        loop {
+            let user = user_id.to_owned();
+            let deleted = self
+                .db
+                .write(Lane::Background, "history-forget-chunk", move |tx| {
+                    Ok::<_, ForgetError>(
+                        tx.prepare_cached(sql::FORGET_LISTENS_CHUNK.text())?
+                            .execute([&user])?,
+                    )
+                })
+                .await?;
+            removed += deleted;
+            if deleted < CHUNK_LIMIT {
+                break;
+            }
+        }
         self.remove_unread(user_id).await;
         Ok(removed)
     }

@@ -67,16 +67,11 @@ droppedneedle_kernel::sql! {
     family LOOKUP = lookup;
 }
 
-/// `?, ?, ...` for a list of `len` values.
-fn marks(len: ListLen) -> String {
-    vec!["?"; len.get()].join(", ")
-}
-
 /// [`STORED`] for `len` ids.
 pub(super) fn stored(len: ListLen) -> String {
     format!(
         "SELECT jellyfin_id FROM compat_jellyfin_ids WHERE jellyfin_id IN ({})",
-        marks(len)
+        len.marks()
     )
 }
 
@@ -85,6 +80,6 @@ pub(super) fn lookup(len: ListLen) -> String {
     format!(
         "SELECT jellyfin_id, kind, internal_id, current FROM compat_jellyfin_ids \
          WHERE jellyfin_id IN ({})",
-        marks(len)
+        len.marks()
     )
 }

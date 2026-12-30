@@ -398,7 +398,7 @@ export const createOpenGuestLinkMutation = (stamp: () => string) =>
 	createAppMutation<JamGuestDoorResponse, Error, void>(() => ({
 		mutationFn: openGuestLink,
 		onSuccess: (data) => holdGuestLink(stamp(), data),
-		onError: () => toastStore.notify("Couldn't make the guest link", 'error'),
+		errorFallback: "Couldn't make the guest link",
 		effects: () => []
 	}));
 
@@ -406,7 +406,7 @@ export const createCloseGuestLinkMutation = (onDone?: () => void) =>
 	createAppMutation(() => ({
 		mutationFn: closeGuestLink,
 		onSuccess: () => onDone?.(),
-		onError: () => toastStore.notify("Couldn't turn off the guest link", 'error'),
+		errorFallback: "Couldn't turn off the guest link",
 		effects: () => []
 	}));
 
@@ -416,7 +416,7 @@ export function sayJamFailed(error: unknown, failed: string): void {
 		error instanceof ApiError &&
 		(error.status === 400 || error.status === 403 || error.status === 409);
 	if (refused) toastStore.notify(error.message, 'info');
-	else toastStore.notify(failed, 'error');
+	else toastStore.fromError(error, failed);
 }
 
 /** A button's call on the Jam, which says when it failed. Its answer is the copy's to take. */

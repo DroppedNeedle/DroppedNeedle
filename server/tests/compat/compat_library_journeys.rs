@@ -999,7 +999,8 @@ async fn jellyfin_pinned_reference_shapes() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn player_apps_send_only_proven_musicbrainz_ids() {
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
 
     const TAG_RELEASE: &str = "0da3b3e3-1111-4444-8888-aaaaaaaaaaaa";
     const TAG_GROUP: &str = "b1392450-e666-3926-a536-22c65f834433";
@@ -2914,7 +2915,7 @@ async fn apps_list_other_peoples_public_playlists_only_on_request() {
     .await;
     assert_eq!(
         status,
-        StatusCode::NO_CONTENT,
+        StatusCode::OK,
         "remove One's album: {}",
         String::from_utf8_lossy(&removed)
     );
@@ -4175,7 +4176,8 @@ async fn merged_artists_and_album_aliases_open_in_player_apps() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_artist_merged_by_its_musicbrainz_id_opens_in_player_apps() {
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
 
     const ARTIST: &str = "aaaaaaaa-0000-4000-8000-000000000001";
     let rig = CompatApp::start("compat-converged-artist").await;
@@ -5510,5 +5512,110 @@ async fn app_stars_are_taste_and_the_set_reaches_its_owners_apps() {
             .all(|playlist| playlist["name"] != SET_NAME),
         "forgotten with the set it was built from"
     );
+    rig.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn opensubsonic_report_playback_skips_not_scrobbled() {
+    let rig = CompatApp::start("os-report-playback").await;
+    let auth = rig.subsonic_auth("feishin");
+    rig.app
+        .seed_with(
+            "UPDATE local_tracks SET duration_seconds = 180.0 WHERE relative_path = ?1",
+            ["Radiohead/OK Computer/01 Airbag.flac"],
+        )
+        .await;
+
+    let (status, found) = rig
+        .app
+        .call_through_busy("GET", &rest("search3?query=Airbag", &auth), &[], None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    let airbag = named(
+        &found["subsonic-response"]["searchResult3"]["song"],
+        "title",
+        "Airbag",
+    )["id"]
+        .as_str()
+        .expect("song id")
+        .to_owned();
+
+    let send_report = |position_ms: i64, ignore_scrobble: bool| {
+        let rig = &rig;
+        let uri = rest(
+            &format!(
+                "reportPlayback?mediaId={airbag}&mediaType=song&positionMs={position_ms}&state=stopped&ignoreScrobble={ignore_scrobble}"
+            ),
+            &auth,
+        );
+        async move {
+            let (status, body) = rig.app.call_through_busy("GET", &uri, &[], None).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["subsonic-response"]["status"], json!("ok"), "{body}");
+        }
+    };
+    let play_count = || -> i64 {
+        rig.app
+            .db()
+            .query_row(
+                "SELECT COUNT(*) FROM library_play_history WHERE track_name = 'Airbag'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("play count")
+    };
+    let events = || -> Vec<(i64, String, bool)> {
+        let conn = rig.app.db();
+        let mut stmt = conn
+            .prepare(
+                "SELECT listened_ms, ended_by, counted FROM media_playback_events \
+                 WHERE track_name = 'Airbag' ORDER BY rowid ASC",
+            )
+            .expect("prepare");
+        stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)? != 0,
+            ))
+        })
+        .expect("query")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("rows")
+    };
+
+    // 5s on a 180s track is below threshold: no scrobble, playback event recorded as stopped.
+    send_report(5_000, false).await;
+    assert_eq!(play_count(), 0, "5s stop must not scrobble a 180s track");
+    assert_eq!(
+        events(),
+        vec![(5_000, "stopped".to_owned(), false)],
+        "below-threshold stop must still record playback event with counted=false"
+    );
+
+    // 170s with ignoreScrobble=true: no scrobble, playback event still recorded as finished + counted=false.
+    send_report(170_000, true).await;
+    assert_eq!(play_count(), 0, "ignoreScrobble=true must never scrobble");
+    assert_eq!(
+        events(),
+        vec![
+            (5_000, "stopped".to_owned(), false),
+            (170_000, "finished".to_owned(), false),
+        ],
+        "ignoreScrobble=true stop must still record playback event"
+    );
+
+    // 170s on a 180s track (> 90% native threshold) with ignoreScrobble=false: counts as a play.
+    send_report(170_000, false).await;
+    assert_eq!(play_count(), 1, "170s stop on 180s track must scrobble");
+    assert_eq!(
+        events(),
+        vec![
+            (5_000, "stopped".to_owned(), false),
+            (170_000, "finished".to_owned(), false),
+            (170_000, "finished".to_owned(), true),
+        ]
+    );
+
     rig.stop().await;
 }

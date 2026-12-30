@@ -100,7 +100,7 @@
 	.dn-proof__readout {
 		margin: 0 0 0 auto;
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-weight: 600;
 		font-variant-numeric: tabular-nums;
 		letter-spacing: 0.1em;
@@ -154,7 +154,7 @@
 	}
 	.dn-proof__foot {
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-variant-numeric: tabular-nums;
 		letter-spacing: 0.08em;
 		text-transform: uppercase;

@@ -80,7 +80,7 @@ export function toPageTrack(track: PlaylistTrackV3): PlaylistTrack {
 }
 
 /** V3 summary to the page summary shape (provenance passes through). */
-function toPageSummary(summary: PlaylistSummaryV3): PlaylistSummary {
+function toPageSummary(summary: PlaylistSummaryV3 | PlaylistDetailV3): PlaylistSummary {
 	return {
 		id: summary.id,
 		name: summary.name,
@@ -99,7 +99,10 @@ function toPageSummary(summary: PlaylistSummaryV3): PlaylistSummary {
 		owner_name: summary.owner_name ?? null,
 		is_redacted: false,
 		kind: summary.kind,
-		rotation: summary.rotation ?? null
+		rotation: summary.rotation ?? null,
+		...('sync_attention' in summary && summary.sync_attention !== undefined
+			? { sync_attention: summary.sync_attention }
+			: {})
 	};
 }
 

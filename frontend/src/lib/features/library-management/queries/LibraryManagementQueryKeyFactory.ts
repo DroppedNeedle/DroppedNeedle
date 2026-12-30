@@ -54,6 +54,8 @@ export const LibraryManagementQueryKeyFactory = {
 		key(ADMIN, 'library-management', 'naming-rules-preview', fingerprint),
 	settings: (userId: UserId) =>
 		[...LibraryManagementQueryKeyFactory.user(userId), 'settings'] as const,
+	drift: (userId: UserId, fingerprint: string) =>
+		[...LibraryManagementQueryKeyFactory.user(userId), 'drift', fingerprint] as const,
 	profile: (userId: UserId, profileId: string) =>
 		[...LibraryManagementQueryKeyFactory.user(userId), 'profiles', profileId] as const,
 	presetDiff: (userId: UserId, profileId: string) =>
@@ -133,5 +135,9 @@ export const LibraryManagementQueryKeyFactory = {
 				profileId: params.profileId ?? null,
 				limit: params.limit ?? 50
 			}
-		] as const
+		] as const,
+	audioHealthPrefix: () => key(ADMIN, 'library-management', 'audio-health'),
+	audioHealthSummary: () => key(ADMIN, 'library-management', 'audio-health', 'summary'),
+	audioHealth: (category: string, groupBy: string, limit: number) =>
+		key(ADMIN, 'library-management', 'audio-health', category, groupBy, limit)
 };

@@ -1,11 +1,9 @@
 //! The publish journal's statements, the operation record, and the
 //! maintenance tick's purge and sweep.
 
-// `sql!` needs a macro call in parentheses to take it as one part.
-#![allow(unused_parens, clippy::double_parens)]
-
 use super::journal::{JournalKind, JournalState, MgmtState};
-use crate::scan::models::Availability;
+use crate::scan::models::{Availability, GroupingSource};
+use crate::scan::store::RevisionKind;
 
 /// Where a file is in the recycle bin, over a replacement alias and its
 /// journal row's alias: its copy's row is not marked as gone, and its copy
@@ -113,6 +111,11 @@ droppedneedle_kernel::sql! {
     /// Move a row (`?2`) from `?3` to `?1` only.
     pub(super) JOURNAL_TRANSITION = "UPDATE library_publish_journal SET state = ?1, seq = seq + 1 \
              WHERE id = ?2 AND state = ?3";
+    /// Move every row of bundle (`?1`) from state `?2` to `?3`, bumping `seq`.
+    pub(super) JOURNAL_ADVANCE_BUNDLE = "UPDATE library_publish_journal \
+             INDEXED BY idx_library_publish_journal_bundle \
+             SET state = ?3, seq = seq + 1 \
+             WHERE bundle_id = ?1 AND state = ?2";
     /// Move a row (`?2`) from `?3` to `?1` only, recording the hash of its
     /// staged bytes (`?4`).
     pub(super) JOURNAL_STAGE = "UPDATE library_publish_journal \
@@ -284,7 +287,7 @@ droppedneedle_kernel::sql! {
              (SELECT e.release_group_mbid FROM local_album_external_identities e \
              WHERE e.local_album_id = a.id AND e.provider = 'musicbrainz') AS release_group_mbid, \
              EXISTS (SELECT 1 FROM local_album_artwork w WHERE w.local_album_id = a.id \
-             AND w.source IN ('folder', 'embedded')) \
+             AND w.source IN ('folder', 'embedded', 'manual')) \
              AS cover_available \
              FROM chain JOIN local_albums a ON a.id = chain.id WHERE chain.next IS NULL";
     /// How many files the bin holds. `?1` is the state of a row that waits
@@ -520,6 +523,12 @@ droppedneedle_kernel::sql! {
          WHERE EXISTS (SELECT 1 FROM library_publish_journal s \
          WHERE s.bundle_id = open_b.bundle_id \
          AND substr(s.source_rel, 1, length(?1)) = ?1))";
+    /// The source hashes of the files an import staged under `[?1, ?2)` placed.
+    pub(super) STAGING_PLACED_SOURCES = "SELECT DISTINCT source_sha256 \
+         FROM library_publish_journal INDEXED BY idx_library_publish_journal_import_source \
+         WHERE source_rel >= ?1 AND source_rel < ?2 \
+           AND source_sha256 IS NOT NULL \
+           AND state IN ('committed', 'cleanup_pending', 'cleaned')";
     /// Whether a bundle that took files from folder `?1` needs a person.
     pub(super) STAGING_NEEDS_ATTENTION = "SELECT EXISTS (SELECT 1 FROM library_publish_journal j \
          WHERE j.state = 'needs_attention' \
@@ -567,18 +576,38 @@ droppedneedle_kernel::sql! {
     /// `UNIQUE(root_id, relative_path)` before Pass 2 writes the final path.
     pub(super) PARK_TRACK_PLACE = "UPDATE local_tracks SET relative_path = ?2, file_path = ?3, \
          path_hash = ?4 WHERE id = ?1";
-    /// Read a track's pre-commit `stat_revision` before updating its row, so
-    /// audio-unchanged publishes can carry loudness and sound caches forward.
-    pub(super) TRACK_STAT_REVISION = "SELECT stat_revision FROM local_tracks WHERE id = ?1";
+    /// Read a track's stat columns to detect invalidated (`stat_revision = ''`)
+    /// rows after commit.
+    pub(super) TRACK_STAT_REVISION = "SELECT stat_revision, stat_revision_kind, \
+         file_size_bytes, file_mtime_ns FROM local_tracks WHERE id = ?1";
+    /// Read a track's pre-commit stat columns and its album's grouping state
+    /// before updating its row, so `commit_bundle` can carry forward or
+    /// invalidate loudness and sound caches, detect coarse-FS or legacy-mtime
+    /// stat collisions, and defer folder-grouped pure moves to the scan.
+    pub(super) TRACK_COMMIT_STAT = "SELECT t.stat_revision, t.stat_revision_kind, \
+         t.file_size_bytes, t.file_mtime_ns, t.local_album_id, a.root_id AS album_root_id, \
+         COALESCE(a.grouping_key, '') AS album_grouping_key, \
+         a.grouping_source AS album_grouping_source, \
+         COALESCE(a.grouping_locked, 0) = 1 AS album_grouping_locked \
+         FROM local_tracks t \
+         LEFT JOIN local_albums a ON a.id = t.local_album_id \
+         WHERE t.id = ?1";
     /// Pure-move placement refresh: updates only path and stat columns so no
     /// genre, artwork, format, FTS, or artist-count triggers fire.
     pub(super) WRITE_TRACK_PLACE = "UPDATE local_tracks SET root_id = ?2, relative_path = ?3, \
          file_path = ?4, path_hash = ?5, file_size_bytes = ?6, file_mtime_ns = ?7, \
          stat_revision = ?8, stat_revision_kind = 'exact', row_revision = row_revision + 1 \
          WHERE id = ?1";
-    /// Fallback pure-move placement when the placed file's stat could not be read.
+    /// Pure-move placement keeping existing stat columns intact.
     pub(super) WRITE_TRACK_PLACE_NO_STAT = "UPDATE local_tracks SET root_id = ?2, \
          relative_path = ?3, file_path = ?4, path_hash = ?5, row_revision = row_revision + 1 \
+         WHERE id = ?1";
+    /// Unsynced pure-move placement invalidating `stat_revision` to empty so
+    /// the next scan classifies the placed file as changed and stale loudness
+    /// and sound analyses stop serving immediately.
+    pub(super) WRITE_TRACK_PLACE_INVALIDATE_STAT = "UPDATE local_tracks SET root_id = ?2, \
+         relative_path = ?3, file_path = ?4, path_hash = ?5, stat_revision = '', \
+         stat_revision_kind = 'exact', row_revision = row_revision + 1 \
          WHERE id = ?1";
     /// Whether any non-retired track (`indexed`, `excluded`, or `missing`)
     /// outside the JSON array of track ids (`?3`) sits under folder prefix `?2`
@@ -904,6 +933,23 @@ droppedneedle_kernel::sql! {
     pub(super) row TrackAtPath for [TRACK_AT_PATH] {
         id: String,
         local_album_id: String,
+    }
+    pub(super) row TrackStatRow for [TRACK_STAT_REVISION] {
+        stat_revision: String,
+        stat_revision_kind: RevisionKind,
+        file_size_bytes: i64,
+        file_mtime_ns: i64,
+    }
+    pub(super) row TrackCommitStatRow for [TRACK_COMMIT_STAT] {
+        stat_revision: String,
+        stat_revision_kind: RevisionKind,
+        file_size_bytes: i64,
+        file_mtime_ns: i64,
+        local_album_id: String,
+        album_root_id: Option<String>,
+        album_grouping_key: String,
+        album_grouping_source: Option<GroupingSource>,
+        album_grouping_locked: bool,
     }
     pub(super) row SnapshotRow for [SNAPSHOT_ROW] {
         track_id: String,

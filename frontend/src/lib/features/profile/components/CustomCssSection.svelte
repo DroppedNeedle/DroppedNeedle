@@ -26,6 +26,7 @@
 	} from '$lib/features/profile/queries/cssThemes.svelte';
 	import {
 		customCssProblems,
+		customCssRefusal,
 		customCssSaveError,
 		customCssStore,
 		MAX_CUSTOM_CSS
@@ -39,6 +40,7 @@
 	import Tabs from '$lib/ui/Tabs.svelte';
 	import TextField from '$lib/ui/TextField.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
+	import { saveBlob } from '$lib/utils/blobDownload';
 	import CssHistoryList from './CssHistoryList.svelte';
 	import CssSnippetsMenu from './CssSnippetsMenu.svelte';
 	import CssThemesList from './CssThemesList.svelte';
@@ -135,7 +137,7 @@
 		try {
 			await saveText.mutateAsync({ custom_css: { text } });
 		} catch (error) {
-			toastStore.show({ message: customCssSaveError(error), type: 'error' });
+			toastStore.fromError(error, 'Saving failed.', { message: customCssRefusal(error) });
 		}
 	}
 
@@ -199,7 +201,7 @@
 			customCssStore.preview(null);
 			revision++;
 		} catch (error) {
-			toastStore.show({ message: customCssSaveError(error), type: 'error' });
+			toastStore.fromError(error, 'Saving failed.', { message: customCssRefusal(error) });
 		}
 	}
 
@@ -216,7 +218,7 @@
 			{
 				onError: (error) => {
 					enabledShown = !on;
-					toastStore.show({ message: customCssSaveError(error), type: 'error' });
+					toastStore.fromError(error, 'Saving failed.', { message: customCssRefusal(error) });
 				}
 			}
 		);
@@ -252,17 +254,7 @@
 	}
 
 	function download(): void {
-		const url = URL.createObjectURL(new Blob([draftText], { type: 'text/css' }));
-		try {
-			const link = document.createElement('a');
-			link.href = url;
-			link.download = 'droppedneedle.css';
-			document.body.appendChild(link);
-			link.click();
-			link.remove();
-		} finally {
-			URL.revokeObjectURL(url);
-		}
+		saveBlob(new Blob([draftText], { type: 'text/css' }), 'droppedneedle.css');
 	}
 
 	function showDraft(text: string | null): void {

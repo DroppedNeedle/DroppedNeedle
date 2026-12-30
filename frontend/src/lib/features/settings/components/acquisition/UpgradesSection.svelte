@@ -57,38 +57,50 @@
 		description="When on, DroppedNeedle looks for better-quality copies of anything below your cutoff. It never downgrades anything."
 		bind:checked={upgradeAllowed}
 	/>
-	<ToggleRow
-		label="Scan for upgrades in the background"
-		description="A periodic sweep that queues a batch of upgrades at a time. When off, upgrades run only when you trigger them."
-		bind:checked={backgroundScan}
-		disabled={!upgradeAllowed}
-	/>
-	<div class="grid gap-4 sm:grid-cols-2">
-		<NumberField
-			label="Scan every (hours)"
-			size="sm"
-			min={1}
-			max={720}
-			bind:value={scanIntervalHours}
-			error={fieldError('background_upgrade_scan_interval_hours', 'Scan every (hours)')}
-			disabled={!upgradeAllowed || !backgroundScan}
-		/>
-		<NumberField
-			label="Albums per scan"
-			size="sm"
-			min={1}
-			max={100}
-			bind:value={maxPerRun}
-			error={fieldError('background_upgrade_max_per_run', 'Albums per scan')}
-			disabled={!upgradeAllowed || !backgroundScan}
-		/>
-	</div>
-	<div class="max-w-xs">
-		<SelectField
-			label="Upgrade until quality reaches"
-			bind:value={qualityCutoff}
-			options={cutoffOptions}
-			disabled={!upgradeAllowed}
-		/>
-	</div>
+	{#if upgradeAllowed}
+		<div class="flex flex-col gap-4 border-t border-line pt-4">
+			<ToggleRow
+				label="Scan for upgrades in the background"
+				description="A periodic sweep that queues a batch of upgrades at a time. When off, upgrades run only when you trigger them."
+				bind:checked={backgroundScan}
+			/>
+			{#if backgroundScan}
+				<div class="grid gap-4 sm:grid-cols-2">
+					<NumberField
+						label="Scan every (hours)"
+						size="sm"
+						min={1}
+						max={720}
+						bind:value={scanIntervalHours}
+						error={fieldError('background_upgrade_scan_interval_hours', 'Scan every (hours)')}
+					/>
+					<NumberField
+						label="Albums per scan"
+						size="sm"
+						min={1}
+						max={100}
+						bind:value={maxPerRun}
+						error={fieldError('background_upgrade_max_per_run', 'Albums per scan')}
+					/>
+				</div>
+			{:else if fieldError('background_upgrade_scan_interval_hours', 'Scan every (hours)') || fieldError('background_upgrade_max_per_run', 'Albums per scan')}
+				<p class="text-sm text-error" role="alert">
+					{fieldError('background_upgrade_scan_interval_hours', 'Scan every (hours)') ??
+						fieldError('background_upgrade_max_per_run', 'Albums per scan')}
+				</p>
+			{/if}
+			<div class="max-w-xs">
+				<SelectField
+					label="Upgrade until quality reaches"
+					bind:value={qualityCutoff}
+					options={cutoffOptions}
+				/>
+			</div>
+		</div>
+	{:else if fieldError('background_upgrade_scan_interval_hours', 'Scan every (hours)') || fieldError('background_upgrade_max_per_run', 'Albums per scan')}
+		<p class="text-sm text-error" role="alert">
+			{fieldError('background_upgrade_scan_interval_hours', 'Scan every (hours)') ??
+				fieldError('background_upgrade_max_per_run', 'Albums per scan')}
+		</p>
+	{/if}
 </div>

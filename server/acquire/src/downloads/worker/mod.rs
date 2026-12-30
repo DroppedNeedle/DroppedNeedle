@@ -54,7 +54,7 @@ use std::time::Duration;
 
 use crate::downloads::journal::Journal;
 use crate::downloads::source_tag::SourceTag;
-use crate::downloads::sources::{DownloadSource, SourceHandle};
+use crate::downloads::sources::{DownloadSource, SoulseekScope, SourceHandle};
 use crate::downloads::state::{AttemptState, TaskStatus};
 use crate::downloads::store::{AttemptRow, StoreError, StoredAttempt, TaskRow};
 use crate::downloads::watchdog::{RetryPolicy, Watchdog, WatchdogConfig};
@@ -98,7 +98,10 @@ pub const DOWNLOAD_POLL_JOB: &str = "download-poll";
 pub const DOWNLOAD_LANDINGS_JOB: &str = "download-landings";
 
 /// Longest gap between passes when nothing wakes the worker.
-pub const WORKER_INTERVAL: Duration = Duration::from_secs(30);
+pub const WORKER_INTERVAL: Duration = Duration::from_secs(600);
+
+/// Gap between passes while tasks are active, queued, processing, or retrying.
+const ACTIVE_WORKER_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Gap between poll rounds while anything downloads.
 const LIVE_POLL_INTERVAL: Duration = Duration::from_secs(5);
@@ -255,9 +258,10 @@ pub struct DownloadWorker {
     /// Wait-spending deferred landing passes per attempt id, seeded from
     /// `download_import_decisions` on cache miss so budgets survive restarts.
     landing_waits: Mutex<HashMap<String, u32>>,
-    /// Tasks whose landing runs right now, off the pass. Polls and the
-    /// enqueue pass leave them alone.
-    in_flight: Arc<Mutex<HashSet<String>>>,
+    /// Tasks whose landing runs right now, off the pass, mapped to any
+    /// normalized Soulseek scopes they hold. Polls, cleanup and enqueue leave
+    /// them alone.
+    in_flight: Arc<Mutex<HashMap<String, Vec<SoulseekScope>>>>,
     /// Spawned landings, awaited on shutdown, and whether new ones may
     /// still start.
     landings: Mutex<Landings>,
@@ -390,7 +394,7 @@ impl DownloadWorker {
             plugins: ports.plugins,
             landing: ports.landing,
             landing_waits: Mutex::new(HashMap::new()),
-            in_flight: Arc::new(Mutex::new(HashSet::new())),
+            in_flight: Arc::new(Mutex::new(HashMap::new())),
             landings: Mutex::new(Landings::default()),
             events,
             targets: ports.targets,

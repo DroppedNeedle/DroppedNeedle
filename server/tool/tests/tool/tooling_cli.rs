@@ -18,6 +18,24 @@ use droppedneedle_tool::tooling::upgrade::{self, CHECK_SCRATCH_PREFIX};
 
 use crate::common;
 
+/// Take the shared server lock, retrying `DataLockError::Held` up to
+/// [`common::PATIENCE`]: a sibling test's `fork()` before `exec()` can
+/// briefly duplicate an `O_CLOEXEC` lock fd while an in-process run just
+/// dropped its exclusive lock.
+fn shared_lock(db_path: &Path) -> droppedneedle_kernel::db::datalock::DataLock {
+    use droppedneedle_kernel::db::datalock::{DataLock, DataLockError};
+    let deadline = std::time::Instant::now() + common::PATIENCE;
+    loop {
+        match DataLock::shared(db_path) {
+            Ok(lock) => return lock,
+            Err(DataLockError::Held { .. }) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(error) => panic!("server lock: {error}"),
+        }
+    }
+}
+
 /// Scratch directory, removed when the test ends.
 /// The settings stored in the database at `db`, key by key; empty when it
 /// holds none (or does not exist).
@@ -51,6 +69,7 @@ pub(crate) fn scratch_dir(tag: &str) -> crate::common::ScratchDir {
 /// (nextest, `cargo test`), else the path Cargo compiled in. Not a path
 /// beside the test executable: Rust 1.100's build-dir layout moved test
 /// executables out of `target/<profile>/deps`.
+#[allow(clippy::disallowed_methods)] // Reads Cargo/nextest binary path env vars for CLI integration tests.
 pub(crate) fn tool() -> PathBuf {
     // `option_env!` avoids failing compilation under POSIX `/bin/sh` rustc
     // wrappers that strip hyphenated env vars; `cargo test` and `nextest`
@@ -481,7 +500,7 @@ fn import_refuses_a_held_database() {
     let config_dir = root.join("served").join("config");
     std::fs::create_dir_all(&config_dir).expect("config dir");
     let db = root.join("served").join("v3.db");
-    let _server = droppedneedle_kernel::db::datalock::DataLock::shared(&db).expect("server lock");
+    let _server = shared_lock(&db);
     let status = import_verb(
         "import",
         &export,
@@ -763,8 +782,9 @@ fn upgrade_turns_a_v2_directory_into_v3_in_place() {
     assert!(config_backup.join("config.json").is_file());
     assert_eq!(schema_stamp(&cache_backup.join("library.db")), 0);
 
-    // The fixture's follow and approval of a deleted user are removed from
-    // the v2 database, and the summary says so, on stderr beside the lines.
+    // The fixture's follow and approval of a deleted user are dropped on a
+    // scratch copy during upgrade (leaving the v2 backup untouched), and the
+    // summary says so, on stderr beside the lines.
     let text = stderr_of(&run);
     assert!(
         text.contains("Removed 2 follows and approvals that belonged to deleted users"),
@@ -780,8 +800,8 @@ fn upgrade_turns_a_v2_directory_into_v3_in_place() {
         text.contains("\n  contact_email (v3 reads"),
         "stderr: {text}"
     );
-    let orphans: i64 = rusqlite::Connection::open(cache_backup.join("library.db"))
-        .expect("v2 database opens")
+    let backup_orphans: i64 = rusqlite::Connection::open(cache_backup.join("library.db"))
+        .expect("v2 backup database opens")
         .query_row(
             "SELECT (SELECT count(*) FROM user_followed_artists
                      WHERE user_id NOT IN (SELECT id FROM auth_users))
@@ -790,8 +810,23 @@ fn upgrade_turns_a_v2_directory_into_v3_in_place() {
             [],
             |row| row.get(0),
         )
-        .expect("orphans count");
-    assert_eq!(orphans, 0);
+        .expect("v2 backup orphans count");
+    assert_eq!(
+        backup_orphans, 2,
+        "v2-backup/library.db must remain untouched during orphan repair"
+    );
+    let v3_orphans: i64 = rusqlite::Connection::open(root.join("cache").join("library.db"))
+        .expect("v3 database opens")
+        .query_row(
+            "SELECT (SELECT count(*) FROM acquire_followed_artists
+                     WHERE user_id NOT IN (SELECT id FROM auth_users))
+                  + (SELECT count(*) FROM auto_download_approvals
+                     WHERE user_id NOT IN (SELECT id FROM auth_users))",
+            [],
+            |row| row.get(0),
+        )
+        .expect("v3 orphans count");
+    assert_eq!(v3_orphans, 0);
 
     // The same counts as the export and import commands give by hand.
     let manual_root = scratch.join("manual");
@@ -1173,8 +1208,7 @@ async fn recovery_code_from_the_host_gives_a_locked_out_admin_a_password() {
         );
     };
     {
-        let _server =
-            droppedneedle_kernel::db::datalock::DataLock::shared(&db_path).expect("server lock");
+        let _server = shared_lock(&db_path);
         refused(&["recovery-code", "alice"], "Stop the server");
         refused(&["recovery-code", "--list-admins"], "Stop the server");
     }
@@ -1182,8 +1216,7 @@ async fn recovery_code_from_the_host_gives_a_locked_out_admin_a_password() {
     // even while the server holds the data directory.
     refused(&["recovery-code", "-x"], "unknown flag");
     {
-        let _server =
-            droppedneedle_kernel::db::datalock::DataLock::shared(&db_path).expect("server lock");
+        let _server = shared_lock(&db_path);
         let help = tool_in(&root, &["recovery-code", "-h"]);
         assert!(help.status.success(), "stderr: {}", stderr_of(&help));
         assert!(String::from_utf8_lossy(&help.stdout).contains("--list-admins"));
@@ -1338,10 +1371,7 @@ async fn a_failed_upgrade_leaves_the_v2_directory_as_it_was() {
 
     // A running server holds the data lock: refused.
     {
-        let _server = droppedneedle_kernel::db::datalock::DataLock::shared(
-            &root.join("cache").join("library.db"),
-        )
-        .expect("server lock");
+        let _server = shared_lock(&root.join("cache").join("library.db"));
         let run = tool_in(&root, &["upgrade"]);
         assert!(!run.status.success());
         assert!(
@@ -1424,10 +1454,7 @@ async fn an_interrupted_upgrade_is_rolled_back_first() {
     // A run refused by a running server moves nothing itself, and still
     // says the v2 files are in the backup.
     {
-        let _server = droppedneedle_kernel::db::datalock::DataLock::shared(
-            &root.join("cache").join("library.db"),
-        )
-        .expect("server lock");
+        let _server = shared_lock(&root.join("cache").join("library.db"));
         let refused = tool_in(&root, &["upgrade", "--progress", "json"]);
         assert_eq!(refused.status.code(), Some(1));
         let lines = json_lines(&refused);
@@ -1729,10 +1756,7 @@ fn undo_returns_the_v2_files_and_no_backup_keeps_none() {
 
     // A running server holds the data lock: refused.
     {
-        let _server = droppedneedle_kernel::db::datalock::DataLock::shared(
-            &root.join("cache").join("library.db"),
-        )
-        .expect("server lock");
+        let _server = shared_lock(&root.join("cache").join("library.db"));
         let refused = tool_in(&root, &["upgrade", "--undo", "--yes"]);
         assert!(!refused.status.success());
         assert!(

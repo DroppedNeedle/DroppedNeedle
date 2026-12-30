@@ -34,6 +34,8 @@ pub struct PlayQueueTrack {
     pub bit_rate: Option<i64>,
     /// Sample rate, Hz.
     pub sample_rate: Option<i64>,
+    /// Bit depth (lossless and PCM files).
+    pub bit_depth: Option<i64>,
     /// Channels.
     pub channels: Option<i64>,
 }

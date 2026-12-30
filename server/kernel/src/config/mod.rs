@@ -200,6 +200,7 @@ impl AppConfig {
     }
 
     /// Read the deployment tier from the process environment.
+    #[allow(clippy::disallowed_methods)] // Sole authorized AppConfig environment reader.
     pub fn load() -> Result<Self, ConfigError> {
         Self::from_env(|name| std::env::var(name).ok())
     }
@@ -320,6 +321,11 @@ impl AppConfig {
     /// The folder of undo copies, beside the database file.
     pub fn undo_dir(&self) -> PathBuf {
         crate::db::undo_dir::beside(&self.library_db_path)
+    }
+
+    /// The folder of manually chosen album covers, beside the database file.
+    pub fn manual_covers_dir(&self) -> PathBuf {
+        crate::db::manual_covers::beside(&self.library_db_path)
     }
 
     /// The web UI as served, rebuilt from [`AppConfig::static_dir`] on boot.

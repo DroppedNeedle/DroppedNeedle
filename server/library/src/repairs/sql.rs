@@ -1,8 +1,5 @@
 //! The SQL of the repairs module.
 
-// `sql!` needs a macro call in parentheses to take it as one part.
-#![allow(unused_parens, clippy::double_parens)]
-
 use droppedneedle_kernel::db::statement::ListLen;
 use droppedneedle_kernel::db::time::Millis;
 
@@ -19,7 +16,6 @@ droppedneedle_kernel::sql_choice! {
         MatchesOfVersion,
         /// Matches the app may revise.
         RevisableMatches,
-        ManagementReadiness,
         CatalogIdentityHygiene,
         /// No albums: play filing works through play rows.
         Nothing,
@@ -41,7 +37,6 @@ droppedneedle_kernel::sql! {
     family QUEUE_REPAIR_WORK = queue_repair_work;
     family COUNT_REPAIR_SCOPE = count_repair_scope;
     family FINDINGS_PAGE = findings_page;
-    family FINDING_COUNTS = finding_counts;
     pub(super) EXPORT_RUN = "SELECT * FROM library_scan_runs WHERE id = ?1";
     pub(super) EXPORT_RUN_SCOPES = "SELECT root_id, relative_path, effective_policy, policy_revision, estimated_count, \
          discovered_count, discovery_state, phase_timings_json, error_code \
@@ -108,12 +103,14 @@ droppedneedle_kernel::sql! {
     pub(super) DROP_REPAIR_IDENTIFY_JOB = "DELETE FROM library_identify_jobs WHERE local_album_id = ?1 \
                  AND state = 'queued' AND kind = 'historical' \
                  AND requested_by_user_id IS NULL AND created_at = ?2";
-    pub(super) BY_RECORDING = "SELECT t.id, " + (crate::recording_mbid!("ti", "t")) + " = ?1 AS unchallenged \
+    pub(super) BY_RECORDING = "SELECT t.id, lower(" + (crate::recording_mbid!("ti", "t")) + ") = lower(?1) AS unchallenged \
          FROM local_tracks t \
          LEFT JOIN local_track_external_identities ti ON ti.local_track_id = t.id \
          WHERE t.id IN (SELECT local_track_id FROM local_track_external_identities \
-                        WHERE recording_mbid = ?1 \
-                        UNION SELECT id FROM local_tracks WHERE embedded_recording_mbid = ?1) \
+                        WHERE lower(recording_mbid) = lower(?1) \
+                        UNION SELECT id FROM local_tracks \
+                        WHERE embedded_recording_mbid IS NOT NULL \
+                          AND lower(embedded_recording_mbid) = lower(?1)) \
          AND t.availability = 'indexed' ORDER BY t.id";
     pub(super) NAME_FITS = "SELECT t.id, t.duration_seconds AS seconds, ti.recording_mbid AS matched, \
          t.embedded_recording_mbid AS tag \
@@ -193,26 +190,6 @@ droppedneedle_kernel::sql! {
          ORDER BY j.created_at DESC, j.id DESC LIMIT ?4";
     pub(super) SUBJECT_ALBUM_IDENTITY = "SELECT release_group_mbid, release_mbid, decision_source, row_revision \
              FROM local_album_external_identities WHERE local_album_id = ?1 AND provider = ?2";
-    pub(super) SUBJECT_TRACK_IDENTITIES = "SELECT t.id AS local_track_id, ti.recording_mbid, ti.release_mbid, ti.release_track_mbid, \
-         ti.medium_position, ti.release_track_position FROM local_tracks t \
-         LEFT JOIN local_track_external_identities ti ON ti.local_track_id = t.id \
-         AND ti.provider = ?2 WHERE t.local_album_id = ?1 AND +t.availability = 'indexed' \
-         ORDER BY t.id";
-    pub(super) SUBJECT_ALBUM_ROOT = "SELECT root_id FROM local_albums WHERE id = ?1";
-    /// Whether a person turned automatic matching down for album `?1`:
-    /// they took its match off, an admin undid its automatic edition (on
-    /// it, or on an album merged or retired into it), or they rejected,
-    /// dismissed or excluded its review.
-    pub(super) SUBJECT_PERSON_DECLINED = "SELECT " + (crate::declined_flag!("?1")) + " \
-             OR EXISTS (SELECT 1 FROM library_catalog_actions ca \
-             WHERE (ca.local_album_id = ?1 \
-                 OR ca.local_album_id IN (SELECT alias FROM local_album_aliases \
-                     WHERE local_album_id = ?1 AND kind = 'merged_album') \
-                 OR ca.local_album_id IN (SELECT id FROM local_albums \
-                     WHERE retired_into_album_id = ?1)) \
-             AND ca.action_kind = 'undo_automatic_edition') \
-             OR EXISTS (SELECT 1 FROM library_identify_reviews r WHERE r.local_album_id = ?1 \
-             AND r.state IN ('rejected', 'dismissed', 'excluded'))";
     pub(super) CLAIM_ALBUM = "SELECT local_album_id FROM library_operation_work WHERE job_id = ?1 AND ordinal = ?2";
     pub(super) WORK_SUBJECT_REVISION = "SELECT expected_subject_revision FROM library_operation_work \
          WHERE job_id = ?1 AND ordinal = ?2";
@@ -230,12 +207,11 @@ droppedneedle_kernel::sql! {
          suggested_release_group_mbid = excluded.suggested_release_group_mbid, \
          suggested_edition_json = excluded.suggested_edition_json, state = excluded.state, \
          apply_result = NULL, updated_at = excluded.updated_at, row_revision = row_revision + 1";
-    pub(super) AUTO_ACCEPT = "UPDATE library_identity_repair_findings SET finding_code = ?4, \
-         reason_code = 'EXACT_EDITION_AUTO_ACCEPTED', apply_eligible = 0, state = ?5, \
-         apply_result = ?6, updated_at = ?3, row_revision = row_revision + 1 \
-         WHERE job_id = ?1 AND local_album_id = ?2 AND finding_code = ?7";
     pub(super) FINDING_COUNTS = "SELECT finding_code, reason_code, COUNT(*) AS finding_count FROM library_identity_repair_findings \
          WHERE job_id = ?1 GROUP BY finding_code, reason_code";
+    pub(super) CURRENT_FINDING_COUNTS = "SELECT f.finding_code, COUNT(*) AS finding_count \
+         FROM library_identity_repair_findings f JOIN local_albums a ON a.id = f.local_album_id \
+         WHERE f.job_id = ?1 GROUP BY f.finding_code";
     pub(super) FINDING_ALBUMS_BY_ROOT = "SELECT a.root_id, COUNT(DISTINCT f.local_album_id) AS album_count FROM library_identity_repair_findings f \
          JOIN local_albums a ON a.id = f.local_album_id WHERE f.job_id = ?1 \
          GROUP BY a.root_id ORDER BY a.root_id";
@@ -282,19 +258,6 @@ droppedneedle_kernel::sql! {
      WHERE u.local_album_id = a.id AND u.action_kind = 'album_artist_undone')))";
     /// Identification states that end a job.
     pub(super) fragment IDENTIFY_FINISHED = "('succeeded','failed','attention')";
-    /// True when album `a` has an active custom edition sealed against its
-    /// current revisions and files.
-    pub(super) fragment CUSTOM_CURRENT = "COALESCE((SELECT m.source_album_revision = a.row_revision \
-     AND COALESCE(m.source_identity_revision, 0) = COALESCE((SELECT ai.row_revision \
-       FROM local_album_external_identities ai WHERE ai.local_album_id = a.id \
-       AND ai.provider = 'musicbrainz'), 0) \
-     AND (SELECT COUNT(*) FROM library_custom_edition_tracks ct JOIN local_tracks ctt \
-       ON ctt.id = ct.local_track_id WHERE ct.manifest_id = m.id \
-       AND ctt.local_album_id = a.id AND ctt.availability = 'indexed' \
-       AND ct.stat_revision = ctt.stat_revision) = (SELECT COUNT(*) FROM local_tracks it \
-       WHERE it.local_album_id = a.id AND it.availability = 'indexed') \
-   FROM library_custom_edition_active ac JOIN library_custom_edition_manifests m \
-   ON m.id = ac.manifest_id WHERE ac.local_album_id = a.id), 0)";
     pub(super) UNFILED_COUNT = "SELECT COUNT(*) FROM library_play_history WHERE " + UNFILED;
     pub(super) STEP = "SELECT rowid AS play_rowid, CAST(track_name AS TEXT) AS track_name, \
              CAST(artist_name AS TEXT) AS artist_name, CAST(album_name AS TEXT) AS album_name, \
@@ -399,16 +362,17 @@ droppedneedle_kernel::sql! {
     /// cutoff_ms).
     pub(super) EMPTY_DUPLICATE_TARGET = "SELECT (" + MARKS_TARGET + ") FROM local_albums a \
              WHERE a.id = ?3 AND " + EMPTY_DUPLICATE_GUARD;
-    pub(super) NEWEST_IDENTIFIED = "SELECT updated_at AS at_ms, id AS job_id FROM library_identify_jobs \
-                 WHERE state IN " + IDENTIFY_FINISHED + " ORDER BY updated_at DESC, id DESC LIMIT 1";
+    pub(super) NEWEST_IDENTIFIED = "SELECT updated_at AS at_ms, id AS job_id \
+                 FROM library_identify_jobs INDEXED BY idx_identify_jobs_finished_updated \
+                 WHERE state IN " + IDENTIFY_FINISHED + " AND updated_at >= 0 \
+                 ORDER BY updated_at DESC, id DESC LIMIT 1";
     pub(super) IDENTIFIED_AFTER = "SELECT j.updated_at AS at_ms, j.id AS job_id, a.id AS album_id, \
          a.retired_into_album_id IS NULL AND " + HYGIENE_CANDIDATE + " AS candidate \
-         FROM library_identify_jobs j JOIN local_albums a ON a.id = j.local_album_id \
+         FROM library_identify_jobs j INDEXED BY idx_identify_jobs_finished_updated \
+         JOIN local_albums a ON a.id = j.local_album_id \
          WHERE j.state IN " + IDENTIFY_FINISHED + " \
-         AND (j.updated_at > ?1 OR (j.updated_at = ?1 AND j.id > ?2)) \
+         AND (j.updated_at, j.id) > (?1, ?2) \
          ORDER BY j.updated_at, j.id LIMIT ?3";
-    pub(super) CUSTOM_EDITION_IS_CURRENT = "SELECT " + CUSTOM_CURRENT + " FROM local_albums a WHERE a.id = ?1 AND EXISTS \
-                 (SELECT 1 FROM library_custom_edition_active ac WHERE ac.local_album_id = a.id)";
     pub(super) TRACK_ID_BACKFILL_ALBUMS = "SELECT a.id FROM local_albums a \
          LEFT JOIN local_album_external_identities i \
              ON i.local_album_id = a.id AND i.provider = ?1 \
@@ -416,7 +380,7 @@ droppedneedle_kernel::sql! {
          WHERE a.retired_into_album_id IS NULL \
          AND (i.local_album_id IS NOT NULL OR m.local_album_id IS NOT NULL) \
          AND (i.decision_source IS NULL OR i.decision_source IN " + REVISABLE + ") \
-         AND COALESCE(m.reason_code, '') != 'DETACHED_BY_PERSON' \
+         AND NOT " + (crate::declined_flag!("a.id")) + " \
          AND NOT EXISTS (SELECT 1 FROM library_identify_reviews r \
              WHERE r.local_album_id = a.id AND r.state IN ('rejected','dismissed','excluded')) \
          AND ((i.local_album_id IS NOT NULL AND EXISTS (SELECT 1 FROM local_tracks t \
@@ -447,6 +411,7 @@ droppedneedle_kernel::sql! {
              ON i.local_album_id = a.id AND i.provider = ?1 \
          WHERE a.retired_into_album_id IS NULL \
          AND i.release_mbid IS NULL AND i.decision_source IN " + REVISABLE + " \
+         AND NOT " + (crate::declined_flag!("a.id")) + " \
          AND NOT EXISTS (SELECT 1 FROM library_custom_edition_active c \
              WHERE c.local_album_id = a.id) \
          AND NOT EXISTS (SELECT 1 FROM library_identify_reviews r \
@@ -472,8 +437,7 @@ droppedneedle_kernel::sql! {
              ON i.local_album_id = a.id AND i.provider = ?1 \
          WHERE a.retired_into_album_id IS NULL \
          AND i.release_mbid IS NOT NULL AND i.decision_source IN " + REVISABLE + " \
-         AND NOT EXISTS (SELECT 1 FROM library_album_match_state m \
-             WHERE m.local_album_id = a.id) \
+         AND NOT " + (crate::match_flagged!("a.id")) + " \
          AND NOT EXISTS (SELECT 1 FROM library_custom_edition_active c \
              WHERE c.local_album_id = a.id) \
          AND NOT EXISTS (SELECT 1 FROM library_identify_reviews r \
@@ -501,8 +465,7 @@ droppedneedle_kernel::sql! {
              ON i.local_album_id = a.id AND i.provider = ?1 \
          WHERE a.retired_into_album_id IS NULL \
          AND i.release_mbid IS NOT NULL AND i.decision_source IN " + REVISABLE + " \
-         AND NOT EXISTS (SELECT 1 FROM library_album_match_state m \
-             WHERE m.local_album_id = a.id) \
+         AND NOT " + (crate::match_flagged!("a.id")) + " \
          AND NOT EXISTS (SELECT 1 FROM library_custom_edition_active c \
              WHERE c.local_album_id = a.id) \
          AND NOT EXISTS (SELECT 1 FROM library_identify_reviews r \
@@ -567,14 +530,6 @@ droppedneedle_kernel::sql! {
         decision_source: DecisionSource,
         row_revision: i64,
     }
-    pub(super) row SubjectTrack for [SUBJECT_TRACK_IDENTITIES] {
-        local_track_id: String,
-        recording_mbid: Option<String>,
-        release_mbid: Option<String>,
-        release_track_mbid: Option<String>,
-        medium_position: Option<i64>,
-        release_track_position: Option<i64>,
-    }
     pub(super) row FindingCount for [FINDING_COUNTS] {
         finding_code: FindingCode,
         reason_code: String,
@@ -609,7 +564,7 @@ droppedneedle_kernel::sql! {
         updated_at: Millis,
         row_revision: i64,
     }
-    pub(super) row CurrentFindingCount for family [finding_counts] {
+    pub(super) row CurrentFindingCount for [CURRENT_FINDING_COUNTS] {
         finding_code: FindingCode,
         finding_count: i64,
     }
@@ -722,7 +677,7 @@ pub(super) fn albums_have_live_work(albums: ListLen, edits: bool) -> String {
 }
 
 pub(super) fn move_tracks_to_album(tracks: ListLen) -> String {
-    let marks = crate::sql::marks(tracks);
+    let marks = tracks.marks();
     format!(
         "UPDATE local_tracks SET local_album_id = ?, row_revision = row_revision + 1 \
              WHERE id IN ({marks})"
@@ -733,7 +688,7 @@ pub(super) fn move_tracks_to_album(tracks: ListLen) -> String {
 fn repair_scope_from(scope: RepairScope) -> String {
     let roots = match scope.roots.get() {
         0 => String::new(),
-        _ => format!("AND a.root_id IN ({})", crate::sql::marks(scope.roots)),
+        _ => format!("AND a.root_id IN ({})", scope.roots.marks()),
     };
     let indexed = "AND EXISTS (SELECT 1 FROM local_tracks t WHERE t.local_album_id = a.id \
                    AND t.availability = 'indexed')";
@@ -749,15 +704,10 @@ fn repair_scope_from(scope: RepairScope) -> String {
         RepairScopeKind::RevisableMatches => {
             matches(&format!("AND i.decision_source IN {REVISABLE}"))
         }
-        RepairScopeKind::ManagementReadiness => format!(
-            "FROM local_albums a WHERE a.retired_into_album_id IS NULL {indexed} \
-             AND NOT EXISTS (SELECT 1 FROM library_management_exclusions x \
-             WHERE x.local_album_id = a.id) {roots}"
-        ),
         RepairScopeKind::CatalogIdentityHygiene => {
             let albums = match scope.albums.get() {
                 0 => String::new(),
-                _ => format!("AND a.id IN ({})", crate::sql::marks(scope.albums)),
+                _ => format!("AND a.id IN ({})", scope.albums.marks()),
             };
             // Albums the run touched: new or changed files, files that
             // moved in, and albums files moved out of (the shells the run
@@ -801,44 +751,13 @@ pub(super) fn count_repair_scope(scope: RepairScope) -> String {
     format!("SELECT COUNT(*) {}", repair_scope_from(scope))
 }
 
-/// `FROM ... WHERE ...` of a job's findings, `?` being the job. With
-/// `current`, only findings that still describe the album as it is.
-fn findings_from(current: bool) -> String {
-    let current = if current {
-        format!(
-            "AND ((f.state = '{open}' AND a.row_revision = f.expected_album_revision \
-             AND ((f.expected_identity_revision IS NULL AND i.row_revision IS NULL) \
-             OR i.row_revision = f.expected_identity_revision)) \
-             OR (f.finding_code = '{accepted}' AND f.state = '{applied}' \
-             AND EXISTS (SELECT 1 FROM library_automatic_edition_undo u \
-             WHERE u.local_album_id = f.local_album_id AND u.consumed_at IS NULL)))",
-            open = FindingState::Open.as_str(),
-            accepted = FindingCode::ExactReleaseAutoAccepted.as_str(),
-            applied = FindingState::Applied.as_str(),
-        )
-    } else {
-        String::new()
-    };
-    format!(
-        "FROM library_identity_repair_findings f JOIN local_albums a ON a.id = f.local_album_id \
-         LEFT JOIN local_album_external_identities i ON i.local_album_id = a.id \
-         AND i.provider = 'musicbrainz' WHERE f.job_id = ? {current}"
-    )
-}
-
-pub(super) fn findings_page(
-    current: bool,
-    by_code: bool,
-    codes: ListLen,
-    after_cursor: bool,
-) -> String {
-    let from = findings_from(current);
+pub(super) fn findings_page(by_code: bool, codes: ListLen, after_cursor: bool) -> String {
+    let from = "FROM library_identity_repair_findings f JOIN local_albums a ON a.id = f.local_album_id \
+                LEFT JOIN local_album_external_identities i ON i.local_album_id = a.id \
+                AND i.provider = 'musicbrainz' WHERE f.job_id = ?";
     let mut filter = String::new();
     if by_code {
-        filter.push_str(&format!(
-            " AND f.finding_code IN ({})",
-            crate::sql::marks(codes)
-        ));
+        filter.push_str(&format!(" AND f.finding_code IN ({})", codes.marks()));
     }
     if after_cursor {
         filter.push_str(" AND (f.updated_at < ? OR (f.updated_at = ? AND f.id < ?))");
@@ -854,12 +773,5 @@ pub(super) fn findings_page(
          f.apply_result, f.suggested_release_mbid, f.suggested_release_group_mbid, \
          f.suggested_edition_json, f.updated_at, f.row_revision \
          {from}{filter} ORDER BY f.updated_at DESC, f.id DESC LIMIT ?"
-    )
-}
-
-pub(super) fn finding_counts(current: bool) -> String {
-    format!(
-        "SELECT f.finding_code, COUNT(*) AS finding_count {} GROUP BY f.finding_code",
-        findings_from(current)
     )
 }

@@ -34,15 +34,15 @@
 		`${conflictCount === 1 ? '1 recording has' : `${conflictCount} recordings have`} different ratings on different copies. Turning this on keeps the most recently rated score on every copy. Turning it off later keeps those ratings.`
 	);
 
-	function failed(): void {
-		toastStore.show({ message: "Couldn't change rating sharing", type: 'error' });
+	function failed(error: unknown): void {
+		toastStore.fromError(error, "Couldn't change rating sharing");
 	}
 
 	async function save(enabled: boolean): Promise<void> {
 		try {
 			await setSharing.mutateAsync(enabled);
-		} catch {
-			failed();
+		} catch (error) {
+			failed(error);
 		}
 	}
 
@@ -62,8 +62,8 @@
 				conflictCount = conflicts;
 				confirmOpen = true;
 			}
-		} catch {
-			failed();
+		} catch (error) {
+			failed(error);
 		} finally {
 			checking = false;
 		}

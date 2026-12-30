@@ -11,7 +11,7 @@
 //! the `lrclib` row, one a second: a volunteer service with no published limit.
 //! Self-hosted overrides go through `lrclib-custom`: unpaced, capped at four in
 //! flight, respecting `429 Retry-After` cooldowns, and sent direct (no proxy)
-//! with `SafeFeedResolver` and connected-peer checks against always-blocked
+//! with `FilteredResolver` and connected-peer checks against always-blocked
 //! addresses. Response caching (30d positive, 24h negative, isolated per custom
 //! origin) stays with wiring. A 404 is absence; every failure is a typed
 //! [`ProviderError`].
@@ -486,35 +486,11 @@ impl LrclibClient {
         Ok((url, is_custom))
     }
 
-    /// Exact lyrics lookup at `priority` against the default origin.
-    ///
-    /// Verified against lrclib.net/api/get on 2026-10-20: tests/fixtures/lrclib/get_not_found.json.
-    ///
-    /// # Errors
-    ///
-    /// The typed failure of the call or of its answer.
-    pub async fn get_exact_lyrics(
-        &self,
-        track_name: &str,
-        artist_name: &str,
-        album_name: &str,
-        duration_secs: u32,
-        priority: RequestPriority,
-    ) -> Result<LyricsLookup, ProviderError> {
-        self.get_exact_lyrics_at(
-            None,
-            track_name,
-            artist_name,
-            album_name,
-            duration_secs,
-            priority,
-        )
-        .await
-    }
-
     /// Exact lyrics lookup at `priority`, optionally against a custom server
     /// address. A non-`lrclib.net` override routes through `lrclib-custom`;
     /// blocked or invalid overrides are refused before sending.
+    ///
+    /// Verified against lrclib.net/api/get on 2026-10-20: tests/fixtures/lrclib/get_not_found.json.
     ///
     /// # Errors
     ///
@@ -547,11 +523,8 @@ impl LrclibClient {
         )
         .map_err(|_| unusable_base(SOURCE))?;
         if is_custom {
-            // Direct (no proxy) with SafeFeedResolver + connected-peer check,
-            // keeping the LRCLIB timeout instead of card_feed's 5 s default.
-            request = request
-                .safe_lan(true)
-                .large_answer(MAX_LYRICS_BYTES, CUSTOM_SPEC.timeout);
+            // Direct (no proxy) with SafeLan DNS and connected-peer check.
+            request = request.safe_lan(true);
         }
         match executor.send(request, priority).await {
             Ok(reply) => normalize_exact(&reply),
@@ -596,9 +569,7 @@ impl LrclibClient {
         )
         .map_err(|_| unusable_base(source))?;
         if is_custom {
-            request = request
-                .safe_lan(true)
-                .large_answer(MAX_LYRICS_BYTES, CUSTOM_SPEC.timeout);
+            request = request.safe_lan(true);
         }
         let reply = executor.send(request, priority).await?;
         match reply.status() {

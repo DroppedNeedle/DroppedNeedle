@@ -1,19 +1,60 @@
-import { expect, it } from 'vitest';
+import { afterEach, expect, it } from 'vitest';
 
 import { ApiError } from '$lib/api/errors';
+import { authStore, type AuthUser } from '$lib/stores/authStore.svelte';
 import { describeServiceError } from './serviceError';
 
-it('reads a not-configured answer as not set up, and names a service that is down and when to retry', () => {
+function makeUser(role: AuthUser['role']): AuthUser {
+	return {
+		id: `user-${role}`,
+		display_name: role,
+		role,
+		email: null,
+		avatar_url: null,
+		username: role,
+		username_display: role,
+		providers: []
+	};
+}
+
+afterEach(() => {
+	authStore.clear();
+});
+
+it('reads a not-configured answer as not set up, gates settingsHref on admin, and names a service that is down', () => {
 	{
-		// Shows a 409 NOT_CONFIGURED read as not set up, with the server sentence.
-		const sentence = 'Add a Last.fm key in Settings to see charts.';
-		const view = describeServiceError(new ApiError(409, sentence, 'NOT_CONFIGURED'), 'Discover');
+		// Admin sees the server sentence and a direct settingsHref.
+		authStore.setUser(makeUser('admin'));
+		const sentence = 'Add a YouTube key in Settings to search videos.';
+		const view = describeServiceError(
+			new ApiError(409, sentence, 'PROVIDER_NOT_CONFIGURED'),
+			'Discover'
+		);
 
 		expect(view.kind).toBe('not_configured');
 		expect(view.title).toBe('Not set up yet');
 		expect(view.message).toBe(sentence);
 		expect(view.canRetry).toBe(false);
 		expect(view.settingsHref).toBe('/settings');
+	}
+
+	{
+		// Non-admin gets plain guidance without an admin /settings link.
+		authStore.setUser(makeUser('user'));
+		const view = describeServiceError(
+			new ApiError(
+				409,
+				'Add a YouTube key in Settings to search videos.',
+				'PROVIDER_NOT_CONFIGURED'
+			),
+			'Discover'
+		);
+
+		expect(view.kind).toBe('not_configured');
+		expect(view.title).toBe('Not set up yet');
+		expect(view.message).toBe('Ask an admin to connect this service.');
+		expect(view.canRetry).toBe(false);
+		expect(view.settingsHref).toBeUndefined();
 	}
 
 	{
@@ -30,6 +71,18 @@ it('reads a not-configured answer as not set up, and names a service that is dow
 		expect(view.message).toBe('ListenBrainz is not answering. Try again in 30 seconds.');
 		expect(view.canRetry).toBe(true);
 	}
+});
+
+it('maps HTTP 507 and DISK_FULL to non-retryable disk_full', () => {
+	const byStatus = describeServiceError(new ApiError(507, 'Out of space'), 'Downloads');
+	expect(byStatus.kind).toBe('disk_full');
+	expect(byStatus.title).toBe('Server storage is full');
+	expect(byStatus.canRetry).toBe(false);
+
+	const byCode = describeServiceError(new ApiError(500, '', 'DISK_FULL'), 'Library scan');
+	expect(byCode.kind).toBe('disk_full');
+	expect(byCode.title).toBe('Server storage is full');
+	expect(byCode.canRetry).toBe(false);
 });
 
 it("shows a server error's ref apart from its message", () => {

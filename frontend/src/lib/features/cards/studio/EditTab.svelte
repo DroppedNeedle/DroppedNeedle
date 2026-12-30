@@ -488,7 +488,7 @@
 	.dn-studio-edit__source-fold {
 		border: 1px solid var(--dn-line);
 		border-radius: var(--radius-field, 0.5rem);
-		background: var(--color-base-200);
+		background: var(--color-base-100);
 	}
 	.dn-studio-edit__source-toggle {
 		display: flex;
@@ -522,7 +522,7 @@
 		gap: 0.125rem;
 		flex-shrink: 0;
 		font-family: var(--font-mono);
-		font-size: 0.625rem;
+		font-size: 0.75rem;
 		font-weight: 700;
 		letter-spacing: 0.08em;
 		text-transform: uppercase;

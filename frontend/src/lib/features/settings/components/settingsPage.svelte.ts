@@ -93,6 +93,7 @@ export function createSettingsPage(pageId: SettingsPageId, open: readonly Settin
 	});
 
 	const unsaved = $derived([...members].filter((member) => member.section.dirty));
+	const anyWidensWrites = $derived(unsaved.some((member) => member.section.widensWrites));
 	const changed = $derived(unsaved.flatMap(changedRows));
 	const { folds, rows } = createFolds({
 		blocks: (Object.keys(SETTINGS_BLOCKS) as SettingsBlockId[]).filter(
@@ -198,6 +199,8 @@ export function createSettingsPage(pageId: SettingsPageId, open: readonly Settin
 				dirty: unsaved.length > 0,
 				saving,
 				disabled: Boolean(blocked),
+				tone: (anyWidensWrites ? 'warning' : 'primary') as 'primary' | 'warning',
+				...(anyWidensWrites ? { saveLabel: 'Review and save' } : {}),
 				status
 			};
 		}

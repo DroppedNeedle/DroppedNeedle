@@ -48,6 +48,7 @@
 	{@const look = tones[tone] ?? tones.info}
 	{@const choices = $toastStore.choices}
 	{@const ref = $toastStore.ref}
+	{@const hasStubOnly = Boolean($toastStore.action && !choices && !ref)}
 	<div
 		class="droppedneedle-toast fixed left-1/2 z-80 -translate-x-1/2"
 		class:droppedneedle-toast--player={abovePlayer}
@@ -65,8 +66,12 @@
 			{:else}
 				<Info class="size-5 shrink-0 {look.icon}" aria-hidden="true" />
 			{/if}
-			<div class="flex grow flex-wrap items-center gap-x-3 gap-y-2">
-				<span class="text-sm">
+			<div
+				class="flex min-w-0 grow items-center gap-x-3 gap-y-2 {hasStubOnly
+					? 'flex-nowrap'
+					: 'flex-wrap'}"
+			>
+				<span class="min-w-0 text-sm break-words {hasStubOnly ? 'grow' : ''}">
 					{#if $toastStore.title}<strong>{$toastStore.title}</strong>{/if}
 					{$toastStore.message}
 				</span>
@@ -85,7 +90,11 @@
 					<p class="w-full text-xs text-muted">Give this ref to your admin.</p>
 				{/if}
 				{#if $toastStore.action || choices}
-					<div class="flex flex-wrap items-center gap-2">
+					<div
+						class="flex items-center gap-2 {hasStubOnly
+							? 'shrink-0 border-l border-dashed border-line pl-2.5'
+							: 'flex-wrap'}"
+					>
 						{#if $toastStore.action}
 							{@const action = $toastStore.action}
 							<Button variant="outline" size="xs" onclick={() => runAction(action)}>
@@ -111,8 +120,8 @@
 {/if}
 
 <style>
-	/* On touch its small buttons take a finger's room, and keep their look. */
-	@media (hover: none) {
+	/* On touch or coarse pointers its small buttons take a finger's room, and keep their look. */
+	@media (hover: none), (pointer: coarse) {
 		.droppedneedle-toast :global(.btn) {
 			position: relative;
 		}

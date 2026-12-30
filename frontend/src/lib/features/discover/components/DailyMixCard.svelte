@@ -18,14 +18,13 @@
 	import { libraryStore } from '$lib/stores/library';
 	import { Check, ChevronDown, Disc3, Download, Play } from 'lucide-svelte';
 	import CoverPlaceholder from '$lib/ui/CoverPlaceholder.svelte';
-	import { tilt } from '$lib/actions/tilt';
 	import { slide } from '$lib/ui/motion';
 	import { formatDurationSec } from '$lib/utils/formatting';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import Tape from '$lib/ui/Tape.svelte';
-	import { SvelteSet } from 'svelte/reactivity';
+	import { readonlySet } from '$lib/utils/collections';
 
 	interface Props {
 		mix: DailyMix;
@@ -48,13 +47,14 @@
 	const counts = $derived(
 		mix.new > 0 ? `${mix.yours} yours, ${mix.new} new` : `${mix.yours} yours`
 	);
+	const longName = $derived(mix.name.length > 28);
 
 	// four covers of different albums, in the mix's order
 	const covers = $derived.by(() => {
-		const seen = new SvelteSet<string>();
+		const seen = readonlySet<string>();
 		const picked: MixTrack[] = [];
 		for (const track of mix.tracks) {
-			const key = track.album.musicbrainz_id ?? track.album.local_id ?? track.album.title;
+			const key = track.album.musicbrainz_id || track.album.local_id || track.album.title;
 			if (seen.has(key)) continue;
 			seen.add(key);
 			picked.push(track);
@@ -75,7 +75,7 @@
 
 	// the new tracks' albums, once each, for Download all
 	const newAlbums = $derived.by(() => {
-		const seen = new SvelteSet<string>();
+		const seen = readonlySet<string>();
 		return mix.tracks
 			.filter((track) => track.kind === 'new')
 			.map((track) => track.album)
@@ -120,85 +120,72 @@
 	function clock(seconds: number | null | undefined) {
 		return seconds ? formatDurationSec(seconds, '') : '';
 	}
-
-	const TILT_TRANSITION =
-		'transform 0.5s var(--ease-spring), box-shadow 0.5s var(--ease-spring), border-color 0.3s ease';
 </script>
 
 <div class="w-full">
-	<div class="perspective-[1200px]">
-		<button
-			use:tilt={{ shadowColorVar: 'var(--color-primary)' }}
-			type="button"
-			class="group relative w-full overflow-hidden rounded-xl border bg-base-200 cursor-pointer text-left
-				focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 focus-visible:ring-offset-2 focus-visible:ring-offset-base-100
-				active:scale-[0.98]
-				{expanded ? 'border-action' : 'border-line'}"
-			style:transform-style="preserve-3d"
-			style:transform="var(--tilt-transform, rotateX(0) rotateY(0))"
-			style:box-shadow="var(--tilt-shadow)"
-			style:transition={TILT_TRANSITION}
-			onclick={() => (expanded = !expanded)}
-			aria-expanded={expanded}
-			aria-label="{mix.name} - {counts}. {expanded ? 'Collapse' : 'Expand'} to browse."
+	<button
+		type="button"
+		class="group flex w-full items-center gap-3 rounded-box border bg-base-200 p-3 text-left cursor-pointer
+			transition-[background-color,border-color,transform] duration-150
+			hover:bg-neutral motion-safe:hover:-translate-y-px xl:gap-4 xl:p-3.5
+			{expanded ? 'border-action-edge' : 'border-edge'}"
+		onclick={() => (expanded = !expanded)}
+		aria-expanded={expanded}
+		aria-label="{mix.name} - {counts}. {expanded ? 'Collapse' : 'Expand'} to browse."
+	>
+		<div
+			class="grid size-20 shrink-0 grid-cols-2 grid-rows-2 overflow-hidden rounded-md border border-edge bg-base-300 sleeve-shadow xl:size-24"
 		>
-			<div
-				class="pointer-events-none absolute inset-0 rounded-xl"
-				style:background="var(--tilt-specular-bg, transparent)"
-			></div>
-
-			<div class="relative flex h-32 items-stretch">
-				<div class="grid aspect-square h-full shrink-0 grid-cols-2 grid-rows-2">
-					{#each covers as track, i (`${track.album.title}-${i}`)}
-						<div class="relative overflow-hidden">
-							<AlbumImage
-								mbid={track.album.musicbrainz_id || ''}
-								alt={track.album.title}
-								size="sm"
-								rounded="none"
-								className="w-full h-full"
-								customUrl={track.album.cover_url || null}
-							/>
-						</div>
-					{/each}
-					{#each Array(Math.max(0, 4 - covers.length)) as _, i (i)}
-						<div class="relative overflow-hidden">
-							<CoverPlaceholder name={`${mix.name}-${i}`} />
-						</div>
-					{/each}
+			{#each covers as track, i (`${track.album.title}-${i}`)}
+				<div class="relative aspect-square overflow-hidden">
+					<AlbumImage
+						mbid={track.album.musicbrainz_id || ''}
+						alt={track.album.title}
+						size="full"
+						requestSize={250}
+						rounded="none"
+						className="h-full w-full"
+						customUrl={track.album.cover_url || null}
+					/>
 				</div>
-
-				<div class="flex min-w-0 flex-1 items-center gap-3 px-4">
-					<div class="flex min-w-0 flex-1 flex-col gap-2">
-						<h3 class="font-display text-xl leading-none uppercase line-clamp-2 sm:text-2xl">
-							{mix.name}
-						</h3>
-						<span
-							class="inline-flex w-fit items-center gap-1 rounded-full border border-edge px-2 py-0.5 font-mono text-[0.6875rem] font-semibold tracking-wide"
-						>
-							<Disc3 class="h-3 w-3" aria-hidden="true" />
-							{counts}
-						</span>
-					</div>
-
-					<span
-						class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-edge transition-colors
-							group-hover:border-action group-hover:bg-action group-hover:text-action-content
-							{expanded ? 'border-action bg-action text-action-content' : ''}"
-					>
-						<ChevronDown
-							class="h-4 w-4 transition-transform duration-300 {expanded ? 'rotate-180' : ''}"
-						/>
-					</span>
+			{/each}
+			{#each Array(Math.max(0, 4 - covers.length)) as _, i (i)}
+				<div class="relative aspect-square overflow-hidden">
+					<CoverPlaceholder name={`${mix.name}-${i}`} />
 				</div>
-			</div>
-		</button>
-	</div>
+			{/each}
+		</div>
+
+		<div class="flex min-w-0 flex-1 flex-col gap-1.5">
+			<h3
+				class="font-display uppercase text-base-content break-words {longName
+					? 'text-base leading-snug'
+					: 'text-lg leading-tight sm:text-xl'}"
+			>
+				{mix.name}
+			</h3>
+			<StatusChip tone="neutral" icon={Disc3} wrap class="w-fit font-mono tabular-nums">
+				{counts}
+			</StatusChip>
+		</div>
+
+		<span
+			class="flex size-8 shrink-0 items-center justify-center rounded-full border transition-colors
+				{expanded
+				? 'border-action-edge bg-action text-action-content'
+				: 'border-edge bg-base-300 text-base-content group-hover:border-action-edge group-hover:bg-action group-hover:text-action-content'}"
+			aria-hidden="true"
+		>
+			<ChevronDown
+				class="size-4 transition-transform duration-200 {expanded ? 'rotate-180' : ''}"
+			/>
+		</span>
+	</button>
 </div>
 
 {#if expanded}
-	<div transition:slide={{ duration: 300 }} class="col-span-full overflow-hidden">
-		<Card variant="bordered" padding="md" class="mt-1">
+	<div transition:slide={{ duration: 260 }} class="col-span-full overflow-hidden">
+		<Card variant="bordered" padding="md" class="mt-2">
 			<p class="dn-mix__facts">
 				{mix.tracks.length} songs{#if length}&nbsp;- {length}{/if}&nbsp;- quiet to loud and back
 			</p>
@@ -299,8 +286,9 @@
 	.dn-mix__facts {
 		margin-bottom: 0.75rem;
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-weight: 500;
+		font-variant-numeric: tabular-nums;
 		letter-spacing: 0.12em;
 		text-transform: uppercase;
 		color: var(--dn-muted);
@@ -316,6 +304,7 @@
 	.dn-mix__place {
 		font-family: var(--font-mono);
 		font-size: 0.75rem;
+		font-variant-numeric: tabular-nums;
 		color: var(--dn-muted);
 	}
 	.dn-mix__title {
@@ -330,7 +319,7 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		letter-spacing: 0.08em;
 		text-transform: uppercase;
 		color: var(--dn-muted);
@@ -347,6 +336,7 @@
 	.dn-mix__time {
 		font-family: var(--font-mono);
 		font-size: 0.75rem;
+		font-variant-numeric: tabular-nums;
 		color: var(--dn-muted);
 	}
 </style>

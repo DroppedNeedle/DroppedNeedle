@@ -2,7 +2,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use droppedneedle_library::matching::ReleaseMedium;
 use droppedneedle_library::tags::TagField;
-use droppedneedle_library::tags::save::{TagEdit, save_tags};
+use droppedneedle_library::tags::save::TagEdit;
+use droppedneedle_library::test_support::save_tags;
 use rusqlite::params;
 
 use super::helpers::*;
@@ -462,7 +463,10 @@ async fn choosing_same_edition_immediately_joins_copies_and_keeps_undo_copy_join
     app.seed(&format!(
         "{} INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
          VALUES ('w', '{album_a}', 'added', 10), ('k', '{album_b}', 'added', 10), \
-         ('z', '{album_b}', 'removed', 10);",
+         ('z', '{album_b}', 'removed', 10); \
+         INSERT INTO library_user_track_marks (user_id, local_track_id, state, changed_at, \
+           by_album) SELECT 'z', id, 'removed', 10, 1 FROM local_tracks \
+           WHERE local_album_id = '{album_b}';",
         people(&["k", "w", "z"])
     ))
     .await;

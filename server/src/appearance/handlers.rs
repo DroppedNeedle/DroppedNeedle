@@ -14,8 +14,8 @@ use droppedneedle_kernel::runtime_config::sections::Appearance;
 use super::check::Limit;
 use super::models::{
     AdminCssTheme, AdminCssThemeSummary, AppearanceImported, AppearanceUpdate, CssRefusal, CssSave,
-    CssTheme, CssThemeCreate, CssThemeFork, CssThemeSummary, CssThemeUpdate, MyAppearance,
-    SharedCssThemeSummary,
+    CssTheme, CssThemeCreate, CssThemeFork, CssThemePackage, CssThemeSummary, CssThemeUpdate,
+    MyAppearance, SharedCssThemeSummary,
 };
 use super::service::{self, AppearanceError};
 use super::store::MAX_CSS_THEMES;
@@ -41,6 +41,9 @@ pub const CSS_THEME_LIMIT_REACHED: &str = "CSS_THEME_LIMIT_REACHED";
 pub const CSS_THEME_EMPTY: &str = "CSS_THEME_EMPTY";
 /// An admin has disabled the theme, so it cannot be shared again.
 pub const CSS_THEME_DISABLED: &str = "CSS_THEME_DISABLED";
+/// A theme package whose version, source id, revision or content hash is
+/// not sound; `details` names the field in `field`.
+pub const CSS_THEME_PACKAGE_INVALID: &str = "CSS_THEME_PACKAGE_INVALID";
 
 impl From<AppearanceError> for ApiError {
     fn from(error: AppearanceError) -> Self {
@@ -92,6 +95,12 @@ impl From<AppearanceError> for ApiError {
                 CSS_THEME_DISABLED,
                 "An admin has disabled this theme, so it cannot be shared again.",
             ),
+            AppearanceError::ThemePackageInvalid { field } => ApiError::new(
+                StatusCode::BAD_REQUEST,
+                CSS_THEME_PACKAGE_INVALID,
+                "That CSS theme package is not valid.",
+            )
+            .with_details(serde_json::json!({ "field": field })),
             AppearanceError::Store(error @ DbError::Busy { .. }) => ApiError::unavailable(
                 Unavailable::ServerBusy,
                 format!("database busy during an appearance change: {error}"),
@@ -301,6 +310,39 @@ pub async fn create_my_css_theme(
     ValidJson(body): ValidJson<CssThemeCreate>,
 ) -> Result<Json<CssTheme>, ApiError> {
     service::create_theme(
+        &setup.store,
+        &setup.site(),
+        &setup.rules,
+        caller.user_id(),
+        body,
+    )
+    .await
+    .map(Json)
+    .map_err(ApiError::from)
+}
+
+/// Import a portable CSS theme package as a new private theme of yours.
+/// The package's version, source id, revision and content hash are checked
+/// first; the name, sheet, site switch and theme limit then answer as for
+/// saving a new theme, and no existing theme changes.
+#[utoipa::path(
+    post,
+    tag = "users",
+    path = "/api/v3/me/appearance/css-themes/import",
+    request_body = CssThemePackage,
+    responses(
+        (status = 200, description = "The new private theme", body = CssTheme),
+        (status = 400, description = "The package is invalid (`CSS_THEME_PACKAGE_INVALID`, the field in `details`), the name is invalid (`CSS_THEME_NAME_INVALID`), the CSS empty (`CSS_THEME_EMPTY`), refused (`CUSTOM_CSS_REFUSED`, its problems in `details`) or too long (`CUSTOM_CSS_TOO_LONG`)"),
+        (status = 403, description = "Custom CSS is turned off on this server (`CUSTOM_CSS_TURNED_OFF`)"),
+        (status = 409, description = "The folded name is taken (`CSS_THEME_NAME_TAKEN`) or the theme limit is reached (`CSS_THEME_LIMIT_REACHED`)"),
+    )
+)]
+pub async fn import_my_css_theme(
+    State(setup): State<AppearanceSetup>,
+    User(caller): User,
+    ValidJson(body): ValidJson<CssThemePackage>,
+) -> Result<Json<CssTheme>, ApiError> {
+    service::import_theme_package(
         &setup.store,
         &setup.site(),
         &setup.rules,

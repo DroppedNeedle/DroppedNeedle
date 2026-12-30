@@ -416,7 +416,7 @@ pub struct ItemDetail {
     pub local_trailer_count: u32,
     pub special_feature_count: u32,
     pub display_preferences_id: String,
-    pub tags: EmptyList,
+    pub tags: Vec<String>,
     pub locked_fields: EmptyList,
     pub lock_data: bool,
     #[serde(skip_serializing_if = "Option::is_none")]

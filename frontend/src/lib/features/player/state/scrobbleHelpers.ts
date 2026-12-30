@@ -9,8 +9,31 @@ export function makeTrackKey(artistName: string, trackName: string): string {
 	return `${artistName.toLowerCase()}::${trackName.toLowerCase()}`;
 }
 
-export function shouldAccumulate(deltaS: number): boolean {
-	return deltaS > 0 && deltaS < SEEK_TOLERANCE_S;
+export function shouldAccumulate(deltaS: number, wallElapsedS?: number): boolean {
+	if (deltaS <= 0) return false;
+	if (wallElapsedS === undefined || !Number.isFinite(wallElapsedS) || wallElapsedS < 0) {
+		return deltaS < SEEK_TOLERANCE_S;
+	}
+	return Math.abs(deltaS - wallElapsedS) <= SEEK_TOLERANCE_S;
+}
+
+/**
+ * Milliseconds of listening to credit for one progress advance, clamped to
+ * wall-clock elapsed time (+ 1 s clock slack) and the track's remaining length.
+ */
+export function accumulateStepMs(
+	deltaS: number,
+	wallElapsedS: number,
+	accumulatedMs: number,
+	durationMs: number
+): number {
+	if (!shouldAccumulate(deltaS, wallElapsedS)) return 0;
+	const safeWallS = Number.isFinite(wallElapsedS) && wallElapsedS >= 0 ? wallElapsedS : 0;
+	const advanceMs = Math.min(deltaS, safeWallS + 1) * 1000;
+	if (durationMs > 0) {
+		return Math.min(advanceMs, Math.max(0, durationMs - accumulatedMs));
+	}
+	return advanceMs;
 }
 
 export function isLoopReset(

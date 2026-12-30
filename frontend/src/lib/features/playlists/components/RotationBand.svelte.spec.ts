@@ -1,13 +1,10 @@
 import { page } from 'vitest/browser';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { fakeApi, type FakeRequest, type RouteData } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { toAuthUser } from '$lib/features/auth/queries/types';
-
-const toast = vi.hoisted(() => vi.fn());
-vi.mock('$lib/stores/toast', () => ({ toastStore: { show: toast } }));
-
+import { toastStore } from '$lib/stores/toast';
 import RotationBand from './RotationBand.svelte';
 import type { RotationInfo } from './rotationIdeas';
 
@@ -48,7 +45,7 @@ function summary(pinned: boolean): Summary {
 
 beforeEach(() => {
 	localStorage.clear();
-	toast.mockClear();
+	toastStore.hide();
 	authStore.setUser(
 		toAuthUser({
 			id: 'owner-1',
@@ -60,6 +57,10 @@ beforeEach(() => {
 			username_display: 'Owner'
 		})
 	);
+});
+
+afterEach(() => {
+	toastStore.hide();
 });
 
 describe('the rotation band', () => {

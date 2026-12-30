@@ -3,10 +3,6 @@
 //! Times are integer milliseconds, made by SQLite inside the write so a row's
 //! time is the time it was stored, and read as ISO-8601 UTC text.
 
-// `sql!` joins one token per part, so a part built by a definition macro
-// is written in parentheses.
-#![allow(unused_parens, clippy::double_parens)]
-
 use crate::local::sql::{live_album, musicbrainz};
 use droppedneedle_library::{match_flagged, recording_mbid};
 

@@ -57,10 +57,7 @@
 				toastStore.show({ message: 'Already at or above the cutoff', type: 'info' });
 			}
 		} catch (e) {
-			toastStore.show({
-				message: e instanceof Error ? e.message : "Couldn't start that upgrade",
-				type: 'error'
-			});
+			toastStore.fromError(e, "Couldn't start that upgrade");
 		}
 	}
 </script>
@@ -77,8 +74,8 @@
 		{:else if !cutoffUnmetQuery.data?.upgrade_allowed}
 			<RequestsEmpty icon={TrendingUp} tone="muted" title="Upgrades are off">
 				{#if authStore.isAdmin}
-					Turn on "Allow automatic upgrades" in Settings > Download Client to list albums below your
-					quality cutoff.
+					Turn on "Allow automatic upgrades" in Settings > Quality and upgrades to list albums below
+					your quality cutoff.
 				{:else}
 					Ask an admin to turn on automatic upgrades.
 				{/if}
@@ -139,7 +136,9 @@
 								{item.album_title ?? 'Unknown album'}
 							</a>
 							<p class="truncate text-sm font-semibold">
-								{item.artist_name ?? 'Unknown artist'}{item.year ? ` • ${item.year}` : ''}
+								{item.artist_name ?? 'Unknown artist'}{#if item.year}<span aria-hidden="true">
+										&nbsp;·&nbsp;
+									</span>{item.year}{/if}
 							</p>
 							<p class="rq-meta mt-1.5">
 								<span>
@@ -177,8 +176,6 @@
 	}
 	.rq-upgrades :global(.rq-title--sm) {
 		font-size: 1.375rem;
-		-webkit-line-clamp: 1;
-		line-clamp: 1;
 	}
 	@media (max-width: 767px) {
 		.rq-upgrades :global(.rq-row__grid) {

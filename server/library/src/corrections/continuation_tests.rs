@@ -155,8 +155,8 @@ fn playlist_album_id_integrity_and_track_retargeter_hooks() {
     );
 
     // 3b) A file moved into another album's folder continues there: whoever
-    // added the old album gains the new one; an ask stays behind, and a
-    // removal of the new album stands.
+    // had the song still has it, over their removal of the new album before
+    // it held the song, and an ask still waits.
     db.write_blocking(Lane::Foreground, "test.continue_moved", |tx| {
         tx.execute_batch(
             "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
@@ -196,7 +196,7 @@ fn playlist_album_id_integrity_and_track_retargeter_hooks() {
             Ok::<_, DbError>(rows.collect::<rusqlite::Result<_>>()?)
         })
         .unwrap();
-    assert_eq!(holding_c, ["h added", "r removed"]);
+    assert_eq!(holding_c, ["h added", "q asked", "r added"]);
 
     // 4) forget_album_in_tx invokes TrackRetargeter::detach_tracks_in_tx.
     db.write_blocking(Lane::Foreground, "test.forget_album", |tx| {

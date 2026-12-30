@@ -80,6 +80,11 @@
 		return bySource;
 	});
 	const hasMore = $derived(groups.some((g) => g.items.length > 3));
+	const topRecommendedIndex = $derived(
+		groups
+			.flatMap((g) => (showAll ? g.items : g.items.slice(0, 3)))
+			.find((c) => c.tier === 'recommended')?.candidate_index ?? null
+	);
 
 	// A candidate outside the download settings is picked only once the
 	// person confirms it.
@@ -150,8 +155,8 @@
 		<p class="text-sm text-error">Couldn't load this search. Try searching again.</p>
 	{:else if job}
 		{#if job.status === 'searching'}
-			<div class="flex items-center gap-2 text-sm text-muted">
-				<span class="loading loading-spinner loading-sm"></span>
+			<div class="flex items-center gap-2 text-sm text-muted" role="status">
+				<span class="loading loading-spinner loading-sm motion-keep" aria-hidden="true"></span>
 				Searching your download sources for {job.album_title}. This can take a minute or two.
 			</div>
 		{:else if job.status === 'matched'}
@@ -194,18 +199,23 @@
 			</div>
 			{#each groups as group (group.key)}
 				{@const visible = showAll ? group.items : group.items.slice(0, 3)}
-				<div class="space-y-2">
-					<p class="font-mono text-xs font-semibold tracking-[0.2em] text-muted uppercase">
+				<div class="space-y-1.5">
+					<p class="font-mono text-xs font-semibold tracking-[0.16em] text-muted uppercase">
 						{group.label}
 					</p>
-					{#each visible as candidate (candidate.candidate_index)}
-						<SearchResultCard
-							{candidate}
-							picking={pickingIndex === candidate.candidate_index}
-							disabled={busy}
-							onPick={() => handlePick(candidate)}
-						/>
-					{/each}
+					<div
+						class="divide-y divide-line overflow-hidden rounded-box border border-line bg-base-100"
+					>
+						{#each visible as candidate (candidate.candidate_index)}
+							<SearchResultCard
+								{candidate}
+								isTopRecommended={candidate.candidate_index === topRecommendedIndex}
+								picking={pickingIndex === candidate.candidate_index}
+								disabled={busy}
+								onPick={() => handlePick(candidate)}
+							/>
+						{/each}
+					</div>
 				</div>
 			{/each}
 		{/if}

@@ -84,7 +84,7 @@ impl ReadError for crate::discover::listening::ListeningError {
 /// that is not an MBID, or a service not set up. Such a read is not
 /// counted; its fact is still marked failed, so it backs off. A labs read
 /// is not made at all while labs rests, which the reader checks first.
-pub(crate) fn unsent(error: &ProviderError) -> bool {
+pub fn unsent(error: &ProviderError) -> bool {
     matches!(
         error,
         ProviderError::Invalid { .. } | ProviderError::NotConfigured { .. }

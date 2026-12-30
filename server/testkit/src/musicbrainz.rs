@@ -90,7 +90,14 @@ const RECORDINGS: &[Recording] = &[
     // for it.
     Recording {
         path: "/release-group/b1392450-e666-3926-a536-22c65f834433",
-        inc: &["artist-credits", "media", "releases", "tags", "url-rels"],
+        inc: &[
+            "artist-credits",
+            "genres",
+            "media",
+            "releases",
+            "tags",
+            "url-rels",
+        ],
         param: None,
         body: include_str!("../../tests/fixtures/catalog/mb_release_group.json"),
     },
@@ -98,7 +105,15 @@ const RECORDINGS: &[Recording] = &[
     // asks for each release of the group.
     Recording {
         path: "/release/6b1c7d8a-5f0e-4cd3-8e8f-0c1d3a7b9f65",
-        inc: &["labels", "recordings", "url-rels"],
+        inc: &[
+            "artist-credits",
+            "genres",
+            "isrcs",
+            "labels",
+            "recordings",
+            "release-groups",
+            "url-rels",
+        ],
         param: None,
         body: include_str!("../../tests/fixtures/catalog/mb_release_cd.json"),
     },
@@ -178,7 +193,15 @@ const RECORDINGS: &[Recording] = &[
     },
     Recording {
         path: "/release/5907a1b0-0000-4000-8000-000000000a01",
-        inc: &["isrcs", "recordings", "release-groups"],
+        inc: &[
+            "artist-credits",
+            "genres",
+            "isrcs",
+            "labels",
+            "recordings",
+            "release-groups",
+            "url-rels",
+        ],
         param: None,
         body: include_str!("../../tests/fixtures/musicbrainz/spotify_release_neon.json"),
     },
@@ -193,7 +216,15 @@ const RECORDINGS: &[Recording] = &[
     },
     Recording {
         path: "/release/5907a1b0-0000-4000-8000-000000000a02",
-        inc: &["isrcs", "recordings", "release-groups"],
+        inc: &[
+            "artist-credits",
+            "genres",
+            "isrcs",
+            "labels",
+            "recordings",
+            "release-groups",
+            "url-rels",
+        ],
         param: None,
         body: include_str!("../../tests/fixtures/musicbrainz/spotify_release_glass.json"),
     },
@@ -371,13 +402,29 @@ const RECORDINGS: &[Recording] = &[
     },
     Recording {
         path: "/release/5907a1b0-0000-4000-8000-000000000f15",
-        inc: &["isrcs", "recordings", "release-groups"],
+        inc: &[
+            "artist-credits",
+            "genres",
+            "isrcs",
+            "labels",
+            "recordings",
+            "release-groups",
+            "url-rels",
+        ],
         param: None,
         body: include_str!("../../tests/fixtures/musicbrainz/spotify_listing_release_harbor.json"),
     },
     Recording {
         path: "/release/5907a1b0-0000-4000-8000-000000000f16",
-        inc: &["isrcs", "recordings", "release-groups"],
+        inc: &[
+            "artist-credits",
+            "genres",
+            "isrcs",
+            "labels",
+            "recordings",
+            "release-groups",
+            "url-rels",
+        ],
         param: None,
         body: include_str!(
             "../../tests/fixtures/musicbrainz/spotify_listing_release_harbor_single.json"
@@ -394,7 +441,15 @@ const RECORDINGS: &[Recording] = &[
     },
     Recording {
         path: "/release/5907a1b0-0000-4000-8000-000000000f17",
-        inc: &["isrcs", "recordings", "release-groups"],
+        inc: &[
+            "artist-credits",
+            "genres",
+            "isrcs",
+            "labels",
+            "recordings",
+            "release-groups",
+            "url-rels",
+        ],
         param: None,
         body: include_str!("../../tests/fixtures/musicbrainz/spotify_listing_release_ember.json"),
     },
@@ -442,6 +497,31 @@ fn sync_isrc_answer(query: &str) -> Option<String> {
     ))
 }
 
+/// The artist the MusicBrainz mock links followed Spotify artist `n`'s page
+/// to.
+#[must_use]
+pub fn sync_artist(n: u32) -> String {
+    format!("5907a1b0-0000-4000-8000-0000000a{n:04}")
+}
+
+/// A URL lookup of followed Spotify artist `n`'s page
+/// (`https://open.spotify.com/artist/spArtist` and four digits), written
+/// by hand in the shape MusicBrainz answers with `inc=artist-rels`: one
+/// artist linked to it. Artists numbered 900 and up have no link.
+fn spotify_artist_answer(resource: &str) -> Option<String> {
+    let n: u32 = resource
+        .strip_prefix("https://open.spotify.com/artist/spArtist")?
+        .parse()
+        .ok()?;
+    if n >= 900 {
+        return None;
+    }
+    Some(format!(
+        r#"{{"id":"5907a1b0-0000-4000-8000-0000000b{n:04}","resource":"{resource}","relations":[{{"type":"free streaming","type-id":"769085a1-c2f7-4c24-a532-2375a77693bd","target-type":"artist","direction":"backward","attributes":[],"artist":{{"id":"{artist}","name":"Artist {n}","sort-name":"Artist {n}"}}}}]}}"#,
+        artist = sync_artist(n),
+    ))
+}
+
 /// The recording for a request, if one was made for it.
 fn find(path: &str, query: &HashMap<String, String>) -> Option<&'static str> {
     // `inc` arrives joined with `+`, which form decoding turns into spaces.
@@ -475,15 +555,40 @@ type Calls = Arc<Mutex<Vec<String>>>;
 async fn answer(
     State(calls): State<Calls>,
     uri: Uri,
-    Query(query): Query<HashMap<String, String>>,
+    Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
     if let Ok(mut calls) = calls.lock() {
         calls.push(uri.to_string());
     }
+    let query: HashMap<String, String> = pairs.iter().cloned().collect();
     let path = uri.path().strip_prefix("/ws/2").unwrap_or_default();
-    if path == "/recording"
-        && let Some(body) = query.get("query").and_then(|query| sync_isrc_answer(query))
-    {
+    let synthetic = match path {
+        "/recording" => query.get("query").and_then(|query| sync_isrc_answer(query)),
+        "/url" => {
+            let resources: Vec<&str> = pairs
+                .iter()
+                .filter(|(k, _)| k == "resource")
+                .map(|(_, v)| v.as_str())
+                .collect();
+            if resources.len() > 1 {
+                let matched: Vec<String> = resources
+                    .into_iter()
+                    .filter_map(spotify_artist_answer)
+                    .collect();
+                if matched.is_empty() {
+                    None
+                } else {
+                    Some(format!(r#"{{"urls":[{}]}}"#, matched.join(",")))
+                }
+            } else {
+                resources
+                    .first()
+                    .and_then(|resource| spotify_artist_answer(resource))
+            }
+        }
+        _ => None,
+    };
+    if let Some(body) = synthetic {
         return (
             StatusCode::OK,
             [(header::CONTENT_TYPE, "application/json; charset=utf-8")],

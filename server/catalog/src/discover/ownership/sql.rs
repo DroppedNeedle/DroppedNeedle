@@ -1,10 +1,6 @@
 //! Which release groups and artists the library holds, by MusicBrainz id:
 //! everyone's, and the part one person's library shows.
 
-// `sql!` joins one token per part, so a part built by a definition macro
-// is written in parentheses.
-#![allow(unused_parens, clippy::double_parens)]
-
 use droppedneedle_kernel::db::statement::ListLen;
 use droppedneedle_library::identity::asked_groups;
 use droppedneedle_library::owns_group;
@@ -42,11 +38,6 @@ droppedneedle_kernel::sql! {
     }
 }
 
-/// `len` placeholders for an `IN (...)` list.
-fn marks(len: ListLen) -> String {
-    vec!["?"; len.get()].join(",")
-}
-
 /// `OWNED_ALBUMS`: binds the lowered release groups.
 pub(super) fn owned_albums(ids: ListLen) -> String {
     format!("{}{OLDEST_OWNERS_START}) WHERE pick = 1", asked_groups(ids))
@@ -65,7 +56,7 @@ pub(super) fn owned_artists(ids: ListLen, rule: MineRule) -> String {
     };
     rule.text(format!(
         "{OWNED_ARTISTS_START}{}) AND {} AND {owned} GROUP BY lower(ai.provider_artist_id)",
-        marks(ids),
+        ids.marks(),
         musicbrainz!("ai"),
     ))
 }

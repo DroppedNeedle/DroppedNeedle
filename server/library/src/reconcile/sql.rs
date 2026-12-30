@@ -12,13 +12,13 @@ use crate::identify::sql::CURRENT_PROOF;
 droppedneedle_kernel::sql! {
     pub(super) INPUTS = "SELECT left_artist_id, right_artist_id, left_artist_revision, \
              right_artist_revision FROM library_artist_reconciliation_dismissals";
-    pub(super) SHARED_GROUPS = "SELECT pair.left_artist_id, pair.right_artist_id \
+    pub(super) SHARED_GROUPS = "SELECT pair.left_artist_id, pair.right_artist_id, pair.reason_code \
              FROM local_artist_merge_candidates pair \
              JOIN local_artists left_artist ON left_artist.id = pair.left_artist_id \
               AND left_artist.retired_into_artist_id IS NULL \
              JOIN local_artists right_artist ON right_artist.id = pair.right_artist_id \
               AND right_artist.retired_into_artist_id IS NULL \
-             WHERE pair.reason_code = ?1 AND pair.state = 'open' ORDER BY pair.id";
+             WHERE pair.reason_code IN (?1, ?2) AND pair.state = 'open' ORDER BY pair.id";
     pub(super) LIVE_ARTIST_REVISION = "SELECT row_revision FROM local_artists WHERE id = ?1 \
                  AND retired_into_artist_id IS NULL";
     pub(super) WRITE_DISMISSAL = "INSERT INTO library_artist_reconciliation_dismissals \
@@ -40,27 +40,30 @@ droppedneedle_kernel::sql! {
     pub(super) ARTISTS_OF_WAITING_ALBUMS = "SELECT DISTINCT album.album_artist_id FROM library_artist_reconciliation_state state \
              JOIN local_albums album ON album.id = state.local_album_id \
              WHERE state.state = 'ambiguous_credit_structure' AND " + ACTIVE_ALBUM;
-    pub(super) PROVEN_MBIDS_OF_ARTIST = "SELECT DISTINCT p.artist_mbid FROM library_artist_credit_proofs p \
+    pub(super) PROVEN_MBIDS_BY_ARTISTS = "SELECT DISTINCT p.source_local_artist_id AS artist_id, \
+         p.artist_mbid FROM json_each(?1) q \
+         CROSS JOIN library_artist_credit_proofs p ON p.source_local_artist_id = q.value \
          JOIN local_albums album ON album.id = p.local_album_id \
-         WHERE p.source_local_artist_id = ?1 AND " + ACTIVE_ALBUM + " AND (" + CURRENT_PROOF + ") \
-         ORDER BY p.artist_mbid";
-    pub(super) ARTIST_CREDIT_COUNTS = "SELECT \
+         WHERE " + ACTIVE_ALBUM + " AND (" + CURRENT_PROOF + ") \
+         ORDER BY p.source_local_artist_id, p.artist_mbid";
+    pub(super) ARTIST_CREDIT_COUNTS_BY_ARTISTS = "SELECT q.value AS artist_id, \
            (SELECT COUNT(*) FROM local_album_artists credit \
               JOIN local_albums album ON album.id = credit.local_album_id \
-              WHERE credit.local_artist_id = ?1 AND " + ACTIVE_ALBUM + " \
+              WHERE credit.local_artist_id = q.value AND " + ACTIVE_ALBUM + " \
               AND EXISTS (SELECT 1 FROM library_artist_credit_proofs p \
                WHERE p.subject_kind = 'album' AND p.subject_id = credit.local_album_id \
-               AND p.credit_position = credit.position AND p.source_local_artist_id = ?1 \
+               AND p.credit_position = credit.position AND p.source_local_artist_id = q.value \
                AND (" + CURRENT_PROOF + "))) + \
            (SELECT COUNT(*) FROM local_track_artists credit \
               JOIN local_tracks track ON track.id = credit.local_track_id \
               JOIN local_albums album ON album.id = track.local_album_id \
-              WHERE credit.local_artist_id = ?1 \
+              WHERE credit.local_artist_id = q.value \
                 AND album.retired_into_album_id IS NULL AND +track.availability = 'indexed' \
               AND EXISTS (SELECT 1 FROM library_artist_credit_proofs p \
                WHERE p.subject_kind = 'track' AND p.subject_id = credit.local_track_id \
-               AND p.credit_position = credit.position AND p.source_local_artist_id = ?1 \
-               AND (" + CURRENT_PROOF + ")))";
+               AND p.credit_position = credit.position AND p.source_local_artist_id = q.value \
+               AND (" + CURRENT_PROOF + "))) AS proven_credits \
+         FROM json_each(?1) q";
     /// Catalog action reasons that record an automatic artist merge: v2's two, the merge of a row a retag emptied by name, a join by name, and the upgrade's fold of v2's Unknown Artist.
     pub(super) fragment MERGE_REASONS = "('AUTOMATIC_PROVIDER_PROVEN_ARTIST_CONVERGENCE', \
          'AUTOMATIC_PROVIDER_ANCHORED_ARTIST_CONVERGENCE', '" + MERGED_BY_NAME + "', \
@@ -138,7 +141,9 @@ droppedneedle_kernel::sql! {
              WHERE pair.reason_code IN (?1, ?2) AND pair.state = 'open' \
              AND " + EMPTIED_WITH_HISTORY + " AND " + MOVED_TO_OTHER_NAME + " \
              ORDER BY pair.left_artist_id, dest.created_at, pair.right_artist_id";
-    pub(super) CANDIDATE_BY_ID = "SELECT " + CANDIDATE_COLUMNS + " FROM local_artists artist " + IDENTITY_JOIN + " WHERE artist.id = ?1";
+    pub(super) CANDIDATES_BY_IDS = "SELECT " + CANDIDATE_COLUMNS
+        + " FROM json_each(?1) q CROSS JOIN local_artists artist ON artist.id = q.value "
+        + IDENTITY_JOIN;
     /// Automatic merges from the catalog action log, newest first.
     pub(super) AUTOMATIC_MERGE_ACTIONS = "SELECT a.id, a.after_json, a.reason_code, a.created_at \
              FROM library_catalog_actions a WHERE a.reason_code IN " + MERGE_REASONS + " \
@@ -160,7 +165,7 @@ droppedneedle_kernel::sql! {
         left_artist_revision: i64,
         right_artist_revision: i64,
     }
-    pub(super) row CandidateRow for [SAME_NAME_CANDIDATES, CANDIDATE_BY_ID] {
+    pub(super) row CandidateRow for [SAME_NAME_CANDIDATES, CANDIDATES_BY_IDS] {
         id: String,
         display_name: String,
         sort_name: Option<String>,
@@ -176,6 +181,14 @@ droppedneedle_kernel::sql! {
         history: i64,
         ratings: i64,
     }
+    pub(super) row ArtistProofMbidRow for [PROVEN_MBIDS_BY_ARTISTS] {
+        artist_id: String,
+        artist_mbid: String,
+    }
+    pub(super) row ArtistCreditCountRow for [ARTIST_CREDIT_COUNTS_BY_ARTISTS] {
+        artist_id: String,
+        proven_credits: i64,
+    }
     /// `created_at` is there for the DISTINCT list's order.
     #[allow(dead_code)]
     pub(super) row MovedPair for [EMPTIED_MOVED_PAIRS] {
@@ -186,6 +199,7 @@ droppedneedle_kernel::sql! {
     pub(super) row SharedPair for [SHARED_GROUPS] {
         left_artist_id: String,
         right_artist_id: String,
+        reason_code: String,
     }
     pub(super) row MergeActionRow for [AUTOMATIC_MERGE_ACTIONS] {
         id: String,
@@ -230,7 +244,7 @@ droppedneedle_kernel::sql! {
 }
 
 pub(super) fn merged_artist_rows(ids: ListLen) -> String {
-    let marks = crate::sql::marks(ids);
+    let marks = ids.marks();
     format!(
         "SELECT artist.id, artist.display_name, artist.sort_name, artist.row_revision, \
            identity.provider_artist_id, {DISAMBIGUATION} FROM local_artists artist \
@@ -241,7 +255,7 @@ pub(super) fn merged_artist_rows(ids: ListLen) -> String {
 }
 
 pub(super) fn group_credit_evidence(ids: ListLen) -> String {
-    let marks = crate::sql::marks(ids);
+    let marks = ids.marks();
     format!(
         "SELECT p.subject_kind, p.subject_id, \
                COALESCE(subject_album.title, subject_track.title, p.subject_id) AS subject_name, \
@@ -263,7 +277,7 @@ pub(super) fn group_credit_evidence(ids: ListLen) -> String {
 }
 
 pub(super) fn group_owned_albums(ids: ListLen) -> String {
-    let marks = crate::sql::marks(ids);
+    let marks = ids.marks();
     format!(
         "SELECT DISTINCT album.id, album.title, album.row_revision, \
                album_identity.release_mbid IS NOT NULL AS identity_ready, \
@@ -287,7 +301,7 @@ pub(super) fn group_owned_albums(ids: ListLen) -> String {
 }
 
 pub(super) fn group_owned_tracks(ids: ListLen) -> String {
-    let marks = crate::sql::marks(ids);
+    let marks = ids.marks();
     format!(
         "SELECT DISTINCT track.id, track.title, track.row_revision, \
                album_identity.release_mbid IS NOT NULL AS identity_ready, \
@@ -309,7 +323,7 @@ pub(super) fn group_owned_tracks(ids: ListLen) -> String {
 }
 
 pub(super) fn dismiss_group_candidates(ids: ListLen) -> String {
-    let marks = crate::sql::marks(ids);
+    let marks = ids.marks();
     format!(
         "UPDATE local_artist_merge_candidates SET state = ?, updated_at = ?, \
              row_revision = row_revision + 1 WHERE state = ? \

@@ -2,6 +2,7 @@
 	import type { HistoryRequester } from '$lib/features/requests/queries/historyQuery';
 	import { goto } from '$app/navigation';
 	import ListPageHeader from '$lib/ui/ListPageHeader.svelte';
+	import Tabs, { type TabItem } from '$lib/ui/Tabs.svelte';
 	import { page } from '$app/state';
 	import { Bell, Download, History, Radar, Search, ShieldCheck, TrendingUp } from 'lucide-svelte';
 	import {
@@ -64,8 +65,7 @@
 				if (i.waiting_reason) return false;
 				const status = liveRequestStatus(i);
 				return status === 'pending' || status === 'queued';
-			}).length,
-			fetching: activeListQuery.isFetching
+			}).length
 		};
 	});
 	let counts = $state({ history: 0, wanted: 0, approvals: 0, auto: 0, upgrades: 0 });
@@ -74,65 +74,53 @@
 	const activeCountQuery = getActiveRequestCountQuery(() => !!authStore.user?.id);
 	const activeBadgeCount = $derived(activeCountQuery.data?.count ?? activeSummary.count);
 
-	interface TabEntry {
-		id: RequestsTab;
-		label: string;
-		icon: typeof Download;
-		count: number;
-		/** `warning` counts read amber while their tab is closed. */
-		tone: 'muted' | 'warning';
+	interface TabEntry extends TabItem<RequestsTab> {
 		show: boolean;
 	}
 
-	const tabs = $derived(
+	const tabs = $derived<TabItem<RequestsTab>[]>(
 		(
 			[
 				{
 					id: 'active',
 					label: 'Active',
 					icon: Download,
-					count: activeBadgeCount,
-					tone: 'muted',
+					count: activeBadgeCount > 0 ? activeBadgeCount : null,
 					show: true
 				},
 				{
 					id: 'history',
 					label: 'History',
 					icon: History,
-					count: counts.history,
-					tone: 'muted',
+					count: counts.history > 0 ? counts.history : null,
 					show: true
 				},
 				{
 					id: 'wanted',
 					label: 'Wanted',
 					icon: Radar,
-					count: counts.wanted,
-					tone: 'muted',
+					count: counts.wanted > 0 ? counts.wanted : null,
 					show: true
 				},
 				{
 					id: 'approvals',
 					label: 'Approvals',
 					icon: ShieldCheck,
-					count: counts.approvals,
-					tone: 'warning',
+					count: counts.approvals > 0 ? counts.approvals : null,
 					show: authStore.isAdmin
 				},
 				{
 					id: 'auto-download',
 					label: 'Auto-downloads',
 					icon: Bell,
-					count: counts.auto,
-					tone: 'warning',
+					count: counts.auto > 0 ? counts.auto : null,
 					show: authStore.isAdmin
 				},
 				{
 					id: 'upgrades',
 					label: 'Upgrades',
 					icon: TrendingUp,
-					count: counts.upgrades,
-					tone: 'muted',
+					count: counts.upgrades > 0 ? counts.upgrades : null,
 					show: authStore.isTrusted
 				}
 			] satisfies TabEntry[]
@@ -154,54 +142,50 @@
 	/>
 
 	<div class="px-4 pb-12 sm:px-6 lg:px-8">
-		<div class="rq-tabs" role="tablist" aria-label="Requests">
-			{#each tabs as tab (tab.id)}
-				{@const open = activeTab === tab.id}
-				<button
-					type="button"
-					role="tab"
-					class="rq-tab"
-					aria-selected={open}
-					onclick={() => switchTab(tab.id)}
-				>
-					<tab.icon class="size-5 shrink-0" aria-hidden="true" />
-					{tab.label}
-					{#if tab.count > 0}
-						<span
-							class="rq-tab__count"
-							class:rq-tab__count--open={open}
-							class:rq-tab__count--warning={!open && tab.tone === 'warning'}
-						>
-							{tab.count}
-						</span>
-					{/if}
-					{#if tab.id === 'active' && open && activeSummary.fetching}
-						<span class="rq-tab__dot" aria-hidden="true"></span>
-					{/if}
-				</button>
-			{/each}
-		</div>
+		<Tabs
+			{tabs}
+			selected={activeTab}
+			onselect={switchTab}
+			label="Requests"
+			idPrefix="requests"
+			look="caps"
+			scroll
+			class="mb-7 w-full border-b border-line scrollbar-hide"
+		>
+			{#snippet tab(item)}
+				{#if item.icon}<item.icon class="size-4 shrink-0" aria-hidden="true" />{/if}
+				{item.label}
+				{#if item.count != null}
+					<span class="font-mono text-xs tabular-nums">
+						{item.count.toLocaleString()}
+					</span>
+				{/if}
+			{/snippet}
 
-		<ActiveTab bind:requester={() => requester, pickRequester} active={activeTab === 'active'} />
-		<HistoryTab
-			bind:requester={() => requester, pickRequester}
-			{requesterPicks}
-			active={activeTab === 'history'}
-			oncount={(n) => (counts.history = n)}
-		/>
-		<WantedTab active={activeTab === 'wanted'} oncount={(n) => (counts.wanted = n)} />
-		{#if authStore.isAdmin}
-			<ApprovalsTab
-				active={activeTab === 'approvals'}
-				oncount={(n) => (counts.approvals = n)}
-				autoCount={counts.auto}
-				onopenauto={() => switchTab('auto-download')}
+			<ActiveTab bind:requester={() => requester, pickRequester} active={activeTab === 'active'} />
+			<HistoryTab
+				bind:requester={() => requester, pickRequester}
+				{requesterPicks}
+				active={activeTab === 'history'}
+				oncount={(n) => (counts.history = n)}
 			/>
-			<AutoDownloadTab active={activeTab === 'auto-download'} oncount={(n) => (counts.auto = n)} />
-		{/if}
-		{#if authStore.isTrusted}
-			<UpgradesTab active={activeTab === 'upgrades'} oncount={(n) => (counts.upgrades = n)} />
-		{/if}
+			<WantedTab active={activeTab === 'wanted'} oncount={(n) => (counts.wanted = n)} />
+			{#if authStore.isAdmin}
+				<ApprovalsTab
+					active={activeTab === 'approvals'}
+					oncount={(n) => (counts.approvals = n)}
+					autoCount={counts.auto}
+					onopenauto={() => switchTab('auto-download')}
+				/>
+				<AutoDownloadTab
+					active={activeTab === 'auto-download'}
+					oncount={(n) => (counts.auto = n)}
+				/>
+			{/if}
+			{#if authStore.isTrusted}
+				<UpgradesTab active={activeTab === 'upgrades'} oncount={(n) => (counts.upgrades = n)} />
+			{/if}
+		</Tabs>
 	</div>
 </div>
 
@@ -210,7 +194,7 @@
 		<Download class="size-5" aria-hidden="true" />
 		{activeSummary.downloading} downloading
 	</span>
-	<span class="rq-flight" class:rq-flight--warning={activeSummary.searching > 0}>
+	<span class="rq-flight">
 		<Search class="size-5" aria-hidden="true" />
 		{activeSummary.searching} searching
 	</span>
@@ -234,104 +218,6 @@
 		color: var(--color-base-content);
 		font-synthesis: none;
 	}
-	.rq-flight--warning {
-		border-color: var(--color-warning);
-		color: var(--color-warning);
-	}
-
-	/* display caps tabs with an acid underline; the row scrolls sideways */
-	.rq-tabs {
-		display: flex;
-		gap: 0.5rem;
-		margin-bottom: 1.75rem;
-		overflow-x: auto;
-		border-bottom: 1px solid var(--dn-line);
-		scrollbar-width: none;
-		overscroll-behavior-x: contain;
-	}
-	.rq-tabs::-webkit-scrollbar {
-		display: none;
-	}
-	.rq-tab {
-		position: relative;
-		display: inline-flex;
-		flex: none;
-		align-items: center;
-		gap: 0.625rem;
-		padding: 0.875rem 1.25rem 0.9375rem;
-		font-family: var(--font-display);
-		font-size: 1.3125rem;
-		letter-spacing: 0.04em;
-		text-transform: uppercase;
-		white-space: nowrap;
-		color: var(--dn-muted);
-		cursor: pointer;
-		font-synthesis: none;
-		transition: color 150ms;
-	}
-	.rq-tab:first-child {
-		padding-left: 0.5rem;
-	}
-	.rq-tab:hover {
-		color: var(--color-base-content);
-	}
-	.rq-tab:focus-visible {
-		outline-offset: -2px;
-	}
-	.rq-tab[aria-selected='true'] {
-		color: var(--dn-title);
-	}
-	.rq-tab[aria-selected='true']::after {
-		content: '';
-		position: absolute;
-		inset: auto 0 -1px;
-		height: 3px;
-		background-color: var(--dn-title);
-	}
-
-	.rq-tab__count {
-		display: inline-grid;
-		place-items: center;
-		min-width: 1.625rem;
-		height: 1.625rem;
-		padding-inline: 0.375rem;
-		border-radius: 0.375rem;
-		background-color: var(--color-neutral);
-		font-family: var(--font-mono);
-		font-size: 0.875rem;
-		font-weight: 700;
-		letter-spacing: 0;
-		font-variant-numeric: tabular-nums;
-		color: var(--color-base-content);
-	}
-	.rq-tab__count--open {
-		background-color: var(--dn-action);
-		color: var(--dn-action-content);
-		box-shadow: inset 0 0 0 1px var(--dn-action-edge);
-	}
-	.rq-tab__count--warning {
-		background-color: color-mix(in oklab, var(--color-warning) 18%, transparent);
-		color: var(--color-warning);
-	}
-
-	.rq-tab__dot {
-		width: 6px;
-		height: 6px;
-		border-radius: 50%;
-		background-color: var(--dn-title);
-		animation: rq-pulse 1.5s ease-in-out infinite;
-	}
-	@keyframes rq-pulse {
-		0%,
-		100% {
-			opacity: 0.3;
-			transform: scale(0.8);
-		}
-		50% {
-			opacity: 1;
-			transform: scale(1.2);
-		}
-	}
 
 	@media (max-width: 767px) {
 		.rq-flight {
@@ -344,29 +230,6 @@
 		.rq-flight :global(svg) {
 			width: 1rem;
 			height: 1rem;
-		}
-		.rq-tabs {
-			gap: 0;
-			margin-inline: -1rem;
-			padding-inline: 0.5rem;
-			margin-bottom: 1.25rem;
-		}
-		.rq-tab {
-			gap: 0.375rem;
-			padding: 0.75rem 0.75rem 0.8125rem;
-			font-size: 1.0625rem;
-		}
-		.rq-tab:first-child {
-			padding-left: 0.5rem;
-		}
-		.rq-tab :global(svg) {
-			width: 1rem;
-			height: 1rem;
-		}
-		.rq-tab__count {
-			min-width: 1.375rem;
-			height: 1.375rem;
-			font-size: 0.75rem;
 		}
 	}
 </style>

@@ -246,6 +246,7 @@ fn evaluate_snapshot_on_conn(
     user_id: &str,
     db_commit: u64,
     now_ms: i64,
+    sound_enabled: bool,
     allow_offload: bool,
 ) -> Result<UserSmartSnapshot, SnapshotReadError> {
     let raw_rows: Vec<sql::SmartPlaylistRow> = conn
@@ -275,6 +276,7 @@ fn evaluate_snapshot_on_conn(
         return Ok(UserSmartSnapshot {
             db_commit,
             clock_bucket: None,
+            sound_enabled: None,
             defs,
             corrupt_ids,
             artist_names: HashMap::new(),
@@ -306,6 +308,10 @@ fn evaluate_snapshot_on_conn(
         .iter()
         .any(|def| def.rule_group.uses_clock())
         .then_some(now_ms / 1_000);
+    let sound_key = defs
+        .iter()
+        .any(|def| def.rule_group.uses_sound())
+        .then_some(sound_enabled);
 
     let mut legacy_defs: Vec<(usize, u8)> = Vec::new();
     let mut planned_general: Vec<(usize, SmartPlan)> = Vec::new();
@@ -320,6 +326,7 @@ fn evaluate_snapshot_on_conn(
                 false,
                 &artist_live_ids,
                 now_ms,
+                sound_enabled,
             )?;
             if allow_offload && matches!(plan, SmartPlan::Catalog { .. }) {
                 return Err(SnapshotReadError::NeedsLongRead);
@@ -374,6 +381,7 @@ fn evaluate_snapshot_on_conn(
     Ok(UserSmartSnapshot {
         db_commit,
         clock_bucket,
+        sound_enabled: sound_key,
         defs,
         corrupt_ids,
         artist_names,
@@ -422,6 +430,7 @@ impl Owned<'_> {
         self,
         db_commit: u64,
         now_ms: i64,
+        sound_enabled: bool,
     ) -> Result<UserSmartSnapshot, StoreError> {
         let user_id = self.user_id.clone();
         // Share one WAL snapshot across definitions, artist resolution, probes,
@@ -429,7 +438,7 @@ impl Owned<'_> {
         let fast = self
             .db
             .read("smart playlists snapshot", move |conn| {
-                evaluate_snapshot_on_conn(conn, &user_id, db_commit, now_ms, true)
+                evaluate_snapshot_on_conn(conn, &user_id, db_commit, now_ms, sound_enabled, true)
             })
             .await;
         match fast {
@@ -441,7 +450,14 @@ impl Owned<'_> {
                 // read pool while keeping all queries inside one WAL snapshot.
                 self.db
                     .read_long_async("smart playlists snapshot long", move |conn| {
-                        match evaluate_snapshot_on_conn(conn, &user_id, db_commit, now_ms, false) {
+                        match evaluate_snapshot_on_conn(
+                            conn,
+                            &user_id,
+                            db_commit,
+                            now_ms,
+                            sound_enabled,
+                            false,
+                        ) {
                             Ok(snapshot) => Ok(snapshot),
                             Err(SnapshotReadError::Store(error)) => Err(error),
                             Err(SnapshotReadError::NeedsLongRead) => {

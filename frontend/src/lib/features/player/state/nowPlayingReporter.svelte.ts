@@ -2,6 +2,7 @@ import { untrack } from 'svelte';
 import { api } from '$lib/api/client';
 import { ApiError } from '$lib/api/errors';
 import { v3 } from '$lib/api/v3/endpoint';
+import type { PlaybackState } from '$lib/features/player/playback/types';
 import { playerStore } from '$lib/features/player/state/player.svelte';
 import { muxEventStream } from '$lib/queries/events/MuxEventStream';
 import { heardServerTime } from '$lib/utils/serverClock';
@@ -11,6 +12,10 @@ import { heardServerTime } from '$lib/utils/serverClock';
 // servers, so reporting it here too would show a duplicate card.
 const REPORTED_SOURCES = new Set(['local', 'youtube']);
 const HEARTBEAT_MS = 5_000;
+// While paused and visible, keep presence alive at 30 s (under the server's 45 s TTL)
+// for at most 5 minutes, then clear presence so idle tabs send zero requests.
+const PAUSED_HEARTBEAT_MS = 30_000;
+const PAUSED_HOLD_MS = 5 * 60_000;
 // A hung server must not be left holding a connection per beat: a browser
 // has six to a host over HTTP/1.1, and then nothing else gets out.
 const LIMIT = { timeoutMs: HEARTBEAT_MS };
@@ -21,9 +26,17 @@ const LIMIT = { timeoutMs: HEARTBEAT_MS };
 const LONGEST_WAIT_MS = 30_000;
 const LONGEST_REFUSED_WAIT_MS = 5 * 60_000;
 
+function isPausedState(state: PlaybackState): boolean {
+	return state === 'paused' || state === 'ended';
+}
+
+function isTabHidden(): boolean {
+	return typeof document !== 'undefined' && document.hidden;
+}
+
 export function createNowPlayingReporter() {
 	let stopRoot: (() => void) | null = null;
-	let timer: ReturnType<typeof setInterval> | undefined;
+	let timer: ReturnType<typeof setTimeout> | undefined;
 	let cleared = true;
 	// A restored song this tab has not played says nothing: it would show the
 	// person as paused, and fight the beats of the tab that is playing.
@@ -31,6 +44,12 @@ export function createNowPlayingReporter() {
 	// Beats failed in a row, and when the next one may go out.
 	let failures = 0;
 	let nextBeatAt = 0;
+	// Wall-clock start of the current paused hold window, and whether it expired.
+	let pausedSince: number | null = null;
+	let pausedCapped = false;
+	// When a beat was last due, sent or held back: the paused schedule counts
+	// from it, and would spin if a beat held back did not count.
+	let lastBeatAt = 0;
 
 	function reportable(): boolean {
 		const np = playerStore.nowPlaying;
@@ -38,6 +57,7 @@ export function createNowPlayingReporter() {
 		return (
 			!!np &&
 			!np.isPreview &&
+			np.sourceType !== 'preview' &&
 			!!np.trackName &&
 			REPORTED_SOURCES.has(np.sourceType) &&
 			state !== 'idle' &&
@@ -49,18 +69,25 @@ export function createNowPlayingReporter() {
 
 	function stopTimer(): void {
 		if (timer !== undefined) {
-			clearInterval(timer);
+			clearTimeout(timer);
 			timer = undefined;
 		}
 	}
 
+	function resetPauseWindow(): void {
+		pausedSince = null;
+		pausedCapped = false;
+	}
+
 	async function report(): Promise<void> {
 		const np = playerStore.nowPlaying;
-		if (!np || Date.now() < nextBeatAt) return;
+		if (!np || np.isPreview || np.sourceType === 'preview') return;
+		const sentAt = Date.now();
+		lastBeatAt = sentAt;
+		if (sentAt < nextBeatAt) return;
 		const state = playerStore.playbackState;
 		// Set first: a beat that runs out of time may still have been taken.
 		cleared = false;
-		const sentAt = Date.now();
 		try {
 			const newest = await api.v3.POST(
 				v3('/api/v3/now-playing'),
@@ -71,7 +98,7 @@ export function createNowPlayingReporter() {
 					cover_url: np.coverUrl ?? '',
 					source: np.sourceType,
 					device: 'web',
-					is_paused: state === 'paused' || state === 'ended',
+					is_paused: isPausedState(state),
 					progress_ms: Math.round(playerStore.progress * 1000),
 					duration_ms: Math.round(playerStore.duration * 1000)
 				},
@@ -102,39 +129,138 @@ export function createNowPlayingReporter() {
 		}
 	}
 
+	function scheduleNext(): void {
+		stopTimer();
+		if (!reportable() || !played || playerStore.shared?.elsewhere) return;
+
+		if (!isPausedState(playerStore.playbackState)) {
+			timer = setTimeout(() => {
+				timer = undefined;
+				if (!reportable() || !played || playerStore.shared?.elsewhere) {
+					void clear();
+					return;
+				}
+				if (isPausedState(playerStore.playbackState)) {
+					scheduleNext();
+					return;
+				}
+				void report();
+				scheduleNext();
+			}, HEARTBEAT_MS);
+			return;
+		}
+
+		// While hidden and paused, never send background presence heartbeats.
+		if (pausedCapped || isTabHidden()) return;
+		const since = pausedSince ?? Date.now();
+		const remaining = PAUSED_HOLD_MS - (Date.now() - since);
+		if (remaining <= 0) {
+			pausedCapped = true;
+			void clear();
+			return;
+		}
+
+		const waitMs = Math.min(
+			Math.max(0, PAUSED_HEARTBEAT_MS - Math.max(0, Date.now() - lastBeatAt)),
+			remaining
+		);
+		timer = setTimeout(() => {
+			timer = undefined;
+			if (!reportable() || !played || playerStore.shared?.elsewhere) {
+				void clear();
+				return;
+			}
+			if (!isPausedState(playerStore.playbackState)) {
+				resetPauseWindow();
+				void report();
+				scheduleNext();
+				return;
+			}
+			if (isTabHidden()) return;
+			if (pausedSince !== null && Date.now() - pausedSince >= PAUSED_HOLD_MS) {
+				pausedCapped = true;
+				void clear();
+				return;
+			}
+			void report();
+			scheduleNext();
+		}, waitMs);
+	}
+
+	function onVisibilityChange(): void {
+		if (!played || !reportable() || playerStore.shared?.elsewhere) return;
+		if (!isPausedState(playerStore.playbackState)) return;
+		if (isTabHidden()) {
+			stopTimer();
+			return;
+		}
+		if (pausedCapped) return;
+		if (pausedSince !== null && Date.now() - pausedSince >= PAUSED_HOLD_MS) {
+			pausedCapped = true;
+			void clear();
+			return;
+		}
+		if (timer === undefined) {
+			if (Date.now() - lastBeatAt >= PAUSED_HEARTBEAT_MS) {
+				void report();
+			}
+			scheduleNext();
+		}
+	}
+
 	function start(): void {
 		if (stopRoot) return;
 		cleared = true;
 		played = false;
 		failures = nextBeatAt = 0;
+		resetPauseWindow();
 		window.addEventListener('pagehide', clear);
+		if (typeof document !== 'undefined') {
+			document.addEventListener('visibilitychange', onVisibilityChange);
+		}
 		stopRoot = $effect.root(() => {
 			$effect(() => {
 				if (playerStore.shared?.elsewhere) {
 					// All of a person's pages share one card, and the page that plays keeps it.
 					stopTimer();
+					resetPauseWindow();
 					cleared = true;
 					played = false;
 					return;
 				}
 				const hasSong = reportable();
+				const paused = isPausedState(playerStore.playbackState);
 				played ||= hasSong && playerStore.isPlaying;
 				if (hasSong && played) {
 					untrack(() => {
-						void report();
-						if (timer === undefined) {
-							timer = setInterval(() => {
-								if (reportable()) {
-									void report();
-								} else {
-									stopTimer();
-									void clear();
-								}
-							}, HEARTBEAT_MS);
+						if (!paused) {
+							resetPauseWindow();
+							void report();
+							scheduleNext();
+							return;
+						}
+						if (pausedSince === null) {
+							pausedSince = Date.now();
+							pausedCapped = false;
+							// Send one final paused:true heartbeat immediately so live presence
+							// flips out of playing, then hold on the slow bounded schedule.
+							void report();
+							scheduleNext();
+							return;
+						}
+						if (!pausedCapped && !isTabHidden()) {
+							if (Date.now() - pausedSince >= PAUSED_HOLD_MS) {
+								pausedCapped = true;
+								stopTimer();
+								void clear();
+							} else if (timer === undefined) {
+								scheduleNext();
+							}
 						}
 					});
 				} else {
 					stopTimer();
+					resetPauseWindow();
 					void clear();
 				}
 			});
@@ -145,7 +271,11 @@ export function createNowPlayingReporter() {
 		stopRoot?.();
 		stopRoot = null;
 		window.removeEventListener('pagehide', clear);
+		if (typeof document !== 'undefined') {
+			document.removeEventListener('visibilitychange', onVisibilityChange);
+		}
 		stopTimer();
+		resetPauseWindow();
 		if (!cleared) void clear();
 	}
 

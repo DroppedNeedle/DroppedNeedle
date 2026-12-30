@@ -1,34 +1,12 @@
 import { page } from 'vitest/browser';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render } from 'vitest-browser-svelte';
-
+import { fakeApi } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
+import { renderWithQuery } from '$lib/test/render';
 import type { RetagPair } from '$lib/features/library-management/queries/LibraryRetagPairQueries.svelte';
 
-const h = vi.hoisted(() => {
-	return {
-		join: vi.fn(),
-		dismiss: vi.fn(),
-		goto: vi.fn()
-	};
-});
-
+const h = vi.hoisted(() => ({ goto: vi.fn() }));
 vi.mock('$app/navigation', () => ({ goto: h.goto }));
-vi.mock('$lib/stores/authStore.svelte', () => ({ authStore: { user: { id: 'admin-1' } } }));
-vi.mock('$lib/features/library/queries/EditionQueries.svelte', () => ({
-	getAlbumEditionsQuery: (_user: () => string, group: () => string) => ({
-		get data() {
-			const release = group() === 'rg-old' ? 'rel-old' : 'rel-new';
-			const country = group() === 'rg-old' ? 'GB' : 'US';
-			return {
-				items: [{ release_mbid: release, date: '2011-03-01', country, media_formats: ['CD'] }]
-			};
-		}
-	})
-}));
-vi.mock('$lib/features/library-management/queries/LibraryRetagPairQueries.svelte', () => ({
-	createJoinRetagPairMutation: () => ({ mutateAsync: h.join, isPending: false }),
-	createDismissRetagPairMutation: () => ({ mutateAsync: h.dismiss, isPending: false })
-}));
 
 import RetagPairCard from './RetagPairCard.svelte';
 
@@ -66,15 +44,35 @@ function pair(overrides: Partial<RetagPair> = {}): RetagPair {
 	};
 }
 
+function serve() {
+	return fakeApi({
+		'GET /api/v3/albums/{album_id}/editions': ({ params }) => ({
+			items: [
+				{
+					release_mbid: params.album_id === 'rg-old' ? 'rel-old' : 'rel-new',
+					date: '2011-03-01',
+					country: params.album_id === 'rg-old' ? 'GB' : 'US',
+					media_formats: ['CD'],
+					track_count: 12,
+					is_owned: true,
+					is_pinned: false
+				}
+			]
+		}),
+		'POST /api/v3/library/retag-pairs/{old_album_id}/{new_album_id}/join': { album_id: 'new' },
+		'POST /api/v3/library/retag-pairs/{old_album_id}/{new_album_id}/dismiss': { dismissed: true }
+	});
+}
+
 beforeEach(() => {
-	h.join.mockReset().mockResolvedValue({ album_id: 'new' });
-	h.dismiss.mockReset().mockResolvedValue({ dismissed: true });
 	h.goto.mockReset();
+	signInAs('admin');
 });
 
 describe('RetagPairCard', () => {
 	it('asks which edition to keep before a merge of two chosen editions', async () => {
-		render(RetagPairCard, { pair: pair() });
+		const api = serve();
+		await renderWithQuery(RetagPairCard, { pair: pair() });
 
 		await expect
 			.element(
@@ -93,18 +91,21 @@ describe('RetagPairCard', () => {
 			.toBeVisible();
 		await merge.click();
 
-		await vi.waitFor(() =>
-			expect(h.join).toHaveBeenCalledWith({
-				oldAlbumId: 'old',
-				newAlbumId: 'new',
-				keepEditionOf: 'old',
-				expectedIdentityTokens: { old: '3:a', new: '7:b' }
-			})
-		);
+		const joinRoute =
+			'POST /api/v3/library/retag-pairs/{old_album_id}/{new_album_id}/join' as const;
+		await expect.poll(() => api.calls(joinRoute).length).toBe(1);
+		expect(api.calls(joinRoute)[0]?.params).toEqual({ old_album_id: 'old', new_album_id: 'new' });
+		expect(api.calls(joinRoute)[0]?.body).toEqual({
+			keep_edition_of: 'old',
+			expected_identity_tokens: { old: '3:a', new: '7:b' }
+		});
 	});
 
 	it('says a split album gives its edition to the named album only', async () => {
-		render(RetagPairCard, { pair: pair({ reason: 'tracks_elsewhere', editions_differ: false }) });
+		const api = serve();
+		await renderWithQuery(RetagPairCard, {
+			pair: pair({ reason: 'tracks_elsewhere', editions_differ: false })
+		});
 
 		await expect
 			.element(
@@ -113,13 +114,16 @@ describe('RetagPairCard', () => {
 			.toBeVisible();
 		await expect.element(page.getByRole('radio')).not.toBeInTheDocument();
 		await page.getByRole('button', { name: 'Merge into one album' }).click();
-		await vi.waitFor(() =>
-			expect(h.join).toHaveBeenCalledWith(expect.objectContaining({ keepEditionOf: null }))
-		);
+
+		const joinRoute =
+			'POST /api/v3/library/retag-pairs/{old_album_id}/{new_album_id}/join' as const;
+		await expect.poll(() => api.calls(joinRoute).length).toBe(1);
+		expect(api.calls(joinRoute)[0]?.body).toMatchObject({ keep_edition_of: null });
 	});
 
 	it('warns before the click that a custom edition is dropped for good', async () => {
-		render(RetagPairCard, {
+		serve();
+		await renderWithQuery(RetagPairCard, {
 			pair: pair({
 				reason: 'custom_edition',
 				editions_differ: false,
@@ -137,13 +141,20 @@ describe('RetagPairCard', () => {
 	});
 
 	it('keeps them apart with a dismiss', async () => {
-		render(RetagPairCard, { pair: pair() });
+		const api = serve();
+		await renderWithQuery(RetagPairCard, { pair: pair() });
 
 		await page.getByRole('button', { name: 'Keep them apart' }).click();
 
-		await vi.waitFor(() =>
-			expect(h.dismiss).toHaveBeenCalledWith({ oldAlbumId: 'old', newAlbumId: 'new' })
-		);
-		expect(h.join).not.toHaveBeenCalled();
+		const dismissRoute =
+			'POST /api/v3/library/retag-pairs/{old_album_id}/{new_album_id}/dismiss' as const;
+		await expect.poll(() => api.calls(dismissRoute).length).toBe(1);
+		expect(api.calls(dismissRoute)[0]?.params).toEqual({
+			old_album_id: 'old',
+			new_album_id: 'new'
+		});
+		expect(
+			api.calls('POST /api/v3/library/retag-pairs/{old_album_id}/{new_album_id}/join')
+		).toHaveLength(0);
 	});
 });

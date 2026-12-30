@@ -1,9 +1,10 @@
 <script lang="ts">
 	import '../../app.css';
 	import { browser } from '$app/environment';
-	import { beforeNavigate, afterNavigate } from '$app/navigation';
+	import { beforeNavigate, afterNavigate, goto } from '$app/navigation';
 	import { withoutBasePath } from '$lib/utils/basePath';
 	import { authStore } from '$lib/stores/authStore.svelte';
+	import { hasStoredUserChoice } from '$lib/stores/userChoice.svelte';
 	import { sidebarStore } from '$lib/stores/sidebar.svelte';
 	import {
 		applyAppearance,
@@ -21,18 +22,16 @@
 	} from '$lib/features/downloads/queries/downloadActivitySync';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
 	import { startQueueSync } from '$lib/features/player/state/queueSync.svelte';
-	import { restoreOwnQueue } from '$lib/features/player/state/restoreSession';
 	import { toastStore } from '$lib/stores/toast';
-	import { scrobbleManager } from '$lib/features/player/state/scrobble.svelte';
 	import { serviceStatusStore } from '$lib/stores/serviceStatus';
 	import {
 		resumeAudioEngine,
 		setAudioDecks,
+		setPreviewDeck,
+		tryGetAudioEngine,
 		unlockIdleDecks
 	} from '$lib/features/player/playback/audioElement';
-	import { eqStore } from '$lib/features/player/state/eq.svelte';
 	import { deckSampler } from '$lib/features/discover/state/deckSampler.svelte';
-	import CacheSyncIndicator from '$lib/shell/CacheSyncIndicator.svelte';
 	import {
 		playlistModalState,
 		registerPlaylistModal,
@@ -44,20 +43,24 @@
 	import { jamDrawer } from '$lib/features/jam/state/jamDrawer.svelte';
 	import { startJamFeed } from '$lib/features/jam/state/jamFeed.svelte';
 	import {
+		loadBatchDownloadIndicator,
+		loadCacheSyncIndicator,
 		loadDiscographyModal,
 		loadJamDrawer,
+		loadLibraryActivityStrip,
+		loadLockScreen,
 		loadMoreNavSheet,
 		loadPlayer,
 		loadPlaylistModal,
 		loadPreviewWidget,
-		loadSearchDialog
+		loadSearchDialog,
+		loadShortcutCheatSheetModal,
+		loadVersionOverlays
 	} from '$lib/shell/lazyComponentLoaders';
 	import { discographyDownloadStore } from '$lib/features/downloads/state/discographyDownload.svelte';
 	import { batchDownloadStore } from '$lib/features/downloads/state/batchDownloadStatus.svelte';
-	import BatchDownloadIndicator from '$lib/shell/BatchDownloadIndicator.svelte';
 	import { syncStatus } from '$lib/stores/syncStatus.svelte';
 	import DegradedBanner from '$lib/shell/DegradedBanner.svelte';
-	import VersionOverlays from '$lib/shell/VersionOverlays.svelte';
 	import Footer from '$lib/shell/Footer.svelte';
 	import FritFrame from '$lib/ui/FritFrame.svelte';
 	import { part } from '$lib/ui/parts';
@@ -66,38 +69,40 @@
 	import { cancelPendingImages } from '$lib/media/lazyImage';
 	import { nowPlayingStore } from '$lib/features/player/state/nowPlayingSessions.svelte';
 	import { nowPlayingReporter } from '$lib/features/player/state/nowPlayingReporter.svelte';
-	import { startLockScreen } from '$lib/shell/lockScreen';
 	import { createNavigationProgressController } from '$lib/shell/navigationProgress';
-	import type { Component, Snippet } from 'svelte';
+	import type { Snippet } from 'svelte';
 	import { serverEvents } from '$lib/queries/events/dispatcher';
 	import { muxEventStream } from '$lib/queries/events/MuxEventStream';
-	import LibraryActivityStrip from '$lib/features/library-management/components/LibraryActivityStrip.svelte';
+	import { getLibraryActivityQuery } from '$lib/features/library-management/queries/LibraryActivityQueries.svelte';
 	import TopBar from '$lib/shell/TopBar.svelte';
 	import SidebarNav from '$lib/shell/SidebarNav.svelte';
 	import BottomNav from '$lib/shell/BottomNav.svelte';
-	import { handlePlayerShortcut } from '$lib/shell/playerSession';
+	import {
+		handleGoToChordKey,
+		matchCommandSlipShortcut,
+		matchShortcutSheetToggle
+	} from '$lib/shell/shellShortcuts';
+	import { createGoToChordController } from '$lib/utils/keyboard';
 
 	let { children }: { children: Snippet } = $props();
-	type PlaylistModalComponent = Component<Record<string, never>, PlaylistModalHandle>;
-	type SearchDialogComponent = Awaited<ReturnType<typeof loadSearchDialog>>;
-	type MoreNavSheetComponent = Awaited<ReturnType<typeof loadMoreNavSheet>>;
 
-	// The player's two decks: one plays while the next track loads on the other.
+	// The player's two decks: one plays while the next track loads on the other,
+	// plus one unrouted element for cross-origin 30s previews.
 	let deckA = $state<HTMLAudioElement | undefined>(undefined);
 	let deckB = $state<HTMLAudioElement | undefined>(undefined);
-	let Player = $state<Component | null>(null);
-	let PreviewWidget = $state<Component | null>(null);
-	let SearchDialog = $state<SearchDialogComponent | null>(null);
-	let MoreNavSheet = $state<MoreNavSheetComponent | null>(null);
-	let PlaylistModal = $state<PlaylistModalComponent | null>(null);
-	let JamDrawer = $state<Component | null>(null);
-	let DiscographyModal = $state<Component | null>(null);
+	let previewDeck = $state<HTMLAudioElement | undefined>(undefined);
 	let playlistModalRef = $state<PlaylistModalHandle | undefined>(undefined);
 	let showNavigationProgress = $state(false);
 	let currentPath = $state(browser ? withoutBasePath(window.location.pathname) : '/');
 	let versionUpdateAvailable = $state(false);
+	let idleOverlaysReady = $state(false);
 	let searchOpen = $state(false);
 	let moreOpen = $state(false);
+	let shortcutsOpen = $state(false);
+	let goToChordActive = $state(false);
+	const goToChord = createGoToChordController((active) => {
+		goToChordActive = active;
+	});
 	// Desktop-only drawer binding: below md (768px) SidebarNav is hidden and
 	// DaisyUI's `.drawer-toggle:checked` locks root scrolling with no toggle to uncheck it.
 	const DESKTOP_SIDEBAR_QUERY = '(min-width: 768px)';
@@ -113,10 +118,11 @@
 	const framed = $derived(!PLAIN_PAGES.test(currentPath));
 
 	// Session-wide reads: the sidebar, page gates and album cards use them.
-	getIntegrationStatusQuery();
+	const integrationStatusQuery = getIntegrationStatusQuery();
 	provideAlbumCardAccess();
 	// Kept in the shell so download landing reconciliation still runs on mobile when SidebarNav is unmounted.
 	const downloadActivityQuery = getDownloadActivitySummaryQuery();
+	const libraryActivityQuery = getLibraryActivityQuery(() => authStore.user?.id);
 	const downloadActivityObserved = createDownloadActivityObservation();
 	let downloadActivityFromSse = false;
 	$effect(() => {
@@ -135,7 +141,11 @@
 			void refreshAfterDownloadActivity(userId, actions, { fromSse });
 		}
 	});
-	const viewer = $derived({ isAdmin: authStore.isAdmin, isCurator: authStore.isTrusted });
+	const viewer = $derived({
+		isAdmin: authStore.isAdmin,
+		isCurator: authStore.isTrusted,
+		soundAnalysisEnabled: integrationStatusQuery.data?.sound_analysis === true
+	});
 	// The account's theme, sidebar state, the site's CSS and the person's own, swapped when the account changes.
 	applyAppearance();
 	const saveSidebar = createSidebarSaver();
@@ -164,6 +174,7 @@
 	});
 
 	beforeNavigate((navigation) => {
+		goToChord.clear();
 		const fromPath = navigation.from?.url.pathname;
 		const toPath = navigation.to?.url.pathname;
 		if (fromPath !== toPath) serviceStatusStore.clear();
@@ -178,7 +189,8 @@
 		navigationProgress.finish();
 	});
 
-	let cleanupResumeListeners: (() => void) | null = null;
+	let mounted = true;
+	let dspLoaded = false;
 
 	function deferInit(fn: () => void): () => void {
 		if ('requestIdleCallback' in window) {
@@ -189,137 +201,166 @@
 		return () => clearTimeout(id);
 	}
 
+	const openSearch = () => (searchOpen = true);
+	const openShortcuts = () => (shortcutsOpen = true);
+	function handleShellKeydown(e: KeyboardEvent) {
+		const slip = matchCommandSlipShortcut(e, searchOpen);
+		const toggleHelp = !slip && matchShortcutSheetToggle(e, shortcutsOpen);
+		if (slip || toggleHelp) {
+			goToChord.clear();
+			e.preventDefault();
+			e.stopImmediatePropagation();
+			if (slip) searchOpen = slip === 'open' ? true : !searchOpen;
+			else shortcutsOpen = !shortcutsOpen;
+			return;
+		}
+		const nav = handleGoToChordKey(e, goToChord, viewer);
+		if (nav && nav !== 'handled') void goto(nav);
+	}
+
+	function replayDspToEngine(): void {
+		if (
+			!dspLoaded &&
+			!tryGetAudioEngine()?.hasActiveDsp() &&
+			!hasStoredUserChoice(
+				[
+					'droppedneedle_player_eq',
+					'droppedneedle_player_autoeq',
+					'droppedneedle_player_tilt',
+					'droppedneedle_player_crossfeed'
+				],
+				['droppedneedle_eq_settings']
+			)
+		) {
+			return;
+		}
+		dspLoaded = true;
+		void import('$lib/features/player/state/replayDsp')
+			.then(({ replayDsp }) => {
+				if (mounted) replayDsp();
+			})
+			.catch((error: unknown) => {
+				console.warn('Could not load DSP state', error);
+			});
+	}
+
 	onMount(() => {
 		if (deckA && deckB) {
 			setAudioDecks([deckA, deckB]);
-			eqStore.replayToEngine();
+			replayDspToEngine();
 		}
+		if (previewDeck) {
+			setPreviewDeck(previewDeck);
+		}
+		const cancelIdleOverlays = deferInit(() => {
+			if (mounted) idleOverlaysReady = true;
+		});
 
-		const resumeAudioContext = () => {
-			void resumeAudioEngine();
-			unlockIdleDecks();
-			cleanupResumeListeners?.();
-			cleanupResumeListeners = null;
-		};
-		// Before what was pressed hears of it: a deck it claims first stays locked.
 		const first = { once: true, capture: true };
-		document.addEventListener('click', resumeAudioContext, first);
-		document.addEventListener('keydown', resumeAudioContext, first);
-		cleanupResumeListeners = () => {
+		const dropResume = () => {
 			document.removeEventListener('click', resumeAudioContext, first);
 			document.removeEventListener('keydown', resumeAudioContext, first);
 		};
-
-		if (browser) {
-			currentPath = withoutBasePath(window.location.pathname);
-		}
-		document.addEventListener('keydown', handlePlayerShortcut);
-	});
-
-	$effect(() => {
-		if (!playlistModalState.shouldMount || PlaylistModal) return;
-		let cancelled = false;
-		void loadPlaylistModal()
-			.then((component) => {
-				if (!cancelled) PlaylistModal = component;
-			})
-			.catch(() => {
-				if (cancelled) return;
-				resetPlaylistModal();
-				toastStore.notify('Could not load the playlist dialog. Try again.', 'error');
-			});
+		const resumeAudioContext = () => {
+			void resumeAudioEngine();
+			unlockIdleDecks();
+			dropResume();
+		};
+		const clearChord = () => goToChord.clear();
+		const onVis = () => {
+			if (document.hidden) goToChord.clear();
+		};
+		// Before what was pressed hears of it: a deck it claims first stays locked.
+		document.addEventListener('click', resumeAudioContext, first);
+		document.addEventListener('keydown', resumeAudioContext, first);
+		document.addEventListener('keydown', handleShellKeydown);
+		window.addEventListener('blur', clearChord);
+		document.addEventListener('visibilitychange', onVis);
 		return () => {
-			cancelled = true;
+			cancelIdleOverlays();
+			dropResume();
+			document.removeEventListener('keydown', handleShellKeydown);
+			window.removeEventListener('blur', clearChord);
+			document.removeEventListener('visibilitychange', onVis);
 		};
 	});
 
-	$effect(() => {
-		if (!discographyDownloadStore.open || DiscographyModal) return;
-		let cancelled = false;
-		void loadDiscographyModal()
-			.then((component) => {
-				if (!cancelled) DiscographyModal = component;
-			})
-			.catch(() => {
-				if (cancelled) return;
-				discographyDownloadStore.close();
-				toastStore.notify('Could not load the discography dialog. Try again.', 'error');
-			});
-		return () => {
-			cancelled = true;
+	function useLazy<T>(
+		ready: () => boolean,
+		load: () => Promise<T>,
+		what?: string,
+		onReset?: () => void
+	): { current: T | null } {
+		let current = $state.raw<T | null>(null);
+		$effect(() => {
+			if (current || !ready()) return;
+			let cancelled = false;
+			void load()
+				.then((component) => {
+					if (!cancelled) current = component;
+				})
+				.catch((error: unknown) => {
+					if (cancelled) return;
+					onReset?.();
+					if (what) toastStore.fromError(error, `Could not load ${what}. Try again.`);
+					else console.warn('Could not load shell widget', error);
+				});
+			return () => {
+				cancelled = true;
+			};
+		});
+		return {
+			get current() {
+				return current;
+			},
+			set current(next: T | null) {
+				current = next;
+			}
 		};
-	});
+	}
 
-	$effect(() => {
-		if (!jamDrawer.open || JamDrawer) return;
-		let cancelled = false;
-		void loadJamDrawer()
-			.then((component) => {
-				if (!cancelled) JamDrawer = component;
-			})
-			.catch(() => {
-				if (cancelled) return;
-				jamDrawer.open = false;
-				toastStore.notify('Could not load the Jam. Try again.', 'error');
-			});
-		return () => {
-			cancelled = true;
-		};
-	});
-
-	$effect(() => {
-		if (!searchOpen || SearchDialog) return;
-		let cancelled = false;
-		void loadSearchDialog()
-			.then((component) => {
-				if (!cancelled) SearchDialog = component;
-			})
-			.catch(() => {
-				if (cancelled) return;
-				searchOpen = false;
-				toastStore.notify('Could not load search. Try again.', 'error');
-			});
-		return () => {
-			cancelled = true;
-		};
-	});
-
-	$effect(() => {
-		if (!moreOpen || MoreNavSheet) return;
-		let cancelled = false;
-		void loadMoreNavSheet()
-			.then((component) => {
-				if (!cancelled) MoreNavSheet = component;
-			})
-			.catch(() => {
-				if (cancelled) return;
-				moreOpen = false;
-				toastStore.notify('Could not load the navigation menu. Try again.', 'error');
-			});
-		return () => {
-			cancelled = true;
-		};
-	});
+	const PlaylistModal = useLazy(
+		() => playlistModalState.shouldMount,
+		loadPlaylistModal,
+		'the playlist dialog',
+		resetPlaylistModal
+	);
+	const DiscographyModal = useLazy(
+		() => discographyDownloadStore.open,
+		loadDiscographyModal,
+		'the discography dialog',
+		() => discographyDownloadStore.close()
+	);
+	const JamDrawer = useLazy(
+		() => jamDrawer.open,
+		loadJamDrawer,
+		'the Jam',
+		() => (jamDrawer.open = false)
+	);
+	const SearchDialog = useLazy(
+		() => searchOpen,
+		loadSearchDialog,
+		'search',
+		() => (searchOpen = false)
+	);
+	const MoreNavSheet = useLazy(
+		() => moreOpen,
+		loadMoreNavSheet,
+		'the navigation menu',
+		() => (moreOpen = false)
+	);
+	const ShortcutCheatSheetModal = useLazy(
+		() => shortcutsOpen,
+		loadShortcutCheatSheetModal,
+		'keyboard shortcuts',
+		() => (shortcutsOpen = false)
+	);
 
 	const needsPlayer = $derived(
 		Boolean(playerStore.isPlayerVisible || playerStore.nowPlaying || playerStore.queue?.length)
 	);
 
-	$effect(() => {
-		if (!needsPlayer || Player) return;
-		let cancelled = false;
-		void loadPlayer()
-			.then((component) => {
-				if (!cancelled) Player = component;
-			})
-			.catch(() => {
-				if (cancelled) return;
-				toastStore.notify('Could not load the player bar. Try again.', 'error');
-			});
-		return () => {
-			cancelled = true;
-		};
-	});
+	const Player = useLazy(() => needsPlayer, loadPlayer, 'the player bar');
 
 	// One-sound rule enforced even before PreviewWidget's chunk finishes loading.
 	let wasPlaying = false;
@@ -331,17 +372,39 @@
 		wasPlaying = playing;
 	});
 
+	const PreviewWidget = useLazy(
+		() => deckSampler.status !== 'idle',
+		loadPreviewWidget,
+		'the preview player'
+	);
+	const CacheSyncIndicator = useLazy(() => syncStatus.showIndicator, loadCacheSyncIndicator);
+	const VersionOverlays = useLazy(() => idleOverlaysReady, loadVersionOverlays);
+	const BatchDownloadIndicator = useLazy(
+		() => batchDownloadStore.hasActive,
+		loadBatchDownloadIndicator
+	);
+	const hasLibraryActivity = $derived((libraryActivityQuery.data?.work_items.length ?? 0) > 0);
+	const LibraryActivityStrip = useLazy(() => hasLibraryActivity, loadLibraryActivityStrip);
+
+	const needsLockScreen = $derived(
+		Boolean(authStore.user?.id) && (needsPlayer || deckSampler.status !== 'idle')
+	);
+	let stopLockScreen: (() => void) | null = null;
 	$effect(() => {
-		if (deckSampler.status === 'idle' || PreviewWidget) return;
+		if (!needsLockScreen) {
+			stopLockScreen?.();
+			stopLockScreen = null;
+			return;
+		}
+		if (stopLockScreen) return;
 		let cancelled = false;
-		void loadPreviewWidget()
-			.then((component) => {
-				if (!cancelled) PreviewWidget = component;
+		void loadLockScreen()
+			.then(({ startLockScreen }) => {
+				if (!cancelled && !stopLockScreen) {
+					stopLockScreen = startLockScreen(playerStore);
+				}
 			})
-			.catch(() => {
-				if (cancelled) return;
-				toastStore.notify('Could not load the preview player. Try again.', 'error');
-			});
+			.catch(() => undefined);
 		return () => {
 			cancelled = true;
 		};
@@ -365,20 +428,43 @@
 			resetPlaylistModal();
 			discographyDownloadStore.close();
 			batchDownloadStore.clear();
-			PlaylistModal = null;
+			PlaylistModal.current = null;
 			playlistModalRef = undefined;
 			libraryStore.setSession(sessionUserId);
+			if (deckA && deckB) replayDspToEngine();
 		});
 		if (sessionUserId) {
 			const cancelDeferred = untrack(() => {
-				return deferInit(() => {
+				let cancelled = false;
+				const sameUser = () => !cancelled && authStore.user?.id === sessionUserId;
+				const cancelIdle = deferInit(() => {
+					if (!sameUser()) return;
 					// A host's player shows the Jam instead. Their own queue waits for its end.
-					void readHosting(JAM_WAIT_MS).then((hosting) => {
-						if (!hosting) void restoreOwnQueue(true);
-					});
-					void scrobbleManager.init();
+					void readHosting(JAM_WAIT_MS)
+						.then((hosting) => {
+							if (hosting || !sameUser()) return;
+							void import('$lib/features/player/state/restoreSession')
+								.then(({ restoreOwnQueue }) => {
+									if (sameUser()) void restoreOwnQueue(true);
+								})
+								.catch((error: unknown) => {
+									if (!cancelled) console.warn('Could not load restoreSession', error);
+								});
+						})
+						.catch(() => undefined);
+					void import('$lib/features/player/state/scrobble.svelte')
+						.then(({ scrobbleManager }) => {
+							if (sameUser()) void scrobbleManager.init();
+						})
+						.catch((error: unknown) => {
+							if (!cancelled) console.warn('Could not load scrobbleManager', error);
+						});
 					syncStatus.connect();
 				});
+				return () => {
+					cancelled = true;
+					cancelIdle();
+				};
 			});
 			return () => {
 				cancelDeferred();
@@ -398,8 +484,6 @@
 	$effect(() => {
 		const sessionUserId = authStore.user?.id;
 		if (!sessionUserId) return;
-		// The lock screen's song or sample and its buttons, cleared at sign-out.
-		const stopMediaSession = untrack(() => startLockScreen(playerStore));
 		const unsubDownloadsChanged = untrack(() =>
 			serverEvents.on('downloads.changed', () => {
 				downloadActivityFromSse = true;
@@ -436,18 +520,17 @@
 			serverEvents.stop();
 			nowPlayingStore.stop();
 			nowPlayingReporter.stop();
-			stopMediaSession();
 			muxEventStream.disconnect();
 		};
 	});
 
 	onDestroy(() => {
+		mounted = false;
+		goToChord.clear();
+		stopLockScreen?.();
+		stopLockScreen = null;
+		setPreviewDeck(null);
 		navigationProgress.cleanup();
-		cleanupResumeListeners?.();
-		cleanupResumeListeners = null;
-		if (browser) {
-			document.removeEventListener('keydown', handlePlayerShortcut);
-		}
 		syncStatus.disconnect();
 		muxEventStream.disconnect();
 		resetPlaylistModal();
@@ -456,14 +539,18 @@
 	});
 </script>
 
+<a
+	href="#main-content"
+	class="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-120 focus:rounded-field focus:bg-action focus:px-4 focus:py-2 focus:font-semibold focus:text-action-content"
+>
+	Skip to main content
+</a>
+
 {#if showNavigationProgress}
 	<div class="fixed top-0 left-0 right-0 z-120 pointer-events-none">
 		<progress class="progress dn-progress w-full h-1" aria-label="Loading page"></progress>
 	</div>
 {/if}
-
-<DegradedBanner />
-<VersionOverlays bind:updateAvailable={versionUpdateAvailable} />
 
 <div class="drawer md:drawer-open" data-part={part('shell')}>
 	<input
@@ -471,6 +558,8 @@
 		type="checkbox"
 		class="drawer-toggle"
 		aria-label={sidebarStore.expanded ? 'Collapse sidebar' : 'Expand sidebar'}
+		aria-hidden={!isDesktopSidebar}
+		tabindex={isDesktopSidebar ? undefined : -1}
 		checked={isDesktopSidebar && sidebarStore.expanded}
 		onchange={(event) => {
 			if (isDesktopSidebar) saveSidebar(event.currentTarget.checked);
@@ -481,8 +570,14 @@
 		class="drawer-content flex min-w-0 flex-col isolate"
 		class:droppedneedle-pane-mode={isSettingsPane}
 	>
-		<TopBar onsearch={() => (searchOpen = true)} />
-		<LibraryActivityStrip />
+		<TopBar onsearch={openSearch} />
+		<DegradedBanner />
+		{#if VersionOverlays.current}
+			<VersionOverlays.current bind:updateAvailable={versionUpdateAvailable} />
+		{/if}
+		{#if LibraryActivityStrip.current}
+			<LibraryActivityStrip.current activity={libraryActivityQuery.data} />
+		{/if}
 
 		<div
 			class="droppedneedle-main-content flex-1"
@@ -492,8 +587,10 @@
 			{#if framed}
 				{#key currentPath}<FritFrame />{/key}
 			{/if}
-			{@render children()}
-			{#if !isSettingsPane}<Footer />{/if}
+			<main id="main-content" tabindex="-1" class="flex min-h-0 min-w-0 flex-1 flex-col">
+				{@render children()}
+			</main>
+			{#if !isSettingsPane}<Footer {framed} onshortcuts={openShortcuts} />{/if}
 		</div>
 	</div>
 
@@ -502,7 +599,7 @@
 			{currentPath}
 			{viewer}
 			updateAvailable={versionUpdateAvailable}
-			onsearch={() => (searchOpen = true)}
+			onsearch={openSearch}
 			ontoggle={() => {
 				if (isDesktopSidebar) saveSidebar(!sidebarStore.expanded);
 			}}
@@ -514,43 +611,65 @@
 	{currentPath}
 	{viewer}
 	updateAvailable={versionUpdateAvailable}
-	onsearch={() => (searchOpen = true)}
+	onsearch={openSearch}
 	onmore={() => (moreOpen = true)}
 />
-{#if MoreNavSheet}
-	<MoreNavSheet
+{#if MoreNavSheet.current}
+	<MoreNavSheet.current
 		bind:open={moreOpen}
 		{currentPath}
 		{viewer}
 		updateAvailable={versionUpdateAvailable}
+		onshortcuts={openShortcuts}
 	/>
 {/if}
-{#if SearchDialog}
-	<SearchDialog bind:open={searchOpen} />
+{#if SearchDialog.current}
+	<SearchDialog.current bind:open={searchOpen} {viewer} />
+{/if}
+{#if ShortcutCheatSheetModal.current}
+	<ShortcutCheatSheetModal.current bind:open={shortcutsOpen} {viewer} />
+{/if}
+{#if goToChordActive}
+	<div
+		role="status"
+		class="pointer-events-none fixed right-4 flex items-center gap-2 rounded-field border border-edge bg-base-200 px-3 py-1.5 font-mono text-xs"
+		style:z-index={58}
+		style:bottom={playerStore.isPlayerVisible
+			? 'calc(var(--ms-bottom-nav-offset) + var(--ms-player-clearance) + 0.5rem)'
+			: 'calc(var(--ms-bottom-nav-offset) + 0.75rem)'}
+	>
+		<kbd class="font-semibold text-primary">G</kbd>
+		<span class="text-muted">Go to...</span>
+	</div>
 {/if}
 <Toaster abovePlayer={playerStore.isPlayerVisible} />
 
 {#if browser}
 	<audio bind:this={deckA} preload="auto"></audio>
 	<audio bind:this={deckB} preload="auto"></audio>
+	<audio bind:this={previewDeck} preload="none"></audio>
 {/if}
 
-{#if Player}
-	<Player />
+{#if Player.current}
+	<Player.current />
 {/if}
-{#if PreviewWidget}
-	<PreviewWidget />
+{#if PreviewWidget.current}
+	<PreviewWidget.current />
 {/if}
-<CacheSyncIndicator />
-<BatchDownloadIndicator />
-{#if DiscographyModal}
-	<DiscographyModal />
+{#if CacheSyncIndicator.current}
+	<CacheSyncIndicator.current />
 {/if}
-{#if PlaylistModal}
-	<PlaylistModal bind:this={playlistModalRef} />
+{#if BatchDownloadIndicator.current}
+	<BatchDownloadIndicator.current />
 {/if}
-{#if JamDrawer}
-	<JamDrawer />
+{#if DiscographyModal.current}
+	<DiscographyModal.current />
+{/if}
+{#if PlaylistModal.current}
+	<PlaylistModal.current bind:this={playlistModalRef} />
+{/if}
+{#if JamDrawer.current}
+	<JamDrawer.current />
 {/if}
 
 <style>

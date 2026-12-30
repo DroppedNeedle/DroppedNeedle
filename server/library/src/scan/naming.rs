@@ -68,20 +68,10 @@ pub fn artist_key(name: &str, sort_name: Option<&str>) -> String {
 /// ("Йода" and "Иода", "ガゼット" and "カセット").
 #[must_use]
 pub fn artist_name_key(name: &str) -> String {
-    use unicode_normalization::UnicodeNormalization as _;
-    let mut kept = String::with_capacity(name.len());
-    let mut after_latin = false;
-    for ch in name.nfd() {
-        if ('\u{300}'..='\u{36f}').contains(&ch) {
-            if !after_latin {
-                kept.push(ch);
-            }
-            continue;
-        }
-        after_latin = is_latin_letter(ch);
-        kept.push(ch);
+    if name.is_ascii() {
+        return droppedneedle_kernel::db::fold::fold_ascii_collapse(name);
     }
-    let composed: String = kept.nfc().collect();
+    let composed = droppedneedle_kernel::text::strip_latin_combining_marks(name);
     caseless::default_case_fold_str(&composed)
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -89,24 +79,7 @@ pub fn artist_name_key(name: &str) -> String {
 }
 
 /// A letter of the Latin script, by its Unicode blocks.
-#[must_use]
-pub fn is_latin_letter(ch: char) -> bool {
-    ch.is_alphabetic()
-        && matches!(ch,
-            'A'..='Z'
-            | 'a'..='z'
-            | '\u{aa}'
-            | '\u{ba}'
-            | '\u{c0}'..='\u{24f}'
-            | '\u{250}'..='\u{2af}'
-            | '\u{1d00}'..='\u{1dbf}'
-            | '\u{1e00}'..='\u{1eff}'
-            | '\u{2c60}'..='\u{2c7f}'
-            | '\u{a720}'..='\u{a7ff}'
-            | '\u{ab30}'..='\u{ab6f}'
-            | '\u{ff21}'..='\u{ff3a}'
-            | '\u{ff41}'..='\u{ff5a}')
-}
+pub use droppedneedle_kernel::text::is_latin_letter;
 
 /// The artist row for a credit with the lowercased MusicBrainz id `mbid`
 /// whose name row is proven to be another artist.
@@ -721,6 +694,7 @@ mod tests {
         assert!(!is_disc_directory("Discography"));
         // The multi-disc naming preset: `{medium_format} {medium_number:02d}`.
         assert!(is_disc_directory("12\" Vinyl 01"));
+        assert!(is_disc_directory("12 Vinyl 01"));
         assert!(is_disc_directory("12_ Vinyl 02"));
         assert!(is_disc_directory("Copy Control CD 01"));
         assert!(is_disc_directory("Copy_Control_CD_01"));
@@ -815,5 +789,53 @@ mod tests {
         ] {
             assert_ne!(artist_name_key(a), artist_name_key(b), "{a} / {b}");
         }
+    }
+
+    #[test]
+    fn artist_name_key_and_inventory_key_ascii_fast_paths_match_unicode() {
+        use unicode_normalization::UnicodeNormalization as _;
+
+        fn slow_artist_name_key(name: &str) -> String {
+            let mut kept = String::with_capacity(name.len());
+            let mut after_latin = false;
+            for ch in name.nfd() {
+                if ('\u{300}'..='\u{36f}').contains(&ch) {
+                    if !after_latin {
+                        kept.push(ch);
+                    }
+                    continue;
+                }
+                after_latin = is_latin_letter(ch);
+                kept.push(ch);
+            }
+            let composed: String = kept.nfc().collect();
+            caseless::default_case_fold_str(&composed)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        }
+
+        for byte in 0u8..=127 {
+            let ch = byte as char;
+            let sample = format!("  Foo{ch}{ch}Bar{ch} ");
+            assert_eq!(
+                artist_name_key(&sample),
+                slow_artist_name_key(&sample),
+                "byte 0x{byte:02X}"
+            );
+        }
+
+        let root = Path::new("/music");
+        let ascii_path = Path::new("/music/Artist/Album/01 - Track.flac");
+        assert_eq!(
+            crate::scan::walk::inventory_key(ascii_path, root),
+            "Artist/Album/01 - Track.flac"
+        );
+        let nfd_path = Path::new("/music/Beyonce\u{0301}/01.flac");
+        let nfc_path = Path::new("/music/Beyonc\u{00e9}/01.flac");
+        assert_eq!(
+            crate::scan::walk::inventory_key(nfd_path, root),
+            crate::scan::walk::inventory_key(nfc_path, root)
+        );
     }
 }

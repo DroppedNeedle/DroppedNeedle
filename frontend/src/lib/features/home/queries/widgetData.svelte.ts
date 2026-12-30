@@ -9,13 +9,13 @@ import type { components } from '$lib/api/v3/openapi';
 import { DownloadQueryKeyFactory } from '$lib/features/downloads/queries/DownloadQueryKeyFactory';
 import { LibraryQueryKeyFactory } from '$lib/features/library/queries/LibraryQueryKeyFactory';
 import { RequestQueryKeyFactory } from '$lib/features/requests/queries/RequestQueryKeyFactory';
+import { LayoutQueryKeyFactory } from '$lib/queries/featureKeys';
 import { STALE_LIVE } from '$lib/queries/staleTime';
 import { authStore } from '$lib/stores/authStore.svelte';
 import type { CustomWidgetConfig } from './layouts.svelte';
 
 type Schemas = components['schemas'];
 export type LibraryShelfConfig = Extract<CustomWidgetConfig, { widget: 'library_shelf' }>;
-export type ArtistGap = Schemas['ArtistGapResponse'];
 
 /** The most a shelf widget reads: three rows of seven. */
 export const SHELF_LIMIT = 24;
@@ -176,3 +176,12 @@ export const getArtistChoicesQuery = (getSearch: () => string, getEnabled: () =>
 				api.v3.GET(v3('/api/v3/library/artists', { query }), { signal }).then((page) => page.items)
 		};
 	});
+
+/** Supplementary sound and mastering figures backing the Home board `stat_ticket` metrics. */
+export const getLayoutStatMetricsQuery = (getEnabled: () => boolean = () => true) =>
+	createQuery(() => ({
+		queryKey: LayoutQueryKeyFactory.statMetrics(userId()),
+		enabled: getEnabled() && Boolean(userId()),
+		queryFn: ({ signal }: { signal: AbortSignal }) =>
+			api.v3.GET(v3('/api/v3/me/layouts/stat-metrics'), { signal })
+	}));

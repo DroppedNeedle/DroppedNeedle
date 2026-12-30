@@ -48,8 +48,10 @@ impl Section for YouTubeConnection {
 impl SecretSection for YouTubeConnection {
     fn secret_fields(&mut self) -> Vec<SecretField<'_>> {
         vec![SecretField {
+            field: "api_key",
             value: &mut self.api_key,
             strip: true,
+            binding: SecretBinding::FixedHost,
         }]
     }
 }
@@ -128,8 +130,10 @@ impl Section for SpotifySettings {
 impl SecretSection for SpotifySettings {
     fn secret_fields(&mut self) -> Vec<SecretField<'_>> {
         vec![SecretField {
+            field: "client_secret",
             value: &mut self.client_secret,
             strip: false,
+            binding: SecretBinding::FixedHost,
         }]
     }
 }
@@ -265,16 +269,22 @@ impl SecretSection for EventsSettings {
     fn secret_fields(&mut self) -> Vec<SecretField<'_>> {
         vec![
             SecretField {
+                field: "ticketmaster_api_key",
                 value: &mut self.ticketmaster_api_key,
                 strip: true,
+                binding: SecretBinding::FixedHost,
             },
             SecretField {
+                field: "skiddle_api_key",
                 value: &mut self.skiddle_api_key,
                 strip: true,
+                binding: SecretBinding::FixedHost,
             },
             SecretField {
+                field: "jambase_api_key",
                 value: &mut self.jambase_api_key,
                 strip: true,
+                binding: SecretBinding::FixedHost,
             },
         ]
     }
@@ -298,8 +308,10 @@ impl Section for WrappedSettings {
 impl SecretSection for WrappedSettings {
     fn secret_fields(&mut self) -> Vec<SecretField<'_>> {
         vec![SecretField {
+            field: "api_key",
             value: &mut self.api_key,
             strip: true,
+            binding: SecretBinding::FixedHost,
         }]
     }
 }
@@ -539,6 +551,7 @@ impl Section for OidcConnection {
     }
 
     fn normalize(&mut self) {
+        self.issuer = self.issuer.trim().to_owned();
         sanitize_oidc_copy(&mut self.login_button_label, MAX_LOGIN_BUTTON_LABEL_CHARS);
         sanitize_oidc_copy(&mut self.login_description, MAX_LOGIN_DESCRIPTION_CHARS);
         self.role_claim = self.role_claim.trim().to_owned();
@@ -550,8 +563,13 @@ impl Section for OidcConnection {
 impl SecretSection for OidcConnection {
     fn secret_fields(&mut self) -> Vec<SecretField<'_>> {
         vec![SecretField {
+            field: "client_secret",
             value: &mut self.client_secret,
             strip: false,
+            binding: SecretBinding::Origin {
+                url: &self.issuer,
+                url_field: "issuer",
+            },
         }]
     }
 }
@@ -582,12 +600,16 @@ impl SecretSection for LastFmSettings {
     fn secret_fields(&mut self) -> Vec<SecretField<'_>> {
         vec![
             SecretField {
+                field: "api_key",
                 value: &mut self.api_key,
                 strip: true,
+                binding: SecretBinding::FixedHost,
             },
             SecretField {
+                field: "shared_secret",
                 value: &mut self.shared_secret,
                 strip: true,
+                binding: SecretBinding::FixedHost,
             },
         ]
     }

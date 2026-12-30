@@ -48,6 +48,7 @@ pub mod presence_feed;
 pub mod reader;
 pub mod refresh;
 pub mod service;
+mod shared;
 pub mod source;
 pub(crate) mod sql;
 pub mod transport;

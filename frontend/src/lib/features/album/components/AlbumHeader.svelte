@@ -2,13 +2,21 @@
 	import type { AlbumBasicInfo, AlbumTracksInfo } from '$lib/features/album/queries/types';
 	import type { DownloadTask, HeldFile } from '$lib/features/downloads/queries/types';
 	import type { AlbumView } from '$lib/features/library/queries/types';
+	import type { RequestItem } from '$lib/features/requests/queries/types';
+	import { createDispatchScheduledRequestMutation } from '$lib/features/requests/queries/RequestMutations.svelte';
+	import {
+		formatScheduledShort,
+		isFutureReleaseDate
+	} from '$lib/features/following/state/releaseDate';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import AlbumDownloadStatus from '$lib/features/downloads/components/AlbumDownloadStatus.svelte';
 	import { formatTotalDuration, isValidMbid } from '$lib/utils/formatting';
 	import type { Snippet } from 'svelte';
 	import {
+		CalendarClock,
 		Check,
 		Clock,
+		Copy,
 		Disc3,
 		FolderCog,
 		FolderSync,
@@ -19,6 +27,7 @@
 		Plus,
 		Radio,
 		RefreshCw,
+		Search,
 		Square,
 		Tags,
 		Trash2,
@@ -36,6 +45,7 @@
 	import { toastStore } from '$lib/stores/toast';
 	import { deckSampler } from '$lib/features/discover/state/deckSampler.svelte';
 	import FoundOnDiscover from '$lib/features/discover/components/FoundOnDiscover.svelte';
+	import GenreLinks from '$lib/features/genre/components/GenreLinks.svelte';
 	import EditionPlate from '$lib/features/library/components/edition/EditionPlate.svelte';
 	import NoFilesBadge from '$lib/features/library/components/NoFilesBadge.svelte';
 	import {
@@ -43,9 +53,11 @@
 		type EditionRequestPick
 	} from '$lib/features/library/components/edition/editionSheetState.svelte';
 	import AlbumDownloadButton from './AlbumDownloadButton.svelte';
+	import AsyncButton from '$lib/ui/AsyncButton.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import ContextMenu, { type MenuItem } from '$lib/ui/ContextMenu.svelte';
 	import RatingStars from '$lib/ui/RatingStars.svelte';
+	import ReceiptStrip from '$lib/ui/ReceiptStrip.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import AlbumHero, { type AlbumFact } from './AlbumHero.svelte';
 	import FavoriteHeart from '$lib/features/library/components/FavoriteHeart.svelte';
@@ -54,7 +66,9 @@
 	import AlbumPlaceActions from './AlbumPlaceActions.svelte';
 	import PlaceMark from './PlaceMark.svelte';
 	import { notMine } from '$lib/features/library/state/place';
+	import { albumIntegrityChip } from '$lib/features/library/components/audioHealthBadges';
 	import type { components } from '$lib/api/v3/openapi';
+	import { trackCountLabel } from '$lib/utils/trackCount';
 
 	interface Props {
 		album: AlbumBasicInfo;
@@ -62,6 +76,8 @@
 		loadingTracks: boolean;
 		inLibrary: boolean;
 		isRequested: boolean;
+		/** Active request row for this album, when requested by the caller (or visible to admin). */
+		liveRequest?: RequestItem | null;
 		requesting: boolean;
 		refreshing: boolean;
 		headerDownloadTask: DownloadTask | null;
@@ -79,13 +95,19 @@
 		releaseGroupMbid?: string;
 		/** Local id of the active copy, used for per-copy rescan and organization actions. */
 		localAlbumId?: string;
+		/** Local cover artwork version for cache-busting `?v=` on the hero image. */
+		coverVersion?: number;
 		/** Where the active copy stands in the caller's library, once its status is read. */
 		place?: components['schemas']['LibraryPlace'];
+		/** The open copy's songs, by local track id, when it is short of its edition. */
+		songsHere?: string[];
 		localCopies?: AlbumView[];
 		/** True when the open local copy has zero files, even when `localCopies` is filtered empty. */
 		noLocalFiles?: boolean;
 		/** Offered in the `...` menu after Start radio: a share link to the open local copy. */
 		onshare?: () => void;
+		/** Offered to curators/admins in the `...` menu on a live local copy to pick cover art. */
+		onchoosecover?: () => void;
 		/** Offered to admins in the `...` menu on an empty, forgettable local copy. */
 		onforget?: () => void;
 		/** Offered to admins in the `...` menu when a live local copy is open. */
@@ -117,6 +139,20 @@
 		laterPending?: boolean;
 		/** The formats the files are in, e.g. "FLAC". */
 		formats?: string | null;
+		/** The genres its files are tagged with. */
+		genres?: string[];
+		/** Probed audio spec segments (format, bit depth / sample rate, LUFS, DR) for local copies. */
+		techReceiptParts?: string[];
+		/** Compact album mastering integrity status (`corrupt | suspect | padded | verified`). */
+		integrityStatus?: components['schemas']['AlbumIntegrityStatus'] | null;
+		/** Optional callback to copy a formatted DR.txt log to clipboard. */
+		oncopydrlog?: () => void;
+		/** Admin-only torn-paper revert strip for an automatic scan edition match. */
+		automaticUndo?: {
+			pending?: boolean;
+			onundo: () => void;
+			ondismiss: () => void;
+		} | null;
 		back?: Snippet;
 		onrequest: () => void;
 		ondelete: () => void;
@@ -130,6 +166,7 @@
 		loadingTracks,
 		inLibrary,
 		isRequested,
+		liveRequest = null,
 		requesting,
 		refreshing,
 		headerDownloadTask,
@@ -143,10 +180,13 @@
 		editionCounts = null,
 		releaseGroupMbid = '',
 		localAlbumId = '',
+		coverVersion = undefined,
 		place,
+		songsHere = [],
 		localCopies = [],
 		noLocalFiles = false,
 		onshare,
+		onchoosecover,
 		onforget,
 		onorganize,
 		onmanagefiles,
@@ -163,6 +203,11 @@
 		onlater,
 		laterPending = false,
 		formats = null,
+		genres = [],
+		techReceiptParts = [],
+		integrityStatus = null,
+		oncopydrlog,
+		automaticUndo = null,
 		back,
 		onrequest,
 		ondelete,
@@ -173,6 +218,7 @@
 	const headerSampling = $derived(
 		deckSampler.activeKey === album?.musicbrainz_id && deckSampler.status !== 'idle'
 	);
+	const integrityChip = $derived(albumIntegrityChip(integrityStatus));
 
 	function toggleHeaderSample() {
 		if (headerSampling) {
@@ -188,6 +234,7 @@
 
 	const rescan = createRescanAlbumMutation();
 	const refreshCover = createRefreshAlbumCoverMutation();
+	const dispatchNow = createDispatchScheduledRequestMutation();
 	// With the edition's plan read, "In Library" counts the edition's tracks a
 	// file sits on: a file that sits on none reads "Unmatched files", never
 	// owned. Before the plan is there, held files are counted.
@@ -205,10 +252,7 @@
 			await rescan.mutateAsync(localAlbumId || releaseGroupMbid);
 			toastStore.show({ message: 'Rescan started.', type: 'success' });
 		} catch (e) {
-			toastStore.show({
-				message: e instanceof Error ? e.message : 'Rescan failed',
-				type: 'error'
-			});
+			toastStore.fromError(e, 'Rescan failed');
 		}
 	}
 
@@ -220,10 +264,7 @@
 			});
 			toastStore.show(albumCoverRefreshToast(result));
 		} catch (e) {
-			toastStore.show({
-				message: e instanceof Error ? e.message : 'Cover refresh failed.',
-				type: 'error'
-			});
+			toastStore.fromError(e, 'Cover refresh failed.');
 		}
 	}
 
@@ -247,10 +288,7 @@
 				toastStore.show({ message: 'Already at or above the cutoff.', type: 'info' });
 			}
 		} catch (e) {
-			toastStore.show({
-				message: e instanceof Error ? e.message : 'Upgrade failed',
-				type: 'error'
-			});
+			toastStore.fromError(e, 'Upgrade failed');
 		}
 	}
 
@@ -267,6 +305,15 @@
 	const showPlate = $derived(localCopies.length > 0 || editionSheet.open || !!requestPick);
 
 	const owned = $derived(inLibrary || libraryInLibrary);
+	const isUpcoming = $derived(!owned && isFutureReleaseDate(album.release_date));
+	const scheduledDate = $derived(liveRequest?.scheduled_for ?? null);
+	const canDispatchNow = $derived(
+		Boolean(
+			scheduledDate &&
+			liveRequest?.status === 'queued' &&
+			(authStore.isAdmin || liveRequest.user_id === authStore.user?.id)
+		)
+	);
 	// A copy of this name with no MusicBrainz match may be this album: point
 	// at it before anyone fetches another.
 	const unlinkedQuery = getUnlinkedCopiesQuery(() =>
@@ -283,6 +330,11 @@
 	const otherPlace = $derived(owned && notMine(shownPlace));
 	// The copy the place actions act on: the open one, else the one the header names.
 	const placeAlbumId = $derived(localAlbumId || album.local_album_id || '');
+	const activeCopy = $derived(
+		localCopies.find((copy) => copy.id === placeAlbumId) ?? localCopies[0]
+	);
+	// How many songs of the open copy are theirs, when that is not all.
+	const mineTrackCount = $derived(activeCopy?.mine_track_count);
 	let placeMenu = $state<{ items: () => MenuItem[] } | null>(null);
 
 	const facts = $derived.by(() => {
@@ -312,6 +364,13 @@
 				icon: RefreshCw,
 				disabled: refreshing,
 				onclick: onrefresh
+			});
+		}
+		if (onchoosecover) {
+			items.push({
+				label: 'Choose cover...',
+				icon: ImageIcon,
+				onclick: onchoosecover
 			});
 		}
 		if (authStore.isAdmin && isValidMbid(releaseGroupMbid || album.musicbrainz_id)) {
@@ -406,7 +465,8 @@
 >
 	{#snippet cover()}
 		<AlbumImage
-			albumId={localCopies[0]?.id}
+			albumId={placeAlbumId || activeCopy?.id}
+			{coverVersion}
 			mbid={album.musicbrainz_id}
 			customUrl={album.cover_url}
 			remoteUrl={album.album_thumb_url ?? null}
@@ -424,22 +484,22 @@
 			{album.artist_name}
 		</button>
 		{#if album.year}
-			<span class="opacity-50" aria-hidden="true">•</span>
+			<span class="text-muted" aria-hidden="true">•</span>
 			<span title="First released">{album.year}</span>
 		{/if}
 		{#if tracksInfo && tracksInfo.total_tracks > 0}
-			<span class="opacity-50" aria-hidden="true">•</span>
+			<span class="text-muted" aria-hidden="true">•</span>
 			<span>{tracksInfo.total_tracks} {tracksInfo.total_tracks === 1 ? 'track' : 'tracks'}</span>
 		{:else if loadingTracks}
-			<span class="opacity-50" aria-hidden="true">•</span>
+			<span class="text-muted" aria-hidden="true">•</span>
 			<span class="skeleton inline-block h-4 w-16"></span>
 		{/if}
 		{#if tracksInfo?.total_length}
-			<span class="opacity-50" aria-hidden="true">•</span>
+			<span class="text-muted" aria-hidden="true">•</span>
 			<span>{formatTotalDuration(tracksInfo.total_length)}</span>
 		{/if}
-		{#if formats}
-			<span class="opacity-50" aria-hidden="true">•</span>
+		{#if formats && techReceiptParts.length === 0}
+			<span class="text-muted" aria-hidden="true">•</span>
 			<span>{formats}</span>
 		{/if}
 		{#if onrate}
@@ -453,8 +513,30 @@
 	{/snippet}
 
 	{#snippet details()}
+		{#if genres.length > 0}
+			<GenreLinks {genres} />
+		{/if}
 		{#if noLocalFiles || (localCopies.length > 0 && localCopies.every((copy) => copy.track_count === 0))}
 			<NoFilesBadge />
+		{/if}
+		{#if techReceiptParts.length > 0 || integrityChip}
+			<div class="flex flex-wrap items-center gap-2">
+				{#if techReceiptParts.length > 0}
+					<p class="dn-tech-receipt" aria-label="Audio specifications">
+						{#each techReceiptParts as segment, idx (segment)}
+							{#if idx > 0}<span aria-hidden="true">&nbsp;·&nbsp;</span>{/if}<span>
+								{segment}
+							</span>
+						{/each}
+					</p>
+				{/if}
+				{#if integrityChip}
+					<StatusChip size="xs" tone={integrityChip.tone}>{integrityChip.label}</StatusChip>
+				{/if}
+				{#if oncopydrlog}
+					<Button variant="ghost" size="xs" icon={Copy} onclick={oncopydrlog}>Copy DR.txt</Button>
+				{/if}
+			</div>
 		{/if}
 		{#if showPlate}
 			<EditionPlate
@@ -485,6 +567,7 @@
 				title={album.title}
 				artist={album.artist_name}
 				place={shownPlace}
+				{songsHere}
 			/>
 		{:else if otherPlace}
 			<PlaceMark place={shownPlace} long size="md" />
@@ -496,38 +579,74 @@
 					title={album.title}
 					artist={album.artist_name}
 					place="yours"
+					part={mineTrackCount != null}
+					{songsHere}
 				/>
 			{/if}
 			{#if libraryUnmatchedOnly}
 				<StatusChip tone="error" size="md" icon={TriangleAlert}>Unmatched files only</StatusChip>
+			{:else if mineTrackCount != null && activeCopy}
+				<StatusChip tone="action" size="md" icon={Check}>
+					In your library<span aria-hidden="true">&nbsp;·&nbsp;</span>{trackCountLabel(
+						activeCopy.track_count,
+						null,
+						mineTrackCount
+					)}
+				</StatusChip>
 			{:else if libraryComplete || !editionCounts}
 				<StatusChip tone="action" size="md" icon={Check}>In your library</StatusChip>
 			{:else}
 				<StatusChip tone="warning" size="md" icon={Check}>
-					In your library · {editionCounts.kept}/{editionCounts.total}
+					In your library<span aria-hidden="true">&nbsp;·&nbsp;</span>{editionCounts.kept}/{editionCounts.total}
 				</StatusChip>
 			{/if}
 			<AlbumDownloadButton
-				albumId={localCopies[0]?.id || null}
-				mbid={localCopies[0]?.id ? null : releaseGroupMbid || album.musicbrainz_id || null}
-				totalSizeBytes={localCopies[0]?.total_size_bytes ?? null}
+				albumId={activeCopy?.id || null}
+				mbid={activeCopy?.id ? null : releaseGroupMbid || album.musicbrainz_id || null}
+				totalSizeBytes={activeCopy?.total_size_bytes ?? null}
 				trackCount={libraryTrackCount}
 				{downloadAllowed}
 			/>
 		{:else if isRequested}
 			{#if !headerDownloadTask}
-				<StatusChip tone="warning" size="md" icon={Clock}>Requested</StatusChip>
+				{#if scheduledDate && liveRequest?.status === 'awaiting_approval'}
+					<StatusChip tone="warning" size="md" icon={Clock}>
+						<span class="min-w-0">
+							Awaiting approval<span aria-hidden="true">&nbsp;·&nbsp;</span>{formatScheduledShort(
+								scheduledDate
+							)}
+						</span>
+					</StatusChip>
+				{:else if scheduledDate}
+					<StatusChip tone="info" size="md" icon={CalendarClock}>
+						Scheduled for {formatScheduledShort(scheduledDate)}
+					</StatusChip>
+					{#if canDispatchNow}
+						<Button
+							variant="outline"
+							size="md"
+							icon={Search}
+							loading={dispatchNow.isPending}
+							disabled={dispatchNow.isPending}
+							onclick={() => dispatchNow.mutate(album.musicbrainz_id)}
+						>
+							Search now anyway
+						</Button>
+					{/if}
+				{:else}
+					<StatusChip tone="warning" size="md" icon={Clock}>Requested</StatusChip>
+				{/if}
 			{/if}
 		{:else}
 			<Button
 				variant={onplay || unlinkedCopies.length > 0 ? 'outline' : 'primary'}
 				size="md"
-				icon={Plus}
+				icon={isUpcoming ? CalendarClock : Plus}
 				loading={requesting}
 				class={onplay || unlinkedCopies.length > 0 ? undefined : 'max-sm:w-full'}
 				onclick={() => onrequest()}
 			>
-				{requesting ? 'Requesting...' : 'Add to Library'}
+				{requesting ? 'Requesting...' : isUpcoming ? 'Pre-request' : 'Add to Library'}
 			</Button>
 		{/if}
 		{#if !inLibrary}
@@ -573,3 +692,76 @@
 		{/if}
 	{/snippet}
 </AlbumHero>
+
+{#if automaticUndo}
+	<div class="dn-album-header-strip">
+		<section aria-label="Automatic match">
+			<ReceiptStrip>
+				<p class="font-mono text-xs font-semibold tracking-widest text-muted uppercase">
+					MATCHED AUTOMATICALLY
+				</p>
+				<p class="text-sm text-base-content">
+					DroppedNeedle matched this album automatically. Undo restores its earlier match without
+					touching your audio files on disk.
+				</p>
+				{#snippet link()}
+					<div class="flex flex-wrap items-center gap-2">
+						<AsyncButton
+							variant="outline"
+							size="sm"
+							class="min-h-11 sm:min-h-8"
+							pending={Boolean(automaticUndo.pending)}
+							pendingLabel="Undoing..."
+							onclick={automaticUndo.onundo}
+						>
+							Undo match
+						</AsyncButton>
+						<Button
+							variant="ghost"
+							size="sm"
+							class="min-h-11 sm:min-h-8"
+							disabled={Boolean(automaticUndo.pending)}
+							onclick={automaticUndo.ondismiss}
+						>
+							Keep
+						</Button>
+					</div>
+				{/snippet}
+			</ReceiptStrip>
+		</section>
+	</div>
+{/if}
+
+<style>
+	.dn-tech-receipt {
+		display: inline-flex;
+		flex-wrap: wrap;
+		align-items: center;
+		max-width: 100%;
+		padding: 0.25rem 0.625rem;
+		border: 1px solid var(--dn-edge);
+		border-radius: var(--radius-field);
+		background-color: var(--color-base-200);
+		font-family: var(--font-mono);
+		font-size: 0.75rem;
+		font-variant-numeric: tabular-nums;
+		letter-spacing: 0.04em;
+		color: var(--dn-muted);
+	}
+	.dn-album-header-strip {
+		width: 100%;
+		max-width: 80rem;
+		margin: 0 auto;
+		padding: 0 1rem 2rem;
+	}
+	@media (min-width: 768px) {
+		.dn-album-header-strip {
+			padding-inline: 1.5rem;
+		}
+	}
+	@media (min-width: 1024px) {
+		.dn-album-header-strip {
+			padding-inline: 2rem;
+		}
+	}
+</style>

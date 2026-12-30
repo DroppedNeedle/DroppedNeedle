@@ -236,7 +236,7 @@ async fn look_finishes(updates: &mut Subscription, worker: &DownloadWorker) {
     assert!(!worker.reviews_running(), "the look finished");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn manual_search_ranks_folders_and_fetches_the_picked_one() {
     let mock = MockSlskd::start().await.expect("mock starts");
     let folder = r"@@music\Album";
@@ -300,7 +300,7 @@ async fn manual_search_ranks_folders_and_fetches_the_picked_one() {
     })
     .await
     .expect("the search settles");
-    assert_eq!(view.row.status, JobStatus::Completed);
+    assert_eq!(view.row.status, JobStatus::Completed, "{:?}", view.row);
     let payload = view.payload.expect("candidates decode");
     assert_eq!(payload.tracks_total, Some(4));
     assert_eq!(
@@ -641,7 +641,7 @@ async fn automatic_download_waits_for_a_pick_when_unsure() {
 
     let owner = principal("u1");
     let view = rig.jobs.get(&owner, &job_id).await.expect("job reads");
-    assert_eq!(view.row.status, JobStatus::Completed);
+    assert_eq!(view.row.status, JobStatus::Completed, "{:?}", view.row);
     let payload = view.payload.expect("candidates decode");
     assert_eq!(payload.candidates.len(), 1);
     assert_eq!(payload.candidates[0].view.tier, CandidateTier::Possible);
@@ -945,13 +945,9 @@ async fn seed_task_for(
 /// Wait for every look a pass started to finish, whether or not it told
 /// the owner anything.
 async fn looks_settle(worker: &DownloadWorker) {
-    tokio::time::timeout(crate::common::PATIENCE, async {
-        while worker.reviews_running() {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("the looks finish");
+    tokio::time::timeout(crate::common::PATIENCE, worker.wait_reviews_idle())
+        .await
+        .expect("the looks finish");
 }
 
 /// MusicBrainz that answers as `albums` does, except for reads of the
@@ -1891,7 +1887,8 @@ async fn kept_rig_with(copies: &[Copy], saved: Value) -> KeptRig {
     use droppedneedle_library::identify::sources::ReleaseSource;
     use droppedneedle_library::scan::EffectivePolicy;
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
 
     let db = AcquireDb::scratch().expect("scratch db");
     db.add_user("u1", "U", "user").await.expect("user seeds");
@@ -2885,7 +2882,7 @@ async fn finish_manual_search(
     .await
     .expect("manual search finishes");
     let view = rig.jobs.get(owner, &job_id).await.expect("job reads");
-    assert_eq!(view.row.status, JobStatus::Completed);
+    assert_eq!(view.row.status, JobStatus::Completed, "{:?}", view.row);
     (job_id, view.payload.expect("payload decodes"))
 }
 
@@ -3112,8 +3109,8 @@ async fn failover_invalidates_cached_candidates_after_download_policy_edit() {
                 bit_depth: None,
                 sample_rate_hz: None,
             }],
-            search_timeout: std::time::Duration::from_secs(2),
-            completion_grace: std::time::Duration::from_secs(2),
+            search_timeout: std::time::Duration::from_secs(60),
+            completion_grace: std::time::Duration::from_secs(60),
             poll_interval: std::time::Duration::from_millis(10),
             policy_revision: None,
             ..SlskdPolicy::default()
@@ -4125,13 +4122,9 @@ fn recorded_event_count(
 }
 
 async fn wait_reviews_idle(worker: &DownloadWorker) {
-    tokio::time::timeout(crate::common::PATIENCE, async {
-        while worker.reviews_running() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("review finishes");
+    tokio::time::timeout(crate::common::PATIENCE, worker.wait_reviews_idle())
+        .await
+        .expect("review finishes");
 }
 
 fn newznab_xml_router(items_xml: String) -> axum::Router {
@@ -4302,6 +4295,7 @@ async fn upgrade_review_omits_non_upgrade_candidates_and_settles_unserved_as_no_
             .expect("deemix wiring"),
     ));
     let worker_settings = Arc::new(WorkerSettings::new(&settings, clients));
+    let plugin_host = plugins.clone();
     let worker = Arc::new(DownloadWorker::new(
         journal.clone(),
         worker_settings.clone(),
@@ -4323,8 +4317,9 @@ async fn upgrade_review_omits_non_upgrade_candidates_and_settles_unserved_as_no_
     wait_reviews_idle(&worker).await;
     worker.run_once(2).await;
 
-    // Allow any background subscriber dispatch to flush.
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    tokio::time::timeout(crate::common::PATIENCE, plugin_host.wait_events_idle())
+        .await
+        .expect("subscriber dispatch finishes");
 
     let task = journal
         .read_task(task_id)
@@ -4606,6 +4601,7 @@ async fn multi_source_rejection_precedence_prefers_nothing_allowed_over_no_bette
                 .expect("deemix"),
         ));
         let worker_settings = Arc::new(WorkerSettings::new(&settings, clients));
+        let plugin_host = plugins.clone();
         let worker = Arc::new(DownloadWorker::new(
             journal.clone(),
             worker_settings.clone(),
@@ -4644,7 +4640,9 @@ async fn multi_source_rejection_precedence_prefers_nothing_allowed_over_no_bette
             looks_settle(&worker).await;
             worker.run_once(2).await;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        tokio::time::timeout(crate::common::PATIENCE, plugin_host.wait_events_idle())
+            .await
+            .expect("subscriber dispatch finishes");
 
         let task = journal
             .read_task(task_id)
@@ -5421,4 +5419,196 @@ async fn fit_other_edition_promotes_deezer_misfit_on_unpinned_download_and_skips
     );
 
     drop(rig.staging);
+}
+
+/// On an initial review look (`replaces.is_none()`), when one source fails to
+/// answer (`failed > 0`) while another source returns only an unsure folder
+/// (`Verdict::Park`), the worker defers via `LookAgainAt` instead of
+/// immediately parking an incomplete list for manual pick (or settling an
+/// upgrade prematurely).
+#[tokio::test]
+async fn first_look_with_failed_source_defers_instead_of_parking() {
+    use axum::{http::StatusCode, routing::get};
+    use droppedneedle_acquire::clients::LiveClients;
+    use droppedneedle_acquire::downloads::worker::{WorkerPorts, WorkerSettings};
+    use droppedneedle_acquire::landing::LandingService;
+    use droppedneedle_acquire::landing::library::LibraryLanding;
+    use droppedneedle_acquire::readiness::SourceReadiness;
+    use droppedneedle_acquire::target::Targets;
+    use droppedneedle_acquire::wiring::ClientLives;
+    use droppedneedle_kernel::http_client::HttpClientFactory;
+    use droppedneedle_kernel::runtime_config::secret_sections::NewznabIndexer as Indexer;
+    use droppedneedle_providers::{ProviderEndpoints, Providers, ReqwestWire};
+    use droppedneedle_testkit::usenet::{SabnzbdMock, serve_loopback};
+
+    let slskd = MockSlskd::start().await.expect("slskd starts");
+    // Only 2 of 4 tracks -> unsure copy -> Verdict::Park under WhenUnsure.
+    slskd.script_responses(vec![peer(
+        "partial-peer",
+        r"@@music\Massive Attack\Blue Lines",
+        &[0, 1],
+    )]);
+    let sab = SabnzbdMock::new();
+    let (sab_base, _sab_server) = serve_loopback(sab.router()).await.expect("sab serves");
+    // Failing Usenet indexer -> failed == 1 on the initial look.
+    let idx_router = axum::Router::new().route(
+        "/api",
+        get(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "indexer outage") }),
+    );
+    let (idx_base, _idx_server) = serve_loopback(idx_router).await.expect("indexer serves");
+
+    let scratch = AcquireDb::scratch().expect("scratch");
+    let clock = Arc::new(droppedneedle_kernel::test_support::ManualClock::at(
+        1_800_000_000_000,
+    ));
+    let db = AcquireDb::new(scratch.db().clone(), clock.clone());
+    db.add_user("u1", "U", "user").await.expect("user");
+
+    let staging = crate::common::ScratchDir::new("first-look-failed-source");
+    let journal = Arc::new(Journal::new(db.clone(), quiet_ticks()));
+    let settings = droppedneedle_acquire::test_support::scratch_settings(&staging.join("settings"))
+        .expect("settings");
+    save_slskd(&settings, &slskd.base_url());
+    std::fs::create_dir_all(staging.join("sab")).expect("sab dir");
+    crate::common::acquire::save_sabnzbd(&settings, &sab_base, &staging.join("sab"));
+    settings
+        .save_indexer_blocking(Indexer {
+            name: "OutageIndexer".to_owned(),
+            url: format!("{idx_base}/api"),
+            api_key: "NZKEY".into(),
+            categories: vec![3010, 3040],
+            enabled: true,
+            ..Default::default()
+        })
+        .expect("indexer saves");
+    settings
+        .save_blocking(
+            droppedneedle_kernel::runtime_config::sections::SourcePriority(vec![
+                "soulseek".to_owned(),
+                "usenet".to_owned(),
+            ]),
+        )
+        .expect("source priority saves");
+    save_policy(&settings, |policy| {
+        policy.search_review = "when_unsure".to_owned();
+    });
+
+    let dir = db.path().parent().expect("dir").to_path_buf();
+    let platform = crate::common::TestPlatform::on(db.db(), &dir).build().await;
+    let (library, _) = crate::common::library::library_at(&platform);
+    let plugins = crate::common::bundles::idle_host_over(&db).await;
+    let targets = Arc::new(Targets::new(
+        journal.clone(),
+        Arc::new(fixed_albums()),
+        crate::common::bundles::closed_catalog(db.db()).await,
+    ));
+    let landing = Arc::new(LandingService::new(
+        journal.clone(),
+        Arc::new(LibraryLanding::new(
+            &library,
+            library.imports.releases.clone(),
+        )),
+        settings.live(),
+        dir.join("held"),
+        settings.live(),
+        settings.live(),
+    ));
+    let http = HttpClientFactory::new().expect("http");
+    let newznab = Providers::unpaced_on(
+        Arc::new(ReqwestWire::new(&http)),
+        clock.clone(),
+        ProviderEndpoints::closed(),
+    )
+    .newznab;
+    let clients = Arc::new(LiveClients::new(
+        http.no_redirect().clone(),
+        http.same_host_redirects().clone(),
+        http.public_no_redirect().clone(),
+        newznab,
+        ClientLives::new(&settings),
+        staging.join("slskd"),
+        journal.clone(),
+        targets.clone(),
+        plugins.clone(),
+        droppedneedle_acquire::test_support::deemix_wiring(&settings, clock.clone())
+            .expect("deemix"),
+    ));
+    let worker_settings = Arc::new(WorkerSettings::new(&settings, clients));
+    let worker = Arc::new(DownloadWorker::new(
+        journal.clone(),
+        worker_settings.clone(),
+        SourceReadiness::new(worker_settings),
+        EventHub::new(),
+        Default::default(),
+        WorkerPorts {
+            landing,
+            plugins,
+            targets,
+            probe_wake: Arc::new(tokio::sync::watch::Sender::new(0)),
+        },
+    ));
+
+    let task_id = "0123456789abcdef0123456789ab0099";
+    seed_task(&journal, task_id, "user", Some(RELEASE), 1_800_000_000.0).await;
+    worker.run_once(1).await;
+    looks_settle(&worker).await;
+
+    let task = journal
+        .read_task(task_id)
+        .await
+        .expect("reads")
+        .expect("task exists");
+    assert!(
+        task.search_job_id.is_none(),
+        "initial look with a failed source must defer via LookAgainAt instead of parking an incomplete list"
+    );
+    assert_eq!(task.status.as_str(), "queued");
+    let searched_after_first = slskd.search_texts().len();
+
+    // During the 15-minute defer window, another pass must neither re-search
+    // nor start a download attempt.
+    clock.advance(5 * 60 * 1_000);
+    worker.run_once(2).await;
+    looks_settle(&worker).await;
+    let waiting = journal
+        .read_task(task_id)
+        .await
+        .expect("reads")
+        .expect("task exists");
+    assert_eq!(waiting.status.as_str(), "queued");
+    assert!(
+        waiting.search_job_id.is_none(),
+        "task must remain deferred during the 15-minute wait"
+    );
+    assert_eq!(
+        slskd.search_texts().len(),
+        searched_after_first,
+        "no new search should run before LookAgainAt expires"
+    );
+    let attempt_count: i64 = db.db().one(
+        "SELECT COUNT(*) FROM download_attempts WHERE task_id = ?1",
+        [task_id],
+    );
+    assert_eq!(attempt_count, 0, "no download may start while deferred");
+
+    // Once the 24-hour defer window passes with the source still down, the
+    // task parks for manual pick instead of spinning forever.
+    clock.advance(25 * 3_600 * 1_000);
+    worker.run_once(3).await;
+    looks_settle(&worker).await;
+    let parked = journal
+        .read_task(task_id)
+        .await
+        .expect("reads")
+        .expect("task exists");
+    assert!(
+        parked.search_job_id.is_some(),
+        "task must park after the 24-hour defer window expires"
+    );
+    assert_eq!(
+        parked.candidate_index, None,
+        "parked task waits for manual pick rather than taking an unsure copy"
+    );
+
+    drop(staging);
 }

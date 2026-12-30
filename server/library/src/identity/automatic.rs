@@ -13,7 +13,7 @@ use super::reads::{album_identity_row, identity_hash, identity_revision, track_i
 use super::remap::queue_placement;
 use super::sql;
 use super::undo::{Snapshot, carry_undo, keep_choice_undo, record_and_keep, snapshot};
-use super::{DecisionSource, PROVIDER, Rows, delete_album_row};
+use super::{DecisionSource, PROVIDER, Rows, declined, delete_album_row};
 use crate::catalog_actions::ActionKind;
 use crate::catalog_actions::CatalogAction;
 use crate::catalog_actions::record_action;
@@ -24,11 +24,23 @@ use crate::corrections::release_join::join_replaced;
 use crate::identify::models::{AutomaticSeal, MatchFlag, PriorAlbumIdentity, PriorTrackIdentity};
 use crate::identify::queue::{album_input_revision, offer_album};
 
+/// Whether automatic work must stop on an album a person declined
+/// (`DETACHED_BY_PERSON` or `AUTOMATIC_EDITION_UNDONE`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeclinePolicy {
+    /// Never overwrite or clear a person's decline.
+    Respect,
+    /// A person explicitly asked to identify the album again.
+    ManualRetry,
+}
+
 /// What automatic work read the album at.
 #[derive(Debug, Clone, Copy)]
 pub struct Inputs<'a> {
     /// The album's input revision, read with the facts the work decided on.
     pub input_revision: &'a str,
+    /// Whether to honor a person's decline on the album.
+    pub decline: DeclinePolicy,
     /// Now, in seconds.
     pub now: f64,
 }
@@ -64,6 +76,9 @@ pub fn seal_automatic(
     retargeter: &dyn TrackRetargeter,
 ) -> rusqlite::Result<AutomaticOutcome> {
     let album = seal.local_album_id.as_str();
+    if inputs.decline == DeclinePolicy::Respect && declined(tx, album)? {
+        return Ok(AutomaticOutcome::PersonsChoice);
+    }
     if input_moved(tx, album, inputs)? {
         return Ok(AutomaticOutcome::InputMoved);
     }
@@ -191,6 +206,9 @@ pub fn retract(
     flag: &MatchFlag,
     inputs: Inputs<'_>,
 ) -> rusqlite::Result<AutomaticOutcome> {
+    if inputs.decline == DeclinePolicy::Respect && declined(tx, album_id)? {
+        return Ok(AutomaticOutcome::PersonsChoice);
+    }
     if input_moved(tx, album_id, inputs)? {
         return Ok(AutomaticOutcome::InputMoved);
     }
@@ -283,6 +301,22 @@ pub(super) fn clear_release_rows(
     tx.prepare_cached(sql::DELETE_AUTOMATIC_ON_RELEASE.text())?
         .execute(params![album_id, release, PROVIDER])?;
     tx.prepare_cached(sql::UNPLACE_EMBEDDED_ON_RELEASE.text())?
+        .execute(params![album_id, release, crate::clock::ms(now), PROVIDER])?;
+    Ok(())
+}
+
+/// Same cleanup as [`clear_release_rows`], across every file on `album_id`
+/// regardless of availability, so missing tracks moved or returning later
+/// cannot keep stale automatic placements on a declined album.
+pub(super) fn clear_all_release_rows(
+    tx: &Transaction<'_>,
+    album_id: &str,
+    release: &str,
+    now: f64,
+) -> rusqlite::Result<()> {
+    tx.prepare_cached(sql::DELETE_ALL_AUTOMATIC_ON_RELEASE.text())?
+        .execute(params![album_id, release, PROVIDER])?;
+    tx.prepare_cached(sql::UNPLACE_ALL_EMBEDDED_ON_RELEASE.text())?
         .execute(params![album_id, release, crate::clock::ms(now), PROVIDER])?;
     Ok(())
 }
@@ -403,7 +437,9 @@ pub fn accept_automatic(
     {
         return Ok(None);
     }
-    if album_source(tx, album_id)?.is_some_and(DecisionSource::is_persons_choice) {
+    if album_source(tx, album_id)?.is_some_and(DecisionSource::is_persons_choice)
+        || declined(tx, album_id)?
+    {
         return Ok(None);
     }
     let before = tx.total_changes();
@@ -621,4 +657,128 @@ fn bump_if_changed(tx: &Transaction<'_>, before: u64) -> rusqlite::Result<()> {
         bump_catalog(tx)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use droppedneedle_kernel::db::{Db, DbError, Lane};
+    use droppedneedle_kernel::test_support::{ScratchDir, template};
+
+    use super::*;
+    use crate::corrections::continuation::NoopTrackRetargeter;
+    use crate::identify::models::MatchFlagState;
+    use crate::identity::{AUTOMATIC_EDITION_UNDONE, DETACHED_BY_PERSON};
+
+    #[test]
+    fn seal_and_retract_respect_decline_unless_manual_retry() {
+        let dir = ScratchDir::new("auto-decline-policy").unwrap();
+        let path = dir.path().join("app.db");
+        template::copy_to(&path).unwrap();
+        let db = Db::open_for_tests(&path).unwrap();
+
+        db.write_blocking(Lane::Background, "test.auto-decline", |tx| {
+            for (suffix, reason) in [
+                ("det", DETACHED_BY_PERSON),
+                ("undo", AUTOMATIC_EDITION_UNDONE),
+            ] {
+                let album = format!("alb-{suffix}");
+                tx.execute(
+                    "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+                     album_artist_id, grouping_source, created_at, updated_at) VALUES \
+                     (?1, 'r', ?1, 'T', 't', '00000000-0000-4000-8000-000000000002', 'automatic', \
+                      1, 1)",
+                    [&album],
+                )?;
+                tx.execute(
+                    "INSERT INTO library_album_match_state (local_album_id, state, reason_code, \
+                     candidates_json, updated_at) VALUES (?1, 'unmatched', ?2, '[]', 7)",
+                    params![&album, reason],
+                )?;
+                let rev = album_input_revision(tx, &album)?;
+                let respect = Inputs {
+                    input_revision: &rev,
+                    decline: DeclinePolicy::Respect,
+                    now: 10.0,
+                };
+                let no_candidates = MatchFlag {
+                    state: MatchFlagState::Unmatched,
+                    reason_code: "NO_CANDIDATES".to_owned(),
+                    release_mbid: None,
+                    candidates: Vec::new(),
+                };
+                // retract(Respect) must NOT overwrite decline with NO_CANDIDATES.
+                assert_eq!(
+                    retract(tx, &album, false, &no_candidates, respect)?,
+                    AutomaticOutcome::PersonsChoice,
+                    "{suffix}: retract(Respect) refused"
+                );
+                let stored: String = tx.query_row(
+                    "SELECT reason_code FROM library_album_match_state WHERE local_album_id = ?1",
+                    [&album],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(stored, reason, "{suffix}: decline flag unchanged");
+
+                // seal_automatic(Respect) must refuse.
+                let seal = AutomaticSeal {
+                    local_album_id: album.clone(),
+                    release_group_mbid: "rg-1".to_owned(),
+                    release_mbid: Some("rel-1".to_owned()),
+                    tracks: Vec::new(),
+                    flag: None,
+                };
+                assert_eq!(
+                    seal_automatic(tx, &seal, respect, &NoopTrackRetargeter)?,
+                    AutomaticOutcome::PersonsChoice,
+                    "{suffix}: seal_automatic(Respect) refused"
+                );
+
+                // seal_automatic(ManualRetry) still succeeds and clears decline.
+                let manual = Inputs {
+                    input_revision: &rev,
+                    decline: DeclinePolicy::ManualRetry,
+                    now: 11.0,
+                };
+                assert_eq!(
+                    seal_automatic(tx, &seal, manual, &NoopTrackRetargeter)?,
+                    AutomaticOutcome::Done {
+                        survivor_album_id: album.clone()
+                    },
+                    "{suffix}: ManualRetry allowed"
+                );
+                let flag_count: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM library_album_match_state WHERE local_album_id = ?1",
+                    [&album],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(flag_count, 0, "{suffix}: ManualRetry clears decline");
+
+                // retract(ManualRetry) also succeeds when a person explicitly asked.
+                tx.execute(
+                    "DELETE FROM local_album_external_identities WHERE local_album_id = ?1",
+                    [&album],
+                )?;
+                tx.execute(
+                    "INSERT INTO library_album_match_state (local_album_id, state, reason_code, \
+                     candidates_json, updated_at) VALUES (?1, 'unmatched', ?2, '[]', 7)",
+                    params![&album, reason],
+                )?;
+                assert_eq!(
+                    retract(tx, &album, false, &no_candidates, manual)?,
+                    AutomaticOutcome::Done {
+                        survivor_album_id: album.clone()
+                    },
+                    "{suffix}: retract(ManualRetry) allowed"
+                );
+                let after_manual_retract: String = tx.query_row(
+                    "SELECT reason_code FROM library_album_match_state WHERE local_album_id = ?1",
+                    [&album],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(after_manual_retract, "NO_CANDIDATES");
+            }
+            Ok::<_, DbError>(())
+        })
+        .unwrap();
+    }
 }

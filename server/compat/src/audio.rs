@@ -34,6 +34,7 @@ async fn open<E: StreamEngine>(
     caller: &Caller,
     file_id: &str,
     params: &StreamParams,
+    range_hint: Option<String>,
     head_only: bool,
 ) -> Result<StreamMedia, StreamFault> {
     let request = |source| StreamOpen {
@@ -43,12 +44,13 @@ async fn open<E: StreamEngine>(
         restricted: caller.restricted,
         params: params.clone(),
         head_checks_slots: false,
+        range_hint: range_hint.clone(),
     };
     match engine
         .open_stream(request(AudioSource::Local), head_only)
         .await
     {
-        Err(StreamFault::NotFound) => {
+        Err(StreamFault::NotFound) if caller.allow_plugin_fallback => {
             engine
                 .open_stream(request(AudioSource::Plugin), head_only)
                 .await
@@ -75,12 +77,14 @@ fn audio_body(body: Result<FramedBody, StreamError>) -> AudioBody {
     }
 }
 
-/// Who an audio read is for: the lease principal, and whether the
-/// playback rule limits what they may play.
+/// Who an audio read is for: the lease principal, whether the playback rule
+/// limits what they may play, and whether local misses may fall back to
+/// `streaming_source` plugins.
 #[derive(Debug, Clone)]
 struct Caller {
     user_id: String,
     restricted: bool,
+    allow_plugin_fallback: bool,
 }
 
 /// Subsonic and Jellyfin audio over the gateway, scoped to one lease
@@ -109,6 +113,7 @@ impl<E> GatewayAudio<E> {
             caller: Caller {
                 user_id: user_id.to_owned(),
                 restricted,
+                allow_plugin_fallback: true,
             },
         }
     }
@@ -117,14 +122,16 @@ impl<E> GatewayAudio<E> {
 impl<E: StreamEngine + 'static> GatewayAudio<E> {
     /// Wrap the engine. Leases run under `compat` until a route scopes the
     /// adapter to its authenticated caller; unscoped, it serves a share
-    /// link's songs, which only an admin or a trusted person shares, so the
-    /// playback rule does not apply.
+    /// link's local library songs only (never falling back to plugins), which
+    /// only an admin or a trusted person shares, so the playback rule does not
+    /// apply.
     pub fn new(engine: Arc<E>) -> Self {
         Self {
             engine,
             caller: Caller {
                 user_id: "compat".to_owned(),
                 restricted: false,
+                allow_plugin_fallback: false,
             },
         }
     }
@@ -136,6 +143,7 @@ impl<E: StreamEngine + 'static> GatewayAudio<E> {
 fn backend_error(fault: StreamFault) -> BackendError {
     match fault {
         StreamFault::Capacity => BackendError::full(),
+        StreamFault::Busy { cause } => BackendError::busy(cause),
         StreamFault::NotFound | StreamFault::Refused => {
             BackendError::failed("audio item not found")
         }
@@ -161,6 +169,7 @@ impl<E: StreamEngine + 'static> GatewayAudio<E> {
         &self,
         file_id: &str,
         params: &StreamParams,
+        range_hint: Option<String>,
         head_only: bool,
     ) -> Result<Option<PlayedAudio>, BackendError> {
         let media = match open(
@@ -168,6 +177,7 @@ impl<E: StreamEngine + 'static> GatewayAudio<E> {
             &self.caller,
             file_id,
             params,
+            range_hint,
             head_only,
         )
         .await
@@ -178,14 +188,10 @@ impl<E: StreamEngine + 'static> GatewayAudio<E> {
         };
         if media.transcoded {
             let content_type = media.content_type.clone();
-            let estimated_len = media
-                .estimated_len
-                .filter(|_| params.estimate_content_length);
             let body = frame(media, StreamConditions::default(), head_only, false)
                 .map(|framed| framed.body);
             return Ok(Some(PlayedAudio::Transcoded(TranscodedAudio {
                 content_type,
-                estimated_len,
                 body: audio_body(body),
             })));
         }
@@ -231,6 +237,13 @@ fn jellyfin_fault(fault: StreamFault) -> ByteOutcome {
             429,
             vec![("Retry-After".to_owned(), RETRY_AFTER_SECONDS.to_string())],
         ),
+        StreamFault::Busy { cause } => {
+            tracing::warn!(%cause, "jellyfin audio busy");
+            status(
+                503,
+                vec![("Retry-After".to_owned(), RETRY_AFTER_SECONDS.to_string())],
+            )
+        }
         StreamFault::Upstream { source, cause } => {
             tracing::warn!(source = source.as_str(), %cause, "jellyfin audio upstream failed");
             status(500, Vec::new())
@@ -264,6 +277,7 @@ impl<E: StreamEngine + 'static> GatewayAudio<E> {
             StreamConditions {
                 range,
                 if_match: None,
+                if_none_match: None,
                 if_range: None,
             },
             head_only,
@@ -271,8 +285,8 @@ impl<E: StreamEngine + 'static> GatewayAudio<E> {
         .await
     }
 
-    /// [`Self::play_jellyfin`] with `Range`, `If-Match`, and `If-Range`
-    /// conditional framing headers.
+    /// [`Self::play_jellyfin`] with `Range`, `If-Match`, `If-None-Match`, and
+    /// `If-Range` conditional framing headers.
     pub async fn play_jellyfin_conditional(
         &self,
         file_id: &str,
@@ -280,11 +294,16 @@ impl<E: StreamEngine + 'static> GatewayAudio<E> {
         conditions: StreamConditions<'_>,
         head_only: bool,
     ) -> ByteOutcome {
+        let range_hint = droppedneedle_media::stream::ranged::sanitize_range_hint(
+            conditions.range,
+            conditions.if_range,
+        );
         let media = match open(
             self.engine.as_ref(),
             &self.caller,
             file_id,
             params,
+            range_hint,
             head_only,
         )
         .await

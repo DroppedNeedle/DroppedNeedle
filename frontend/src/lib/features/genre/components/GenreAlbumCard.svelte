@@ -50,6 +50,7 @@
 				albumName={album.title}
 				artistName={album.artist_name || 'Unknown'}
 				coverUrl={album.cover_url || null}
+				artistId={album.artist_id ?? undefined}
 			/>
 		{/if}
 	{/snippet}

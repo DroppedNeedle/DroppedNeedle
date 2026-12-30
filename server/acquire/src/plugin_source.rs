@@ -511,7 +511,13 @@ impl PluginDownloadSource {
             // is the last resort, and the reason is recorded.
             let found = self
                 .host
-                .search_track(&self.key, &track.artist, &track.title, None)
+                .search_track(
+                    &self.key,
+                    &track.artist,
+                    &track.title,
+                    None,
+                    track.duration_seconds,
+                )
                 .await;
             complete &= found.complete;
             let (lone, refused) = automatic(found.value);

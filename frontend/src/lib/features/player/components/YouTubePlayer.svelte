@@ -12,11 +12,11 @@
 <!--
 	YouTube's Developer Policies demand a player viewport of at least 200x200 and forbid hiding
 	or obscuring it: no `hidden` wrapper, no user-collapsible panel, nothing below the inline
-	floor. z-[60] keeps it over the bar and any drawer.
+	floor. z-[70] keeps it over the bar, drawers and mobile Now Playing sheet (under Toaster).
 -->
 <div
 	data-testid="youtube-player"
-	class="droppedneedle-yt-popout fixed right-3 z-[60] overflow-hidden rounded-lg shadow-lg ring-1 ring-base-content/10 sm:right-4"
+	class="droppedneedle-yt-popout fixed right-3 z-[70] overflow-hidden rounded-lg shadow-lg ring-1 ring-base-content/10 sm:right-4"
 	style:bottom="var(--dn-drawer-floor, {clearOfPlayer()})"
 	style:min-width="200px"
 	style:min-height="200px"
@@ -58,6 +58,21 @@
 	@media (width < 35rem) and (height < 48rem) {
 		:global(:root:has(.droppedneedle-yt-popout):has(.dn-side-drawer)) {
 			--dn-drawer-floor: 0.75rem;
+		}
+	}
+
+	/* Mobile Now Playing sheet open while YouTube plays: dock the mandatory
+	   >= 200x200 video directly above the sheet's bottom tab bar, unobstructed. */
+	@media (width < 48rem) {
+		:global(:root:has(.droppedneedle-yt-popout):has(.dn-mobile-sheet)) {
+			--dn-drawer-floor: calc(4.25rem + var(--ms-safe-bottom) + 0.5rem);
+			--dn-video-above: calc(200px + 1rem);
+		}
+		:global(:root:has(.dn-mobile-sheet)) .droppedneedle-yt-popout {
+			left: 50%;
+			right: auto;
+			translate: -50% 0;
+			width: min(356px, calc(100vw - 1.5rem));
 		}
 	}
 

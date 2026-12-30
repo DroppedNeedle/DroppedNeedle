@@ -51,6 +51,7 @@ pub(crate) mod release_join;
 mod reset;
 pub(crate) mod retag_merge;
 mod retag_pairs;
+pub(crate) mod same_group_join;
 pub mod service;
 pub(crate) mod sql;
 

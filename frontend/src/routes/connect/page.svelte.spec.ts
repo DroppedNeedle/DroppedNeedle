@@ -1,8 +1,8 @@
 import { page } from 'vitest/browser';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { apiError, fakeApi, type RouteData } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
-import { authStore } from '$lib/stores/authStore.svelte';
 
 const state = vi.hoisted(() => ({
 	url: new URL('http://localhost/connect'),
@@ -51,21 +51,16 @@ function openAt(query: Record<string, string>) {
 	state.url = new URL(`http://localhost/connect?${new URLSearchParams(query)}`);
 }
 
-function signIn(role: 'user' | 'admin' = 'user') {
-	authStore.setUser({
+const signIn = (role: 'user' | 'admin' = 'user') =>
+	signInAs(role, {
 		id: 'u1',
 		display_name: 'Jane Doe',
-		role,
-		email: null,
-		avatar_url: null,
 		username: 'jane',
 		username_display: 'Jane',
 		providers: ['oidc']
 	});
-}
 
 afterEach(() => {
-	authStore.clear();
 	state.handBack.mockReset();
 });
 

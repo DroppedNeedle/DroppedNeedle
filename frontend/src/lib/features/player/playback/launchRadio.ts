@@ -90,6 +90,7 @@ export function planTrackToQueueItem(
 			sourceType: 'local',
 			artistId: track.artist_mbid || undefined,
 			format: track.file_format ?? undefined,
+			bitDepth: track.bit_depth ?? null,
 			duration: track.duration_s ?? undefined,
 			queueOrigin: 'context',
 			playlistTrackId: radioTrackKey(track),
@@ -129,6 +130,7 @@ function toPlanTrack(track: components['schemas']['RadioPlanTrack']): RadioPlanT
 		local_file_id: track.local_file_id ?? null,
 		local_album_id: track.local_album_id ?? null,
 		file_format: track.file_format ?? null,
+		bit_depth: track.bit_depth ?? null,
 		duration_s: track.duration_s ?? null,
 		reason: track.reason ?? null
 	};
@@ -340,10 +342,10 @@ export async function launchRadio(
 	let plan: RadioPlanResponse;
 	try {
 		plan = await fetchPlan(request, launch.signal);
-	} catch {
+	} catch (error) {
 		if (!radioSession.isCurrent(launch.generation)) return false;
 		radioSession.end();
-		toastStore.notify("Couldn't tune this station", 'error');
+		toastStore.fromError(error, "Couldn't tune this station");
 		return false;
 	}
 	if (!radioSession.isCurrent(launch.generation)) return false;
@@ -382,7 +384,12 @@ export async function launchRadio(
 		return false;
 	}
 
-	const station = { request: { ...seed, mode }, ytConfigured: effectiveYt, playedFrom };
+	const station = {
+		request: { ...seed, mode },
+		ytConfigured: effectiveYt,
+		playedFrom,
+		title: plan.title
+	};
 	if (!radioSession.start(launch.generation, station)) return false;
 	playerStore.playQueue(items, 0, options.shuffle ?? false);
 	tellLibraryOnly(radioSession.station ?? station, plan);

@@ -15,12 +15,15 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use droppedneedle_catalog::discover::feedback::Feedback;
-use droppedneedle_catalog::discover::radio::sound::{Seed, Steering, station};
+use droppedneedle_catalog::discover::radio::sound::{Seed, Steering, station_in};
+use droppedneedle_catalog::discover::skips::SkipProfile;
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::Db;
 use droppedneedle_kernel::runtime_config::Live;
 use droppedneedle_kernel::runtime_config::sections::SoundAnalysisSettings;
-use droppedneedle_library::sound::{SoundAnalysis, SoundError, SoundIndex, SoundTrack};
+use droppedneedle_library::sound::{
+    AlbumAllow, SoundAnalysis, SoundError, SoundIndex, SoundTrack, SoundViewScope,
+};
 use tokio::sync::watch;
 
 use crate::library::CompatError;
@@ -107,6 +110,16 @@ impl CompatSound {
         }
     }
 
+    /// Whether sound analysis is currently switched on.
+    pub fn is_enabled(&self) -> bool {
+        self.analysis.search().switch() == Some(true)
+    }
+
+    /// Database handle shared by compat sound reads.
+    pub(crate) fn db(&self) -> &Db {
+        &self.db
+    }
+
     /// Whether the engine answers apps: the switch is on (paused or not)
     /// and at least [`SERVES_FROM_PERCENT`] per cent of the indexed tracks
     /// have a sound. A track asked about with no sound yet still answers as
@@ -166,22 +179,34 @@ impl CompatSound {
         (covered.revision == revision && now - covered.at < lasts).then_some(covered.covers)
     }
 
-    /// Run `work` over the index and `user_id`'s "Not this artist", off the
-    /// async threads: loading the index and scanning it are blocking.
+    /// Run `work` over the index, `user_id`'s [`AlbumAllow`] library scope,
+    /// `user_id`'s "Not this artist", and `user_id`'s private [`SkipProfile`],
+    /// off the async threads: loading the index and scanning it are blocking.
     async fn run_on_index<T: Send + 'static>(
         &self,
         user_id: &str,
-        work: impl FnOnce(&SoundIndex, &(dyn Fn(&str) -> bool + Sync)) -> T + Send + 'static,
+        work: impl FnOnce(&SoundIndex, &AlbumAllow, &(dyn Fn(&str) -> bool + Sync), &SkipProfile) -> T
+        + Send
+        + 'static,
     ) -> Result<Option<T>, CompatError> {
-        let feedback =
-            Feedback::load_or_none(&self.db, user_id, self.clock.now_ms(), "compat").await;
+        let now_ms = self.clock.now_ms();
+        let feedback = Feedback::load_or_none(&self.db, user_id, now_ms, "compat").await;
+        let skips = match SkipProfile::load(&self.db, user_id, now_ms).await {
+            Ok(skips) => skips,
+            Err(error) => {
+                tracing::warn!(%error, "compat skip profile unreadable; continuing without skip penalties");
+                SkipProfile::default()
+            }
+        };
         let search = self.analysis.search().clone();
+        let user_id = user_id.to_owned();
         let run = move || -> Result<Option<T>, SoundError> {
             let Some(index) = search.index()? else {
                 return Ok(None);
             };
+            let allow = search.allow_for_user_id(&user_id, SoundViewScope::Mine, &index)?;
             let hides = |artist: &str| feedback.hides_artist(Some(artist));
-            Ok(Some(work(&index, &hides)))
+            Ok(Some(work(&index, &allow, &hides, &skips)))
         };
         match tokio::task::spawn_blocking(run).await {
             Ok(result) => result.map_err(failed),
@@ -214,22 +239,33 @@ impl CompatSound {
             })
             .collect();
         let found = self
-            .run_on_index(user_id, move |index, hides| {
-                let own: HashSet<String> = seeds
+            .run_on_index(user_id, move |index, allow, hides, skips| {
+                let allowed_seeds: Vec<Seed> = seeds
+                    .into_iter()
+                    .filter(|seed| allow.allows_track_id(index, &seed.track_id))
+                    .collect();
+                if allowed_seeds.is_empty() {
+                    return Vec::new();
+                }
+                let own: HashSet<String> = allowed_seeds
                     .iter()
-                    .filter_map(|seed| index.track(&seed.track_id)?.artist_mbid.clone())
+                    .filter_map(|seed| {
+                        index
+                            .track_artist_mbid(index.track(&seed.track_id)?)
+                            .map(str::to_owned)
+                    })
                     .collect();
                 let hidden_artist = |artist: &str| !own.contains(artist) && hides(artist);
-                let excluded = HashSet::new();
                 let steering = Steering {
-                    excluded: &excluded,
+                    excluded: &skips.rested,
                     hidden_artist: &hidden_artist,
                     not_this: &[],
                     played: &[],
                     groups: &Default::default(),
+                    skip_penalties: &skips.demoted,
                     sound_only: true,
                 };
-                station(index, &seeds, &steering, count)
+                station_in(index, &allowed_seeds, &steering, allow, count)
                     .into_iter()
                     .map(|found| found.track_id)
                     .collect::<Vec<_>>()
@@ -256,15 +292,26 @@ impl CompatSound {
         }
         let seed = track_id.to_owned();
         let found = self
-            .run_on_index(user_id, move |index, hides| {
-                let own = index.track(&seed)?.artist_mbid.clone();
+            .run_on_index(user_id, move |index, allow, hides, skips| {
+                let seed_track = index.track(&seed)?;
+                if !allow.allows_track(seed_track) {
+                    return None;
+                }
+                let own = index.track_artist_mbid(seed_track).map(str::to_owned);
                 let skip = |track: &SoundTrack| {
-                    track
-                        .artist_mbid
-                        .as_deref()
-                        .is_some_and(|artist| own.as_deref() != Some(artist) && hides(artist))
+                    skips.is_rested(&track.track_id)
+                        || index
+                            .track_artist_mbid(track)
+                            .is_some_and(|artist| own.as_deref() != Some(artist) && hides(artist))
                 };
-                let near = index.similar(&seed, count, &skip)?;
+                let fetch = count.saturating_mul(2).max(count);
+                let mut near = index.similar_in(&seed, allow, fetch, &skip)?;
+                near.sort_by(|a, b| {
+                    let da = a.distance + skips.penalty(&a.track_id);
+                    let db = b.distance + skips.penalty(&b.track_id);
+                    da.total_cmp(&db).then_with(|| a.track_id.cmp(&b.track_id))
+                });
+                near.truncate(count);
                 Some(
                     near.into_iter()
                         .map(|near| Match {
@@ -298,18 +345,23 @@ impl CompatSound {
         }
         let (start, end) = (start.to_owned(), end.to_owned());
         let found = self
-            .run_on_index(user_id, move |index, hides| {
-                let ends: HashSet<String> = [&start, &end]
+            .run_on_index(user_id, move |index, allow, hides, skips| {
+                let start_track = index.track(&start)?;
+                let end_track = index.track(&end)?;
+                if !allow.allows_track(start_track) || !allow.allows_track(end_track) {
+                    return None;
+                }
+                let ends: HashSet<String> = [start_track, end_track]
                     .iter()
-                    .filter_map(|id| index.track(id)?.artist_mbid.clone())
+                    .filter_map(|track| index.track_artist_mbid(track).map(str::to_owned))
                     .collect();
                 let skip = |track: &SoundTrack| {
-                    track
-                        .artist_mbid
-                        .as_deref()
-                        .is_some_and(|artist| !ends.contains(artist) && hides(artist))
+                    skips.is_rested(&track.track_id)
+                        || index
+                            .track_artist_mbid(track)
+                            .is_some_and(|artist| !ends.contains(artist) && hides(artist))
                 };
-                let path = index.path(&start, &end, count, &skip)?;
+                let path = index.path_in(&start, &end, allow, count, &skip)?;
                 Some(
                     path.into_iter()
                         .map(|track_id| Match {

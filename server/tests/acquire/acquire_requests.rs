@@ -21,8 +21,9 @@ use droppedneedle_kernel::runtime_config::{ConfigStore, Live};
 use droppedneedle_media::playback::listening::{ListeningStore, PrefsPatch};
 use droppedneedle_media::playback::listening_routes::MixGrants as _;
 use droppedneedle_media::playback::models::MixGrantState;
+use droppedneedle_providers::RequestPriority;
 use droppedneedle_providers::listenbrainz::playlists::{
-    RecommendationPlaylist, RecommendationTrack, RecommendedRecording,
+    PlaylistPage, RecommendationPlaylist, RecommendationTrack, RecommendedRecording, UserPlaylist,
 };
 use droppedneedle_providers::listenbrainz::{ListenBrainzCredentials, SimilarArtist, TopRecording};
 use futures_util::future::BoxFuture;
@@ -757,7 +758,7 @@ async fn asks_for_what_the_server_holds_join_the_library() {
         Some(json!({"album_ids": ["al1"]})),
     )
     .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(status, StatusCode::OK);
     let (status, body) = call_restricted(
         &state,
         Method::POST,
@@ -811,7 +812,7 @@ async fn asks_for_what_the_server_holds_join_the_library() {
     // Remove, then Add again, asks again while her adds wait.
     let ids = json!({"album_ids": ["al2"]});
     let (status, _) = call_restricted(&state, Method::DELETE, adds, Some(ids.clone())).await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(status, StatusCode::OK);
     assert_eq!(holding(&db, ADA, "al2").as_deref(), Some("removed"));
     let (_, body) = call_restricted(&state, Method::POST, adds, Some(ids.clone())).await;
     assert_eq!(body["albums"][0]["place"], "waiting");
@@ -878,6 +879,204 @@ async fn asks_for_what_the_server_holds_join_the_library() {
     assert_eq!(holding(&db, ADA, "bulk-104").as_deref(), Some("added"));
     assert_eq!(holding(&db, ADA, "bulk-105"), None);
     assert_eq!(holding(&db, ADA, "bulk-119"), None);
+}
+
+/// The marks of `who`, `track state` each, in order.
+fn marks(db: &AcquireDb, who: Who) -> Vec<String> {
+    db.db().column::<String>(
+        "SELECT local_track_id || ' ' || state FROM library_user_track_marks \
+         WHERE user_id = ?1 ORDER BY 1",
+        [who.0],
+    )
+}
+
+/// A library by the song: only the songs named join or leave, an album they
+/// bring is theirs in part, the last song takes a part's album along, and an
+/// Undo puts back exactly what a Remove took.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn single_songs_join_and_leave_a_library() {
+    let (state, db, dispatch) = setup().await;
+    seed_edition_album(&db).await;
+    place_al1_on_its_edition(&db, 3).await;
+    db.write("test.own_libraries", |tx| {
+        tx.execute_batch("UPDATE auth_users SET library_mode = 'own', adds_need_approval = 0")?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let own = |who: Who, waits: bool| {
+        test_principal(who.0, who.1, "sess-test", SessionKind::Standard)
+            .with_username_display(who.2)
+            .with_library(droppedneedle_auth::LibrarySetting::from_stored(
+                droppedneedle_auth::LibraryMode::Own,
+                waits,
+            ))
+    };
+    let send = async |who: Who, waits: bool, method: Method, uri: &str, body: Value| {
+        call_on(
+            with_test_principal(router(&state), own(who, waits)),
+            method,
+            uri,
+            None,
+            Some(body),
+        )
+        .await
+    };
+    let (tracks, albums) = ("/api/v3/me/library/tracks", "/api/v3/me/library/albums");
+    let (put, delete) = (Method::POST, Method::DELETE);
+
+    // One song: the album shows with it alone, and nothing downloads.
+    let (status, body) = send(
+        BOB,
+        false,
+        put.clone(),
+        tracks,
+        json!({"track_ids": ["t1", "nope"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["tracks"],
+        json!([{"id": "t1", "place": "yours"}, {"id": "nope", "place": "not_held"}])
+    );
+    assert_eq!(holding(&db, BOB, "al1").as_deref(), Some("added"));
+    assert_eq!(marks(&db, BOB), ["t3 absent"]);
+    assert!(dispatch.take_calls().await.is_empty(), "nothing downloads");
+
+    // Taking the part out and back leaves it as it was.
+    let (status, body) = send(
+        BOB,
+        false,
+        delete.clone(),
+        albums,
+        json!({"album_ids": ["al1"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["removed"],
+        json!([{"album_id": "al1", "whole": false, "track_ids": ["t1"]}])
+    );
+    let restore = "/api/v3/me/library/restore";
+    let back = json!({"albums": body["removed"]});
+    let (status, body) = send(BOB, false, put.clone(), restore, back).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["albums"][0]["place"], "yours");
+    assert_eq!(marks(&db, BOB), ["t3 absent"]);
+
+    // Its last song takes the album along: he never had more of it.
+    let (status, body) = send(
+        BOB,
+        false,
+        delete.clone(),
+        tracks,
+        json!({"track_ids": ["t1"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["tracks"][0]["place"], "on_server");
+
+    // The whole album without one song, taken out and put back the same.
+    let (_, body) = send(
+        BOB,
+        false,
+        put.clone(),
+        albums,
+        json!({"album_ids": ["al1"]}),
+    )
+    .await;
+    assert_eq!(body["albums"][0]["place"], "yours");
+    dispatch.take_calls().await;
+    assert!(marks(&db, BOB).is_empty());
+    send(
+        BOB,
+        false,
+        delete.clone(),
+        tracks,
+        json!({"track_ids": ["t3"]}),
+    )
+    .await;
+    assert_eq!(marks(&db, BOB), ["t3 removed"]);
+    let (_, body) = send(
+        BOB,
+        false,
+        delete.clone(),
+        albums,
+        json!({"album_ids": ["al1"]}),
+    )
+    .await;
+    assert_eq!(
+        body["removed"],
+        json!([{"album_id": "al1", "whole": true, "track_ids": ["t3"]}])
+    );
+    let back = json!({"albums": body["removed"]});
+    send(BOB, false, put.clone(), restore, back).await;
+    assert_eq!(holding(&db, BOB, "al1").as_deref(), Some("added"));
+    assert_eq!(marks(&db, BOB), ["t3 removed"]);
+    assert!(
+        dispatch.take_calls().await.is_empty(),
+        "an Undo downloads nothing"
+    );
+
+    // A song asked for that the server holds joins alone.
+    let ask = json!({"recording_mbid": MBID_C, "artist_name": "A", "track_title": "T"});
+    let (status, body) = send(TRUSTED, false, put.clone(), "/api/v3/requests/tracks", ask).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["place"], "yours");
+    assert_eq!(marks(&db, TRUSTED), ["t1 absent"]);
+
+    // Songs of a person whose adds wait are asked for by the song.
+    db.write("test.restrict_ada", |tx| {
+        tx.execute_batch("UPDATE auth_users SET adds_need_approval = 1 WHERE id = 'u-ada'")?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let (_, body) = send(ADA, true, put.clone(), tracks, json!({"track_ids": ["t1"]})).await;
+    assert_eq!(body["tracks"][0]["place"], "waiting");
+    let cards = async || {
+        call(
+            &state,
+            Method::GET,
+            "/api/v3/requests/approvals/batches",
+            Some(ADMIN),
+            None,
+        )
+        .await
+        .1["library_adds"]
+            .clone()
+    };
+    let decide = async |body: Value| {
+        call(
+            &state,
+            Method::POST,
+            "/api/v3/requests/approvals/library-adds/u-ada/decide",
+            Some(ADMIN),
+            Some(body),
+        )
+        .await
+        .1
+    };
+    assert_eq!(cards().await[0]["items"][0]["songs"], 1);
+    let body = decide(json!({"approve_ids": ["al1"], "reject_ids": []})).await;
+    assert_eq!(body, json!({"approved": 1, "rejected": 0, "skipped": 0}));
+    assert_eq!(marks(&db, ADA), ["t3 absent"]);
+    // Another song of an album she has: the ask stands beside what is hers.
+    let (_, body) = send(ADA, true, put, tracks, json!({"track_ids": ["t3"]})).await;
+    assert_eq!(body["tracks"][0]["place"], "waiting");
+    assert_eq!(cards().await[0]["items"][0]["songs"], 1);
+    let body = decide(json!({"approve_ids": [], "reject_ids": ["al1"]})).await;
+    assert_eq!(body, json!({"approved": 0, "rejected": 1, "skipped": 0}));
+    assert_eq!(holding(&db, ADA, "al1").as_deref(), Some("added"));
+    assert_eq!(marks(&db, ADA), ["t3 absent"]);
+    assert_eq!(cards().await, json!([]));
+
+    // Nothing named, or nothing known.
+    let (status, _) = send(BOB, false, delete.clone(), tracks, json!({"track_ids": []})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = send(BOB, false, delete, tracks, json!({"track_ids": ["nope"]})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 /// A song the library gains after its download failed is not fetched
@@ -1646,7 +1845,14 @@ async fn standing_grants_wait_for_an_admin_and_follow_the_role() {
         requests: state.clone(),
         mixer: builder.clone(),
     };
-    let hooks = MixGrantHooks::new(builder.clone());
+    let hooks = MixGrantHooks::new(
+        builder.clone(),
+        droppedneedle_acquire::spotify_sync::store::SyncStore::new(
+            db.db().clone(),
+            db.clock().clone(),
+            droppedneedle_kernel::jobs::queue::JobQueue::new(db.db().clone(), db.clock().clone()),
+        ),
+    );
 
     prefs
         .update_prefs(
@@ -1919,11 +2125,19 @@ impl MixSources for FakeMix {
             }])
         })
     }
-    fn playlist_tracks<'a>(
+    fn user_playlists<'a>(
+        &'a self,
+        _creds: &'a ListenBrainzCredentials,
+        _priority: RequestPriority,
+    ) -> BoxFuture<'a, Result<Vec<UserPlaylist>, droppedneedle_providers::ProviderError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    fn playlist<'a>(
         &'a self,
         _id: &'a str,
         _creds: &'a ListenBrainzCredentials,
-    ) -> BoxFuture<'a, Result<Vec<RecommendationTrack>, String>> {
+        _priority: RequestPriority,
+    ) -> BoxFuture<'a, Result<Option<PlaylistPage>, droppedneedle_providers::ProviderError>> {
         let track = |title: &str, rec: &str, artists: &[&str]| RecommendationTrack {
             title: title.to_owned(),
             creator: "Band".to_owned(),
@@ -1935,10 +2149,13 @@ impl MixSources for FakeMix {
             release_group_mbid: None,
         };
         Box::pin(async move {
-            Ok(vec![
-                track("One", MIX_REC_A, &[]),
-                track("Two", MIX_REC_B, &[MIX_ARTIST]),
-            ])
+            Ok(Some(PlaylistPage {
+                tracks: vec![
+                    track("One", MIX_REC_A, &[]),
+                    track("Two", MIX_REC_B, &[MIX_ARTIST]),
+                ],
+                ..PlaylistPage::default()
+            }))
         })
     }
     fn recommended_recordings<'a>(
@@ -1958,7 +2175,9 @@ impl MixSources for FakeMix {
         &'a self,
         _recs: &'a [String],
         _creds: &'a ListenBrainzCredentials,
-    ) -> BoxFuture<'a, Result<HashMap<String, String>, String>> {
+        _priority: RequestPriority,
+    ) -> BoxFuture<'a, Result<HashMap<String, String>, droppedneedle_providers::ProviderError>>
+    {
         Box::pin(async {
             Ok(HashMap::from([
                 (MIX_REC_A.to_owned(), MBID_A.to_owned()),
@@ -2044,6 +2263,10 @@ async fn live_mix(
         listening,
         playlists.clone(),
         EventHub::new(),
+        Arc::new(droppedneedle_catalog::discover::facts::KeptFacts::new(
+            db.db().clone(),
+            db.clock().clone(),
+        )),
         settings.live(),
     );
     (providers, playlists, builder)
@@ -2257,6 +2480,284 @@ async fn a_weekly_mix_tops_up_with_the_persons_own_link() {
     let unlinked = builder.build_for_user("u-bob", true).await.unwrap();
     assert_eq!(unlinked.skipped, Some(SkipReason::NotLinked));
     assert_eq!(wire.sent().len(), sent.len(), "nothing was sent for Bob");
+}
+
+/// A linked person's own ListenBrainz playlists, the ones they made and
+/// the ones they edit, are listed with their own token (deduplicated across
+/// lists by lowercase id) and imported with songs in order, normalized MBIDs,
+/// malformed recording URIs skipped, and library copies linked immediately.
+/// Re-importing replaces entries in place while preserving the playlist id
+/// and custom name, and upstream 404/401/429 failures leave existing entries
+/// intact with typed status and Retry-After propagation.
+#[tokio::test]
+async fn a_listenbrainz_playlist_is_imported_once_with_its_songs() {
+    use droppedneedle_providers::listenbrainz::DEFAULT_BASE_URL;
+    use droppedneedle_providers::test_support::{Scripted, ScriptedWire};
+
+    const ROAD_TRIP: &str = "11111111-1111-4111-8111-111111111111";
+    const BAND_NIGHT: &str = "22222222-2222-4222-8222-222222222222";
+    const UNPLACED: &str = "33333333-3333-4333-8333-333333333333";
+    let (state, db, _) = setup().await;
+    let lb = |path: &str| format!("{DEFAULT_BASE_URL}/1/{path}");
+    let wire = Arc::new(ScriptedWire::new());
+    let list = |entries: &[(&str, &str, &str)]| {
+        let playlists: Vec<Value> = entries
+            .iter()
+            .map(|(id, title, creator)| {
+                json!({"playlist": {
+                    "identifier": format!("https://listenbrainz.org/playlist/{id}"),
+                    "title": title, "creator": creator, "track": []}})
+            })
+            .collect();
+        json!({"count": 100, "offset": 0, "playlist_count": playlists.len(), "playlists": playlists})
+            .to_string()
+    };
+    // Seed a local library copy of Karma Police so we verify immediate linking on import.
+    db.write("test.lb_owned_karma_police", |tx| {
+        tx.execute_batch(&format!(
+            "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, \
+               updated_at) VALUES ('ar-rh', 'Radiohead', 'radiohead', 'group', 0, 0);
+             INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+               album_artist_id, grouping_source, created_at, updated_at) \
+               VALUES ('al-okc', 'r1', 'g-okc', 'OK Computer', 'ok computer', 'ar-rh', \
+               'automatic', 0, 0);
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+               path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+               album_title, album_title_folded, file_format, ingest_source, imported_at, \
+               membership_source, embedded_release_group_mbid, embedded_recording_mbid) \
+               VALUES ('t-karma', 'al-okc', 'r1', '/m/karma.flac', 'karma.flac', 'h-karma', 1, 0, \
+               's', 'Karma Police', 'karma police', 'OK Computer', 'ok computer', 'flac', 'scan', \
+               0, 'automatic', '{OK_COMPUTER}', '{KARMA_POLICE}');"
+        ))?;
+        Ok(())
+    })
+    .await
+    .expect("seed local track");
+    let road_trip_upper = ROAD_TRIP.to_ascii_uppercase();
+    // Duplicate playlist_id across own and collaborator lists (different case) must dedupe
+    // keeping the first occurrence.
+    wire.answer(
+        &lb("user/ada-lb/playlists"),
+        200,
+        &[],
+        list(&[(ROAD_TRIP, "Road trip", "ada-lb")]),
+    );
+    wire.answer(
+        &lb("user/ada-lb/playlists/collaborator"),
+        200,
+        &[],
+        list(&[
+            (&road_trip_upper, "Road trip duplicate", "other"),
+            (BAND_NIGHT, "Band night", "someone"),
+        ]),
+    );
+    let road_trip = json!({"playlist": {"title": " Road trip ", "creator": "ada-lb", "track": [
+        {"title": "Karma Police", "creator": "Radiohead", "album": "OK Computer",
+         "duration": 264_000,
+         "identifier": [format!("https://musicbrainz.org/recording/{}", KARMA_POLICE.to_ascii_uppercase())],
+         "extension": {"https://musicbrainz.org/doc/jspf#track": {"additional_metadata":
+             {"artists": [{"artist_mbid": RADIOHEAD.to_ascii_uppercase()}]}}}},
+        {"title": "Somewhere", "creator": "Someone",
+         "identifier": [format!("https://musicbrainz.org/recording/{UNPLACED}")]},
+        {"title": "Mystery", "creator": "Unknown",
+         "identifier": ["https://musicbrainz.org/recording/not-a-valid-mbid"]}]}});
+    let updated_road_trip = json!({"playlist": {"title": "Road trip v2", "creator": "ada-lb", "track": [
+        {"title": "Somewhere", "creator": "Someone",
+         "identifier": [format!("https://musicbrainz.org/recording/{UNPLACED}")]},
+        {"title": "Karma Police", "creator": "Radiohead", "album": "OK Computer",
+         "identifier": [format!("https://musicbrainz.org/recording/{KARMA_POLICE}")]}]}});
+    // ScriptedWire pops while len > 1 and repeats the last item, so queue
+    // all sequential answers for ROAD_TRIP up front:
+    // 1) initial import, 2) updated re-import, 3) 404 missing/private, 4) 401 revoked token.
+    wire.answer(
+        &lb(&format!("playlist/{ROAD_TRIP}")),
+        200,
+        &[],
+        road_trip.to_string(),
+    );
+    wire.answer(
+        &lb(&format!("playlist/{ROAD_TRIP}")),
+        200,
+        &[],
+        updated_road_trip.to_string(),
+    );
+    wire.answer(&lb(&format!("playlist/{ROAD_TRIP}")), 404, &[], "");
+    wire.answer(&lb(&format!("playlist/{ROAD_TRIP}")), 401, &[], "");
+    wire.on(
+        droppedneedle_providers::executor::Method::Post,
+        &lb("metadata/recording/"),
+        Scripted::Answer {
+            status: 200,
+            headers: Vec::new(),
+            body: include_bytes!("../fixtures/listenbrainz/recording_metadata_post.json").to_vec(),
+        },
+    );
+    let (_, playlists, builder) = live_mix(&state, &db, &wire).await;
+    let mix = MixRoutes {
+        requests: state.clone(),
+        mixer: builder,
+    };
+    let ada = Some(("u-ada", Role::User, "Ada"));
+    let listing = "/api/v3/acquire/listenbrainz/playlists";
+
+    let (status, listed) = call_mix(&mix, Method::GET, listing, ada, None).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(
+        listed["playlists"],
+        json!([
+            {"id": ROAD_TRIP, "title": "Road trip", "creator": "ada-lb", "imported_as": null},
+            {"id": BAND_NIGHT, "title": "Band night", "creator": "someone", "imported_as": null},
+        ]),
+        "duplicate playlist_id across lists must be deduplicated keeping first occurrence"
+    );
+    let import = |id: &str| format!("{listing}/{id}/import");
+    // Pass uppercase playlist id to verify lowercasing before wire call and source_ref lookup.
+    let (status, made) = call_mix(&mix, Method::POST, &import(&road_trip_upper), ada, None).await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let id = made["playlist_id"]
+        .as_str()
+        .expect("playlist id")
+        .to_owned();
+    let entries = playlists.owned_by("u-ada").tracks(&id).await.unwrap();
+    let songs: Vec<_> = entries
+        .iter()
+        .map(|entry| {
+            (
+                entry.track_name.as_str(),
+                entry.recording_mbid.as_deref(),
+                entry.album_id.as_deref(),
+                entry.artist_id.as_deref(),
+                entry.library_file_id.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        songs,
+        [
+            (
+                "Karma Police",
+                Some(KARMA_POLICE),
+                Some(OK_COMPUTER),
+                Some(RADIOHEAD),
+                Some("t-karma"),
+            ),
+            ("Somewhere", Some(UNPLACED), None, None, None),
+            ("Mystery", None, None, None, None),
+        ],
+        "in order, with normalized MBIDs, malformed URI skipped, and owned song linked immediately"
+    );
+    let sent = wire.sent();
+    for sent in &sent {
+        let token = sent
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+            .map(|(_, value)| value.as_str());
+        assert_eq!(token, Some("Token ada-token"), "{}", sent.url);
+    }
+    let metadata_post = sent
+        .iter()
+        .find(|req| req.url.path().ends_with("/1/metadata/recording/"))
+        .expect("recording metadata lookup sent");
+    let droppedneedle_providers::executor::Body::Json(metadata_bytes) = &metadata_post.body else {
+        panic!("expected json body, got {:?}", metadata_post.body);
+    };
+    let metadata_body: Value = serde_json::from_slice(metadata_bytes).expect("json body");
+    assert_eq!(
+        metadata_body["recording_mbids"],
+        json!([UNPLACED, KARMA_POLICE]),
+        "malformed JSPF recording URI must be filtered out before ListenBrainz batch lookup"
+    );
+
+    // Rename playlist locally, then re-import in place with updated tracks:
+    // keeps playlist id and custom name, replaces tracks in order, and links library copies.
+    playlists
+        .owned_by("u-ada")
+        .rename(&id, "My Custom Name")
+        .await
+        .expect("rename");
+    let (status, again) = call_mix(&mix, Method::POST, &import(ROAD_TRIP), ada, None).await;
+    assert_eq!(
+        (status, &again["playlist_id"]),
+        (StatusCode::OK, &json!(id)),
+        "re-import preserves existing playlist id"
+    );
+    let renamed = playlists
+        .owned_by("u-ada")
+        .get(&id)
+        .await
+        .unwrap()
+        .expect("playlist detail");
+    assert_eq!(
+        renamed.name, "My Custom Name",
+        "re-import preserves custom playlist name"
+    );
+    let updated_entries = playlists.owned_by("u-ada").tracks(&id).await.unwrap();
+    let updated_songs: Vec<_> = updated_entries
+        .iter()
+        .map(|entry| (entry.track_name.as_str(), entry.library_file_id.as_deref()))
+        .collect();
+    assert_eq!(
+        updated_songs,
+        [("Somewhere", None), ("Karma Police", Some("t-karma"))],
+        "re-import replaces entries in place and links library copies"
+    );
+
+    // 404 on Re-import returns 400 and never wipes the existing playlist.
+    let (status, missing) = call_mix(&mix, Method::POST, &import(ROAD_TRIP), ada, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{missing}");
+    assert_eq!(
+        playlists.owned_by("u-ada").tracks(&id).await.unwrap().len(),
+        2,
+        "404 on re-import must not wipe existing tracks"
+    );
+
+    // List now reports imported_as for ROAD_TRIP.
+    let (_, listed) = call_mix(&mix, Method::GET, listing, ada, None).await;
+    assert_eq!(listed["playlists"][0]["imported_as"], json!(id));
+
+    let bob = Some(("u-bob", Role::User, "Bob"));
+    let (status, refused) = call_mix(&mix, Method::GET, listing, bob, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    let (status, refused) = call_mix(&mix, Method::POST, &import("not-an-id"), ada, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+
+    // 401 revoked token maps distinctly to 409 CONFLICT (not 503) and preserves existing playlist.
+    let (status, revoked) = call_mix(&mix, Method::POST, &import(ROAD_TRIP), ada, None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{revoked}");
+    assert_eq!(
+        playlists.owned_by("u-ada").tracks(&id).await.unwrap().len(),
+        2,
+        "401 on re-import must not wipe existing tracks"
+    );
+
+    // 429 rate limited propagates retry_after into Unavailable::Provider (503).
+    wire.answer(
+        &lb(&format!("playlist/{BAND_NIGHT}")),
+        429,
+        &[("retry-after", "17")],
+        "",
+    );
+    let err = mix
+        .mixer
+        .import_listenbrainz_playlist("u-ada", BAND_NIGHT)
+        .await
+        .expect_err("429 must fail");
+    let api_err = droppedneedle_kernel::error::ApiError::from(err);
+    assert_eq!(api_err.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(api_err.code(), "PROVIDER_UNAVAILABLE");
+    let response = axum::response::IntoResponse::into_response(api_err);
+    let fault = response
+        .extensions()
+        .get::<droppedneedle_kernel::error::Fault>()
+        .expect("fault extension");
+    assert_eq!(
+        fault.unavailable(),
+        Some(droppedneedle_kernel::error::Unavailable::Provider {
+            provider: "listenbrainz",
+            retry_after: Some(17),
+        })
+    );
 }
 
 /// With no playlist of this week listed, only old ones, the Weekly Mix is
@@ -2691,6 +3192,7 @@ async fn recovery_finishes_cancels_and_dispatches() {
         .claim_approval(
             RequestKind::Album,
             MBID_B,
+            droppedneedle_acquire::requests::ledger::RequestStatus::Pending,
             None,
             1_700_000_000,
             row.generation,
@@ -3206,6 +3708,67 @@ async fn a_fetch_joins_the_copy_the_album_page_shows() {
         }),
         "{case}"
     );
+}
+
+// "Get missing" pressed by someone who has only part of the album asks for
+// all of it for them; by someone who has none, it asks for nothing.
+#[tokio::test]
+async fn an_edition_fetch_makes_a_part_whole() {
+    for (part, waits) in [(true, 1), (false, 0)] {
+        let (mut state, db, dispatch) = setup().await;
+        db.write("test.seed_part", move |tx| {
+            tx.execute_batch(&format!(
+                "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, \
+                   updated_at) VALUES ('ar1', 'A', 'a', 'person', 0, 0);
+                 INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+                   album_artist_name, album_artist_name_folded, album_artist_id, grouping_source,
+                   created_at, updated_at)
+                   VALUES ('al1', 'r1', 'g', 'T', 't', 'A', 'a', 'ar1', 'automatic', 0, 0);
+                 INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path,
+                   path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+                   album_title, album_title_folded, file_format, ingest_source, imported_at,
+                   membership_source)
+                   VALUES ('t1', 'al1', 'r1', '1', '1', '1', 1, 0, 's', 'T', 't', 'T', 't',
+                     'flac', 'scan', 0, 'automatic');
+                 INSERT INTO local_album_external_identities (local_album_id, provider,
+                   release_group_mbid, release_mbid, decision_source, selected_at)
+                   VALUES ('al1', 'musicbrainz', '{MBID_A}', 'rel-x', 'automatic', 0);"
+            ))?;
+            if part {
+                tx.execute_batch(
+                    "INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at)
+                       VALUES ('u-tris', 'al1', 'added', 1);
+                     INSERT INTO library_user_partial_albums (user_id, local_album_id)
+                       VALUES ('u-tris', 'al1');",
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+        state.edition_plans = Arc::new(NoPlan);
+        let person = test_principal(TRUSTED.0, TRUSTED.1, "sess-test", SessionKind::Standard)
+            .with_username_display(TRUSTED.2)
+            .with_library(droppedneedle_auth::LibrarySetting::from_stored(
+                droppedneedle_auth::LibraryMode::Own,
+                false,
+            ));
+        let (status, body) = call_on(
+            with_test_principal(router(&state), person),
+            Method::POST,
+            &format!("/api/v3/albums/{MBID_A}/edition/acquire?album_id=al1"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(dispatch.take_calls().await.len(), 1, "{body}");
+        let found: Vec<i64> = db.db().column(
+            "SELECT COUNT(*) FROM acquire_album_waits WHERE user_id = 'u-tris'",
+            [],
+        );
+        assert_eq!(found, [waits], "has a part: {part}");
+    }
 }
 
 // A removed album (no indexed files) neither pins a new request to its old
@@ -4013,6 +4576,18 @@ async fn request_item_scopes_error_and_progress_by_status() {
                 rusqlite::params![mbid, req_status, task_id],
             )?;
         }
+        tx.execute(
+            "INSERT INTO acquire_held_entries \
+             (id, user_id, origin, group_key, state, created_at, expires_at) \
+             VALUES (1, 'u-ada', 'download', 'held-album', 'held', 1, 2000000000000)",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO acquire_held_files \
+             (entry_id, root, path, original_name, source, source_task_id, reason, state, created_at) \
+             VALUES (1, 'held', 'held.flac', 'held.flac', 'soulseek', 't-fail', 'weak_match', 'held', 1)",
+            [],
+        )?;
         Ok(())
     })
     .await
@@ -4069,6 +4644,38 @@ async fn request_item_scopes_error_and_progress_by_status() {
         failed["error_message"], "stale prior attempt error",
         "Failed request must keep error_message: {failed}"
     );
+    assert_eq!(failed["task_state"], "awaiting_review");
+    assert_eq!(item_of(MBID_B)["task_state"], "downloading");
+
+    // One unreadable task must not strip progress or holds from its neighbours.
+    db.write("test.bad_task_text", |tx| {
+        tx.execute(
+            "UPDATE download_tasks SET error_message = CAST(x'80' AS TEXT) WHERE id = 't-dl'",
+            [],
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let (status, after) = call(
+        &state,
+        Method::GET,
+        "/api/v3/requests/history?page_size=20",
+        Some(ADMIN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let rows = after["items"].as_array().unwrap();
+    assert_eq!(rows.len(), items.len());
+    for (before, current) in items.iter().zip(rows) {
+        if before["task_id"] == "t-dl" {
+            assert_eq!(current["task_id"], "t-dl");
+            assert!(current["progress"].is_null());
+        } else {
+            assert_eq!(current, before);
+        }
+    }
 }
 
 /// A song someone asks for goes ahead of playlist imports: two listeners
@@ -4157,4 +4764,727 @@ async fn a_tapped_song_takes_the_next_slot_ahead_of_imports() {
     dispatch.land(&tasks[1]).await;
     worker.run_once(3).await;
     assert_eq!(source.adds()[2..], [tasks[3].clone(), tasks[2].clone()]);
+}
+
+#[tokio::test]
+async fn mix_sources_shares_artist_top_recordings_and_meters_background_budget() {
+    use droppedneedle_acquire::requests::mix::MixSources as _;
+    use droppedneedle_acquire::requests::mix_sources::LiveMixSources;
+    use droppedneedle_catalog::discover::facts::KeptFacts;
+    use droppedneedle_catalog::metadata::{
+        Catalog, library::LocalCatalog, upstream::LiveCatalogSettings, upstream::Upstream,
+    };
+    use droppedneedle_kernel::runtime_config::sections::ListenSource;
+    use droppedneedle_media::playback::listening::ListeningStore;
+    use droppedneedle_providers::listenbrainz::DEFAULT_BASE_URL;
+    use droppedneedle_providers::test_support::{Scripted, ScriptedWire};
+    use droppedneedle_providers::{ProviderEndpoints, Providers, RequestPriority};
+
+    let (state, db, _) = setup().await;
+    let wire = Arc::new(ScriptedWire::new());
+    let lb = |path: &str| format!("{DEFAULT_BASE_URL}/1/{path}");
+    let rec_id = "9e2ad5bc-c6f9-40d2-a36f-3122ee2072a3";
+    wire.answer(
+        &lb(&format!("popularity/top-recordings-for-artist/{RADIOHEAD}")),
+        200,
+        &[],
+        json!([{
+            "recording_mbid": rec_id,
+            "recording_name": "Karma Police",
+            "artist_name": "Radiohead",
+            "total_listen_count": 500
+        }])
+        .to_string(),
+    );
+    wire.on(
+        droppedneedle_providers::executor::Method::Post,
+        &lb("metadata/recording/"),
+        Scripted::Answer {
+            status: 200,
+            headers: Vec::new(),
+            body: json!({
+                rec_id: {
+                    "recording": {"name": "Karma Police"},
+                    "release": {"release_group_mbid": "b1392450-e666-3926-a536-22c65f834433", "name": "OK Computer"}
+                }
+            })
+            .to_string()
+            .into_bytes(),
+        },
+    );
+    wire.answer(
+        &lb("user/ada-lb/playlists/recommendations"),
+        200,
+        &[],
+        r#"{"playlists":[]}"#,
+    );
+    wire.answer(
+        &lb("user/ada-lb/playlists"),
+        200,
+        &[],
+        r#"{"playlists":[]}"#,
+    );
+    wire.answer(
+        &lb("user/ada-lb/playlists/collaborator"),
+        200,
+        &[],
+        r#"{"playlists":[]}"#,
+    );
+
+    let providers = Arc::new(Providers::unpaced_at(
+        wire.clone(),
+        ProviderEndpoints {
+            listenbrainz: DEFAULT_BASE_URL.to_owned(),
+            ..ProviderEndpoints::closed()
+        },
+    ));
+    let crypto =
+        Arc::new(droppedneedle_kernel::runtime_config::Crypto::from_key_bytes(&[7u8; 32]).unwrap());
+    let listening = ListeningStore::new(db.db().clone(), crypto, db.clock().clone());
+    listening
+        .save_listenbrainz("u-ada", "ada-lb", "ada-token")
+        .await
+        .unwrap();
+    let dir = db.path().parent().unwrap().join("lb-mix-budget");
+    let config = droppedneedle_acquire::test_support::scratch_settings(&dir).unwrap();
+    let catalog = Catalog::new(
+        Upstream::new(
+            providers.clone(),
+            Arc::new(LiveCatalogSettings::new(&config)),
+            listening.clone(),
+        ),
+        LocalCatalog::new(db.db().clone()),
+        crate::common::bundles::quiet_page_sources(db.db(), db.clock().clone()),
+    );
+
+    // 1. Catalog::top_songs populates listenbrainz:artist_top_recordings:<mbid>.
+    let top = catalog
+        .top_songs(
+            "u-ada",
+            RADIOHEAD,
+            5,
+            Some(ListenSource::Listenbrainz),
+            RequestPriority::UserInitiated,
+        )
+        .await
+        .unwrap();
+    assert_eq!(top.songs.len(), 1);
+
+    let facts = Arc::new(KeptFacts::new(db.db().clone(), db.clock().clone()));
+    let sources = LiveMixSources::new(
+        providers.listenbrainz.clone(),
+        providers.cache.clone(),
+        listening,
+        db.db().clone(),
+        facts,
+        config.live(),
+    );
+
+    // 2. LiveMixSources::top_recording reuses the shared artist_top_recordings entry (0 new LB calls, 0 budget spent).
+    let rec = sources.top_recording("u-ada", RADIOHEAD).await.unwrap();
+    assert_eq!(rec.as_ref().map(|r| r.title.as_str()), Some("Karma Police"));
+    let top_calls = wire
+        .sent()
+        .iter()
+        .filter(|r| r.url.path().contains("top-recordings-for-artist"))
+        .count();
+    assert_eq!(
+        top_calls, 1,
+        "LiveMixSources::top_recording must reuse artist_top_recordings cache"
+    );
+
+    let reads_today = || async {
+        db.db()
+            .read("check_budget", |conn| {
+                conn.query_row(
+                    "SELECT COALESCE(SUM(reads), 0) FROM catalog_background_read_days WHERE source = 'listenbrainz'",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .map_err(droppedneedle_kernel::db::DbError::from)
+            })
+            .await
+            .unwrap()
+    };
+    assert_eq!(
+        reads_today().await,
+        0,
+        "cache hit must not spend ReadBudget"
+    );
+
+    // 3. Background recommendation_playlists spends 1; UserInitiated user_playlists spends 0.
+    let creds = sources.identity("u-ada").await.unwrap();
+    let _ = sources.recommendation_playlists(&creds).await.unwrap();
+    assert_eq!(
+        reads_today().await,
+        1,
+        "background LB call must increment catalog_background_read_days"
+    );
+    let _ = sources
+        .user_playlists(&creds, RequestPriority::UserInitiated)
+        .await
+        .unwrap();
+    assert_eq!(
+        reads_today().await,
+        1,
+        "user-initiated LB call must not increment background budget"
+    );
+
+    // 4. Empty username / playlist_id short-circuit with 0 HTTP and 0 budget spent.
+    let empty_creds = droppedneedle_providers::listenbrainz::ListenBrainzCredentials::default();
+    assert!(
+        sources
+            .recommendation_playlists(&empty_creds)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        sources
+            .recommended_recordings(&empty_creds)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        sources
+            .user_playlists(&empty_creds, RequestPriority::BackgroundSync)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        sources
+            .playlist("", &creds, RequestPriority::BackgroundSync)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        reads_today().await,
+        1,
+        "unsent empty username/playlist_id shortcuts must not spend ReadBudget"
+    );
+
+    // 5. An outbound HTTP error (503) on top_recording still meters 1 background read.
+    const OUTAGE_ARTIST: &str = "22222222-2222-4222-8222-222222222222";
+    wire.answer(
+        &lb(&format!(
+            "popularity/top-recordings-for-artist/{OUTAGE_ARTIST}"
+        )),
+        503,
+        &[],
+        "upstream overloaded",
+    );
+    let outage = sources.top_recording("u-ada", OUTAGE_ARTIST).await;
+    assert!(outage.is_err(), "503 must propagate as error");
+    assert_eq!(
+        reads_today().await,
+        2,
+        "sent background top_recording call that returns 503 must still meter ReadBudget"
+    );
+    let _ = state;
+}
+
+#[tokio::test]
+async fn waiting_reason_reports_settings_unreadable() {
+    use droppedneedle_acquire::test_support::downloads_router;
+
+    let db = AcquireDb::scratch().expect("scratch db");
+    db.add_user(TRUSTED.0, TRUSTED.2, "trusted")
+        .await
+        .expect("trusted user");
+    // Corrupt download_policy JSON before opening ConfigStore so WorkerSettings::readable() is false.
+    db.db()
+        .write(
+            droppedneedle_kernel::db::Lane::Foreground,
+            "test.corrupt_download_policy",
+            |tx| {
+                tx.execute(
+                    "INSERT OR REPLACE INTO config_sections (key, value_json, revision, updated_at) \
+                     VALUES ('download_policy', '{\"max_concurrent_downloads\":\"not-a-number\"}', 99, 0)",
+                    [],
+                )?;
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            },
+        )
+        .await
+        .expect("corrupt config_sections");
+
+    let dir = db.path().parent().expect("scratch dir").to_path_buf();
+    let platform = crate::common::TestPlatform::on(db.db(), &dir).build().await;
+    let (library, _) = crate::common::library::library_at(&platform);
+    let acquire = crate::common::bundles::acquire_at(
+        &platform,
+        crate::common::auth::AuthRig::on(&platform).deps,
+        &library,
+        &crate::common::bundles::collections_at(&platform).stores,
+    );
+    let quota = Arc::new(QuotaLedger::unlimited(acquire.db.clone()).expect("quota ledger"));
+    let state = RequestsState {
+        quota,
+        ..acquire.requests.clone()
+    };
+
+    // Create an active album request (auto-approved for trusted -> queued task).
+    let (status, created) = call(
+        &state,
+        Method::POST,
+        "/api/v3/requests/albums",
+        Some(TRUSTED),
+        Some(json!({
+            "musicbrainz_id": MBID_A,
+            "artist": "Artist",
+            "album": "Album",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{created}");
+
+    // With unreadable download_policy, active requests must report settings_unreadable.
+    let (status, active) = call(
+        &state,
+        Method::GET,
+        "/api/v3/requests/active",
+        Some(TRUSTED),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{active}");
+    assert_eq!(
+        active["items"][0]["waiting_reason"], "settings_unreadable",
+        "{active}"
+    );
+
+    // Download queue views must also report settings_unreadable.
+    let dl_router = downloads_router(acquire.worker.clone()).expect("downloads router");
+    let principal = test_principal(TRUSTED.0, TRUSTED.1, "sess-tris", SessionKind::Standard);
+    let dl_resp = with_test_principal(dl_router, principal)
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/v3/downloads/tasks")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dl_resp.status(), StatusCode::OK);
+    let dl_bytes = axum::body::to_bytes(dl_resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let dl_body: Value = serde_json::from_slice(&dl_bytes).unwrap();
+    assert_eq!(
+        dl_body["items"][0]["reason"]["code"], "settings_unreadable",
+        "{dl_body}"
+    );
+
+    // Once download_policy is readable again (still with no download source configured),
+    // active requests must report no_download_source.
+    platform
+        .settings
+        .save_blocking(DownloadPolicy::default())
+        .expect("restore valid download policy");
+    let (status, active) = call(
+        &state,
+        Method::GET,
+        "/api/v3/requests/active",
+        Some(TRUSTED),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{active}");
+    assert_eq!(
+        active["items"][0]["waiting_reason"], "no_download_source",
+        "{active}"
+    );
+}
+
+/// Creating an awaiting-approval request emits `approvals.changed` to admins
+/// only; approving or rejecting a single request emits `approvals.changed`
+/// (admin-only) and `requests.changed` (to the requester only).
+#[tokio::test]
+async fn single_request_approval_and_rejection_emit_approvals_and_requests_changed() {
+    let (state, _db, _downloads) = setup().await;
+    let mut admin_sub = state.events.subscribe_for(ADMIN.0, true);
+    let mut ada_sub = state.events.subscribe_for(ADA.0, false);
+    let mut bob_sub = state.events.subscribe_for(BOB.0, false);
+
+    async fn next_event(sub: &mut droppedneedle_kernel::events::Subscription) -> Option<String> {
+        tokio::time::timeout(std::time::Duration::from_secs(2), sub.next())
+            .await
+            .ok()
+            .flatten()
+            .map(|f| f.name().to_owned())
+    }
+    fn drain_events(sub: &mut droppedneedle_kernel::events::Subscription) -> Vec<String> {
+        let mut names = Vec::new();
+        while let Some(Some(frame)) = futures_util::FutureExt::now_or_never(sub.next()) {
+            names.push(frame.name().to_owned());
+        }
+        names
+    }
+
+    // 1) Plain user Ada files two album requests awaiting approval.
+    for mbid in [MBID_A, MBID_B] {
+        let (status, created) = call(
+            &state,
+            Method::POST,
+            "/api/v3/requests/albums",
+            Some(ADA),
+            Some(json!({
+                "musicbrainz_id": mbid,
+                "artist": "Artist",
+                "album": format!("Album {mbid}"),
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{created}");
+        assert_eq!(created["status"], "awaiting_approval", "{created}");
+    }
+    assert_eq!(
+        next_event(&mut admin_sub).await.as_deref(),
+        Some("approvals.changed")
+    );
+    assert_eq!(
+        next_event(&mut admin_sub).await.as_deref(),
+        Some("approvals.changed")
+    );
+    assert!(
+        drain_events(&mut ada_sub).is_empty(),
+        "non-admin requester must not receive approvals.changed"
+    );
+    assert!(
+        drain_events(&mut bob_sub).is_empty(),
+        "unrelated user must not receive approvals.changed"
+    );
+
+    // 2) Admin approves first request -> admin sees approvals.changed, Ada sees requests.changed, Bob sees nothing.
+    let (status, approved) = call(
+        &state,
+        Method::POST,
+        &format!("/api/v3/requests/approvals/{MBID_A}/approve"),
+        Some(ADMIN),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{approved}");
+    assert_eq!(
+        next_event(&mut admin_sub).await.as_deref(),
+        Some("approvals.changed")
+    );
+    assert_eq!(
+        next_event(&mut ada_sub).await.as_deref(),
+        Some("requests.changed")
+    );
+    assert!(
+        drain_events(&mut bob_sub).is_empty(),
+        "unrelated user must not receive Ada's requests.changed"
+    );
+
+    // 3) Admin rejects second request -> admin sees approvals.changed, Ada sees requests.changed.
+    let (status, rejected) = call(
+        &state,
+        Method::POST,
+        &format!("/api/v3/requests/approvals/{MBID_B}/reject"),
+        Some(ADMIN),
+        Some(json!({"reason": "not now"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{rejected}");
+    assert_eq!(
+        next_event(&mut admin_sub).await.as_deref(),
+        Some("approvals.changed")
+    );
+    assert_eq!(
+        next_event(&mut ada_sub).await.as_deref(),
+        Some("requests.changed")
+    );
+    assert!(drain_events(&mut bob_sub).is_empty());
+}
+
+/// Future-dated album requests hold in `queued` with `scheduled_for` without
+/// consuming quota or firing downloads; plain users await approval and remain
+/// held until release day once approved; `start_waiting` never dispatches them
+/// early; `dispatch-now` enforces 404/403/409/200; and `scheduled_tick` parks
+/// when empty, sleeps until release day, and admits due rows on release day.
+#[tokio::test]
+async fn scheduled_requests_hold_until_release_day_approve_without_early_dispatch_and_override_safely()
+ {
+    use droppedneedle_acquire::flows::loops::{ScheduledDeps, scheduled_tick};
+    use droppedneedle_kernel::jobs::Next;
+    use droppedneedle_kernel::test_support::ManualClock;
+
+    let (state, _db, _downloads) = setup().await;
+    let service = Arc::new(RequestsService::new(&state));
+
+    // Clock pinned to 2026-12-27T12:00:00Z -> future dates are 2030-10-16 and 2030-11.
+    let before_release = time::Date::from_calendar_date(2026, time::Month::December, 27)
+        .unwrap()
+        .with_hms(12, 0, 0)
+        .unwrap()
+        .assume_utc()
+        .unix_timestamp();
+    let clock = Arc::new(ManualClock::at(before_release * 1_000));
+    let sched_deps = ScheduledDeps {
+        requests: Arc::clone(&service),
+        clock: Arc::clone(&clock) as Arc<dyn droppedneedle_kernel::clock::Clock>,
+    };
+
+    // 1) Empty schedule -> Next::Continue (0 idle ticks/day).
+    assert_eq!(scheduled_tick(&sched_deps).await.unwrap(), Next::Continue);
+
+    // 2) Trusted user pre-requests an exact future album (2030-10-16) and a
+    //    partial future month album (2030-11 -> 2030-11-01).
+    let (status, exact) = call(
+        &state,
+        Method::POST,
+        "/api/v3/requests/albums",
+        Some(TRUSTED),
+        Some(json!({
+            "musicbrainz_id": MBID_A,
+            "artist": "Future Artist",
+            "album": "Exact Future Album",
+            "release_date": "2030-10-16",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{exact}");
+    assert_eq!(exact["status"], "queued", "{exact}");
+    assert_eq!(exact["scheduled_for"], "2030-10-16", "{exact}");
+    assert!(exact.get("task_id").is_none(), "must not dispatch early");
+
+    let (status, partial) = call(
+        &state,
+        Method::POST,
+        "/api/v3/requests/albums",
+        Some(TRUSTED),
+        Some(json!({
+            "musicbrainz_id": MBID_B,
+            "artist": "Future Artist",
+            "album": "Month TBA Album",
+            "release_date": "2030-11",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{partial}");
+    assert_eq!(partial["status"], "queued", "{partial}");
+    assert_eq!(partial["scheduled_for"], "2030-11-01", "{partial}");
+    assert!(partial.get("task_id").is_none());
+
+    // Active view exposes `waiting_reason: "scheduled_for_release"` and `scheduled_for`.
+    let (status, active) = call(
+        &state,
+        Method::GET,
+        "/api/v3/requests/active",
+        Some(TRUSTED),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{active}");
+    let item_a = active["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["musicbrainz_id"] == MBID_A)
+        .expect("MBID_A active");
+    assert_eq!(item_a["waiting_reason"], "scheduled_for_release");
+    assert_eq!(item_a["scheduled_for"], "2030-10-16");
+
+    // 3) Duplicate attach by Bob keeps scheduled_for and never dispatches early.
+    let (status, dup) = call(
+        &state,
+        Method::POST,
+        "/api/v3/requests/albums",
+        Some(BOB),
+        Some(json!({
+            "musicbrainz_id": MBID_A,
+            "artist": "Future Artist",
+            "album": "Exact Future Album",
+            "release_date": "2030-10-16",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{dup}");
+    assert_eq!(dup["status"], "queued", "{dup}");
+    assert_eq!(dup["scheduled_for"], "2030-10-16", "{dup}");
+    assert!(dup.get("task_id").is_none());
+
+    // 4) Plain user Ada pre-requests MBID_C -> awaiting_approval with scheduled_for.
+    let (status, ada_req) = call(
+        &state,
+        Method::POST,
+        "/api/v3/requests/albums",
+        Some(ADA),
+        Some(json!({
+            "musicbrainz_id": MBID_C,
+            "artist": "Future Artist",
+            "album": "Approval Future Album",
+            "release_date": "2030-10-16",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{ada_req}");
+    assert_eq!(ada_req["status"], "awaiting_approval", "{ada_req}");
+    assert_eq!(ada_req["scheduled_for"], "2030-10-16", "{ada_req}");
+
+    // Dispatch-now while awaiting approval returns 409 CONFLICT.
+    let (status, _) = call(
+        &state,
+        Method::POST,
+        &format!("/api/v3/requests/active/{MBID_C}/dispatch-now"),
+        Some(ADA),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Admin approves MBID_C before release day -> moves to queued keeping scheduled_for (NO dispatch!).
+    let (status, approved) = call(
+        &state,
+        Method::POST,
+        &format!("/api/v3/requests/approvals/{MBID_C}/approve"),
+        Some(ADMIN),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{approved}");
+    assert!(
+        approved["message"]
+            .as_str()
+            .unwrap()
+            .contains("scheduled for 2030-10-16"),
+        "{approved}"
+    );
+    let row_c = state
+        .store
+        .get(RequestKind::Album, MBID_C)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        row_c.status,
+        droppedneedle_acquire::requests::ledger::RequestStatus::Queued
+    );
+    assert_eq!(row_c.scheduled_for.as_deref(), Some("2030-10-16"));
+    assert_eq!(row_c.task_id, None, "early approval must NOT dispatch");
+
+    // 5) follow_tick::start_waiting MUST NOT dispatch scheduled rows early!
+    let started_by_waiting = service.start_waiting(before_release as u64).await.unwrap();
+    assert!(started_by_waiting.is_empty());
+    assert_eq!(
+        state
+            .store
+            .get(RequestKind::Album, MBID_A)
+            .await
+            .unwrap()
+            .unwrap()
+            .task_id,
+        None
+    );
+
+    // 6) dispatch-now auth matrix:
+    //    - Non-member stranger Ada on MBID_A -> 404 NOT_FOUND
+    let (status, _) = call(
+        &state,
+        Method::POST,
+        &format!("/api/v3/requests/active/{MBID_A}/dispatch-now"),
+        Some(ADA),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    //    - Co-requester Bob on MBID_A -> 403 FORBIDDEN
+    let (status, _) = call(
+        &state,
+        Method::POST,
+        &format!("/api/v3/requests/active/{MBID_A}/dispatch-now"),
+        Some(BOB),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    //    - Owner Trusted on MBID_A -> 200 OK & dispatches immediately!
+    let (status, dispatched) = call(
+        &state,
+        Method::POST,
+        &format!("/api/v3/requests/active/{MBID_A}/dispatch-now"),
+        Some(TRUSTED),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{dispatched}");
+    let row_a = state
+        .store
+        .get(RequestKind::Album, MBID_A)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(row_a.task_id.is_some(), "dispatch-now must link a task");
+    assert_eq!(
+        row_a.scheduled_for, None,
+        "dispatch-now clears scheduled_for"
+    );
+    //    - Calling dispatch-now again on already-dispatched row -> 409 CONFLICT
+    let (status, _) = call(
+        &state,
+        Method::POST,
+        &format!("/api/v3/requests/active/{MBID_A}/dispatch-now"),
+        Some(TRUSTED),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // 7) scheduled_tick before release day returns Next::After(capped at 24h) and dispatches nothing.
+    match scheduled_tick(&sched_deps).await.unwrap() {
+        Next::After(delay) => assert_eq!(delay, std::time::Duration::from_secs(86_400)),
+        other => panic!("expected Next::After(24h), got {other:?}"),
+    }
+    assert_eq!(
+        state
+            .store
+            .get(RequestKind::Album, MBID_C)
+            .await
+            .unwrap()
+            .unwrap()
+            .task_id,
+        None
+    );
+
+    // 8) Advance clock to 2030-10-16T00:00:05Z -> MBID_C becomes due & dispatches;
+    //    MBID_B (2030-11-01) stays scheduled!
+    let release_day = time::Date::from_calendar_date(2030, time::Month::October, 16)
+        .unwrap()
+        .with_hms(0, 0, 5)
+        .unwrap()
+        .assume_utc()
+        .unix_timestamp();
+    clock.advance((release_day - before_release) * 1_000);
+    match scheduled_tick(&sched_deps).await.unwrap() {
+        Next::After(delay) => assert_eq!(delay, std::time::Duration::from_secs(86_400)),
+        other => panic!("expected Next::After(24h) for remaining 2030-11-01 row, got {other:?}"),
+    }
+    let row_c_due = state
+        .store
+        .get(RequestKind::Album, MBID_C)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        row_c_due.task_id.is_some(),
+        "MBID_C must dispatch on release day"
+    );
+    assert_eq!(row_c_due.scheduled_for, None);
+    let row_b_future = state
+        .store
+        .get(RequestKind::Album, MBID_B)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        row_b_future.task_id, None,
+        "MBID_B must stay held until 2030-11-01"
+    );
+    assert_eq!(row_b_future.scheduled_for.as_deref(), Some("2030-11-01"));
 }

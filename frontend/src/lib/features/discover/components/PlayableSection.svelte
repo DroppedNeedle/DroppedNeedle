@@ -1,9 +1,10 @@
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import { Download } from 'lucide-svelte';
 	import HomeSection from '$lib/features/discover/components/HomeSection.svelte';
 	import RadioPlayButton from '$lib/features/discover/components/RadioPlayButton.svelte';
 	import DiscoveryBatchModal from '$lib/features/discover/components/DiscoveryBatchModal.svelte';
-	import { SvelteSet } from 'svelte/reactivity';
+	import { readonlySet } from '$lib/utils/collections';
 	import Button from '$lib/ui/Button.svelte';
 	import type {
 		RadioSeedItem,
@@ -19,6 +20,7 @@
 		downloadable?: boolean;
 		/** Smaller tiles, for a shelf that shares its row. */
 		compact?: boolean;
+		stateLine?: Snippet;
 	}
 
 	let {
@@ -26,7 +28,8 @@
 		headerLink = null,
 		sectionKey = '',
 		downloadable = true,
-		compact = false
+		compact = false,
+		stateLine
 	}: Props = $props();
 
 	let batchModalOpen = $state(false);
@@ -37,7 +40,7 @@
 
 	const seedItems = $derived.by(() => {
 		const items: RadioSeedItem[] = [];
-		const seen = new SvelteSet<string>();
+		const seen = readonlySet<string>();
 		for (const item of albums) {
 			const mbid = item.artist_id;
 			if (!mbid || !item.musicbrainz_id || seen.has(item.musicbrainz_id)) continue;
@@ -53,7 +56,7 @@
 	});
 </script>
 
-<HomeSection madeFrom="discover_shelf" {section} {headerLink} {compact}>
+<HomeSection madeFrom="discover_shelf" {section} {headerLink} {compact} {stateLine}>
 	{#snippet headerActions()}
 		<div class="flex items-center gap-1">
 			{#if seedItems.length > 0}

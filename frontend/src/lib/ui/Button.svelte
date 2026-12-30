@@ -6,16 +6,17 @@
 	Replaces the hand-written `btn btn-*` class sets.
 -->
 <script lang="ts" module>
-	import type { ComponentType, SvelteComponent } from 'svelte';
+	import type { Component, ComponentType, SvelteComponent } from 'svelte';
 	import type { IconProps } from 'lucide-svelte';
 
-	/** A lucide icon component, e.g. `Trash2`. */
-	export type KitIcon = ComponentType<SvelteComponent<IconProps>>;
+	/** A Lucide icon or brand icon component, e.g. `Trash2` or `SpotifyIcon`. */
+	export type KitIcon =
+		| ComponentType<SvelteComponent<IconProps>>
+		| Component<{ class?: string; 'aria-hidden'?: boolean | 'true' | 'false' }>;
 
 	export type ButtonVariant =
 		| 'neutral'
 		| 'primary'
-		| 'accent'
 		| 'outline'
 		| 'paper'
 		| 'ghost'
@@ -50,7 +51,6 @@
 	const buttonVariants: Record<ButtonVariant, string> = {
 		neutral: 'btn dn-btn-neutral',
 		primary: 'btn dn-btn-action',
-		accent: 'btn btn-accent',
 		outline: 'btn dn-btn-outline',
 		paper: 'btn dn-btn-paper',
 		ghost: 'btn btn-ghost dn-btn-ghost',

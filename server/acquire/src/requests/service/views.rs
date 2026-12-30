@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use super::RequestsService;
+use crate::dispatch::{DispatchError, TaskView};
 use crate::downloads::state::TaskStatus;
 use crate::requests::batches::models::{
     ApprovalCard, ApprovalCardItem, ApprovalCardListResponse, BatchSource,
@@ -51,10 +52,8 @@ impl From<&RequestRecord> for RequestItem {
             completed_at: record.completed_at,
             status: record.status,
             progress: None,
-            eta: None,
             size: None,
             size_remaining: None,
-            status_messages: None,
             waiting_reason: None,
             task_state: None,
             error_message: None,
@@ -75,6 +74,7 @@ impl From<&RequestRecord> for RequestItem {
             track_release_group_mbid: record.track_release_group_mbid.clone(),
             release_mbid: record.release_mbid.clone(),
             requester_count: record.requesters.len() as u32,
+            scheduled_for: record.scheduled_for.clone(),
         }
     }
 }
@@ -461,13 +461,60 @@ impl RequestsService {
         Ok(WantedRemovalResponse { removed })
     }
 
-    /// Rows plus their linked tasks' progress, in order. Each owner's
-    /// quota is read once for the page.
+    /// Rows plus their linked tasks' progress, in order. Linked tasks are read
+    /// in one batch; on a non-busy batch failure, unique ids are read one by
+    /// one so a single bad row only blanks itself, stopping early if the
+    /// database turns busy. A busy batch read skips progress without retrying
+    /// per row. Each owner's quota is read once for the page.
     async fn to_items(&self, records: &[RequestRecord]) -> Vec<RequestItem> {
         let mut reasons = HashMap::new();
         let mut items = Vec::with_capacity(records.len());
+        let mut ids: Vec<_> = records
+            .iter()
+            .filter_map(|row| row.task_id.clone())
+            .collect();
+        let tasks = match self.dispatch.tasks_by_ids(&ids).await {
+            Ok(tasks) => tasks,
+            Err(error @ DispatchError::Busy { .. }) => {
+                tracing::warn!(
+                    ?error,
+                    "request task batch read hit busy database; skipping progress"
+                );
+                HashMap::new()
+            }
+            Err(error @ DispatchError::Failed(_)) => {
+                tracing::warn!(
+                    ?error,
+                    "reading request tasks individually after batch failure"
+                );
+                ids.sort_unstable();
+                ids.dedup();
+                let mut tasks = HashMap::new();
+                for id in ids {
+                    match self.dispatch.task(&id).await {
+                        Ok(Some(task)) => {
+                            tasks.insert(id, task);
+                        }
+                        Ok(None) => {}
+                        Err(error @ DispatchError::Busy { .. }) => {
+                            tracing::warn!(
+                                task_id = %id,
+                                ?error,
+                                "database busy; stopping per-row task progress fallback"
+                            );
+                            break;
+                        }
+                        Err(error @ DispatchError::Failed(_)) => {
+                            tracing::warn!(task_id = %id, ?error, "task progress read failed");
+                        }
+                    }
+                }
+                tasks
+            }
+        };
         for record in records {
-            items.push(self.to_item(record, &mut reasons).await);
+            let task = record.task_id.as_ref().and_then(|id| tasks.get(id));
+            items.push(self.to_item(record, task, &mut reasons).await);
         }
         items
     }
@@ -501,16 +548,19 @@ impl RequestsService {
         reason
     }
 
-    /// One row plus its linked task's progress snapshot. Rows without a
-    /// task (waiting for approval) read exactly as the record maps; a task
-    /// read failure leaves the progress fields empty and logs why.
+    /// One row plus its pre-read task progress snapshot. Rows without a task
+    /// (waiting for approval) or without a loaded snapshot leave the progress
+    /// fields empty.
     async fn to_item(
         &self,
         record: &RequestRecord,
+        task: Option<&TaskView>,
         reasons: &mut HashMap<String, Option<WaitingReason>>,
     ) -> RequestItem {
         let mut item = RequestItem::from(record);
-        if record.waits_for_quota() {
+        if record.is_scheduled() {
+            item.waiting_reason = Some(WaitingReason::ScheduledForRelease);
+        } else if record.waits_for_quota() {
             item.waiting_reason = self.waiting_reason(record, reasons).await;
         } else if record.status == RequestStatus::Pending
             && record.task_id.is_none()
@@ -522,48 +572,48 @@ impl RequestsService {
         let Some(task_id) = record.task_id.as_deref() else {
             return item;
         };
-        match self.dispatch.task(task_id).await {
-            Ok(Some(snapshot)) => {
-                item.task_state = RequestTaskState::of(&snapshot);
-                match record.status {
-                    RequestStatus::Imported => {
-                        item.progress = Some(100.0);
-                        item.size = snapshot.total_size_bytes.map(|total| total as f64);
-                        item.size_remaining = snapshot.total_size_bytes.map(|_| 0.0);
-                        item.error_message = None;
-                    }
-                    RequestStatus::Pending
-                    | RequestStatus::Queued
-                    | RequestStatus::Downloading
-                    | RequestStatus::AwaitingApproval
-                    | RequestStatus::Cancelling => {
-                        item.progress = Some(snapshot.progress_percent as f64);
-                        item.size = snapshot.total_size_bytes.map(|total| total as f64);
-                        item.size_remaining = snapshot
-                            .total_size_bytes
-                            .map(|total| (total - snapshot.downloaded_bytes).max(0) as f64);
-                        item.error_message = None;
-                    }
-                    RequestStatus::Failed
-                    | RequestStatus::Incomplete
-                    | RequestStatus::Rejected
-                    | RequestStatus::Cancelled => {
-                        item.progress = Some(snapshot.progress_percent as f64);
-                        item.size = snapshot.total_size_bytes.map(|total| total as f64);
-                        item.size_remaining = snapshot
-                            .total_size_bytes
-                            .map(|total| (total - snapshot.downloaded_bytes).max(0) as f64);
-                        item.error_message = snapshot.error_message;
-                    }
+        if let Some(snapshot) = task {
+            item.task_state = RequestTaskState::of(snapshot);
+            match record.status {
+                RequestStatus::Imported => {
+                    item.progress = Some(100.0);
+                    item.size = snapshot.total_size_bytes.map(|total| total as f64);
+                    item.size_remaining = snapshot.total_size_bytes.map(|_| 0.0);
+                    item.error_message = None;
                 }
-                if snapshot.status == TaskStatus::Queued && !self.readiness.sources.can_acquire() {
+                RequestStatus::Pending
+                | RequestStatus::Queued
+                | RequestStatus::Downloading
+                | RequestStatus::AwaitingApproval
+                | RequestStatus::Cancelling => {
+                    item.progress = Some(snapshot.progress_percent as f64);
+                    item.size = snapshot.total_size_bytes.map(|total| total as f64);
+                    item.size_remaining = snapshot
+                        .total_size_bytes
+                        .map(|total| (total - snapshot.downloaded_bytes).max(0) as f64);
+                    item.error_message = None;
+                }
+                RequestStatus::Failed
+                | RequestStatus::Incomplete
+                | RequestStatus::Rejected
+                | RequestStatus::Cancelled => {
+                    item.progress = Some(snapshot.progress_percent as f64);
+                    item.size = snapshot.total_size_bytes.map(|total| total as f64);
+                    item.size_remaining = snapshot
+                        .total_size_bytes
+                        .map(|total| (total - snapshot.downloaded_bytes).max(0) as f64);
+                    item.error_message.clone_from(&snapshot.error_message);
+                }
+            }
+            if snapshot.status == TaskStatus::Queued {
+                if !self.readiness.sources.settings_readable() {
+                    item.waiting_reason = Some(WaitingReason::SettingsUnreadable);
+                } else if !self.readiness.sources.can_acquire() {
                     item.waiting_reason = Some(WaitingReason::NoDownloadSource);
                 }
-                item.quality = snapshot.quality;
-                item.protocol = Some(snapshot.protocol);
             }
-            Ok(None) => {}
-            Err(error) => tracing::warn!(task_id, ?error, "task progress read failed"),
+            item.quality.clone_from(&snapshot.quality);
+            item.protocol = Some(snapshot.protocol.clone());
         }
         // Only failed rows offer the admin reimport, and
         // only when the task still has its candidate linked.

@@ -1,6 +1,7 @@
 <!--
 	The artists first played this year: how many, up to eight of them by
-	plays, and the first one met.
+	plays, and the first one met. Rows with a library artist id link the whole
+	row to the artist page; rows without an id stay calmly non-interactive.
 -->
 <script lang="ts">
 	import type { YearReview } from '$lib/features/year/queries/year.svelte';
@@ -32,25 +33,43 @@
 		<ul class="yr-new__list">
 			{#each found.artists.slice(0, 8) as artist (artist.id ?? artist.name)}
 				<li class="yr-new__row">
-					<span class="yr-new__face">
-						<ArtistImage
-							mbid={artist.mbid ?? ''}
-							localId={artist.id}
-							artMissing={artist.art_missing || (!artist.id && !artist.mbid)}
-							alt={artist.name}
-							size="full"
-							requestSize={250}
-							className="h-full w-full"
-						/>
-					</span>
-					<span class="yr-new__words">
-						{#if artist.id}
-							<a href={artistHref(artist.id)} class="yr-new__name">{artist.name}</a>
-						{:else}
-							<span class="yr-new__name">{artist.name}</span>
-						{/if}
-						<span class="yr-new__plays">{plays(artist.plays)}</span>
-					</span>
+					{#if artist.id}
+						<a href={artistHref(artist.id)} class="yr-new__link">
+							<span class="yr-new__face">
+								<ArtistImage
+									mbid={artist.mbid ?? ''}
+									localId={artist.id}
+									artMissing={artist.art_missing || (!artist.id && !artist.mbid)}
+									alt=""
+									size="full"
+									requestSize={250}
+									className="h-full w-full"
+								/>
+							</span>
+							<span class="yr-new__words">
+								<span class="yr-new__name">{artist.name}</span>
+								<span class="yr-new__plays">{plays(artist.plays)}</span>
+							</span>
+						</a>
+					{:else}
+						<div class="yr-new__static">
+							<span class="yr-new__face">
+								<ArtistImage
+									mbid={artist.mbid ?? ''}
+									localId={artist.id}
+									artMissing={artist.art_missing || (!artist.id && !artist.mbid)}
+									alt=""
+									size="full"
+									requestSize={250}
+									className="h-full w-full"
+								/>
+							</span>
+							<span class="yr-new__words">
+								<span class="yr-new__name">{artist.name}</span>
+								<span class="yr-new__plays">{plays(artist.plays)}</span>
+							</span>
+						</div>
+					{/if}
 				</li>
 			{/each}
 		</ul>
@@ -75,6 +94,7 @@
 		line-height: 0.9;
 		color: var(--dn-title);
 		font-synthesis: none;
+		font-variant-numeric: tabular-nums;
 	}
 	.yr-new__lines {
 		display: flex;
@@ -90,14 +110,34 @@
 	.yr-new__list {
 		display: grid;
 		grid-template-columns: repeat(2, minmax(0, 1fr));
-		gap: 0.875rem 1rem;
+		gap: 0.375rem 0.5rem;
 		list-style: none;
 	}
 	.yr-new__row {
+		min-width: 0;
+	}
+	.yr-new__link,
+	.yr-new__static {
 		display: flex;
 		align-items: center;
 		gap: 0.75rem;
 		min-width: 0;
+		min-height: 3.5rem;
+		padding: 0.375rem 0.5rem;
+		border-radius: var(--radius-field);
+	}
+	.yr-new__link {
+		transition: background-color 150ms;
+	}
+	.yr-new__link:hover {
+		background-color: var(--color-neutral);
+	}
+	.yr-new__link:hover .yr-new__name {
+		color: var(--dn-title);
+	}
+	.yr-new__link:focus-visible {
+		outline: 2px solid var(--dn-focus);
+		outline-offset: 2px;
 	}
 	.yr-new__face {
 		position: relative;
@@ -118,14 +158,12 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
-	a.yr-new__name:hover {
-		color: var(--dn-title);
-	}
 	.yr-new__plays {
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		letter-spacing: 0.12em;
 		color: var(--dn-muted);
+		font-variant-numeric: tabular-nums;
 	}
 
 	@media (max-width: 639px) {
@@ -133,7 +171,13 @@
 			font-size: 4.5rem;
 		}
 		.yr-new__lines {
-			font-size: 0.6875rem;
+			font-size: 0.75rem;
+		}
+	}
+
+	@media (max-width: 359px) {
+		.yr-new__list {
+			grid-template-columns: minmax(0, 1fr);
 		}
 	}
 </style>

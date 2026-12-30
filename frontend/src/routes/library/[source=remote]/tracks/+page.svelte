@@ -2,6 +2,7 @@
 	import { page } from '$app/state';
 	import { untrack } from 'svelte';
 	import Button from '$lib/ui/Button.svelte';
+	import EmptyState from '$lib/ui/EmptyState.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import {
 		fetchRemoteTracksPage,
@@ -14,10 +15,10 @@
 	import { queueMenuItems, songNamed } from '$lib/features/player/state/queueMenu';
 	import { toastStore } from '$lib/stores/toast';
 	import { createLibraryTrackLoader } from '$lib/features/remote-library/state/libraryTrackLoader.svelte';
-	import NowPlayingIndicator from '$lib/features/player/components/NowPlayingIndicator.svelte';
+	import TrackPlayCell from '$lib/media/TrackPlayCell.svelte';
 	import ContextMenu from '$lib/ui/ContextMenu.svelte';
 	import LibraryFilterBar from '$lib/features/remote-library/components/LibraryFilterBar.svelte';
-	import { formatDurationSec } from '$lib/utils/formatting';
+	import { count, formatDurationSec } from '$lib/utils/formatting';
 	import { reveal } from '$lib/actions/reveal';
 	import { Play, Shuffle, LoaderCircle } from 'lucide-svelte';
 	import ListHeader from '$lib/features/remote-library/components/ListHeader.svelte';
@@ -121,10 +122,10 @@
 		});
 	}
 
-	function isTrackPlaying(track: RemoteTrack): boolean {
+	function isCurrentTrack(track: RemoteTrack): boolean {
 		const key = remote.playKey(track);
 		return (
-			playerStore.isPlaying &&
+			Boolean(playerStore.nowPlaying) &&
 			key !== null &&
 			playerStore.currentQueueItem?.trackSourceId === key &&
 			playerStore.currentQueueItem?.sourceType === remote.source
@@ -134,9 +135,13 @@
 
 <svelte:head><title>{remote.label} Tracks - DroppedNeedle</title></svelte:head>
 
-<div class="container mx-auto max-w-7xl px-4 py-6">
-	<ListHeader {remote} kind="Tracks" {total} />
+<ListHeader
+	{remote}
+	kind="Tracks"
+	count={tracksQuery.data ? count(total, 'track', 'tracks') : null}
+/>
 
+<div class="px-4 pb-10 sm:px-6 lg:px-8">
 	<LibraryFilterBar
 		bind:searchQuery
 		onSearchInput={handleSearchInput}
@@ -154,35 +159,37 @@
 
 	<QueryBoundary query={tracksQuery} what="{remote.label} tracks">
 		{#snippet loading()}
-			<div class="rounded-xl bg-base-100/40 p-5 shadow-sm overflow-x-auto">
+			<div class="rounded-box border border-line bg-base-200 p-4 sm:p-5">
 				<div class="flex flex-col gap-3">
 					{#each Array(12) as _, i (i)}
-						<div class="flex items-center gap-4 py-1">
-							<div class="skeleton h-4 w-8 shrink-0"></div>
-							<div class="skeleton h-4 w-48"></div>
-							<div class="skeleton h-4 w-32 hidden sm:block"></div>
-							<div class="skeleton h-4 w-40 hidden md:block"></div>
-							<div class="skeleton h-4 w-16 ml-auto shrink-0"></div>
+						<div class="flex items-center gap-3 py-1">
+							<div class="skeleton skeleton-shimmer h-4 w-7 shrink-0"></div>
+							<div class="skeleton skeleton-shimmer h-4 flex-1"></div>
+							<div class="skeleton skeleton-shimmer hidden h-4 w-32 md:block"></div>
+							<div class="skeleton skeleton-shimmer hidden h-4 w-40 lg:block"></div>
+							<div
+								class="skeleton skeleton-shimmer ml-auto hidden h-4 w-12 shrink-0 sm:block"
+							></div>
 						</div>
 					{/each}
 				</div>
 			</div>
 		{/snippet}
 		{#snippet empty()}
-			<div class="flex flex-col items-center justify-center py-20 text-muted">
-				<remote.icon class="mb-4 h-12 w-12 opacity-20" />
-				<p class="text-lg font-medium">{search ? 'No matches' : 'No tracks yet'}</p>
-				<p class="mt-1 text-sm">
-					{search ? 'Try another search term.' : `Add music to ${remote.label} to see tracks here.`}
-				</p>
-			</div>
+			<EmptyState
+				icon={remote.icon}
+				title={search ? 'No matches' : 'No tracks yet'}
+				description={search
+					? 'Try another search term.'
+					: `Add music to ${remote.label} to see tracks here.`}
+			/>
 		{/snippet}
 		{#snippet children(tracks)}
 			{#if playableTracks.length > 0}
-				<div class="flex items-center gap-2 mb-4">
+				<div class="mb-4 flex flex-wrap items-center gap-2">
 					{#if loader.loading}
 						<Button
-							variant="primary"
+							variant="danger-outline"
 							size="sm"
 							onclick={() => loader.abort()}
 							aria-label="Stop loading tracks"
@@ -202,7 +209,7 @@
 							Play All
 						</Button>
 						<Button
-							variant="ghost"
+							variant="outline"
 							size="sm"
 							icon={Shuffle}
 							onclick={() => loader.shuffleAll(tracks.items, tracks.total)}
@@ -214,80 +221,86 @@
 				</div>
 			{/if}
 
-			<div class="rounded-xl bg-base-100/40 shadow-sm overflow-hidden" use:reveal>
+			<div class="overflow-hidden rounded-box border border-line bg-base-200" use:reveal>
 				<table class="table table-sm w-full table-fixed">
 					<thead>
-						<tr class="text-muted border-b border-base-content/5">
-							<th scope="col" class="w-12 text-center">#</th>
+						<tr class="border-b border-line font-mono text-xs tracking-wider text-muted uppercase">
+							<th scope="col" class="rm-col-icon w-12 px-1 text-center">#</th>
 							<th scope="col">Title</th>
 							<th scope="col" class="hidden md:table-cell">Artist</th>
 							<th scope="col" class="hidden lg:table-cell">Album</th>
-							<th scope="col" class="w-16 text-right hidden sm:table-cell"></th>
-							<th scope="col" class="w-12 text-right hidden sm:table-cell"></th>
+							<th scope="col" class="hidden w-16 text-right sm:table-cell">Time</th>
+							<th scope="col" class="rm-col-icon w-12 px-1 text-right">
+								<span class="sr-only">Actions</span>
+							</th>
 						</tr>
 					</thead>
-					<tbody>
+					<tbody class="divide-y divide-line">
 						{#each tracks.items as track, i (track.id)}
-							{@const playing = isTrackPlaying(track)}
+							{@const current = isCurrentTrack(track)}
+							{@const playing = current && playerStore.isPlaying}
+							{@const paused = current && !playerStore.isPlaying}
 							{@const playable = remote.playKey(track) !== null}
 							<tr
-								class="group transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary {playing
-									? 'bg-accent/10'
+								class="group transition-colors {current
+									? 'bg-selected'
 									: playable
-										? 'hover:bg-base-200/50 cursor-pointer'
-										: 'opacity-50'}"
-								onclick={() => playable && playTrack(track)}
-								onkeydown={(e) =>
-									playable &&
-									e.target === e.currentTarget &&
-									(e.key === 'Enter' || e.key === ' ') &&
-									(e.preventDefault(), playTrack(track))}
-								tabindex={playable ? 0 : -1}
-								role={playable ? 'button' : undefined}
-								aria-label={playable ? `Play ${track.title}` : undefined}
+										? 'hover:bg-neutral'
+										: 'text-muted'}"
 							>
-								<td class="text-center">
-									<div class="flex items-center justify-center w-8 h-8">
-										{#if playing}
-											<NowPlayingIndicator />
-										{:else if playable}
-											<span class="text-muted text-sm tabular-nums group-hover:hidden">
-												{i + 1}
-											</span>
-											<Play
-												class="h-3.5 w-3.5 fill-current text-primary hidden group-hover:block"
-											/>
-										{:else}
-											<span class="text-muted text-sm tabular-nums">{i + 1}</span>
-										{/if}
+								<td class="px-1 text-center">
+									<div class="flex items-center justify-center">
+										<TrackPlayCell
+											index={i + 1}
+											{playing}
+											{paused}
+											{playable}
+											label={`Play ${track.title}`}
+											pauseLabel={`Pause ${track.title}`}
+											onclick={() => (current ? playerStore.togglePlay() : playTrack(track))}
+										/>
 									</div>
 								</td>
 								<td class="overflow-hidden">
-									<div class="font-medium truncate text-sm {playing ? 'text-accent' : ''}">
+									<span class="block truncate text-sm font-medium {current ? 'text-primary' : ''}">
 										{track.title}
-									</div>
-									<div class="text-xs text-muted md:hidden truncate">
-										{track.artist_name}
-									</div>
+									</span>
+									<span class="block truncate text-xs text-muted md:hidden">
+										{track.artist_name}{#if track.duration_secs}<span
+												class="sm:hidden"
+												aria-hidden="true"
+											>
+												&nbsp;·&nbsp;
+											</span><span class="font-mono tabular-nums sm:hidden">
+												{formatDurationSec(track.duration_secs)}
+											</span>{/if}
+									</span>
 								</td>
-								<td class="hidden md:table-cell overflow-hidden">
-									<span class="text-sm text-muted truncate block {playing ? 'text-accent/70' : ''}">
+								<td class="hidden overflow-hidden md:table-cell">
+									<span class="block truncate text-sm {current ? 'text-primary' : 'text-muted'}">
 										{track.artist_name}
 									</span>
 								</td>
-								<td class="hidden lg:table-cell overflow-hidden">
-									<span class="text-sm text-muted truncate block">{track.album_name}</span>
+								<td class="hidden overflow-hidden lg:table-cell">
+									<span class="block truncate text-sm text-muted">{track.album_name}</span>
 								</td>
-								<td class="text-right hidden sm:table-cell">
-									<span class="text-sm text-muted tabular-nums {playing ? 'text-accent/60' : ''}">
+								<td class="hidden text-right sm:table-cell">
+									<span
+										class="font-mono text-sm tabular-nums {current ? 'text-primary' : 'text-muted'}"
+									>
 										{formatDurationSec(track.duration_secs ?? 0)}
 									</span>
 								</td>
-								<td class="text-right hidden sm:table-cell">
+								<td class="px-1 text-right">
 									<div
-										class="flex items-center justify-end gap-1 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 transition-opacity"
+										class="rm-menu flex items-center justify-end gap-1 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
 									>
-										<ContextMenu items={getTrackMenuItems(track)} position="end" size="xs" />
+										<ContextMenu
+											items={getTrackMenuItems(track)}
+											position="end"
+											size="xs"
+											label="More actions for {track.title}"
+										/>
 									</div>
 								</td>
 							</tr>
@@ -300,3 +313,15 @@
 		{/snippet}
 	</QueryBoundary>
 </div>
+
+<style>
+	@media (pointer: coarse) {
+		.rm-col-icon {
+			width: 3.5rem;
+		}
+		.rm-menu :global(summary) {
+			width: 2.75rem;
+			height: 2.75rem;
+		}
+	}
+</style>

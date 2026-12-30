@@ -26,6 +26,7 @@ use droppedneedle_auth::federated::settings::InstallIds;
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::runtime_config::secret_sections::EventSource;
 use droppedneedle_kernel::runtime_config::settings_error::SettingsError;
+use droppedneedle_kernel::runtime_config::{TargetOrigin, TargetOriginError};
 use droppedneedle_media::remotes::connections::{ConnectionResolver, ResolvedConnection};
 use droppedneedle_media::remotes::models::SourceName;
 use droppedneedle_media::remotes::source::RemoteHandle;
@@ -338,21 +339,19 @@ impl LiveProbes {
     }
 }
 
-/// Require a usable service URL: non-blank, http(s), trailing slash
-/// stripped. Anything else is a 400 naming the field.
+/// Require a usable service URL: non-blank, valid http(s) origin (no
+/// credentials, control characters, backslash authority, or port 0), trailing
+/// slash stripped. Anything else is a 400 naming the field.
 pub fn require_service_url(url: &str, label: &str) -> Result<String, SettingsError> {
-    let trimmed = url.trim();
-    if trimmed.is_empty() {
-        return Err(SettingsError::InvalidInput {
+    match TargetOrigin::parse(url) {
+        Ok(_) => Ok(url.trim().trim_end_matches('/').to_owned()),
+        Err(TargetOriginError::Empty) => Err(SettingsError::InvalidInput {
             message: format!("{label} is required."),
-        });
-    }
-    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
-        return Err(SettingsError::InvalidInput {
+        }),
+        Err(_) => Err(SettingsError::InvalidInput {
             message: format!("{label} must be an http(s) URL."),
-        });
+        }),
     }
-    Ok(trimmed.trim_end_matches('/').to_owned())
 }
 
 /// The HTTP status behind a failed provider call, when it had one.
@@ -927,26 +926,19 @@ impl VerifyProbes for LiveProbes {
     }
 
     fn oidc<'a>(&'a self, issuer: &'a str) -> BoxFuture<'a, ProbeVerdict> {
+        use droppedneedle_auth::federated::{endpoint, oidc::DISCOVERY_SUFFIX, transport};
         Box::pin(async move {
             let issuer = issuer.trim();
             if issuer.is_empty() {
                 return ProbeVerdict::failed("Issuer URL is required.");
             }
             // Same transport rule the login applies, so Test fails early.
-            if let Err(reason) =
-                droppedneedle_auth::federated::transport::check_provider_url(issuer).await
-            {
-                return ProbeVerdict::failed(reason);
-            }
-            let Some(base) =
-                droppedneedle_providers::web_address::web_address(issuer.trim_end_matches('/'))
-            else {
-                return ProbeVerdict::failed("Issuer URL is not a web address.");
+            let issuer_url = match transport::check_provider_url(issuer).await {
+                Ok(url) => url,
+                Err(reason) => return ProbeVerdict::failed(reason),
             };
-            let segments: Vec<&str> = droppedneedle_auth::federated::oidc::DISCOVERY_SUFFIX
-                .split('/')
-                .collect();
-            let url = droppedneedle_auth::federated::endpoint(&base, &segments);
+            let segments: Vec<&str> = DISCOVERY_SUFFIX.split('/').collect();
+            let url = endpoint(&issuer_url, &segments);
             // An admin waits on the Test button.
             let fetched = self
                 .oidc
@@ -954,6 +946,11 @@ impl VerifyProbes for LiveProbes {
                 .await;
             match fetched {
                 Ok(doc) => {
+                    if let Err(reason) =
+                        transport::check_discovery_json_endpoints(&issuer_url, &doc).await
+                    {
+                        return ProbeVerdict::failed(reason);
+                    }
                     let name = doc
                         .get("issuer")
                         .and_then(|value| value.as_str())
@@ -1098,47 +1095,7 @@ fn caps_are_empty(caps: &droppedneedle_providers::newznab::NewznabCaps) -> bool 
         && caps.categories.is_empty()
 }
 
-/// Check a submitted HIBP hash-list path: it must exist, start with a
-/// `40-char-SHA1:count` line, and read cleanly. Pure filesystem work,
-/// no network, so it lives outside the probe port.
-pub fn check_hibp_file(path: &str) -> ProbeVerdict {
-    use std::io::BufRead as _;
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
-        return ProbeVerdict::failed("No path provided.");
-    }
-    let file = match std::fs::File::open(trimmed) {
-        Ok(file) => file,
-        Err(_) => return ProbeVerdict::failed(format!("File not found: {trimmed}.")),
-    };
-    let size = file.metadata().map(|meta| meta.len()).unwrap_or(0);
-    let mut lines = std::io::BufReader::new(file).lines();
-    let first = lines.next().and_then(|line| line.ok()).unwrap_or_default();
-    let first = first.trim();
-    let Some((hash, _)) = first.split_once(':') else {
-        return ProbeVerdict::failed(
-            "File does not appear to be a valid HIBP hash list (unexpected format).",
-        );
-    };
-    if hash.len() != 40 || !hash.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
-        return ProbeVerdict::failed(
-            "File does not appear to be a valid HIBP hash list (expected 40-char SHA-1 hash).",
-        );
-    }
-    ProbeVerdict::ok(format!("File looks valid. Size: {}.", format_bytes(size)))
-}
-
-/// Human byte size, v2's `_fmt_size` units.
-fn format_bytes(bytes: u64) -> String {
-    let mut size = bytes as f64;
-    for unit in ["B", "KB", "MB", "GB"] {
-        if size < 1024.0 {
-            return format!("{size:.1} {unit}");
-        }
-        size /= 1024.0;
-    }
-    format!("{size:.1} TB")
-}
+pub use super::hibp::check_hibp_file;
 
 /// The verdict over a built Usenet queue: health, then the category
 /// picker, the client-side completed dir and the mount diagnosis over

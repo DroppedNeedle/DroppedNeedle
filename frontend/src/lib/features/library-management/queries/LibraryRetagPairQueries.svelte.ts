@@ -57,9 +57,6 @@ export const getAlbumRetagPairsQuery = (albumId: Getter<string>, enabled: Getter
 		};
 	});
 
-const errorMessage = (error: unknown, fallback: string) =>
-	error instanceof Error && error.message ? error.message : fallback;
-
 // A 409 means the pair changed since it was shown: read the pairs again.
 const refreshIfStale = (error: unknown) =>
 	error instanceof ApiError && error.status === 409
@@ -87,7 +84,7 @@ export function createJoinRetagPairMutation() {
 		},
 		effects: () => [catalogChanged(authStore.user?.id)],
 		onError: (error) => {
-			toastStore.show({ message: errorMessage(error, 'Could not join the albums'), type: 'error' });
+			toastStore.fromError(error, 'Could not join the albums');
 			return refreshIfStale(error);
 		}
 	}));
@@ -106,10 +103,7 @@ export function createDismissRetagPairMutation() {
 			),
 		effects: () => [catalogChanged(authStore.user?.id)],
 		onError: (error) => {
-			toastStore.show({
-				message: errorMessage(error, 'Could not keep the albums apart'),
-				type: 'error'
-			});
+			toastStore.fromError(error, 'Could not keep the albums apart');
 			return refreshIfStale(error);
 		}
 	}));

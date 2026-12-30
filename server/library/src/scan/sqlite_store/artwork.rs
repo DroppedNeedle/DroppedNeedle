@@ -45,7 +45,7 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension as _, params};
 use sha2::{Digest as _, Sha256};
 
 use super::{Lane, RunStop, ScanStoreError, SqliteScanStore};
@@ -54,11 +54,11 @@ use crate::tags::TagsError;
 use droppedneedle_providers::coverart::sniff_image_content_type;
 
 /// Folder image names, most deliberate first, matched case-insensitively.
-const COVER_STEMS: [&str; 5] = ["cover", "folder", "front", "album", "artwork"];
+pub(crate) const COVER_STEMS: [&str; 5] = ["cover", "folder", "front", "album", "artwork"];
 /// Folder image extensions.
-const COVER_EXTENSIONS: [&str; 4] = ["jpg", "jpeg", "png", "webp"];
+pub(crate) const COVER_EXTENSIONS: [&str; 4] = ["jpg", "jpeg", "png", "webp"];
 /// Folder images and embedded pictures larger than this are ignored.
-const COVER_MAX_BYTES: u64 = 25 * 1024 * 1024;
+pub(crate) const COVER_MAX_BYTES: u64 = 25 * 1024 * 1024;
 /// Longest stretch one sweep runs before handing back to the scan loop.
 pub const SWEEP_SLICE: std::time::Duration = std::time::Duration::from_secs(30);
 /// Albums read per sweep at least before the slice may end it.
@@ -82,19 +82,19 @@ pub struct ArtworkSweep {
 }
 
 /// One indexed track of an album, in album order.
-pub(super) struct TrackFile {
-    pub(super) id: String,
-    pub(super) path: PathBuf,
+pub(crate) struct TrackFile {
+    pub(crate) id: String,
+    pub(crate) path: PathBuf,
     /// The path below the library folder the scan found it in.
-    relative_path: String,
-    pub(super) stat_revision: String,
+    pub(crate) relative_path: String,
+    pub(crate) stat_revision: String,
     /// The size the scan read.
-    pub(super) size_bytes: i64,
+    pub(crate) size_bytes: i64,
 }
 
 impl TrackFile {
     /// The track's file, read beneath its library folder.
-    pub(super) fn file(&self) -> Option<crate::tags::TrackFile<'_>> {
+    pub(crate) fn file(&self) -> Option<crate::tags::TrackFile<'_>> {
         crate::tags::TrackFile::in_library(&self.path, &self.relative_path)
     }
 }
@@ -249,6 +249,74 @@ impl SqliteScanStore {
         })
     }
 
+    /// Re-sweep automatic local art (`folder` then `embedded`) for one single
+    /// album immediately after clearing a manual cover override. Always writes
+    /// a version strictly greater than `local_album_artwork_checks.art_version`
+    /// and returns whatever row is actually stored afterwards.
+    pub(crate) fn refresh_single_album_artwork(
+        &self,
+        album_id: &str,
+        tracks: &[TrackFile],
+        unshared_dirs: &[&Path],
+        all_dirs: &[PathBuf],
+        shared_dirs: &[&Path],
+    ) -> Result<Option<crate::covers::sql::ArtworkRowBrief>, ScanStoreError> {
+        let read_current = |conn: &rusqlite::Connection| -> rusqlite::Result<
+            Option<crate::covers::sql::ArtworkRowBrief>,
+        > {
+            conn.prepare_cached(crate::covers::sql::ARTWORK_ROW_BRIEF.text())?
+                .query_row(params![album_id], crate::covers::sql::ArtworkRowBrief::read)
+                .optional()
+        };
+        if tracks.is_empty() || any_file_away(tracks) {
+            return self.read_long(&RunStop::never(), "cover_reset_read_current", |conn| {
+                Ok(read_current(conn)?)
+            });
+        }
+        let ArtSearch { found, unread } = find_art(tracks, unshared_dirs);
+        if unread && found.is_none() {
+            return self.read_long(&RunStop::never(), "cover_reset_read_current", |conn| {
+                Ok(read_current(conn)?)
+            });
+        }
+        let signature = (!unread).then(|| {
+            art_signature(
+                tracks,
+                all_dirs,
+                found_folder(&found).as_slice(),
+                shared_dirs,
+            )
+        });
+        let now = self.clock.now_secs();
+        let now_ms = crate::clock::ms(now);
+        self.write_once(Lane::Foreground, "cover_reset_resweep", |tx| {
+            if let Some(found) = &found {
+                tx.execute(
+                    crate::scan::sql::WRITE_ARTWORK_ROW.text(),
+                    params![
+                        album_id,
+                        found.source,
+                        found.locator,
+                        found.content_hash,
+                        now_ms
+                    ],
+                )?;
+            } else {
+                tx.execute(
+                    crate::scan::sql::DROP_FILE_ARTWORK.text(),
+                    params![album_id],
+                )?;
+            }
+            if let Some(sig) = &signature {
+                tx.execute(
+                    crate::scan::sql::WRITE_ARTWORK_CHECK.text(),
+                    params![album_id, sig, now_ms],
+                )?;
+            }
+            Ok(read_current(tx)?)
+        })
+    }
+
     /// Write one batch of results and clear it. A failed batch is logged
     /// and dropped; its albums carry no new check row, so the next sweep
     /// looks at them again.
@@ -321,7 +389,7 @@ pub(super) fn album_tracks(
     conn: &rusqlite::Connection,
 ) -> rusqlite::Result<Vec<(String, String, Vec<TrackFile>)>> {
     let mut albums: Vec<(String, String, Vec<TrackFile>)> = Vec::new();
-    let mut tracks = conn.prepare(crate::scan::sql::ALBUM_TRACKS.text())?;
+    let mut tracks = conn.prepare_cached(crate::scan::sql::ALBUM_TRACKS.text())?;
     let mut rows = tracks.query([])?;
     while let Some(row) = rows.next()? {
         let row = crate::scan::sql::AlbumTrackFile::read(row)?;
@@ -358,7 +426,7 @@ pub(super) fn any_file_away(tracks: &[TrackFile]) -> bool {
 /// Folders an album's tracks live in, in track order. Disc folders
 /// (`Album/CD1/...`) keep their art one level up, so when every track
 /// folder shares one parent, that parent is probed last.
-pub(super) fn album_dirs(tracks: &[TrackFile]) -> Vec<PathBuf> {
+pub(crate) fn album_dirs(tracks: &[TrackFile]) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     for track in tracks {
         if let Some(parent) = track.path.parent()
@@ -551,7 +619,7 @@ fn find_art(tracks: &[TrackFile], dirs: &[&Path]) -> ArtSearch {
 /// The first picture in a track file, opened beneath its library folder
 /// without following a link. A FIFO or device fails rather than hanging
 /// the sweep.
-fn read_track_art(track: &TrackFile) -> Result<Option<Vec<u8>>, TagsError> {
+pub(crate) fn read_track_art(track: &TrackFile) -> Result<Option<Vec<u8>>, TagsError> {
     let path = track.path.as_path();
     let file = track
         .file()
@@ -627,7 +695,7 @@ fn folder_image(
 /// library folder `root`. The open follows no link below it, so a file or
 /// folder swapped for one after the listing is not read. `None` when it is
 /// empty or too large, an error when it does not open or read.
-fn read_listed_image(root: &Path, path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+pub(crate) fn read_listed_image(root: &Path, path: &Path) -> std::io::Result<Option<Vec<u8>>> {
     let file = crate::tags::TrackFile::new(root, path).open()?;
     let size = file.metadata()?.len();
     if size == 0 || size > COVER_MAX_BYTES {
@@ -639,7 +707,7 @@ fn read_listed_image(root: &Path, path: &Path) -> std::io::Result<Option<Vec<u8>
 }
 
 /// Hex SHA-256 of image bytes: the art's identity and cache key.
-fn content_hash(bytes: &[u8]) -> String {
+pub(crate) fn content_hash(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 
@@ -658,7 +726,7 @@ fn sweep_snapshot(conn: &rusqlite::Connection) -> rusqlite::Result<Snapshot> {
         albums: album_tracks(conn)?,
         ..Snapshot::default()
     };
-    let mut current = conn.prepare(crate::scan::sql::ALL_ARTWORK.text())?;
+    let mut current = conn.prepare_cached(crate::scan::sql::ALL_ARTWORK.text())?;
     let mut rows = current.query([])?;
     while let Some(row) = rows.next()? {
         let row = crate::scan::sql::ArtworkRow::read(row)?;
@@ -671,13 +739,13 @@ fn sweep_snapshot(conn: &rusqlite::Connection) -> rusqlite::Result<Snapshot> {
             },
         );
     }
-    let mut checks = conn.prepare(crate::scan::sql::ALL_ARTWORK_CHECKS.text())?;
+    let mut checks = conn.prepare_cached(crate::scan::sql::ALL_ARTWORK_CHECKS.text())?;
     let mut rows = checks.query([])?;
     while let Some(row) = rows.next()? {
         let row = crate::scan::sql::AlbumCheck::read(row)?;
         snapshot.checks.insert(row.local_album_id, row.signature);
     }
-    let mut checks = conn.prepare(crate::scan::sql::ALL_LYRICS_CHECKS.text())?;
+    let mut checks = conn.prepare_cached(crate::scan::sql::ALL_LYRICS_CHECKS.text())?;
     let mut rows = checks.query([])?;
     while let Some(row) = rows.next()? {
         let row = crate::scan::sql::AlbumCheck::read(row)?;

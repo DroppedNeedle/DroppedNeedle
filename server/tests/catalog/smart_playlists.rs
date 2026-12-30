@@ -1919,6 +1919,8 @@ async fn deleted_create_key_prunes_after_30_day_ttl() {
         clock: Arc::clone(&rig.platform.clock),
         events: rig.platform.events.clone(),
         smart_summaries: Arc::new(SmartSummaryCache::new()),
+        sound_analysis: rig.config.live(),
+        sound: droppedneedle_library::sound::SoundSearch::new(db.clone(), rig.config.live()),
     };
     let router = request_scope(with_test_principal(
         smart_playlists::routes().with_state(deps).into_router(),
@@ -2261,4 +2263,859 @@ async fn deleted_create_key_prunes_after_30_day_ttl() {
         pin_page2["items"][0]["id"], "th2",
         "a play landing mid-walk does not reorder the pinned personal sort: {pin_page2}"
     );
+}
+
+#[tokio::test]
+async fn sound_tag_rule_uses_covering_index_and_respects_off_state() {
+    use droppedneedle_kernel::db::Lane;
+    use droppedneedle_kernel::runtime_config::sections::SoundAnalysisSettings;
+
+    let rig = AuthRig::new("smart-sound-tag").await;
+    let user = rig.seed_user("sound-ada", Role::User).await;
+    let db = &rig.platform.db;
+    let catalog = LocalCatalog::new(db.clone());
+    let files = LibraryFiles::new(
+        db.clone(),
+        rig.platform.clock.clone(),
+        SharedResolver::default(),
+    );
+    let releases = crate::common::bundles::offline_catalog(db, rig.deps.clone());
+    let covers = droppedneedle_catalog::wiring::artwork(
+        &rig.platform,
+        &crate::common::catalog_inputs(&rig.platform),
+        releases.clone(),
+    );
+    let deps = LibraryDeps {
+        lyrics: Arc::new(LyricsService::new(
+            catalog.clone(),
+            files,
+            Arc::new(NoOnlineLyrics),
+            Arc::clone(&rig.platform.clock),
+        )),
+        catalog,
+        upgrade_policy: rig.config.live(),
+        covers,
+        releases,
+        clock: Arc::clone(&rig.platform.clock),
+        events: rig.platform.events.clone(),
+        smart_summaries: Arc::new(SmartSummaryCache::new()),
+        sound_analysis: rig.config.live(),
+        sound: droppedneedle_library::sound::SoundSearch::new(db.clone(), rig.config.live()),
+    };
+
+    // Seed 3 live tracks:
+    // - st1: live ambient tag (matching stat_revision)
+    // - st2: STALE ambient tag (stat_revision mismatch -> must NOT match `is`, MUST match `is_not`)
+    // - st3: live guitar tag (no ambient tag -> must NOT match `is`, MUST match `is_not`)
+    db.write(
+        Lane::Foreground,
+        "seed sound tag smart playlist test",
+        |tx| -> Result<(), droppedneedle_kernel::db::DbError> {
+            let vector = vec![0u8; 200 * 4];
+            let tags = vec![0u8; 50];
+            tx.execute_batch(
+                "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) \
+                  VALUES ('sa1', 'Sonic Artist', 'sonic artist', 'person', 1, 1); \
+                 INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+                  album_artist_name, album_artist_name_folded, album_artist_id, year, \
+                  grouping_source, created_at, updated_at) \
+                  VALUES ('sal1', 'r1', 'sal1', 'Sonic Album', 'sonic album', 'Sonic Artist', \
+                  'sonic artist', 'sa1', 2022, 'automatic', 1000, 1000); \
+                 INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+                  path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+                  artist_name, artist_name_folded, album_title, album_title_folded, \
+                  album_artist_name, album_artist_name_folded, disc_number, track_number, year, \
+                  duration_seconds, file_format, availability, ingest_source, imported_at, \
+                  membership_source) VALUES \
+                  ('st1', 'sal1', 'r1', '/m/st1.flac', 'st1.flac', 'hst1', 1000, 1, 'rev-live-1', \
+                   'Drift', 'drift', 'Sonic Artist', 'sonic artist', 'Sonic Album', 'sonic album', \
+                   'Sonic Artist', 'sonic artist', 1, 1, 2022, 200.0, 'flac', 'indexed', 'scan', 1000, 'automatic'), \
+                  ('st2', 'sal1', 'r1', '/m/st2.flac', 'st2.flac', 'hst2', 1000, 1, 'rev-live-2', \
+                   'Echo', 'echo', 'Sonic Artist', 'sonic artist', 'Sonic Album', 'sonic album', \
+                   'Sonic Artist', 'sonic artist', 1, 2, 2022, 210.0, 'flac', 'indexed', 'scan', 1000, 'automatic'), \
+                  ('st3', 'sal1', 'r1', '/m/st3.flac', 'st3.flac', 'hst3', 1000, 1, 'rev-live-3', \
+                   'Pulse', 'pulse', 'Sonic Artist', 'sonic artist', 'Sonic Album', 'sonic album', \
+                   'Sonic Artist', 'sonic artist', 1, 3, 2022, 220.0, 'flac', 'indexed', 'scan', 1000, 'automatic');",
+            )?;
+            for (tid, rev) in [("st1", "rev-live-1"), ("st2", "rev-live-2"), ("st3", "rev-live-3")]
+            {
+                tx.execute(
+                    "INSERT INTO library_sound_analyses (local_track_id, analysis_version, \
+                     stat_revision, model, outcome, vector, tags, analysed_seconds, analysed_at, \
+                     tags_indexed_version) VALUES (?1, 1, ?2, 'MSD_musicnn', 'analysed', ?3, ?4, 1.0, 1000, 1)",
+                    rusqlite::params![tid, rev, &vector, &tags],
+                )?;
+            }
+            tx.execute_batch(
+                "INSERT INTO library_track_sound_tags (local_track_id, analysis_version, tag_slug, score, stat_revision) VALUES \
+                  ('st1', 1, 'ambient', 200, 'rev-live-1'), \
+                  ('st2', 1, 'ambient', 200, 'rev-stale-old'), \
+                  ('st3', 1, 'guitar', 190, 'rev-live-3');",
+            )?;
+            Ok(())
+        },
+    )
+    .await
+    .expect("seed sound tag fixtures");
+
+    // Start with sound analysis OFF.
+    rig.config
+        .save_blocking(SoundAnalysisSettings {
+            sound_analysis_enabled: false,
+            sound_analysis_paused: false,
+        })
+        .expect("save off");
+
+    let router = request_scope(with_test_principal(
+        smart_playlists::routes()
+            .with_state(deps.clone())
+            .into_router()
+            .merge(
+                droppedneedle_catalog::local::routes()
+                    .with_state(deps)
+                    .into_router(),
+            ),
+        test_principal(&user.id, Role::User, "s-sound", SessionKind::Standard),
+    ));
+
+    let send = |method: &str, uri: &str, body: Option<Value>| {
+        let router = router.clone();
+        let method = method.to_owned();
+        let uri = uri.to_owned();
+        async move {
+            let mut builder = Request::builder().method(method.as_str()).uri(&uri);
+            let body = match body {
+                Some(json) => {
+                    builder = builder.header("content-type", "application/json");
+                    Body::from(serde_json::to_vec(&json).unwrap())
+                }
+                None => Body::empty(),
+            };
+            let res = router.oneshot(builder.body(body).unwrap()).await.unwrap();
+            let status = res.status();
+            let bytes = axum::body::to_bytes(res.into_body(), 1024 * 1024)
+                .await
+                .unwrap();
+            let json = if bytes.is_empty() {
+                Value::Null
+            } else {
+                serde_json::from_slice(&bytes).unwrap()
+            };
+            (status, json)
+        }
+    };
+
+    // Unknown sound tag must be rejected with 400.
+    let (status, _) = send(
+        "POST",
+        BASE,
+        Some(json!({
+            "name": "Bad tag",
+            "rule_group": {"match": "all", "rules": [{"field": "sound_tag", "op": "is", "value": "not_a_tag"}]}
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "unknown tag rejected");
+
+    // Create both `is` and `is_not` sound_tag playlists while sound analysis is OFF.
+    let (status, pl_is) = send(
+        "POST",
+        BASE,
+        Some(json!({
+            "name": "Ambient Is",
+            "rule_group": {"match": "all", "rules": [{"field": "sound_tag", "op": "is", "value": "ambient"}]},
+            "sort": "title",
+            "order": "asc"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "create is playlist: {pl_is}");
+    assert_eq!(
+        pl_is["track_count"], 0,
+        "sound_tag `is` must return 0 when sound analysis is OFF: {pl_is}"
+    );
+    let is_id = pl_is["id"].as_str().unwrap().to_owned();
+
+    let (status, pl_not) = send(
+        "POST",
+        BASE,
+        Some(json!({
+            "name": "Ambient IsNot",
+            "rule_group": {"match": "all", "rules": [{"field": "sound_tag", "op": "is_not", "value": "ambient"}]},
+            "sort": "title",
+            "order": "asc"
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "create is_not playlist: {pl_not}"
+    );
+    assert_eq!(
+        pl_not["track_count"], 0,
+        "sound_tag `is_not` must ALSO return 0 when sound analysis is OFF (never complement live_total): {pl_not}"
+    );
+    let not_id = pl_not["id"].as_str().unwrap().to_owned();
+
+    // Direct library track list with `rule_group` also returns 0 for both when OFF.
+    let encode_query = |raw: &str| -> String {
+        let mut out = String::with_capacity(raw.len() * 2);
+        for byte in raw.bytes() {
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+                out.push(byte as char);
+            } else {
+                out.push_str(&format!("%{byte:02X}"));
+            }
+        }
+        out
+    };
+    let is_q = encode_query(
+        &serde_json::to_string(&json!({
+            "match": "all",
+            "rules": [{"field": "sound_tag", "op": "is", "value": "ambient"}]
+        }))
+        .unwrap(),
+    );
+    let not_q = encode_query(
+        &serde_json::to_string(&json!({
+            "match": "all",
+            "rules": [{"field": "sound_tag", "op": "is_not", "value": "ambient"}]
+        }))
+        .unwrap(),
+    );
+    let (status, off_list_is) = send(
+        "GET",
+        &format!("/api/v3/library/tracks?rule_group={is_q}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{off_list_is}");
+    assert_eq!(off_list_is["total"], 0, "library tracks is while off");
+    let (status, off_list_not) = send(
+        "GET",
+        &format!("/api/v3/library/tracks?rule_group={not_q}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{off_list_not}");
+    assert_eq!(off_list_not["total"], 0, "library tracks is_not while off");
+
+    // Flip sound analysis ON without bumping `catalog_revision`: both CatalogMemo AND SmartSummaryCache
+    // must immediately reflect the live sound tags (no stale 0 cached!).
+    rig.config
+        .save_blocking(SoundAnalysisSettings {
+            sound_analysis_enabled: true,
+            sound_analysis_paused: false,
+        })
+        .expect("save on");
+
+    // Saved smart playlist summaries:
+    // - `is ambient`: ONLY `st1` (excludes stale `st2`!)
+    // - `is_not ambient`: `st2` and `st3` (complement fast-path ALSO excludes stale `st2` from ambient!)
+    let (status, on_is) = send("GET", &format!("{BASE}/{is_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{on_is}");
+    assert_eq!(
+        on_is["track_count"], 1,
+        "Seeded summary must exclude stale stat_revision row st2: {on_is}"
+    );
+    let (status, on_is_tracks) = send("GET", &format!("{BASE}/{is_id}/tracks"), None).await;
+    assert_eq!(status, StatusCode::OK, "{on_is_tracks}");
+    let is_ids: Vec<&str> = on_is_tracks["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(is_ids, vec!["st1"], "Seeded tracks: {on_is_tracks}");
+
+    let (status, on_not) = send("GET", &format!("{BASE}/{not_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{on_not}");
+    assert_eq!(
+        on_not["track_count"], 2,
+        "Complement fast-path summary must count st2 + st3 (excluding stale st2 from ambient): {on_not}"
+    );
+    let (status, on_not_tracks) = send("GET", &format!("{BASE}/{not_id}/tracks"), None).await;
+    assert_eq!(status, StatusCode::OK, "{on_not_tracks}");
+    let not_ids: Vec<&str> = on_not_tracks["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        not_ids,
+        vec!["st2", "st3"],
+        "Catalog residual tracks: {on_not_tracks}"
+    );
+
+    // Direct library tracks query also bypasses CatalogMemo and returns 1 / 2 immediately.
+    let (status, on_list_is) = send(
+        "GET",
+        &format!("/api/v3/library/tracks?rule_group={is_q}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{on_list_is}");
+    assert_eq!(
+        on_list_is["total"], 1,
+        "CatalogMemo bypassed for sound_tag is"
+    );
+    let (status, on_list_not) = send(
+        "GET",
+        &format!("/api/v3/library/tracks?rule_group={not_q}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{on_list_not}");
+    assert_eq!(
+        on_list_not["total"], 2,
+        "CatalogMemo bypassed for sound_tag is_not"
+    );
+
+    // Flip sound analysis back OFF without touching catalog_revision -> returns 0 again.
+    rig.config
+        .save_blocking(SoundAnalysisSettings {
+            sound_analysis_enabled: false,
+            sound_analysis_paused: false,
+        })
+        .expect("save off again");
+    let (status, off_again) = send("GET", &format!("{BASE}/{not_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{off_again}");
+    assert_eq!(
+        off_again["track_count"], 0,
+        "summary invalidates when flipped off"
+    );
+
+    // EXPLAIN QUERY PLAN check: smart_track_sound_tag_count uses covering index
+    // `idx_library_track_sound_tags_lookup` + PK lookup with zero full-table scans,
+    // both before and after ANALYZE populates `sqlite_stat1`.
+    let count_sql = droppedneedle_catalog::test_support::perf::rules::smart_track_sound_tag_count(
+        droppedneedle_catalog::test_support::perf::view_sql::ViewRule::Everything,
+    );
+    for with_stats in [false, true] {
+        if with_stats {
+            db.write(
+                Lane::Foreground,
+                "analyze for sound tag plan check",
+                |tx| -> Result<(), droppedneedle_kernel::db::DbError> {
+                    tx.execute_batch("ANALYZE;")?;
+                    Ok(())
+                },
+            )
+            .await
+            .expect("analyze runs");
+        }
+        let sql_text = count_sql.clone();
+        let plan = db
+            .read("explain smart_track_sound_tag_count", move |conn| {
+                let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql_text}"))?;
+                let lines = stmt
+                    .query_map(rusqlite::params![1i64, "ambient"], |row| {
+                        row.get::<_, String>(3)
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok::<_, droppedneedle_kernel::db::DbError>(lines)
+            })
+            .await
+            .expect("explain runs");
+        assert!(
+            plan.iter()
+                .any(|line| line.contains("COVERING INDEX idx_library_track_sound_tags_lookup")),
+            "with_stats={with_stats}: expected COVERING INDEX idx_library_track_sound_tags_lookup in {plan:?}"
+        );
+        assert!(
+            !plan.iter().any(|line| line.starts_with("SCAN ")),
+            "with_stats={with_stats}: unexpected full-table SCAN in {plan:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn sound_tag_memo_skips_stale_snapshot_after_sound_revision_advances() {
+    use droppedneedle_catalog::local::{
+        rules::TrackRuleGroup,
+        stores::{After, TrackFilter, TrackRulesFilter, TrackSort},
+        view::LibraryView,
+    };
+    use droppedneedle_catalog::test_support::perf::{
+        CatalogMemoPerfExt as _, LocalCatalogPerfExt as _, Seen,
+        rules::{SmartSort, list_smart_tracks_on_conn, smart_track_letters_on_conn},
+    };
+    use droppedneedle_kernel::db::{Lane, notify_on_commit, topics};
+
+    let rig = AuthRig::new("smart-sound-memo-race").await;
+    let user = rig.seed_user("race-ada", Role::User).await;
+    let db = &rig.platform.db;
+    let catalog = LocalCatalog::new(db.clone());
+
+    // Seed 3 live tracks on a live album + 1 indexed track on a retired album.
+    // Initially t1, t2 (live) and t_ret (retired album) carry `ambient`.
+    db.write(
+        Lane::Foreground,
+        "seed sound memo race fixtures",
+        |tx| -> Result<(), droppedneedle_kernel::db::DbError> {
+            let vector = vec![0u8; 200 * 4];
+            let tags = vec![0u8; 50];
+            tx.execute_batch(
+                "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) \
+                  VALUES ('ra1', 'Race Artist', 'race artist', 'person', 1, 1); \
+                 INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+                  album_artist_name, album_artist_name_folded, album_artist_id, year, \
+                  grouping_source, created_at, updated_at) VALUES \
+                  ('ral1', 'r1', 'ral1', 'Live Album', 'live album', 'Race Artist', \
+                   'race artist', 'ra1', 2022, 'automatic', 1000, 1000), \
+                  ('ral_ret', 'r1', 'ral_ret', 'Retired Album', 'retired album', 'Race Artist', \
+                   'race artist', 'ra1', 2022, 'automatic', 1000, 1000); \
+                 UPDATE local_albums SET retired_into_album_id = 'ral1' WHERE id = 'ral_ret'; \
+                 INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+                  path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+                  artist_name, artist_name_folded, album_title, album_title_folded, \
+                  album_artist_name, album_artist_name_folded, disc_number, track_number, year, \
+                  duration_seconds, file_format, availability, ingest_source, imported_at, \
+                  membership_source) VALUES \
+                  ('rt1', 'ral1', 'r1', '/m/rt1.flac', 'rt1.flac', 'hrt1', 1000, 1, 'rev-1', \
+                   'Alpha', 'alpha', 'Race Artist', 'race artist', 'Live Album', 'live album', \
+                   'Race Artist', 'race artist', 1, 1, 2022, 200.0, 'flac', 'indexed', 'scan', 1000, 'automatic'), \
+                  ('rt2', 'ral1', 'r1', '/m/rt2.flac', 'rt2.flac', 'hrt2', 1000, 1, 'rev-2', \
+                   'Beta', 'beta', 'Race Artist', 'race artist', 'Live Album', 'live album', \
+                   'Race Artist', 'race artist', 1, 2, 2022, 200.0, 'flac', 'indexed', 'scan', 1000, 'automatic'), \
+                  ('rt3', 'ral1', 'r1', '/m/rt3.flac', 'rt3.flac', 'hrt3', 1000, 1, 'rev-3', \
+                   'Gamma', 'gamma', 'Race Artist', 'race artist', 'Live Album', 'live album', \
+                   'Race Artist', 'race artist', 1, 3, 2022, 200.0, 'flac', 'indexed', 'scan', 1000, 'automatic'), \
+                  ('rt_ret', 'ral_ret', 'r1', '/m/rt_ret.flac', 'rt_ret.flac', 'hrt_ret', 1000, 1, 'rev-ret', \
+                   'Ghost', 'ghost', 'Race Artist', 'race artist', 'Retired Album', 'retired album', \
+                   'Race Artist', 'race artist', 1, 1, 2022, 200.0, 'flac', 'indexed', 'scan', 1000, 'automatic');",
+            )?;
+            for (tid, rev) in [
+                ("rt1", "rev-1"),
+                ("rt2", "rev-2"),
+                ("rt3", "rev-3"),
+                ("rt_ret", "rev-ret"),
+            ] {
+                tx.execute(
+                    "INSERT INTO library_sound_analyses (local_track_id, analysis_version, \
+                     stat_revision, model, outcome, vector, tags, analysed_seconds, analysed_at, \
+                     tags_indexed_version) VALUES (?1, 1, ?2, 'MSD_musicnn', 'analysed', ?3, ?4, 1.0, 1000, 1)",
+                    rusqlite::params![tid, rev, &vector, &tags],
+                )?;
+            }
+            tx.execute_batch(
+                "INSERT INTO library_track_sound_tags (local_track_id, analysis_version, tag_slug, score, stat_revision) VALUES \
+                  ('rt1', 1, 'ambient', 220, 'rev-1'), \
+                  ('rt2', 1, 'ambient', 220, 'rev-2'), \
+                  ('rt_ret', 1, 'ambient', 220, 'rev-ret');",
+            )?;
+            notify_on_commit(topics::SOUND);
+            Ok(())
+        },
+    )
+    .await
+    .expect("seed fixtures");
+
+    let group: TrackRuleGroup = serde_json::from_value(json!({
+        "match": "all",
+        "rules": [{"field": "sound_tag", "op": "is", "value": "ambient"}]
+    }))
+    .expect("valid sound_tag group");
+    let filter = TrackFilter {
+        rules: Some(TrackRulesFilter {
+            user_id: user.id.clone(),
+            group,
+            now_ms: 1_000,
+            sound_enabled: true,
+        }),
+        ..TrackFilter::default()
+    };
+    let (short, filter_values) = catalog
+        .track_filter(&filter)
+        .await
+        .expect("track_filter")
+        .expect("non-empty search");
+
+    let memo = catalog.catalog_memo();
+    let sound_rev_before = memo.sound_revision();
+    assert!(
+        sound_rev_before.is_some(),
+        "catalog memo tracks topics::SOUND"
+    );
+
+    // Pin a WAL read snapshot at T0 (2 live ambient tracks; rt_ret on retired album is excluded).
+    let (snap_tx, snap_rx) = tokio::sync::oneshot::channel::<()>();
+    let (write_tx, write_rx) = std::sync::mpsc::channel::<()>();
+
+    let db_reader = db.clone();
+    let memo_reader = memo.clone();
+    let filter_reader = filter.clone();
+    let user_reader = user.id.clone();
+    let reader = tokio::spawn(async move {
+        db_reader
+            .read("pin wal snapshot for sound memo race", move |conn| {
+                // First SQL statement opens and pins the BEGIN DEFERRED WAL snapshot at T0.
+                let _: i64 =
+                    conn.query_row("SELECT COUNT(*) FROM local_tracks", [], |row| row.get(0))?;
+                let seen = Seen::everything();
+                let _ = snap_tx.send(());
+                write_rx
+                    .recv()
+                    .expect("writer signals commit while T0 snapshot is open");
+                let page = list_smart_tracks_on_conn(
+                    conn,
+                    &seen,
+                    &memo_reader,
+                    sound_rev_before,
+                    &user_reader,
+                    &filter_reader,
+                    short,
+                    filter_values.clone(),
+                    SmartSort::Title,
+                    false,
+                    1,
+                    &After::default(),
+                )?;
+                let letters = smart_track_letters_on_conn(
+                    conn,
+                    &seen,
+                    &memo_reader,
+                    sound_rev_before,
+                    &user_reader,
+                    &filter_reader,
+                    short,
+                    filter_values,
+                    TrackSort::Title,
+                )?;
+                Ok::<_, droppedneedle_kernel::db::DbError>((page.total, letters))
+            })
+            .await
+            .expect("pinned T0 read succeeds")
+    });
+
+    snap_rx.await.expect("T0 WAL snapshot pinned");
+
+    // While the T0 snapshot is open, commit a 3rd live ambient tag and advance topics::SOUND.
+    db.write(
+        Lane::Foreground,
+        "advance sound tag while T0 snapshot open",
+        |tx| -> Result<(), droppedneedle_kernel::db::DbError> {
+            tx.execute(
+                "INSERT INTO library_track_sound_tags (local_track_id, analysis_version, tag_slug, score, stat_revision) \
+                 VALUES ('rt3', 1, 'ambient', 220, 'rev-3')",
+                [],
+            )?;
+            notify_on_commit(topics::SOUND);
+            Ok(())
+        },
+    )
+    .await
+    .expect("commit T1 sound tag");
+
+    assert_ne!(
+        memo.sound_revision(),
+        sound_rev_before,
+        "topics::SOUND must advance after T1 commit"
+    );
+    write_tx.send(()).expect("release T0 reader");
+
+    let (t0_total, t0_letters) = reader.await.expect("reader task completes");
+    assert_eq!(
+        t0_total, 2,
+        "T0 snapshot sees 2 live ambient tracks (excluding rt_ret on retired album)"
+    );
+    assert_eq!(
+        t0_letters.iter().sum::<u64>(),
+        2,
+        "T0 snapshot letters sum to 2"
+    );
+    assert_eq!(
+        memo.counted_len(),
+        0,
+        "stale T0 snapshot must NOT populate CatalogMemo after topics::SOUND advanced"
+    );
+
+    // Subsequent normal reads at T1 must see all 3 live ambient tracks (not poisoned 2!)
+    // and populate CatalogMemo cleanly under the T1 sound revision.
+    let t1_page = catalog
+        .list_tracks(
+            &LibraryView::everything(),
+            &filter,
+            TrackSort::Title,
+            false,
+            1,
+            &After::default(),
+        )
+        .await
+        .expect("T1 list_tracks");
+    assert_eq!(
+        t1_page.total, 3,
+        "T1 list_tracks must see all 3 live ambient tracks (no cache poisoning)"
+    );
+    let t1_letters = catalog
+        .track_letters(&LibraryView::everything(), &filter, TrackSort::Title)
+        .await
+        .expect("T1 track_letters");
+    assert_eq!(
+        t1_letters.iter().sum::<u64>(),
+        3,
+        "T1 track_letters must see all 3 live ambient tracks"
+    );
+    assert_eq!(
+        memo.counted_len(),
+        2,
+        "T1 reads cache both track total and track letters in CatalogMemo"
+    );
+}
+
+/// Mastering Smart Playlist rules (`dynamic_range`, `loudness_range`, `true_peak`,
+/// `plr`, `audio_health`), `DynamicRange` sort (NULLs last), `SoundTag` summary
+/// fast-path, and audio specs on `SuggestionTrack` + `SearchTrackDetail`.
+#[tokio::test]
+async fn mastering_rules_dynamic_range_sort_sound_tag_summary_and_audio_specs() {
+    let app = TestApp::start("mastering-smart-playlists").await;
+    app.state()
+        .settings
+        .service()
+        .save(
+            droppedneedle_kernel::runtime_config::sections::SoundAnalysisSettings {
+                sound_analysis_enabled: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("enable sound analysis");
+    let ada = app.login_user("mastering-ada").await;
+    let auth = [("authorization", ada.authorization.as_str())];
+
+    app.seed(
+        "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at)
+         VALUES ('m-art', 'Mastering Artist', 'mastering artist', 'group', 1, 1);
+         INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, album_artist_id,
+             album_artist_name, album_artist_name_folded, grouping_source, created_at, updated_at)
+         VALUES ('m-alb', 'r1', 'm-alb', 'Mastering Album', 'mastering album', 'm-art',
+             'Mastering Artist', 'mastering artist', 'automatic', 1, 1);
+         INSERT INTO local_album_artists (local_album_id, position, local_artist_id, role)
+         VALUES ('m-alb', 0, 'm-art', 'main');
+         INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path,
+             path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+             artist_name, artist_name_folded, album_title, album_title_folded,
+             availability, file_format, bit_depth, bit_rate, sample_rate, channels,
+             ingest_source, imported_at, membership_source)
+         VALUES
+             ('mt-hi', 'm-alb', 'r1', '/m/hi.flac', 'hi.flac', 'mh1', 1000, 1, 'r1',
+              'Dynamic Jewel', 'dynamic jewel', 'Mastering Artist', 'mastering artist',
+              'Mastering Album', 'mastering album', 'indexed', 'flac', 24, 2400, 96000, 2, 'scan', 1000, 'automatic'),
+             ('mt-lo', 'm-alb', 'r1', '/m/lo.flac', 'lo.flac', 'mh2', 1000, 1, 'r2',
+              'Loud Master', 'loud master', 'Mastering Artist', 'mastering artist',
+              'Mastering Album', 'mastering album', 'indexed', 'flac', 16, 900, 44100, 2, 'scan', 1000, 'automatic'),
+             ('mt-aiff', 'm-alb', 'r1', '/m/aiff.aiff', 'aiff.aiff', 'mh3', 1000, 1, 'r3',
+              'Unmeasured AIFF', 'unmeasured aiff', 'Mastering Artist', 'mastering artist',
+              'Mastering Album', 'mastering album', 'indexed', 'aiff', 16, 1411, 44100, 2, 'scan', 1000, 'automatic'),
+             ('mt-tie', 'm-alb', 'r1', '/m/tie.flac', 'tie.flac', 'mh4', 1000, 1, 'r4',
+              'Dynamic Tie', 'dynamic tie', 'Mastering Artist', 'mastering artist',
+              'Mastering Album', 'mastering album', 'indexed', 'flac', 16, 900, 44100, 2, 'scan', 1000, 'automatic'),
+             ('mt-quiet', 'm-alb', 'r1', '/m/quiet.flac', 'quiet.flac', 'mh5', 1000, 1, 'r5',
+              'Whisper Quiet', 'whisper quiet', 'Mastering Artist', 'mastering artist',
+              'Mastering Album', 'mastering album', 'indexed', 'flac', 16, 900, 44100, 2, 'scan', 1000, 'automatic');
+         INSERT INTO local_track_artists (local_track_id, position, local_artist_id, role)
+         VALUES ('mt-hi', 0, 'm-art', 'main'), ('mt-lo', 0, 'm-art', 'main'), ('mt-aiff', 0, 'm-art', 'main'),
+                ('mt-tie', 0, 'm-art', 'main'), ('mt-quiet', 0, 'm-art', 'main');
+         INSERT INTO library_loudness_measurements (local_track_id, stat_revision, outcome,
+             peak, blocks, measure_version, measured_at, dr_score, lra_lu, true_peak_dbtp,
+             plr_db, flac_md5_status, transcode_verdict, bit_depth_padded)
+         VALUES
+             ('mt-hi', 'r1', 'measured', 0.85, X'01', 3, 2000, 14.2, 9.5, -1.2, 15.8, 'pass', 'clean', 0),
+             ('mt-lo', 'r2', 'measured', 0.99, X'01', 3, 2000, 4.5, 3.1, 0.3, -3.0, 'pass', 'suspect', 1),
+             ('mt-tie', 'r4', 'measured', 0.85, X'01', 3, 2000, 14.2, 7.0, -2.0, 72.0, 'pass', 'clean', 0),
+             ('mt-quiet', 'r5', 'measured', 0.001, X'01', 3, 2000, 9.0, 4.0, -75.0, 10.0, 'pass', 'clean', 0);
+         INSERT INTO library_track_sound_tags (local_track_id, analysis_version, tag_slug, score, stat_revision)
+         VALUES ('mt-hi', 1, 'acoustic', 240, 'r1');"
+            .to_owned(),
+    )
+    .await;
+
+    // 1. DynamicRange + PLR + TruePeak + LoudnessRange + AudioHealth rules.
+    for (name, rule, expected_ids) in [
+        (
+            "High DR",
+            json!({"field": "dynamic_range", "op": "at_least", "value": 12}),
+            vec!["mt-hi", "mt-tie"],
+        ),
+        (
+            "Wide LRA",
+            json!({"field": "loudness_range", "op": "at_least", "value": 8}),
+            vec!["mt-hi"],
+        ),
+        (
+            "Clipping True Peak",
+            json!({"field": "true_peak", "op": "at_least", "value": 0}),
+            vec!["mt-lo"],
+        ),
+        (
+            "Quiet True Peak Below UI Floor",
+            json!({"field": "true_peak", "op": "at_most", "value": -10}),
+            vec!["mt-quiet"],
+        ),
+        (
+            "High PLR Above UI Ceiling",
+            json!({"field": "plr", "op": "at_least", "value": 50}),
+            vec!["mt-tie"],
+        ),
+        (
+            "Low PLR Below Zero",
+            json!({"field": "plr", "op": "at_most", "value": 5}),
+            vec!["mt-lo"],
+        ),
+        (
+            "Verified Lossless",
+            json!({"field": "audio_health", "value": "verified_lossless"}),
+            vec!["mt-hi", "mt-tie", "mt-quiet"],
+        ),
+        (
+            "Suspect Transcode",
+            json!({"field": "audio_health", "value": "suspect_transcode"}),
+            vec!["mt-lo"],
+        ),
+        (
+            "Padded Bit Depth",
+            json!({"field": "audio_health", "value": "padded_bit_depth"}),
+            vec!["mt-lo"],
+        ),
+        (
+            "Lossless includes AIFF",
+            json!({"field": "lossless", "value": true}),
+            vec!["mt-hi", "mt-tie", "mt-quiet", "mt-lo", "mt-aiff"],
+        ),
+        (
+            "SoundTag summary fast-path",
+            json!({"field": "sound_tag", "op": "is", "value": "acoustic"}),
+            vec!["mt-hi"],
+        ),
+    ] {
+        let (st, created) = app
+            .call(
+                "POST",
+                BASE,
+                &auth,
+                Some(json!({
+                    "name": name,
+                    "rule_group": { "match": "all", "rules": [rule] },
+                    "sort": "dynamic_range",
+                    "order": "desc",
+                    "limit": null,
+                })),
+            )
+            .await;
+        assert_eq!(st, StatusCode::CREATED, "{name}: {created}");
+        let id = created["id"].as_str().unwrap();
+        let (st, tracks) = app
+            .call("GET", &format!("{BASE}/{id}/tracks"), &auth, None)
+            .await;
+        assert_eq!(st, StatusCode::OK, "{name}: {tracks}");
+        let got: Vec<&str> = tracks["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(got, expected_ids, "rule {name} ordering/match");
+        // Check summary count (exercises SoundTag fast-path too).
+        let (st, listed) = app.call("GET", BASE, &auth, None).await;
+        assert_eq!(st, StatusCode::OK, "{listed}");
+        let summary = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == id)
+            .expect("summary present");
+        assert_eq!(
+            summary["track_count"].as_u64(),
+            Some(expected_ids.len() as u64),
+            "summary count for {name}"
+        );
+    }
+
+    // 1b. Multi-page limit=1 cursor walk across DR ties (`14.2`, `14.2`) and
+    // NULL (`mt-aiff`) in BOTH `desc` and `asc` for `SmartPlaylistSort::DynamicRange`.
+    for (order, expected) in [
+        (
+            "desc",
+            vec!["mt-hi", "mt-tie", "mt-quiet", "mt-lo", "mt-aiff"],
+        ),
+        (
+            "asc",
+            vec!["mt-lo", "mt-quiet", "mt-hi", "mt-tie", "mt-aiff"],
+        ),
+    ] {
+        let (st, created) = app
+            .call(
+                "POST",
+                BASE,
+                &auth,
+                Some(json!({
+                    "name": format!("DR Cursor Walk {order}"),
+                    "rule_group": { "match": "all", "rules": [{"field": "lossless", "value": true}] },
+                    "sort": "dynamic_range",
+                    "order": order,
+                    "limit": null,
+                })),
+            )
+            .await;
+        assert_eq!(st, StatusCode::CREATED, "{order}: {created}");
+        let id = created["id"].as_str().unwrap();
+        let mut collected = Vec::new();
+        let mut cursor: Option<String> = None;
+        for step in 0..10 {
+            let uri = match &cursor {
+                Some(c) => format!("{BASE}/{id}/tracks?limit=1&cursor={c}"),
+                None => format!("{BASE}/{id}/tracks?limit=1"),
+            };
+            let (st, page) = app.call("GET", &uri, &auth, None).await;
+            assert_eq!(st, StatusCode::OK, "order={order} step={step}: {page}");
+            let items = page["items"].as_array().unwrap();
+            assert_eq!(items.len(), 1, "order={order} step={step} page={page}");
+            collected.push(items[0]["id"].as_str().unwrap().to_owned());
+            cursor = page["next_cursor"].as_str().map(str::to_owned);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        let expected_owned: Vec<String> = expected.into_iter().map(str::to_owned).collect();
+        assert_eq!(
+            collected, expected_owned,
+            "DR limit=1 cursor walk ({order}) must walk ties cleanly with NULLs last"
+        );
+    }
+
+    // 2. Audio specs on SearchTrackDetail and SuggestionTrack.
+    let (st, search) = app
+        .call("GET", "/api/v3/search?q=Dynamic%20Jewel", &auth, None)
+        .await;
+    assert_eq!(st, StatusCode::OK, "{search}");
+    let hit = search["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "mt-hi")
+        .expect("search hit mt-hi");
+    assert_eq!(hit["track"]["bit_depth"], 24);
+    assert_eq!(hit["track"]["bit_rate"], 2400);
+    assert_eq!(hit["track"]["sample_rate"], 96000);
+    assert_eq!(hit["track"]["channels"], 2);
+
+    let (st, sug) = app
+        .call("GET", "/api/v3/library/suggestions?limit=10", &auth, None)
+        .await;
+    assert_eq!(st, StatusCode::OK, "{sug}");
+    if let Some(item) = sug["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "mt-hi")
+    {
+        assert_eq!(item["bit_depth"], 24);
+        assert_eq!(item["bit_rate"], 2400);
+        assert_eq!(item["sample_rate"], 96000);
+        assert_eq!(item["channels"], 2);
+    }
+
+    app.stop().await;
 }

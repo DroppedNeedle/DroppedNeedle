@@ -1,7 +1,8 @@
 import { tick } from 'svelte';
 import { page } from 'vitest/browser';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '$lib/queries/QueryClient';
+import { pendingLinks } from '$lib/features/profile/state/pendingLinks.svelte';
 import { fakeApi } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 
@@ -18,6 +19,11 @@ const linked = (service: string) => ({
 });
 
 describe('a media server row on Profile', () => {
+	afterEach(() => {
+		pendingLinks.setPlex(null);
+		vi.restoreAllMocks();
+	});
+
 	it('asks a refused login to sign in again until it is signed in again', async () => {
 		let refused = true;
 		const status = (reconnect: boolean) => ({
@@ -95,5 +101,40 @@ describe('a media server row on Profile', () => {
 		await expect.element(page.getByText('Not set up on this server')).toBeVisible();
 		await page.getByRole('button', { name: 'Plex' }).click();
 		await expect.element(page.getByRole('button', { name: 'Disconnect' })).toBeVisible();
+	});
+
+	it('refuses a non-http(s) Plex auth_url without opening a popup or stranding the row in Waiting', async () => {
+		const open = vi.spyOn(window, 'open').mockReturnValue(null);
+		fakeApi({
+			'GET /api/v3/me/connections': { connections: [] },
+			'GET /api/v3/remotes/{source}/connection': {
+				source: 'plex',
+				configured: true,
+				connected: false,
+				link: 'none',
+				account_label: '',
+				server_url: 'https://plex.example'
+			},
+			'POST /api/v3/auth/plex/start/link': {
+				pin_id: 77,
+				pin_secret: 'sec-77',
+				authorize_url: 'javascript:alert(1)'
+			}
+		});
+		await renderWithQuery(ProfileRowTestHarness, {
+			section: 'accounts',
+			row: MediaServerRow,
+			props: { source: 'plex', block: 'my-plex' }
+		});
+
+		await page.getByRole('button', { name: 'Plex' }).click();
+		await page.getByRole('button', { name: 'Connect Plex' }).click();
+
+		await expect
+			.element(page.getByRole('alert'))
+			.toHaveTextContent('Could not start Plex sign-in.');
+		expect(open).not.toHaveBeenCalled();
+		expect(pendingLinks.plex).toBeNull();
+		await expect.element(page.getByText('Waiting', { exact: true })).not.toBeInTheDocument();
 	});
 });

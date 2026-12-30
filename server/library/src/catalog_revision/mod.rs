@@ -11,18 +11,23 @@
 
 pub(crate) mod sql;
 
+use droppedneedle_kernel::db::{notify_on_commit, topics};
 use rusqlite::Connection;
 
 /// Move the catalog revision in the caller's transaction; returns the new
 /// value.
 pub(crate) fn bump_catalog(conn: &Connection) -> rusqlite::Result<i64> {
-    conn.prepare_cached(sql::BUMP.text())?
-        .query_row([], |row| row.get(0))
+    let revision = conn
+        .prepare_cached(sql::BUMP.text())?
+        .query_row([], |row| row.get(0))?;
+    notify_on_commit(topics::CATALOG);
+    Ok(revision)
 }
 
 /// Raise the catalog revision to at least `floor` in the caller's
 /// transaction; a counter already there stays as it is.
 pub(crate) fn raise_catalog(conn: &Connection, floor: i64) -> rusqlite::Result<()> {
     conn.prepare_cached(sql::RAISE.text())?.execute([floor])?;
+    notify_on_commit(topics::CATALOG);
     Ok(())
 }

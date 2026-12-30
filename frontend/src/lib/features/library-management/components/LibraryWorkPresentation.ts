@@ -110,7 +110,7 @@ export function libraryWorkHref(item: LibraryWorkItem): string {
 		return withBasePath('/library/management?tab=organize');
 	}
 	if (item.kind === 'recovery') return withBasePath('/library/management?tab=organize');
-	return withBasePath('/library/management?tab=scanning');
+	return withBasePath('/library/management?tab=activity');
 }
 
 export function libraryWorkContext(item: LibraryWorkItem): string | null {

@@ -47,6 +47,7 @@ use droppedneedle_auth::session::client_ip::ClientIp;
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::config::TrustedProxies;
 use droppedneedle_kernel::mount::CompatRoutes;
+use droppedneedle_providers::soundiiz::SoundiizClient;
 
 /// Stamp the compat CORS headers on a response. The app also stamps every
 /// answer on a compat path, so native 404/405s there are indistinguishable
@@ -438,37 +439,63 @@ fn label_token(request: &Request) -> Option<String> {
     extract_token(&query.request(request.headers()))
 }
 
-/// Map a rendered Subsonic outcome onto a response. Non-empty bodies
-/// without a `Content-Length` stream unsized (transcodes: estimate off
-/// means no length on the wire); empty bodies stay sized.
+/// Empty body with no exact size hint so axum does not stamp `Content-Length: 0`
+/// on `HEAD` transcodes or `204`/`304` responses that intentionally omit it.
+pub(crate) fn unsized_empty_body() -> Body {
+    Body::from_stream(futures_util::stream::empty::<
+        Result<axum::body::Bytes, std::convert::Infallible>,
+    >())
+}
+
+/// Map a rendered Subsonic outcome onto a response. Buffered `HEAD` answers
+/// carry exact `Content-Length` unless the handler already set it or the status
+/// forbids a length (`204`/`304`); live streams carry no synthetic length.
 pub fn rendered_response(rendered: &Rendered, head_only: bool) -> Response {
     let status = StatusCode::from_u16(rendered.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let mut builder = Response::builder().status(status);
     let live = rendered.stream.as_ref().and_then(|stream| stream.take());
-    let mut sized = head_only || (rendered.body.is_empty() && live.is_none());
+    let no_length_status = matches!(status, StatusCode::NOT_MODIFIED | StatusCode::NO_CONTENT);
+    let mut has_content_length = false;
+    let mut has_content_type = false;
     for (name, value) in &rendered.headers {
         if name.eq_ignore_ascii_case("content-length") {
-            sized = true;
+            has_content_length = true;
+        }
+        if name.eq_ignore_ascii_case("content-type") {
+            has_content_type = true;
         }
         builder = builder.header(name.as_str(), value.as_str());
     }
-    if let Ok(content_type) = rendered.content_type.parse::<axum::http::HeaderValue>() {
+    if !has_content_type
+        && !no_length_status
+        && !rendered.content_type.is_empty()
+        && let Ok(content_type) = rendered.content_type.parse::<axum::http::HeaderValue>()
+    {
         builder = builder.header(axum::http::header::CONTENT_TYPE, content_type);
     }
     let body = if head_only {
-        if !sized {
+        if !has_content_length && !no_length_status && live.is_none() && !rendered.body.is_empty() {
             builder = builder.header(
                 axum::http::header::CONTENT_LENGTH,
                 rendered.body.len().to_string(),
             );
+            has_content_length = true;
         }
-        Body::empty()
+        if has_content_length {
+            Body::empty()
+        } else {
+            unsized_empty_body()
+        }
     } else if let Some(chunks) = live {
         // Streamed audio; a Content-Length header, when set, is exact.
         Body::from_stream(chunks)
-    } else if sized {
+    } else if no_length_status {
+        unsized_empty_body()
+    } else if has_content_length || rendered.body.is_empty() {
         Body::from(rendered.body.clone())
     } else {
+        // Unsized body keeps axum from stamping Content-Length on buffered
+        // responses whose handler did not emit one (Subsonic XML/JSON goldens).
         let bytes = rendered.body.clone();
         Body::from_stream(futures_util::stream::once(async move {
             Ok::<_, std::convert::Infallible>(bytes)
@@ -502,11 +529,14 @@ pub struct SubsonicState {
     pub listener: ListenerConfig,
     /// Wall time, stamped on each request.
     pub clock: Arc<dyn Clock>,
+    /// Soundiiz import links, for a share page's "Save to" press.
+    pub soundiiz: SoundiizClient,
 }
 
 impl SubsonicState {
     /// Wrap the verifier, store, audio, the limits layer's buckets, clock
-    /// origin and app passwords, listener and wall clock.
+    /// origin and app passwords, listener and the Soundiiz client; wall
+    /// time is the store's clock.
     pub fn new(
         verifier: SubsonicVerifier,
         store: SubsonicStore,
@@ -514,10 +544,11 @@ impl SubsonicState {
         settings: LiveSettings,
         limits: &CompatLimits,
         listener: ListenerConfig,
-        clock: Arc<dyn Clock>,
+        soundiiz: SoundiizClient,
     ) -> Self {
         Self {
             verifier,
+            clock: store.clock().clone(),
             store,
             audio,
             settings,
@@ -525,7 +556,7 @@ impl SubsonicState {
             started: limits.started.clone(),
             passwords: limits.passwords.clone(),
             listener,
-            clock,
+            soundiiz,
         }
     }
 
@@ -552,7 +583,10 @@ pub fn subsonic_routes(state: SubsonicState) -> CompatRoutes {
         )
         .at(picture::PATH, get(subsonic_picture).head(subsonic_picture))
         .at("/share/fonts/{file}", get(share_font).head(share_font))
-        .at("/share/{token}", get(share_page).head(share_page))
+        .at(
+            "/share/{token}",
+            get(share_page).head(share_page).post(share_save),
+        )
         .at("/share/{token}/{index}", get(share_song).head(share_song))
         .at(
             "/share/{token}/{index}/cover",
@@ -658,6 +692,56 @@ async fn share_page(
         )
         .await,
         head,
+    )
+}
+
+/// Longest "Save to" form body read: one short field.
+const SAVE_BODY_BYTES: usize = 64;
+
+/// A "Save to" press on a share's page (see [`share::save`]): a 303 to a
+/// Soundiiz import link, or the same empty 404 as every refusal.
+async fn share_save(
+    State(state): State<SubsonicState>,
+    path: Result<Path<Vec<String>>, axum::extract::rejection::PathRejection>,
+    RawQuery(raw_query): RawQuery,
+    request: Request,
+) -> Response {
+    let settings = state.settings.subsonic();
+    if !settings.shares_enabled || !settings.share_saves_enabled {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Some((id, None, sig)) = share_parts(path, raw_query.as_deref()) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if state.store.share_links().open(&id, &sig).is_none() {
+        tracing::debug!("share link refused: signature does not match");
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let form_content_type = header(request.headers(), "content-type")
+        .and_then(|value| value.split(';').next())
+        .map(str::trim)
+        .is_some_and(|ct| ct.eq_ignore_ascii_case("application/x-www-form-urlencoded"));
+    if !form_content_type {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Ok(body) = axum::body::to_bytes(request.into_body(), SAVE_BODY_BYTES).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Some(to) = share::save_to(&body) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    share_response(
+        share::save(
+            &state.store,
+            &state.soundiiz,
+            &settings,
+            &id,
+            &sig,
+            to,
+            share_address(&state.settings, &state.listener, None).as_deref(),
+        )
+        .await,
+        false,
     )
 }
 
@@ -967,6 +1051,7 @@ async fn subsonic_dispatch(
         method: method.clone(),
         range: conditions.range.map(str::to_owned),
         if_match: conditions.if_match.map(std::borrow::Cow::into_owned),
+        if_none_match: conditions.if_none_match.map(std::borrow::Cow::into_owned),
         if_range: conditions.if_range.map(str::to_owned),
         content_type: Some(content_type.to_owned()).filter(|mime| !mime.is_empty()),
         body,

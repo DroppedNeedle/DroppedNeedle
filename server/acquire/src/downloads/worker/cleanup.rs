@@ -5,21 +5,25 @@ use std::time::{Duration, Instant};
 
 use super::{DownloadWorker, Pass};
 use crate::downloads::recovery::{FAILOVER_CLAIM_LIMIT, FAILOVER_LEASE_SECONDS};
-use crate::downloads::sources::{OrphanOwnership, SourceHandle};
+use crate::downloads::source_tag::SourceTag;
+use crate::downloads::sources::{SourceHandle, soulseek_scopes, soulseek_scopes_conflict};
 use crate::downloads::state::{AttemptDisposition, AttemptState, TaskStatus};
 use crate::downloads::store::{AttemptRow, StoreError};
 use crate::reason::Reason;
+
+/// Delay before re-checking a cleanup postponed for a live Soulseek sibling.
+const SIBLING_POSTPONE_SECONDS: f64 = 300.0;
 
 /// How long a failed download's files are kept for "Retry import" (90
 /// days).
 const KEPT_FILES_SECONDS: f64 = 90.0 * 86_400.0;
 
 /// Service health key of the cleanup warning.
-const CLEANUP_HEALTH_SERVICE: &str = "acquisition_cleanup";
+pub(super) const CLEANUP_HEALTH_SERVICE: &str = "acquisition_cleanup";
 
 /// How long the cleanup warning outlives the pass that reported it, so it
-/// lapses once the worker stops.
-const CLEANUP_HEALTH_TTL: Duration = Duration::from_secs(90);
+/// lapses once the worker stops (longer than the 10-minute idle ceiling).
+const CLEANUP_HEALTH_TTL: Duration = Duration::from_secs(720);
 
 impl DownloadWorker {
     /// Claim due cleanup rows and settle them: abort a cancelled task's
@@ -50,7 +54,7 @@ impl DownloadWorker {
     /// Show downloads whose source files keep failing to clear on service
     /// health, or clear the warning once none are left. A read failure
     /// leaves the entry as it is.
-    async fn report_cleanup_health(&self) {
+    pub(super) async fn report_cleanup_health(&self) {
         let Some(count) = self
             .read_step("downloads.cleanup_count", |store| {
                 store.cleanup_warning_count()
@@ -121,6 +125,55 @@ impl DownloadWorker {
             job_name: attempt.job_name.clone(),
             ..SourceHandle::new(attempt.source.clone())
         });
+        if attempt.source == SourceTag::Soulseek {
+            let scopes = soulseek_scopes(&handle);
+            if !scopes.is_empty() {
+                let conflict =
+                    if self.in_flight_soulseek_conflict(&attempt.task_id, &scopes) {
+                        true
+                    } else {
+                        match self
+                            .journal
+                            .read_active_slskd_handles_except_attempt(&attempt.id)
+                            .await
+                        {
+                            Ok(siblings) => siblings.into_iter().any(|json| {
+                                match serde_json::from_str::<SourceHandle>(&json) {
+                                    Ok(sibling) => soulseek_scopes_conflict(
+                                        &scopes,
+                                        &soulseek_scopes(&sibling),
+                                    ),
+                                    Err(error) => {
+                                        tracing::warn!(
+                                            attempt_id = %attempt.id,
+                                            %error,
+                                            "active slskd sibling handle does not decode"
+                                        );
+                                        false
+                                    }
+                                }
+                            }),
+                            Err(error) => {
+                                tracing::warn!(
+                                    attempt_id = %attempt.id,
+                                    %error,
+                                    "active slskd sibling check failed; skipping cleanup pass"
+                                );
+                                return;
+                            }
+                        }
+                    };
+                if conflict {
+                    tracing::info!(
+                        attempt_id = %attempt.id,
+                        task_id = %attempt.task_id,
+                        "cleanup postponed: active Soulseek sibling shares peer folder"
+                    );
+                    self.postpone_cleanup(attempt, now).await;
+                    return;
+                }
+            }
+        }
         let Some(source) = pass.source_for(&attempt.source) else {
             // No adapter for this source: defer with backoff rather than
             // spinning on a row this worker can never settle.
@@ -227,6 +280,18 @@ impl DownloadWorker {
         let revision = attempt.row_revision;
         self.step("downloads.cleanup_defer", move |store| {
             store.record_cleanup_failure(&attempt_id, revision, code, now)
+        })
+        .await;
+    }
+
+    /// Postpone one cleanup row without incrementing `cleanup_failures` while
+    /// an active or preserved Soulseek sibling still uses the shared folder.
+    async fn postpone_cleanup(&self, attempt: &AttemptRow, now: f64) {
+        let attempt_id = attempt.id.clone();
+        let revision = attempt.row_revision;
+        let next_retry = now + SIBLING_POSTPONE_SECONDS;
+        self.step("downloads.cleanup_postpone", move |store| {
+            store.postpone_cleanup(&attempt_id, revision, next_retry, now)
         })
         .await;
     }

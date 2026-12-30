@@ -17,6 +17,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use droppedneedle_kernel::text::is_mbid;
 use serde::Deserialize as _;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
@@ -1355,13 +1356,4 @@ fn validate_event_seen(
             ));
         }
     }
-}
-
-/// MBID shape: 36 characters of hex or dash after stripping.
-fn is_mbid(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    trimmed.len() == 36
-        && trimmed
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
 }

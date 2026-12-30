@@ -28,6 +28,7 @@
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import Tabs, { type TabItem } from '$lib/ui/Tabs.svelte';
 	import TextAreaField from '$lib/ui/TextAreaField.svelte';
+	import { saveBlob } from '$lib/utils/blobDownload';
 
 	type ModalTab = 'import' | 'export';
 
@@ -177,22 +178,17 @@
 		try {
 			await navigator.clipboard.writeText(exportResult.content);
 			toastStore.show({ message: 'Copied to clipboard', type: 'success' });
-		} catch {
-			toastStore.show({ message: 'Could not copy to clipboard', type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, 'Could not copy to clipboard');
 		}
 	}
 
 	function handleDownload(): void {
 		if (!exportResult) return;
-		const blob = new Blob([exportResult.content], { type: exportResult.content_type });
-		const url = URL.createObjectURL(blob);
-		const anchor = document.createElement('a');
-		anchor.href = url;
-		anchor.download = exportResult.filename;
-		document.body.appendChild(anchor);
-		anchor.click();
-		anchor.remove();
-		URL.revokeObjectURL(url);
+		saveBlob(
+			new Blob([exportResult.content], { type: exportResult.content_type }),
+			exportResult.filename
+		);
 	}
 </script>
 

@@ -381,6 +381,15 @@ export function writeTagsLabel(n: number): string {
 	return `Write tags to ${count(n, 'file', 'files')}`;
 }
 
+/** A 4xx refusal as the server put it, with its suggested action, or undefined. */
+export function failureRefusal(error: unknown): string | undefined {
+	if (!(error instanceof ApiError) || error.status < 400 || error.status >= 500) return undefined;
+	const action = (error.details as { action?: unknown } | null)?.action;
+	const base = error.message;
+	if (!base) return undefined;
+	return typeof action === 'string' && action ? `${base} ${action}` : base;
+}
+
 /** A refusal as the server put it, with its suggested action. */
 export function failureSentence(error: unknown, fallback: string): string {
 	if (error instanceof ApiError) {

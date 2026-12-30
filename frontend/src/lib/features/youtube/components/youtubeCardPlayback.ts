@@ -28,8 +28,8 @@ export async function linkedItems(link: YouTubeLink): Promise<QueueItem[]> {
 		);
 		if (tracks.length === 0) toastStore.notify('No tracks linked yet', 'info');
 		return buildQueueItemsFromYouTube(tracks, buildMeta(link));
-	} catch {
-		toastStore.notify("Couldn't load the track list", 'error');
+	} catch (error) {
+		toastStore.fromError(error, "Couldn't load the track list");
 		return [];
 	}
 }

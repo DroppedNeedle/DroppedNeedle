@@ -15,7 +15,7 @@
 //! delivery is remembered by `(causation, subscriber)` for ten minutes, so
 //! the same causation never reaches the same plugin twice.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -45,6 +45,8 @@ const CAUSATION_CAP: usize = 10_000;
 const CAUSATION_TTL: Duration = Duration::from_secs(10 * 60);
 /// Largest `download_note` note (1 KiB).
 const NOTE_MAX_BYTES: usize = 1024;
+/// Maximum accepted caller-supplied causation_id length (host UUIDs are 32 bytes).
+const CAUSATION_ID_MAX_BYTES: usize = 128;
 /// Hints kept for the admin view and tests.
 const RECENT_PUBLISHED: usize = 100;
 
@@ -64,13 +66,82 @@ pub struct PublishedRecord {
     pub depth: u32,
 }
 
+#[derive(Default)]
+pub(crate) struct InflightState {
+    /// Subscribers currently running a `notify_one` delivery task (at most 1 per plugin).
+    pub(crate) busy: HashSet<String>,
+    /// Active `(plugin_name, causation_id) -> depth` currently executing `subscriber.on_event`.
+    pub(crate) active: HashMap<(String, String), u32>,
+}
+
+#[derive(Clone, Copy)]
+struct SeenDelivery {
+    at: Instant,
+    depth: u32,
+}
+
+/// RAII guard releasing both `busy` and `active` when a delivery finishes,
+/// panics, or is aborted.
+struct InflightGuard {
+    inflight: Arc<Mutex<InflightState>>,
+    plugin: String,
+    causation: String,
+}
+
+impl InflightGuard {
+    fn claim(
+        inflight: &Arc<Mutex<InflightState>>,
+        name: &str,
+        causation: &str,
+        depth: u32,
+    ) -> Option<Self> {
+        let mut state = inflight.lock().ok()?;
+        if state.busy.contains(name) {
+            return None;
+        }
+        state.busy.insert(name.to_owned());
+        state
+            .active
+            .insert((name.to_owned(), causation.to_owned()), depth);
+        Some(Self {
+            inflight: Arc::clone(inflight),
+            plugin: name.to_owned(),
+            causation: causation.to_owned(),
+        })
+    }
+
+    /// Advance a multi-event batch (e.g. `scrobble` -> `playback_started`) to the
+    /// next event's causation while keeping `plugin` continuously marked `busy`.
+    fn advance(&mut self, next_causation: &str, depth: u32) {
+        if let Ok(mut state) = self.inflight.lock() {
+            state
+                .active
+                .remove(&(self.plugin.clone(), self.causation.clone()));
+            state
+                .active
+                .insert((self.plugin.clone(), next_causation.to_owned()), depth);
+        }
+        self.causation = next_causation.to_owned();
+    }
+}
+
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.inflight.lock() {
+            state
+                .active
+                .remove(&(self.plugin.clone(), self.causation.clone()));
+            state.busy.remove(&self.plugin);
+        }
+    }
+}
+
 /// Fan-out bookkeeping, owned by the host.
 #[derive(Default)]
 pub struct EventState {
-    /// Plugin name -> (causation, depth) of the event it is handling.
-    inflight: Mutex<HashMap<String, (String, u32)>>,
+    pub(crate) inflight: Arc<Mutex<InflightState>>,
     dropped: Mutex<HashMap<String, u64>>,
-    seen: Mutex<HashMap<(String, String), Instant>>,
+    seen: Mutex<HashMap<(String, String), SeenDelivery>>,
     publish_rate: Mutex<HashMap<(String, String), Vec<Instant>>>,
     recent: Mutex<VecDeque<PublishedRecord>>,
     published: AtomicU64,
@@ -150,7 +221,7 @@ impl PluginHost {
             let Some(first) = fresh.first() else {
                 continue;
             };
-            if !self.mark_inflight(&name, &first.causation_id, depth) {
+            let Some(guard) = self.claim_inflight(&name, &first.causation_id, depth) else {
                 for event in &fresh {
                     tracing::warn!(plugin = %name, kind = event.kind.as_str(), "plugin event skipped: previous one still running");
                 }
@@ -158,25 +229,29 @@ impl PluginHost {
                     *dropped.entry(name).or_insert(0) += fresh.len() as u64;
                 }
                 continue;
-            }
+            };
             for event in &fresh {
-                self.remember(&event.causation_id, &name);
+                self.remember(&event.causation_id, &name, depth);
             }
             let host = Arc::clone(self);
-            tokio::spawn(async move { host.notify_one(&plugin, &fresh, depth).await });
+            tokio::spawn(async move { host.notify_one(&plugin, &fresh, depth, guard).await });
         }
     }
 
     /// Send one delivery to one plugin, an event at a time, then mark it
     /// free. While each event runs, the plugin is marked as handling that
     /// event's causation, which the publish loop guard reads.
-    async fn notify_one(&self, plugin: &LoadedPlugin, events: &[PluginEvent], depth: u32) {
+    async fn notify_one(
+        &self,
+        plugin: &LoadedPlugin,
+        events: &[PluginEvent],
+        depth: u32,
+        mut guard: InflightGuard,
+    ) {
         let name = &plugin.manifest.name;
         for (index, event) in events.iter().enumerate() {
-            if index > 0
-                && let Ok(mut inflight) = self.events.inflight.lock()
-            {
-                inflight.insert(name.clone(), (event.causation_id.clone(), depth));
+            if index > 0 {
+                guard.advance(&event.causation_id, depth);
             }
             let started = Instant::now();
             if let Ok(params) = serde_json::to_value(event)
@@ -192,39 +267,33 @@ impl PluginHost {
                 );
             }
         }
-        if let Ok(mut inflight) = self.events.inflight.lock() {
-            inflight.remove(name);
-        }
     }
 
-    /// Mark a plugin busy with one event. False when it already is.
-    fn mark_inflight(&self, name: &str, causation: &str, depth: u32) -> bool {
+    /// Claim the single-delivery slot for `name` and record its active causation.
+    fn claim_inflight(&self, name: &str, causation: &str, depth: u32) -> Option<InflightGuard> {
+        InflightGuard::claim(&self.events.inflight, name, causation, depth)
+    }
+
+    fn seen_before(&self, causation: &str, subscriber: &str) -> bool {
+        let now = Instant::now();
         self.events
-            .inflight
+            .seen
             .lock()
-            .map(|mut inflight| {
-                if inflight.contains_key(name) {
-                    return false;
-                }
-                inflight.insert(name.to_owned(), (causation.to_owned(), depth));
-                true
+            .map(|seen| {
+                seen.get(&(causation.to_owned(), subscriber.to_owned()))
+                    .is_some_and(|entry| now.duration_since(entry.at) < CAUSATION_TTL)
             })
             .unwrap_or(false)
     }
 
-    fn seen_before(&self, causation: &str, subscriber: &str) -> bool {
-        self.events
-            .seen
-            .lock()
-            .map(|seen| seen.contains_key(&(causation.to_owned(), subscriber.to_owned())))
-            .unwrap_or(false)
-    }
-
-    fn remember(&self, causation: &str, subscriber: &str) {
+    fn remember(&self, causation: &str, subscriber: &str, depth: u32) {
         if let Ok(mut seen) = self.events.seen.lock() {
             seen.insert(
                 (causation.to_owned(), subscriber.to_owned()),
-                Instant::now(),
+                SeenDelivery {
+                    at: Instant::now(),
+                    depth,
+                },
             );
         }
     }
@@ -235,11 +304,11 @@ impl PluginHost {
             if seen.len() < CAUSATION_CAP / 2 {
                 return;
             }
-            seen.retain(|_, at| now.duration_since(*at) < CAUSATION_TTL);
+            seen.retain(|_, entry| now.duration_since(entry.at) < CAUSATION_TTL);
             while seen.len() >= CAUSATION_CAP {
                 let Some(oldest) = seen
                     .iter()
-                    .min_by_key(|(_, at)| **at)
+                    .min_by_key(|(_, entry)| entry.at)
                     .map(|(key, _)| key.clone())
                 else {
                     break;
@@ -277,6 +346,10 @@ impl PluginHost {
         if publish_fields(kind).is_none() {
             return Err(format!("unknown publish kind '{kind}'"));
         }
+        let incoming_causation = causation_id.filter(|id| !id.is_empty());
+        if incoming_causation.is_some_and(|id| id.len() > CAUSATION_ID_MAX_BYTES) {
+            return Err("causation_id exceeds 128 bytes".to_owned());
+        }
         let fields = match validate_payload(kind, payload) {
             Ok(fields) => fields,
             Err(reason) => {
@@ -284,29 +357,32 @@ impl PluginHost {
                 return Ok(refused(422, &reason, 0));
             }
         };
-        let handling = self
-            .events
-            .inflight
-            .lock()
-            .ok()
-            .and_then(|inflight| inflight.get(plugin_name).cloned());
-        if let Some((_, depth)) = &handling
-            && *depth >= 1
-        {
-            tracing::warn!(plugin = %plugin_name, %kind, "publish dropped: it would answer a plugin notice");
-            return Ok(refused(409, "max publish depth exceeded", 0));
-        }
+        let causation = if let Some(cid) = incoming_causation {
+            let active_depth = self.events.inflight.lock().ok().and_then(|state| {
+                state
+                    .active
+                    .get(&(plugin_name.to_owned(), cid.to_owned()))
+                    .copied()
+            });
+            let now = Instant::now();
+            let seen_depth = self.events.seen.lock().ok().and_then(|seen| {
+                seen.get(&(cid.to_owned(), plugin_name.to_owned()))
+                    .filter(|entry| now.duration_since(entry.at) < CAUSATION_TTL)
+                    .map(|entry| entry.depth)
+            });
+            let parent_depth = active_depth.max(seen_depth);
+            if parent_depth.is_some_and(|depth| depth >= 1) {
+                tracing::warn!(plugin = %plugin_name, %kind, "publish dropped: it would answer a plugin notice");
+                return Ok(refused(409, "max publish depth exceeded", 0));
+            }
+            cid.to_owned()
+        } else {
+            uuid::Uuid::new_v4().simple().to_string()
+        };
         if let Some(retry_after) = self.publish_rate_hit(plugin_name, principal) {
             tracing::warn!(plugin = %plugin_name, %kind, retry_after, "publish rate limited");
             return Ok(refused(429, "rate_limited", retry_after));
         }
-        let causation = match handling {
-            Some((parent, _)) => parent,
-            None => causation_id
-                .filter(|id| !id.is_empty())
-                .map(str::to_owned)
-                .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string()),
-        };
         let record = PublishedRecord {
             source_plugin: plugin_name.to_owned(),
             kind: kind.to_owned(),
@@ -473,5 +549,50 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn inflight_guard_cleans_up_on_advance_drop_and_panic() {
+        let inflight = Arc::new(Mutex::new(InflightState::default()));
+        {
+            let mut guard = InflightGuard::claim(&inflight, "toy", "c1", 0).unwrap();
+            assert!(InflightGuard::claim(&inflight, "toy", "c2", 0).is_none());
+            {
+                let state = inflight.lock().unwrap();
+                assert!(state.busy.contains("toy"));
+                assert_eq!(
+                    state.active.get(&("toy".to_owned(), "c1".to_owned())),
+                    Some(&0)
+                );
+            }
+            guard.advance("c2", 0);
+            {
+                let state = inflight.lock().unwrap();
+                assert!(
+                    !state
+                        .active
+                        .contains_key(&("toy".to_owned(), "c1".to_owned()))
+                );
+                assert_eq!(
+                    state.active.get(&("toy".to_owned(), "c2".to_owned())),
+                    Some(&0)
+                );
+            }
+        }
+        {
+            let state = inflight.lock().unwrap();
+            assert!(state.busy.is_empty());
+            assert!(state.active.is_empty());
+        }
+
+        let inflight_panic = Arc::clone(&inflight);
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _guard = InflightGuard::claim(&inflight_panic, "toy", "c3", 1).unwrap();
+            panic!("simulated task panic");
+        }));
+        assert!(caught.is_err());
+        let state = inflight.lock().unwrap();
+        assert!(state.busy.is_empty());
+        assert!(state.active.is_empty());
     }
 }

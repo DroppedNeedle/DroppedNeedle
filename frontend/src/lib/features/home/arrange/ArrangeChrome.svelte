@@ -211,13 +211,7 @@
 			onleave();
 			return;
 		}
-		toastStore.show({
-			message:
-				error instanceof ApiError && error.status < 500
-					? error.message
-					: "Couldn't save the layout. Try again.",
-			type: 'error'
-		});
+		toastStore.fromError(error, "Couldn't save the layout. Try again.");
 	}
 
 	async function done() {

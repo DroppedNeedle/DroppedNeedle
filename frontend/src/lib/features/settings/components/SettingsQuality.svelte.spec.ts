@@ -46,7 +46,11 @@ const basePolicy: DownloadPolicySettings = {
 	usenet_retention_days: 0,
 	quality_recipe: recipe,
 	quality_recipe_status: 'valid',
-	quality_recipe_error: null
+	quality_recipe_error: null,
+	lossless_transcode_check: 'off',
+	flac_md5_check: 'off',
+	protect_dynamic_range: 'off',
+	dynamic_range_drop_threshold: 3
 };
 
 // Everything the page reads; a test overrides what it is about.
@@ -89,10 +93,11 @@ describe('Settings > Quality and upgrades', () => {
 		await renderWithQuery(SettingsQuality, {});
 		await row('Quality').click();
 		await page.getByText('Add a custom step').click();
-		await page.getByRole('radio', { name: 'Custom' }).nth(1).click();
-		await page.getByRole('spinbutton', { name: 'Custom MP3 minimum bitrate' }).fill('16');
-		await page.getByRole('spinbutton', { name: 'Custom MP3 maximum bitrate' }).fill('191');
-		await page.getByRole('button', { name: 'Add MP3 recipe entry' }).click();
+		await page.getByRole('radio', { name: 'MP3', exact: true }).click();
+		await page.getByRole('radio', { name: /Custom/ }).click();
+		await page.getByRole('spinbutton', { name: 'Minimum (kbps)' }).fill('16');
+		await page.getByRole('spinbutton', { name: 'Maximum (kbps)' }).fill('191');
+		await page.getByRole('button', { name: 'Add MP3 step' }).click();
 		await page.getByRole('button', { name: 'Move MP3 · Custom · 16-191 kbps up' }).click();
 		await row('Upgrades').click();
 		await page.getByRole('checkbox', { name: 'Allow automatic upgrades' }).click();
@@ -168,5 +173,47 @@ describe('Settings > Quality and upgrades', () => {
 			.toBeVisible();
 		await expect.element(save()).toBeDisabled();
 		expect(api.calls('PUT /api/v3/settings/download-clients/policy')).toEqual([]);
+	});
+
+	it('saves audio verification modes and preserves Max allowed drop draft across Off toggle', async () => {
+		const api = fakeApi({
+			...routes(),
+			'PUT /api/v3/settings/download-clients/policy': ({ body }) => body as DownloadPolicySettings
+		});
+		await renderWithQuery(SettingsQuality, {});
+		await row('Audio verification').click();
+
+		const transcodeGroup = page.getByRole('radiogroup', { name: 'Fake-FLAC / transcode check' });
+		const md5Group = page.getByRole('radiogroup', { name: 'Corrupt FLAC checksum (MD5)' });
+		const drGroup = page.getByRole('radiogroup', { name: 'Protect dynamic range on upgrades' });
+
+		await transcodeGroup.getByRole('radio', { name: 'Hold', exact: true }).click();
+		await md5Group.getByRole('radio', { name: 'Reject', exact: true }).click();
+		await drGroup.getByRole('radio', { name: 'Hold', exact: true }).click();
+
+		const maxDrop = page.getByRole('spinbutton', { name: 'Max allowed drop' });
+		await expect.element(maxDrop).toBeVisible();
+		await maxDrop.fill('5');
+
+		// Toggling Protect dynamic range off hides the input, and toggling it back preserves the draft.
+		await drGroup.getByRole('radio', { name: 'Off', exact: true }).click();
+		await expect.element(maxDrop).not.toBeInTheDocument();
+		await drGroup.getByRole('radio', { name: 'Hold', exact: true }).click();
+		await expect.element(page.getByRole('spinbutton', { name: 'Max allowed drop' })).toHaveValue(5);
+
+		await save().click();
+		await expect
+			.poll(() => api.calls('PUT /api/v3/settings/download-clients/policy').length)
+			.toBe(1);
+		const saved = api.calls('PUT /api/v3/settings/download-clients/policy')[0].body as Record<
+			string,
+			unknown
+		>;
+		expect(saved).toMatchObject({
+			lossless_transcode_check: 'hold',
+			flac_md5_check: 'reject',
+			protect_dynamic_range: 'hold',
+			dynamic_range_drop_threshold: 5
+		});
 	});
 });

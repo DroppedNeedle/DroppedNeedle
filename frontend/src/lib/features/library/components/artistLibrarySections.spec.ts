@@ -1,16 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import type { AlbumView } from '$lib/features/library/queries/types';
+import { makeAlbum } from '$lib/test/fixtures';
 import { fileOwnedAlbums } from './artistLibrarySections';
 
 function album(id: string, rg: string | null, extra: Partial<AlbumView> = {}) {
-	return {
+	return makeAlbum({
 		id,
 		title: id,
 		release_group_mbid: rg,
 		is_compilation: false,
 		year: null,
 		...extra
-	} as AlbumView;
+	}) as AlbumView;
 }
 
 const titles = (list: { album: AlbumView }[]) => list.map((filed) => filed.album.title);

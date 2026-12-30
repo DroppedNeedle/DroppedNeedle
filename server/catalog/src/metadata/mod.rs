@@ -32,6 +32,7 @@ pub mod ports;
 pub mod precache;
 pub mod search;
 pub mod song_links;
+pub(crate) mod sql;
 pub mod upstream;
 
 use std::collections::{HashMap, HashSet};
@@ -58,7 +59,7 @@ use crate::local::view::LibraryView;
 /// The catalog service. Clone shares everything.
 #[derive(Clone)]
 pub struct Catalog {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
     follows: Arc<dyn ports::FollowLookup>,
     purchase_links: Arc<dyn ports::PurchaseLinkSource>,
     details: Arc<dyn ports::DetailsSource>,
@@ -82,11 +83,11 @@ pub struct PageSources {
     pub facts: KeptFacts,
 }
 
-struct Inner {
+pub(crate) struct Inner {
     upstream: Upstream,
     local: LocalCatalog,
     /// Tracklists and search listen counts being fetched in the background.
-    warming: Mutex<HashSet<String>>,
+    pub(crate) warming: Mutex<HashSet<String>>,
     /// Large discographies being walked in the background (or cooling down
     /// after a failed walk), holding page 0 so warming polls reuse it.
     warming_discographies: Mutex<HashMap<String, artist::WarmingDiscography>>,
@@ -94,6 +95,37 @@ struct Inner {
     /// last one started, so the next waits, and its failure is not logged
     /// again.
     listens_failing: Mutex<Option<tokio::time::Instant>>,
+}
+
+/// Drop guard that releases claimed warming keys even if the background task
+/// panics or exits early.
+pub(super) struct WarmGuard {
+    catalog: Catalog,
+    keys: Vec<String>,
+}
+
+impl WarmGuard {
+    pub(super) fn new(catalog: Catalog, keys: Vec<String>) -> Self {
+        Self { catalog, keys }
+    }
+
+    pub(super) fn keys(&self) -> &[String] {
+        &self.keys
+    }
+}
+
+impl Drop for WarmGuard {
+    fn drop(&mut self) {
+        let mut warming = self
+            .catalog
+            .inner
+            .warming
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        for key in &self.keys {
+            warming.remove(key);
+        }
+    }
 }
 
 impl Catalog {
@@ -123,7 +155,7 @@ impl Catalog {
     }
 
     /// The kept provider facts the pages read.
-    pub(crate) fn facts(&self) -> &KeptFacts {
+    pub fn facts(&self) -> &KeptFacts {
         &self.facts
     }
 
@@ -369,14 +401,12 @@ fn record_mb_down(cause: &CatalogError) {
 }
 
 /// True for a MusicBrainz id shape (`8-4-4-4-12` hex).
-pub fn is_mbid(value: &str) -> bool {
-    droppedneedle_providers::musicbrainz::is_valid_mbid(value)
-}
+pub use droppedneedle_kernel::text::is_mbid;
 
 /// A recording id as it is kept and sent: lowercase, and `None` for anything
 /// that is not an MBID.
 pub fn clean_recording(value: &str) -> Option<String> {
-    is_mbid(value).then(|| value.trim().to_ascii_lowercase())
+    droppedneedle_kernel::text::normalize_mbid(value)
 }
 
 // Cache lifetimes are fixed in code, not settings: one policy per kind of

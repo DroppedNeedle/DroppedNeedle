@@ -142,6 +142,17 @@ pub fn management_phase(
         .optional()
 }
 
+/// The active staging cursor of a management job snapshot, if any.
+pub fn management_staging_cursor(
+    conn: &Connection,
+    job_id: &str,
+) -> rusqlite::Result<Option<String>> {
+    conn.prepare_cached(sql::MANAGEMENT_STAGING_CURSOR.text())?
+        .query_row(params![job_id], |row| row.get(0))
+        .optional()
+        .map(Option::flatten)
+}
+
 /// The job an idempotency key made, if any.
 pub fn job_by_key(conn: &Connection, key: &str) -> rusqlite::Result<Option<OperationJob>> {
     conn.prepare_cached(sql::JOB_BY_KEY.text())?
@@ -197,6 +208,87 @@ pub fn insert_ready(tx: &Transaction<'_>, new: &NewJob<'_>) -> rusqlite::Result<
             ":now": crate::clock::ms(new.now),
         })?;
     bump_operation_stream(tx)
+}
+
+/// Insert a job in `queued` with no idempotency key while its plan items are
+/// staged in bounded chunks.
+pub fn insert_staged(tx: &Transaction<'_>, new: &NewJob<'_>) -> rusqlite::Result<()> {
+    tx.prepare_cached(sql::INSERT_STAGED_JOB.text())?
+        .execute(named_params! {
+            ":id": new.id,
+            ":kind": new.kind,
+            ":requested_by": new.requested_by,
+            ":catalog_revision": new.catalog_revision,
+            ":work_count": new.expected_work_count,
+            ":now": crate::clock::ms(new.now),
+        })
+        .map(drop)
+}
+
+/// Transition a staged job to `ready`, attach its idempotency key, and bump
+/// the operation stream.
+pub fn finalize_staged(
+    tx: &Transaction<'_>,
+    job_id: &str,
+    idempotency_key: Option<&str>,
+    now: f64,
+) -> rusqlite::Result<bool> {
+    let changed = tx
+        .prepare_cached(sql::FINALIZE_STAGED_JOB.text())?
+        .execute(named_params! {
+            ":id": job_id,
+            ":key": idempotency_key,
+            ":now": crate::clock::ms(now),
+        })?;
+    if changed == 1 {
+        bump_operation_stream(tx)?;
+    }
+    Ok(changed == 1)
+}
+
+/// Temporarily move a `ready` preview out of `ready` while multi-chunk replan
+/// items are staged.
+pub fn hold_ready_for_replan(
+    tx: &Transaction<'_>,
+    job_id: &str,
+    now: f64,
+) -> rusqlite::Result<bool> {
+    let changed = tx
+        .prepare_cached(sql::HOLD_READY_FOR_REPLAN.text())?
+        .execute(named_params! {
+            ":id": job_id,
+            ":now": crate::clock::ms(now),
+        })?;
+    Ok(changed == 1)
+}
+
+/// Restore a preview held by [`hold_ready_for_replan`] back to `ready`,
+/// verifying `expected_cursor` still matches the snapshot.
+pub fn restore_ready_after_replan(
+    tx: &Transaction<'_>,
+    job_id: &str,
+    expected_cursor: &str,
+    now: f64,
+) -> rusqlite::Result<bool> {
+    let changed = tx
+        .prepare_cached(sql::RESTORE_READY_AFTER_REPLAN.text())?
+        .execute(named_params! {
+            ":id": job_id,
+            ":cursor": expected_cursor,
+            ":now": crate::clock::ms(now),
+        })?;
+    Ok(changed == 1)
+}
+
+/// Delete an unpublished staging job (cascading its snapshot and any
+/// remaining plan items), guarded by `expected_cursor`.
+pub fn delete_staged(
+    tx: &Transaction<'_>,
+    job_id: &str,
+    expected_cursor: &str,
+) -> rusqlite::Result<usize> {
+    tx.prepare_cached(sql::DELETE_STAGED_JOB.text())?
+        .execute(params![job_id, expected_cursor])
 }
 
 /// Insert a job that is already completed (single-pass import bookkeeping).
@@ -667,23 +759,6 @@ pub fn report_ready(
     let changed = tx
         .prepare_cached(sql::REPORT_READY.text())?
         .execute(named_params! { ":id": job_id, ":owner": owner, ":code": code, ":now": crate::clock::ms(now) })?;
-    if changed == 1 {
-        bump_operation_stream(tx)?;
-    }
-    Ok(changed == 1)
-}
-
-/// Set a ready job aside with `code`, its work never done. False when it
-/// was not ready.
-pub fn cancel_ready(
-    tx: &Transaction<'_>,
-    job_id: &str,
-    code: &str,
-    now: f64,
-) -> rusqlite::Result<bool> {
-    let changed = tx
-        .prepare_cached(sql::CANCEL_READY.text())?
-        .execute(named_params! { ":id": job_id, ":code": code, ":now": crate::clock::ms(now) })?;
     if changed == 1 {
         bump_operation_stream(tx)?;
     }

@@ -99,6 +99,9 @@ pub struct HistoryItem {
     /// The dupe key DroppedNeedle sets to the job name.
     #[serde(rename = "DupeKey", default)]
     pub dupe_key: String,
+    /// The category NZBGet filed the job under.
+    #[serde(rename = "Category", default)]
+    pub category: String,
     /// `CATEGORY/DETAIL`, such as `SUCCESS/ALL` or `FAILURE/PAR`.
     #[serde(rename = "Status", default)]
     pub status: String,

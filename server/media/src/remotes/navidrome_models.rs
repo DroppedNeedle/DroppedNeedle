@@ -241,6 +241,9 @@ pub struct Song {
     /// answers `flac`, `mp3` and `m4a`).
     #[serde(default)]
     pub suffix: Option<String>,
+    /// OpenSubsonic bit depth, when reported by the server.
+    #[serde(default)]
+    pub bit_depth: Option<i64>,
 }
 
 /// `search3` and `starred2`: three buckets.

@@ -49,7 +49,7 @@
 		min-width: 0;
 		border: 1px solid var(--dn-line);
 		border-radius: 0.875rem;
-		background-color: color-mix(in oklab, var(--color-base-200) 82%, transparent);
+		background-color: var(--color-base-200);
 		transition: border-color 150ms;
 	}
 	.fp:hover {
@@ -144,7 +144,7 @@
 			font-size: 1.3125rem;
 		}
 		.fp__all {
-			font-size: 0.6875rem;
+			font-size: 0.75rem;
 		}
 		.fp__body {
 			padding: 0.75rem;

@@ -130,7 +130,7 @@ const RATE: Rule = Rule {
             why: LOCAL,
         },
         Allow {
-            path: "acquire/src/slskd/repository.rs",
+            path: "acquire/src/slskd/repository/mod.rs",
             shapes: &["semaphore"],
             why: "slskd runs one search and one enqueue at a time; a LAN service is never paced",
         },
@@ -197,7 +197,7 @@ const HTTP: Rule = Rule {
         },
         Shape {
             name: "factory",
-            pattern: r"\bHttpClientFactory\b|\.\s*(?:no_redirect|remote_audio|direct_no_redirect|lan_probe|public_no_redirect|card_feed_public|card_feed)\(\)|\b\w*(?:http|factory)\w*\s*\.\s*shared\(\)",
+            pattern: r"\bHttpClientFactory\b|\.\s*(?:no_redirect|remote_audio|public_direct_no_redirect|lan_probe|public_no_redirect|safe_lan_no_redirect|lan_no_redirect|card_feed_public|card_feed)\(\)|\b\w*(?:http|factory)\w*\s*\.\s*shared\(\)",
         },
         Shape {
             name: "send",
@@ -206,7 +206,7 @@ const HTTP: Rule = Rule {
     ],
     allowed: &[
         Allow {
-            path: "providers/src/executor.rs",
+            path: "providers/src/executor/mod.rs",
             shapes: &["client", "factory"],
             why: "the production wire, the one place a provider request meets reqwest and the \
                   kernel's HTTP clients",
@@ -235,11 +235,6 @@ const HTTP: Rule = Rule {
             path: "acquire/src/probes.rs",
             shapes: &["client"],
             why: "the Deemix card's checks, over the factory's client that follows no redirect",
-        },
-        Allow {
-            path: "acquire/src/test_support/mod.rs",
-            shapes: &["factory"],
-            why: "test support: the Deemix wiring for tests, over a factory of its own",
         },
         Allow {
             path: "catalog/src/wiring.rs",
@@ -297,9 +292,10 @@ const HTTP: Rule = Rule {
         },
         Allow {
             path: "src/health_check.rs",
-            shapes: &["factory", "send"],
-            why: "the image's health check asks this server's own /health, not an outside \
-                  service",
+            shapes: &["client", "factory", "send"],
+            why: "the image's health check builds a plain-HTTP `reqwest::Client` via \
+                  `HttpClientFactory::health_check_client()` to ask this server's own \
+                  /health, not an outside service",
         },
         Allow {
             path: "src/bootstrap/",
@@ -317,7 +313,7 @@ const HTTP: Rule = Rule {
             why: USER_RUN,
         },
         Allow {
-            path: "acquire/src/usenet/sabnzbd.rs",
+            path: "acquire/src/usenet/sabnzbd/client.rs",
             shapes: &["client", "send"],
             why: USER_RUN,
         },
@@ -475,7 +471,10 @@ fn check(rule: &Rule, files: &[(&str, &str)]) -> (Vec<String>, Vec<Vec<bool>>) {
 
 #[test]
 fn providers_keep_their_rates_wire_and_priorities() {
-    let sources = workspace_sources();
+    let sources: Vec<_> = workspace_sources()
+        .into_iter()
+        .filter(|source| !source.is_test_support_file())
+        .collect();
     let codes: Vec<String> = sources
         .iter()
         .map(|source| source.shipping_code())
@@ -545,6 +544,15 @@ fn the_gate_judges_each_shape() {
         (&HTTP, "use reqwest::{Client, Url};"),
         (&HTTP, "use reqwest::Client as Http;"),
         (&HTTP, "let client = factory.no_redirect().clone();"),
+        (
+            &HTTP,
+            "let client = factory.public_direct_no_redirect().clone();",
+        ),
+        (
+            &HTTP,
+            "let client = factory.safe_lan_no_redirect().clone();",
+        ),
+        (&HTTP, "let client = factory.lan_no_redirect().clone();"),
         (&HTTP, "let client = platform.http.shared().clone();"),
         (
             &HTTP,

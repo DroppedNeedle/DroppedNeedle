@@ -47,7 +47,7 @@ make frontend-dev
 
 ### Where the code is
 
-`server/` is a Cargo workspace. Each area is a crate in `server/<name>`, from the bottom: `kernel`, `providers`, `auth`, `library`, `plugins`, `media`, `catalog`, `acquire`, `compat`, then the migration tool in `server/tool`, the sound analysis engine in `server/sound` (the ONNX model, kept out of the tool) and the server crate in `server/src` (so the two binaries compile independently). A crate uses only crates below it. Integration tests are split into one binary per area (`library`, `acquire`, `compat`, `catalog`, `media` and `server` for the rest) sharing `server/tests/common`, plus `tool` in `server/tool/tests`. The gates that read the source as text are the test-only crate `server/gates`, which depends on no workspace crate and builds in seconds. Run one module with `cd server && cargo test --test <binary> <module>` (`cargo test -p droppedneedle-tool --test tool <module>` for the tool, `cargo test -p droppedneedle-gates [<module>]` for the gates), and a crate's unit tests with `cargo test -p droppedneedle-<crate>`.
+`server/` is a Cargo workspace. Each area is a crate in `server/<name>`, from the bottom: `kernel`, `providers`, `auth`, `library`, `plugins`, `media`, `catalog`, `acquire`, `compat`, then the migration tool in `server/tool`, the sound analysis engine in `server/sound` (the ONNX model, kept out of the tool) and the server crate in `server/src` (so the two binaries compile independently). A crate uses only crates below it. Integration tests are split into one binary per area (`library`, `acquire`, `compat`, `catalog`, `media`, `perf` and `server` for the rest) sharing `server/tests/common`, plus `tool` in `server/tool/tests`. The gates that read the source as text are the test-only crate `server/gates`, which depends on no workspace crate and builds in seconds. Run one module with `cd server && cargo test --test <binary> <module>` (`cargo test -p droppedneedle-tool --test tool <module>` for the tool, `cargo test -p droppedneedle-gates [<module>]` for the gates), and a crate's unit tests with `cargo test -p droppedneedle-<crate>`.
 
 `frontend/src/lib/` is grouped by feature. A feature (album, artist, library, downloads, settings and so on) lives in `lib/features/<name>/`: its components and their helper modules in `components/`, its query and mutation hooks, key factories and adapters in `queries/`, and its client state in `state/`. Another feature imports only the modules on its public list in `lib/features/public.json`, by their `$lib` path; lint refuses any other path into a feature's folders. When another feature needs one of its modules, add the module to the list. A new feature folder gets an entry there too, which a spec checks along with every listed path. Shared code sits outside the features: the UI kit and the generic page pieces in `lib/ui`, cover and artist images and brand icons in `lib/media`, the app shell and navigation in `lib/shell`, the query client, keys, effects and event dispatcher in `lib/queries`, the API client in `lib/api`, app-wide stores in `lib/stores` and small utilities in `lib/utils`. Routes in `src/routes` stay thin and render their feature's components.
 
@@ -56,22 +56,26 @@ Migrations live in `server/migrations/`, starting from the v3 baseline, and are 
 ### Running tests and checks
 
 ```bash
-make server-test            # full Rust suite
-make server-lint            # clippy, warnings are errors
-make server-fmt-check       # rustfmt
-make contract-check         # OpenAPI snapshot and generated TypeScript are in sync
-make frontend-check         # svelte-check
-make frontend-lint          # eslint
-make frontend-format-check  # prettier
-make frontend-test-server   # vitest, node project
-make frontend-test-client   # vitest, browser project
-make library-file-gate      # no file changes in the library outside the publisher
-make check                  # all of the above (not cargo deny or the container test)
+make gates                       # fast zero-compile source gates and dead-code scan
+make dead-code-scan              # unreferenced public Rust items
+make server-test                 # full Rust suite
+make server-lint                 # clippy (all targets and shipping build), warnings are errors
+make server-fmt-check            # rustfmt
+make contract-check              # OpenAPI snapshot and generated TypeScript are in sync
+make frontend-card-runtime-check # custom-card runtime shell is up to date
+make frontend-check              # svelte-check
+make frontend-lint               # eslint
+make frontend-format-check       # prettier
+make frontend-knip               # unused frontend files, exports and dependencies
+make frontend-budget             # production build and frontend size budgets
+make frontend-test-server        # vitest, node project
+make frontend-test-client        # vitest, browser project
+make check                       # all of the above (not cargo deny, cargo machete or container E2E)
 ```
 
-`python3 -I server/scripts/dead-code-scan.py server` fails on a public item nothing references; one that must stay goes in `server/scripts/dead-code-allowlist.txt` with its reason.
+`make dead-code-scan` (`python3 -I server/scripts/dead-code-scan.py server`) fails on a public item nothing references; one that must stay goes in `server/scripts/dead-code-allowlist.txt` with its reason.
 
-The timing budgets are ignored tests, which `.github/workflows/perf.yml` runs every Monday and by hand, built with the `local` profile (the release settings without LTO). To run one locally: `cd server && cargo test --profile local --test server login_p95 -- --ignored --nocapture`. Its small-machine job runs the published arm64 `:beta` image with 2 CPUs and 1 GB on a generated 100,000-track library, sealed from the internet (`server/scripts/perf-small-machine.sh`), and records boot time, first-scan speed, peak memory, idle writes and CPU, and one large Jellyfin list in the job summary and the `small-machine` artifact.
+The timing budgets are ignored tests, which `.github/workflows/perf.yml` runs every Monday and by hand, built with the `local` profile (the release settings without LTO). To run one locally: `cd server && cargo test --profile local --test perf perf_100k -- --ignored --nocapture` (or `--test server login_p95`). Its small-machine job runs the published arm64 `:beta` image with 2 CPUs and 1 GB on a generated 100,000-track library, sealed from the internet (`server/scripts/perf-small-machine.sh`), and records boot time, first-scan speed, peak memory, idle writes and CPU, and one large Jellyfin list in the job summary and the `small-machine` artifact.
 
 Browser tests use Playwright. Install the browser once with `make frontend-browser-install`.
 
@@ -131,7 +135,7 @@ A column that stores an enum as text declares the enum's spellings with `dropped
 4. Make sure tests pass before submitting.
 5. Keep changes focused. One PR per fix or feature.
 
-Outside pull requests are welcome. Each one is reviewed against the rules in [AGENTS.md](AGENTS.md) (and any matching area contract in `contracts/`) and checked on the current tip before it is taken. A pull request taken as it is merges with your authorship; one that needs changes is taken as your commit with the fixes folded in or added beside it, and the pull request is closed with a note saying which. New features and changes to product rules are the maintainer's call, so open an issue first for those.
+Outside pull requests are welcome. Each one is reviewed against the rules in [AGENTS.md](AGENTS.md) (and any matching area contract in `contracts/`) and checked on the current tip before it is taken. Leave **Allow edits by maintainers** ticked (GitHub's default): when a pull request is taken as-is or with follow-up adjustments, maintainers rebase and push the final commits onto your PR branch before landing on `main`, so GitHub marks the pull request as merged and links it to the release (keeping your commit authorship, or adding `Co-authored-by` when a change is mostly rebuilt). If maintainer edits are turned off or the pull request comes from an organization fork, the commits land directly on `main` with your credit preserved and the pull request is closed with a link to the commit; release notes credit `(@handle, #PR)` either way. New features and changes to product rules are the maintainer's call, so open an issue first for those.
 
 ## Code style
 

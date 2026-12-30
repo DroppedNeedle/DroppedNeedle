@@ -36,6 +36,7 @@ const localTrack: LocalTrackInfo = {
 	format: 'FLAC',
 	size_bytes: 30_000_000,
 	duration_seconds: 240,
+	bit_depth: 16,
 	bitrate: 940,
 	sample_rate: 44100,
 	channels: 2
@@ -81,11 +82,12 @@ describe('buildQueueItem', () => {
 			expect(item!.albumId).toBe('album-1');
 			expect(item!.availableSources).toEqual(['local']);
 			expect(item!.duration).toBe(240);
+			expect(item!.bitDepth).toBe(16);
 			expect(item!.bitRate).toBe(940);
 			expect(item!.sampleRate).toBe(44100);
 			expect(item!.audioChannels).toBe(2);
 			expect(item!.sourceQuality).toEqual({
-				local: { bitRate: 940, sampleRate: 44100, audioChannels: 2 }
+				local: { bitDepth: 16, bitRate: 940, sampleRate: 44100, audioChannels: 2 }
 			});
 		}
 
@@ -98,6 +100,38 @@ describe('buildQueueItem', () => {
 				localTrack
 			});
 			expect(item!.discNumber).toBe(2);
+		}
+
+		{
+			// Matches buildQueueItemsFromLocal on artistId fallback order and empty-string handling.
+			const withBoth: LocalTrackInfo = {
+				...localTrack,
+				album_artist_mbid: 'mbid-artist-1',
+				album_artist_id: 'local-artist-1'
+			};
+			const withLocalOnly: LocalTrackInfo = {
+				...localTrack,
+				album_artist_mbid: null,
+				album_artist_id: 'local-artist-1'
+			};
+			const dataFor = (track: LocalTrackInfo): TrackSourceData => ({
+				trackPosition: 1,
+				trackTitle: 'Local Song',
+				localTrack: track
+			});
+			expect(
+				buildQueueItem({ ...baseMeta, artistId: undefined }, dataFor(withBoth))!.artistId
+			).toBe('mbid-artist-1');
+			expect(buildQueueItem({ ...baseMeta, artistId: '' }, dataFor(withBoth))!.artistId).toBe(
+				'mbid-artist-1'
+			);
+			expect(
+				buildQueueItem({ ...baseMeta, artistId: undefined }, dataFor(withLocalOnly))!.artistId
+			).toBe('local-artist-1');
+			expect(buildQueueItem(baseMeta, dataFor(withBoth))!.artistId).toBe('artist-1');
+			expect(
+				buildQueueItem({ ...baseMeta, artistId: '' }, dataFor(localTrack))!.artistId
+			).toBeUndefined();
 		}
 	});
 });
@@ -169,6 +203,42 @@ describe('buildQueueItemsFromLocal', () => {
 			const items = buildQueueItemsFromLocal([localTrack], { ...baseMeta, coverUrl: remoteCover });
 			expect(items[0].coverRemoteUrl).toBe(remoteCover);
 		}
+
+		{
+			// Carries the real local album id and art_missing separately from an MBID albumId.
+			const items = buildQueueItemsFromLocal(
+				[{ ...localTrack, album_id: 'local-alb-42', art_missing: true }],
+				{ ...baseMeta, albumId: '11111111-2222-4333-8444-555555555555' }
+			);
+			expect(items[0].localAlbumId).toBe('local-alb-42');
+			expect(items[0].artMissing).toBe(true);
+		}
+	});
+
+	it("links the album's artist when the play names none, preferring its MBID", () => {
+		const withBoth: LocalTrackInfo = {
+			...localTrack,
+			album_artist_mbid: 'mbid-artist-1',
+			album_artist_id: 'local-artist-1'
+		};
+		const withLocalOnly: LocalTrackInfo = {
+			...localTrack,
+			album_artist_mbid: null,
+			album_artist_id: 'local-artist-1'
+		};
+		expect(
+			buildQueueItemsFromLocal([withBoth], { ...baseMeta, artistId: undefined })[0].artistId
+		).toBe('mbid-artist-1');
+		expect(buildQueueItemsFromLocal([withBoth], { ...baseMeta, artistId: '' })[0].artistId).toBe(
+			'mbid-artist-1'
+		);
+		expect(
+			buildQueueItemsFromLocal([withLocalOnly], { ...baseMeta, artistId: undefined })[0].artistId
+		).toBe('local-artist-1');
+		expect(buildQueueItemsFromLocal([withBoth], baseMeta)[0].artistId).toBe('artist-1');
+		expect(
+			buildQueueItemsFromLocal([localTrack], { ...baseMeta, artistId: '' })[0].artistId
+		).toBeUndefined();
 	});
 });
 
@@ -214,6 +284,8 @@ describe('buildDiscoveryQueueFromLocal', () => {
 			expect(item.artistName).toBe('Flat Artist');
 			expect(item.albumName).toBe('Cross Album');
 			expect(item.albumId).toBe('local-album-9');
+			expect(item.localAlbumId).toBe('local-album-9');
+			expect(item.artMissing).toBe(false);
 			expect(item.sourceType).toBe('local');
 			expect(streamUrlFor(item)).toBe('/api/v3/stream/local/file-7');
 			expect(item.format).toBe('flac');

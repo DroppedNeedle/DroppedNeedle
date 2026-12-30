@@ -27,7 +27,7 @@ use droppedneedle_providers::ProviderError;
 use super::spotify_albums::{AlbumResolver, FileAlbum, FileSong, title_key};
 
 /// MusicBrainz did not answer; the job tries again later.
-pub const MUSICBRAINZ_UNAVAILABLE: &str = "MUSICBRAINZ_UNAVAILABLE";
+pub use droppedneedle_kernel::error::MUSICBRAINZ_UNAVAILABLE;
 /// The playlist's songs could not be read or written.
 pub const STORE_FAILED: &str = "PLAYLIST_STORE_FAILED";
 

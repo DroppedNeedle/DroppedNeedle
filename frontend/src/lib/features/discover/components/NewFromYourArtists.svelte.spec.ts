@@ -1,8 +1,7 @@
 import { page } from 'vitest/browser';
 import { describe, expect, it } from 'vitest';
-import { toAuthUser } from '$lib/features/auth/queries/types';
-import { authStore } from '$lib/stores/authStore.svelte';
 import { fakeApi } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
 import { withBasePath } from '$lib/utils/basePath';
 import type { NewRelease } from '../queries/newReleases.svelte';
@@ -43,20 +42,6 @@ const ROWS: NewRelease[] = [
 	}
 ];
 
-function signIn() {
-	authStore.setUser(
-		toAuthUser({
-			id: 'u1',
-			display_name: 'Ada',
-			role: 'user',
-			email: null,
-			avatar_url: null,
-			username: 'ada',
-			username_display: 'ada'
-		})
-	);
-}
-
 describe('NewFromYourArtists.svelte', () => {
 	it('marks an owned row with its chip and no Keep, and keeps the rest', async () => {
 		const api = fakeApi({
@@ -67,7 +52,7 @@ describe('NewFromYourArtists.svelte', () => {
 				status: 'pending'
 			})
 		});
-		signIn();
+		signInAs('user');
 		await renderWithQuery(NewFromYourArtists, {
 			releases: ROWS,
 			updatedAt: Date.UTC(2026, 10, 25) / 1000,

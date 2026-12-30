@@ -37,7 +37,7 @@ const B64URL: GeneralPurpose = GeneralPurpose::new(
 );
 
 /// What a valid `id_token` for this login must say.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct IdTokenRules<'a> {
     /// The `issuer` from the provider's discovery document.
     pub issuer: &'a str,
@@ -52,6 +52,19 @@ pub struct IdTokenRules<'a> {
     /// Algorithms the provider says it signs with; empty accepts any we
     /// support.
     pub allowed_algs: &'a [String],
+}
+
+impl std::fmt::Debug for IdTokenRules<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IdTokenRules")
+            .field("issuer", &self.issuer)
+            .field("client_id", &self.client_id)
+            .field("client_secret", &self.client_secret.map(|_| "[REDACTED]"))
+            .field("nonce", &self.nonce)
+            .field("now_unix", &self.now_unix)
+            .field("allowed_algs", &self.allowed_algs)
+            .finish()
+    }
 }
 
 /// Why an `id_token` was refused. Messages carry no token material.

@@ -28,8 +28,8 @@ use droppedneedle_acquire::imports::mount::MountRow;
 use droppedneedle_library::{contrib::ContribProviders, identify::providers::IdentifyProviders};
 use droppedneedle_providers::{
     acoustid, audiodb, coverart, discogs, geocoding, github, hibp, itunes, jambase, lastfm,
-    listenbrainz, lrclib, musicbrainz, plextv::PLEX_TV_BASE, skiddle, spotify, ticketmaster,
-    wikidata, youtube,
+    listenbrainz, lrclib, musicbrainz, plextv::PLEX_TV_BASE, skiddle, soundiiz, spotify,
+    ticketmaster, wikidata, youtube,
 };
 
 /// A provider port the builder fills with its live client unless one is
@@ -102,12 +102,17 @@ pub struct Outbound {
     /// The Pwned Passwords range API behind the password screen, up to
     /// the hash prefix.
     pub pwned_passwords: String,
+    /// Soundiiz's playlist import endpoint, for the share pages' "Save to"
+    /// buttons.
+    pub soundiiz: String,
     /// plex.tv account API root.
     pub plex_tv: String,
     /// Spotify Web API root.
     pub spotify_api: String,
     /// Spotify accounts origin: the authorize page and the token grants.
     pub spotify_accounts: String,
+    /// Spotify's short-link origin, which song links follow.
+    pub spotify_links: String,
     /// A playlist cover origin allowed beside the Spotify CDN: the tests'
     /// mock CDN. `None` in production, where only https to `*.scdn.co`
     /// is fetched.
@@ -159,9 +164,11 @@ impl Outbound {
             youtube_oembed: youtube::OEMBED_URL.to_owned(),
             acoustid: acoustid::DEFAULT_BASE_URL.to_owned(),
             pwned_passwords: hibp::RANGE_BASE.to_owned(),
+            soundiiz: soundiiz::IMPORT_URL.to_owned(),
             plex_tv: PLEX_TV_BASE.to_owned(),
             spotify_api: spotify::API_BASE.to_owned(),
             spotify_accounts: spotify::ACCOUNTS_BASE.to_owned(),
+            spotify_links: spotify::LINKS_BASE.to_owned(),
             spotify_cover_cdn: None,
             ticketmaster: ticketmaster::TICKETMASTER_API_URL.to_owned(),
             skiddle: skiddle::SKIDDLE_API_URL.to_owned(),
@@ -205,9 +212,11 @@ impl Outbound {
             github_codeload: self.github_codeload.clone(),
             spotify_api: self.spotify_api.clone(),
             spotify_accounts: self.spotify_accounts.clone(),
+            spotify_links: self.spotify_links.clone(),
             spotify_cover_cdn: self.spotify_cover_cdn.clone(),
             plex_tv: self.plex_tv.clone(),
             pwned_passwords: self.pwned_passwords.clone(),
+            soundiiz: self.soundiiz.clone(),
         }
     }
 

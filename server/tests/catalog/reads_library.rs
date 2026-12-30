@@ -96,6 +96,8 @@ pub(crate) fn deps(beside: &AuthRig, db: &Db, lyrics: Option<Arc<dyn LyricsPort>
         smart_summaries: Arc::new(
             droppedneedle_catalog::collections::smart_playlists::SmartSummaryCache::new(),
         ),
+        sound_analysis: beside.config.live(),
+        sound: droppedneedle_library::sound::SoundSearch::new(db.clone(), beside.config.live()),
     }
 }
 
@@ -362,6 +364,7 @@ const ROUTES: &[&str] = &[
     "/api/v3/library/artists/a1/gap",
     "/api/v3/library/tracks",
     "/api/v3/library/tracks/letters",
+    "/api/v3/library/tracks/t1",
     "/api/v3/library/tracks/t1/lyrics",
     "/api/v3/library/stats",
     "/api/v3/library/recently-added",
@@ -771,18 +774,18 @@ async fn missing_tracks_count_is_the_album_pages() {
          INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, path_hash, \
          file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, artist_name, artist_name_folded, \
          album_title, album_title_folded, album_artist_name, album_artist_name_folded, \
-         disc_number, track_number, year, duration_seconds, file_format, availability, \
+         disc_number, track_number, year, duration_seconds, duration_measured, file_format, availability, \
          ingest_source, imported_at, membership_source) VALUES \
          ('mp-s1', 'mp-scored', 'r1', '/m/s1.flac', 's1.flac', 'hs1', 4000000, 1, 'ss1', 'Opener', 'opener', \
-          'Aurora', 'aurora', 'First Light', 'first light', 'Aurora', 'aurora', 1, 1, 1994, 200.0, 'flac', 'indexed', 'scan', 1000.0, 'automatic'), \
+          'Aurora', 'aurora', 'First Light', 'first light', 'Aurora', 'aurora', 1, 1, 1994, 200.0, 1, 'flac', 'indexed', 'scan', 1000.0, 'automatic'), \
          ('mp-s2', 'mp-scored', 'r1', '/m/s2.flac', 's2.flac', 'hs2', 4000000, 1, 'ss2', 'Closer', 'closer', \
-          'Aurora', 'aurora', 'First Light', 'first light', 'Aurora', 'aurora', 1, 2, 1994, 200.0, 'flac', 'indexed', 'scan', 1000.0, 'automatic'), \
+          'Aurora', 'aurora', 'First Light', 'first light', 'Aurora', 'aurora', 1, 2, 1994, 200.0, 1, 'flac', 'indexed', 'scan', 1000.0, 'automatic'), \
          ('mp-s4', 'mp-scored', 'r1', '/m/s4.flac', 's4.flac', 'hs4', 4000000, 1, 'ss4', 'Gone', 'gone', \
-          'Aurora', 'aurora', 'First Light', 'first light', 'Aurora', 'aurora', 1, 9, 1994, 290.0, 'flac', 'indexed', 'scan', 1000.0, 'automatic'), \
+          'Aurora', 'aurora', 'First Light', 'first light', 'Aurora', 'aurora', 1, 9, 1994, 290.0, 1, 'flac', 'indexed', 'scan', 1000.0, 'automatic'), \
          ('mp-p1', 'mp-placed', 'r1', '/m/p1.flac', 'p1.flac', 'hp1', 4000000, 1, 'sp1', 'Peak', 'peak', \
-          'Boreal', 'boreal', 'Lone Peak', 'lone peak', 'Boreal', 'boreal', 1, 1, 1995, 200.0, 'flac', 'indexed', 'scan', 1000.0, 'automatic'), \
+          'Boreal', 'boreal', 'Lone Peak', 'lone peak', 'Boreal', 'boreal', 1, 1, 1995, 200.0, 1, 'flac', 'indexed', 'scan', 1000.0, 'automatic'), \
          ('mp-p2', 'mp-placed', 'r1', '/m/p2.flac', 'p2.flac', 'hp2', 4000000, 1, 'sp2', 'Encore', 'encore', \
-          'Boreal', 'boreal', 'Lone Peak', 'lone peak', 'Boreal', 'boreal', 1, 2, 1995, 200.0, 'flac', 'indexed', 'scan', 1000.0, 'automatic');
+          'Boreal', 'boreal', 'Lone Peak', 'lone peak', 'Boreal', 'boreal', 1, 2, 1995, 200.0, 1, 'flac', 'indexed', 'scan', 1000.0, 'automatic');
          INSERT INTO local_album_external_identities \
          (local_album_id, provider, release_group_mbid, release_mbid, decision_source, selected_at) VALUES \
          ('mp-scored', 'musicbrainz', 'mp-rg1', 'mp-long', 'manual', 1000), \
@@ -2452,6 +2455,9 @@ async fn copies_match_the_release_group_in_any_case() {
             })
             .collect();
         assert_eq!(found, want, "{asked}");
+        let (status, one) = get(app.clone(), &format!("/api/v3/library/tracks/{asked}")).await;
+        assert_eq!(status, StatusCode::OK, "{one}");
+        assert_eq!(one, body["copies"][0]["track"], "{asked}: one track alone");
     }
     for unverified in ["t2", "t4"] {
         let (status, body) = get(
@@ -2484,6 +2490,8 @@ async fn copies_match_the_release_group_in_any_case() {
         )
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{unknown}: {body}");
+        let (status, _) = get(app.clone(), &format!("/api/v3/library/tracks/{unknown}")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{unknown}");
     }
     let (status, body) = get(app, "/api/v3/library/albums/al1/tracks").await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -3261,6 +3269,13 @@ async fn album_detail_and_copies_carry_copy_hints_while_list_omits_them() {
             );
         }
 
+        let (status, one_track) = get(router.clone(), "/api/v3/library/tracks/t1").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            one_track.get("relative_path").is_none(),
+            "non-admin must not receive single-track relative_path: {one_track}"
+        );
+
         let (status, album_status) = get(router.clone(), "/api/v3/library/albums/al1/status").await;
         assert_eq!(status, StatusCode::OK);
         for item in album_status["tracks"].as_array().expect("status tracks") {
@@ -3333,6 +3348,13 @@ async fn album_detail_and_copies_carry_copy_hints_while_list_omits_them() {
     assert_eq!(
         t1["relative_path"], "Aurora/First Light/01 Opener.flac",
         "{t1}"
+    );
+
+    let (status, one_track) = get(admin.clone(), "/api/v3/library/tracks/t1").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        one_track["relative_path"], "Aurora/First Light/01 Opener.flac",
+        "{one_track}"
     );
 
     let (status, album_status) = get(admin, "/api/v3/library/albums/al1/status").await;
@@ -5098,4 +5120,554 @@ async fn tracks_smart_filters_cover_listening_history_clock_pinning_and_isolatio
             assert_eq!(err["error"]["code"], "INVALID_INPUT");
         }
     }
+}
+
+/// When a release group holds multiple live copies (FLAC `Pick::Shown` leader
+/// plus a lower-bitrate MP3 second copy), `album_status` returns only the
+/// leader copy's tracks and counts, and never lets the MP3 copy inflate
+/// `track_count` or flip `below_cutoff` on a FLAC leader.
+#[tokio::test]
+async fn album_status_scopes_to_shown_leader_copy() {
+    use droppedneedle_kernel::runtime_config::sections::DownloadPolicy;
+
+    let fixture = sqlite_fixture().await;
+    // `al1` (t1, FLAC, created_at=1000) already owns `rg1`.
+    // Add `al3` (t4, MP3 128 kbps, newer created_at=2000) on the same release group `rg1`.
+    seed(
+        &fixture,
+        "UPDATE local_tracks SET file_format = 'flac', bit_rate = 1000, bit_depth = 16 \
+         WHERE id = 't1'; \
+         UPDATE local_tracks SET file_format = 'mp3', bit_rate = 128, bit_depth = NULL \
+         WHERE local_album_id = 'al3'; \
+         INSERT INTO local_album_external_identities \
+         (local_album_id, provider, release_group_mbid, decision_source, selected_at) \
+         VALUES ('al3', 'musicbrainz', 'rg1', 'automatic', 2000);",
+    )
+    .await;
+
+    let beside = AuthRig::new("reads-library-status-shown-leader").await;
+    beside
+        .config
+        .save(DownloadPolicy {
+            upgrade_allowed: true,
+            quality_cutoff: "lossless".to_owned(),
+            ..DownloadPolicy::default()
+        })
+        .await
+        .expect("save download policy");
+
+    let (status, body) = get(
+        app(deps(&beside, fixture.runtime.db(), None), Some(ADA)),
+        "/api/v3/library/albums/rg1/status",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["album_id"], "al1", "Pick::Shown leader copy: {body}");
+    assert_eq!(
+        body["track_count"], 2,
+        "must count only the leader copy's tracks, not sum all copies: {body}"
+    );
+    let tracks = body["tracks"].as_array().expect("tracks array");
+    assert_eq!(tracks.len(), 2, "{body}");
+    for track in tracks {
+        assert_eq!(track["album_id"], "al1", "only leader copy tracks: {body}");
+        assert_eq!(
+            track["below_cutoff"], false,
+            "MP3 second copy must not bleed below_cutoff into FLAC leader: {body}"
+        );
+    }
+}
+
+/// `/api/v3/library/tracks/{id}/lyrics` exposes word cues (with UTF-8-safe
+/// Rust slicing preserving inter-cue whitespace and leading/trailing text),
+/// line end times, singers, background vocals, and translation layers for
+/// TTML/word-synced tracks, while omitting empty optional fields on plain LRC.
+#[tokio::test]
+async fn lyrics_route_exposes_word_cues_agents_layers_and_omits_empty_for_plain_lrc() {
+    use droppedneedle_library::tags::TrackFile;
+    use droppedneedle_library::tags::lyrics::{parse_lyrics, read_ttml_file};
+
+    let fixture_root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/library");
+    let ttml_path = fixture_root.join("lyrics_words.ttml");
+    let ttml_lyrics = read_ttml_file(TrackFile::new(&fixture_root, &ttml_path))
+        .expect("committed lyrics_words.ttml parses");
+
+    let plain_lrc = parse_lyrics(
+        None,
+        Some("[00:01.00]Plain line one\n[00:04.50]Plain line two"),
+    )
+    .expect("plain lrc parses")
+    .expect("plain lrc has lines");
+
+    let unicode_lyrics = Lyrics::from_lines(vec![LineInput {
+        start_ms: Some(1_000),
+        end_ms: Some(3_000),
+        pieces: vec![
+            Piece::plain("(intro) "),
+            Piece::timed("東京", 1_000, Some(1_800)),
+            Piece::plain(" "),
+            Piece::timed("🎵", 2_000, Some(2_600)),
+            Piece::plain("!"),
+        ],
+    }])
+    .expect("unicode line builds");
+
+    let fixture = sqlite_fixture().await;
+    let beside = AuthRig::new("reads-library-word-lyrics").await;
+
+    let scripted = ScriptedLyrics(HashMap::from([
+        ("t1".to_owned(), ttml_lyrics),
+        ("t2".to_owned(), plain_lrc),
+    ]));
+    let router = app(
+        deps(&beside, fixture.runtime.db(), Some(Arc::new(scripted))),
+        Some(ADA),
+    );
+
+    // 1. Rich TTML track: word cues, duet agents, background vocals, and French translation layer.
+    let (status, body) = get(router.clone(), "/api/v3/library/tracks/t1/lyrics").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["is_synced"], true);
+
+    let agents = body["agents"].as_array().expect("agents present");
+    assert_eq!(agents.len(), 3, "{body}");
+    assert_eq!(agents[0]["role"], "main");
+    assert_eq!(agents[0]["name"], "Singer One");
+    assert_eq!(agents[1]["role"], "voice");
+    assert_eq!(agents[1]["name"], "Singer Two");
+    assert_eq!(agents[2]["role"], "bg");
+    assert!(
+        agents[2].get("name").is_none(),
+        "unnamed bg agent omits name"
+    );
+
+    let lines = body["lines"].as_array().expect("lines array");
+    assert_eq!(lines.len(), 3, "{body}");
+
+    // Line 0 (L1): multi-byte UTF-8 ("Wörd" + "ing" + " " + "two") plus bg "(echo)".
+    assert_eq!(lines[0]["start_seconds"], 1.0);
+    assert_eq!(lines[0]["end_seconds"], 4.0);
+    let cue_lines0 = lines[0]["cue_lines"].as_array().expect("L1 cue_lines");
+    assert_eq!(cue_lines0.len(), 2, "L1 has main + bg cue lines: {body}");
+    assert_eq!(cue_lines0[0]["agent"], 0);
+    assert_eq!(cue_lines0[0]["text"], "Wörding two");
+    let words0: Vec<(&str, f64, f64)> = cue_lines0[0]["words"]
+        .as_array()
+        .expect("L1 main words")
+        .iter()
+        .map(|w| {
+            (
+                w["text"].as_str().expect("word text"),
+                w["start_seconds"].as_f64().expect("start"),
+                w["end_seconds"].as_f64().expect("end"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        words0,
+        vec![
+            ("Wörd", 1.0, 1.5),
+            ("ing", 1.5, 2.0),
+            (" ", 2.0, 2.0),
+            ("two", 2.0, 2.5),
+        ]
+    );
+    let rejoined0: String = words0.iter().map(|(text, _, _)| *text).collect();
+    assert_eq!(rejoined0, "Wörding two");
+
+    assert_eq!(cue_lines0[1]["agent"], 2);
+    assert_eq!(cue_lines0[1]["text"], "(echo)");
+    assert_eq!(cue_lines0[1]["words"][0]["text"], "(echo)");
+    assert_eq!(cue_lines0[1]["words"][0]["start_seconds"], 3.0);
+    assert_eq!(cue_lines0[1]["words"][0]["end_seconds"], 4.5);
+
+    // Line 1 (L2): secondary singer v2 ("Rock" + " " + "& roll").
+    assert_eq!(lines[1]["start_seconds"], 5.0);
+    assert_eq!(lines[1]["end_seconds"], 6.5);
+    assert_eq!(lines[1]["cue_lines"][0]["agent"], 1);
+    let rejoined1: String = lines[1]["cue_lines"][0]["words"]
+        .as_array()
+        .expect("L2 words")
+        .iter()
+        .map(|w| w["text"].as_str().expect("text"))
+        .collect();
+    assert_eq!(rejoined1, "Rock & roll");
+
+    // Translation layer (fr).
+    let layers = body["layers"].as_array().expect("layers present");
+    assert_eq!(layers.len(), 1, "{body}");
+    assert_eq!(layers[0]["kind"], "translation");
+    assert_eq!(layers[0]["lang"], "fr");
+    let layer_texts: Vec<&str> = layers[0]["lines"]
+        .as_array()
+        .expect("layer lines")
+        .iter()
+        .map(|l| l["text"].as_str().expect("text"))
+        .collect();
+    assert_eq!(layer_texts, vec!["Un", "Deux mots", "Exacte"]);
+
+    // 2. Plain line-synced LRC: empty word/agent/layer/end fields are omitted (0 extra bytes).
+    let (plain_status, plain_body) = get(router, "/api/v3/library/tracks/t2/lyrics").await;
+    assert_eq!(plain_status, StatusCode::OK, "{plain_body}");
+    let plain_obj = plain_body.as_object().expect("lyrics json object");
+    assert!(
+        plain_obj.get("agents").is_none(),
+        "plain LRC omits agents: {plain_body}"
+    );
+    assert!(
+        plain_obj.get("layers").is_none(),
+        "plain LRC omits layers: {plain_body}"
+    );
+    for line in plain_body["lines"].as_array().expect("plain lines") {
+        let line_obj = line.as_object().expect("line object");
+        assert!(
+            line_obj.get("end_seconds").is_none(),
+            "plain LRC omits end_seconds: {line}"
+        );
+        assert!(
+            line_obj.get("cue_lines").is_none(),
+            "plain LRC omits cue_lines: {line}"
+        );
+    }
+
+    // 3. Leading, inter-cue, and trailing multi-byte UTF-8 (CJK + emoji) segments survive intact.
+    let unicode_router = app(
+        deps(
+            &beside,
+            fixture.runtime.db(),
+            Some(Arc::new(ScriptedLyrics(HashMap::from([(
+                "t1".to_owned(),
+                unicode_lyrics,
+            )])))),
+        ),
+        Some(ADA),
+    );
+    let (u_status, u_body) = get(unicode_router, "/api/v3/library/tracks/t1/lyrics").await;
+    assert_eq!(u_status, StatusCode::OK, "{u_body}");
+    let u_words: Vec<&str> = u_body["lines"][0]["cue_lines"][0]["words"]
+        .as_array()
+        .expect("unicode words")
+        .iter()
+        .map(|w| w["text"].as_str().expect("text"))
+        .collect();
+    assert_eq!(u_words, vec!["(intro) ", "東京", " ", "🎵", "!"]);
+    assert_eq!(u_words.concat(), "(intro) 東京 🎵!");
+}
+
+/// Verifies:
+/// 1. `mine_track_count` is `Some(k)` for own-mode partial albums and whole-mode
+///    albums with single-track removals, and `None` when the user holds every
+///    indexed track of the album.
+/// 2. When a whole-mode user removes `t1` of a 2-track album and `t2` leaves the
+///    server, `stats`, `genres`, `albums/formats`, and `decades` agree (both via
+///    defense-in-depth song-delta queries and after `drop_emptied`), and no album
+///    appears with `mine_track_count: Some(0)`.
+/// 3. Switching a whole-mode user to restricted `own` mode via the production
+///    `PUT /api/v3/admin/users/{id}/library` route seeds mixed approved and
+///    unapproved songs on the same album and >500 total written track marks cleanly.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mine_track_count_whole_emptied_and_switch_chunking() {
+    let rig = TestApp::start("reads-mine-count-whole-empty").await;
+    let admin = rig.login_admin().await;
+    let ada = rig.login_user("ada").await;
+    let bob = rig.login_user("bob").await;
+    let admin_hdr = [("authorization", admin.as_str())];
+    let ada_hdr = [("authorization", ada.authorization.as_str())];
+    let bob_hdr = [("authorization", bob.authorization.as_str())];
+
+    rig.seed(
+        "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) \
+           VALUES ('ar-a', 'Artist A', 'artist a', 'group', 1, 1), \
+                  ('ar-b', 'Artist B', 'artist b', 'group', 1, 1); \
+         INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+           album_artist_name, album_artist_name_folded, album_artist_id, year, primary_format, \
+           grouping_source, created_at, updated_at) VALUES \
+           ('al-1', 'root', 'k1', 'Album One', 'album one', 'Artist A', 'artist a', 'ar-a', \
+            1994, 'flac', 'automatic', 10, 10), \
+           ('al-2', 'root', 'k2', 'Album Two', 'album two', 'Artist B', 'artist b', 'ar-b', \
+            2005, 'mp3', 'automatic', 20, 20); \
+         INSERT INTO local_album_artists (local_album_id, position, local_artist_id, role) \
+           VALUES ('al-1', 0, 'ar-a', 'main'), ('al-2', 0, 'ar-b', 'main'); \
+         INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, path_hash, \
+           file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, artist_name, \
+           artist_name_folded, album_title, album_title_folded, album_artist_name, \
+           album_artist_name_folded, track_number, duration_seconds, file_format, availability, \
+           ingest_source, imported_at, membership_source) VALUES \
+           ('t1', 'al-1', 'root', '/m/1.flac', '1.flac', 'h1', 1000, 1, 's1', 'One', 'one', \
+            'Artist A', 'artist a', 'Album One', 'album one', 'Artist A', 'artist a', 1, 180.0, \
+            'flac', 'indexed', 'scan', 1, 'automatic'), \
+           ('t2', 'al-1', 'root', '/m/2.flac', '2.flac', 'h2', 2000, 1, 's2', 'Two', 'two', \
+            'Artist A', 'artist a', 'Album One', 'album one', 'Artist A', 'artist a', 2, 180.0, \
+            'flac', 'indexed', 'scan', 1, 'automatic'), \
+           ('t3', 'al-2', 'root', '/m/3.mp3', '3.mp3', 'h3', 3000, 1, 's3', 'Three', 'three', \
+            'Artist B', 'artist b', 'Album Two', 'album two', 'Artist B', 'artist b', 1, 200.0, \
+            'mp3', 'indexed', 'scan', 1, 'automatic'); \
+         INSERT INTO local_track_artists (local_track_id, position, local_artist_id, role) \
+           VALUES ('t1', 0, 'ar-a', 'main'), ('t2', 0, 'ar-a', 'main'), ('t3', 0, 'ar-b', 'main'); \
+         INSERT INTO local_track_genres (local_track_id, position, name, folded_name, source) \
+           VALUES ('t1', 0, 'Shoegaze', 'shoegaze', 'local'), \
+                  ('t2', 0, 'Shoegaze', 'shoegaze', 'local'), \
+                  ('t3', 0, 'Ambient', 'ambient', 'local');",
+    )
+    .await;
+
+    // 1. Verify mine_track_count for:
+    // - own-mode Ada holding partial al-1 (1 of 2) and complete al-2 (1 of 1)
+    // - whole-mode Bob after removing t1 of al-1 (1 of 2) while holding complete al-2
+    rig.seed(format!(
+        "UPDATE auth_users SET library_mode = 'own' WHERE id = '{ada_id}'; \
+         INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) VALUES \
+           ('{ada_id}', 'al-1', 'added', 100), ('{ada_id}', 'al-2', 'added', 100); \
+         INSERT INTO library_user_partial_albums (user_id, local_album_id) \
+           VALUES ('{ada_id}', 'al-1'); \
+         INSERT INTO library_user_track_marks (user_id, local_track_id, state, changed_at) \
+           VALUES ('{ada_id}', 't2', 'absent', 100), \
+                  ('{bob_id}', 't1', 'removed', 100);",
+        ada_id = ada.user_id,
+        bob_id = bob.user_id,
+    ))
+    .await;
+
+    for (who, hdr) in [
+        ("ada (own partial)", &ada_hdr),
+        ("bob (whole single-track removal)", &bob_hdr),
+    ] {
+        let (st, list) = rig
+            .call("GET", "/api/v3/library/albums?limit=20", hdr, None)
+            .await;
+        assert_eq!(st, StatusCode::OK, "{who}: {list}");
+        let by_id: HashMap<String, Value> = list["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .map(|a| (a["id"].as_str().unwrap().to_owned(), a.clone()))
+            .collect();
+        assert_eq!(
+            by_id["al-1"]["mine_track_count"],
+            serde_json::json!(1),
+            "{who}: partial/trimmed al-1 must expose mine_track_count = 1"
+        );
+        assert!(
+            by_id["al-2"].get("mine_track_count").is_none()
+                || by_id["al-2"]["mine_track_count"].is_null(),
+            "{who}: complete al-2 must omit/null mine_track_count: {}",
+            by_id["al-2"]
+        );
+    }
+
+    // 2. Whole-mode Bob removed t1 of al-1; now t2 leaves disk (marked missing).
+    // First test defense-in-depth song-delta tallies even BEFORE drop_emptied runs,
+    // then run drop_emptied and verify al-1 is gone (no mine_track_count: 0 ghost)
+    // and stats/genres/formats/decades all agree!
+    rig.seed(
+        "UPDATE local_tracks SET availability = 'missing' WHERE id = 't2'; \
+         UPDATE library_catalog_revision SET value = value + 1 WHERE singleton = 1;",
+    )
+    .await;
+    for phase in [
+        "before drop_emptied (song-delta defense)",
+        "after drop_emptied (root cause)",
+    ] {
+        if phase.starts_with("after") {
+            rig.seed_tx(|tx| {
+                droppedneedle_library::holdings::drop_emptied(tx, "al-1")?;
+                tx.execute(
+                    "UPDATE library_catalog_revision SET value = value + 1 WHERE singleton = 1",
+                    [],
+                )?;
+                Ok::<_, rusqlite::Error>(())
+            })
+            .await
+            .expect("drop_emptied");
+        }
+        let (st, stats) = rig
+            .call("GET", "/api/v3/library/stats", &bob_hdr, None)
+            .await;
+        assert_eq!(st, StatusCode::OK, "{phase}: {stats}");
+        assert_eq!(
+            stats["total_albums"], 1,
+            "{phase}: stats total_albums: {stats}"
+        );
+        assert_eq!(
+            stats["total_artists"], 1,
+            "{phase}: stats total_artists: {stats}"
+        );
+        assert_eq!(
+            stats["total_tracks"], 1,
+            "{phase}: stats total_tracks: {stats}"
+        );
+
+        let (st, genres) = rig
+            .call("GET", "/api/v3/library/genres", &bob_hdr, None)
+            .await;
+        assert_eq!(st, StatusCode::OK, "{phase}: {genres}");
+        assert_eq!(
+            genres["items"].as_array().expect("genres").len(),
+            1,
+            "{phase}: only Ambient remains: {genres}"
+        );
+        assert_eq!(genres["items"][0]["name"], "Ambient");
+
+        let (st, formats) = rig
+            .call("GET", "/api/v3/library/albums/formats", &bob_hdr, None)
+            .await;
+        assert_eq!(st, StatusCode::OK, "{phase}: {formats}");
+        let fmt_items = formats["items"].as_array().expect("formats");
+        assert_eq!(
+            fmt_items.len(),
+            1,
+            "{phase}: only mp3 album format remains: {formats}"
+        );
+        assert_eq!(fmt_items[0]["format"], "mp3");
+        assert_eq!(fmt_items[0]["album_count"], 1);
+
+        let (st, decades) = rig
+            .call("GET", "/api/v3/library/decades", &bob_hdr, None)
+            .await;
+        assert_eq!(st, StatusCode::OK, "{phase}: {decades}");
+        let dec_items = decades["items"].as_array().expect("decades");
+        assert_eq!(
+            dec_items.len(),
+            1,
+            "{phase}: only 2000s decade remains: {decades}"
+        );
+        assert_eq!(dec_items[0]["decade"], 2000);
+        assert_eq!(dec_items[0]["album_count"], 1);
+    }
+    let (st, bob_albums) = rig
+        .call("GET", "/api/v3/library/albums?limit=20", &bob_hdr, None)
+        .await;
+    assert_eq!(st, StatusCode::OK, "{bob_albums}");
+    assert_eq!(
+        bob_albums["total"], 1,
+        "no 0-track ghost album: {bob_albums}"
+    );
+    assert_eq!(bob_albums["items"][0]["id"], "al-2");
+
+    // 3. Real production switch seeding (`PUT /api/v3/admin/users/{id}/library`)
+    // with mixed approved + unapproved songs on the same album AND >500 total
+    // written track marks across albums (including non-indexed tracks).
+    let carol = rig.login_user("carol").await;
+    let carol_id = carol.user_id.clone();
+    {
+        let mut sql = String::from(
+            "INSERT INTO catalog_playlists (id, user_id, name, created_at, updated_at) \
+               VALUES ('pl-carol', '__CAROL__', 'Carol Mix', 100, 100);",
+        )
+        .replace("__CAROL__", &carol_id);
+        let mut pos = 0;
+        // 30 albums x 20 tracks each = 600 total tracks (>500 written track marks).
+        // Album 0 has BOTH an approved track request (t0-0) and an unapproved playlist
+        // track (t0-1), plus 18 unseeded tracks (including 5 missing tracks counted in
+        // total local_tracks by MARK_OTHERS).
+        for a in 0..30usize {
+            let aid = format!("sw-al-{a:02}");
+            sql.push_str(&format!(
+                "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+                   album_artist_name, album_artist_name_folded, album_artist_id, grouping_source, \
+                   created_at, updated_at) VALUES \
+                   ('{aid}', 'root', '{aid}', '{aid}', '{aid}', 'Artist A', 'artist a', 'ar-a', \
+                    'automatic', 100, 100);"
+            ));
+            for t in 0..20usize {
+                let tid = format!("sw-t-{a:02}-{t:02}");
+                let avail = if t >= 15 { "missing" } else { "indexed" };
+                sql.push_str(&format!(
+                    "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+                       path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+                       artist_name, artist_name_folded, album_title, album_title_folded, \
+                       album_artist_name, album_artist_name_folded, track_number, duration_seconds, \
+                       file_format, availability, ingest_source, imported_at, membership_source) VALUES \
+                       ('{tid}', '{aid}', 'root', '/m/{tid}.flac', '{tid}.flac', '{tid}', 1000, 1, \
+                        's', '{tid}', '{tid}', 'Artist A', 'artist a', '{aid}', '{aid}', 'Artist A', \
+                        'artist a', {}, 180.0, 'flac', '{avail}', 'scan', 1, 'automatic');",
+                    t + 1
+                ));
+            }
+            // Seed track 0 as an approved song request (dispatch_authorized = 1).
+            let rec = format!("rec-approved-{a:02}");
+            sql.push_str(&format!(
+                "INSERT INTO local_track_external_identities (local_track_id, provider, recording_mbid, \
+                   decision_source, selected_at) VALUES ('sw-t-{a:02}-00', 'musicbrainz', '{rec}', 'manual', 1); \
+                 INSERT INTO request_history (musicbrainz_id_lower, musicbrainz_id, request_kind, \
+                   artist_name, album_title, requested_at, status, user_id, dispatch_authorized) VALUES \
+                   ('{rec}', '{rec}', 'track', 'Artist A', '{aid}', 100, 'imported', '{carol_id}', 1); \
+                 INSERT INTO request_history_requesters (user_id, musicbrainz_id_lower, requested_at) \
+                   VALUES ('{carol_id}', '{rec}', 100);"
+            ));
+            // Also seed track 1 on album 0 as an UNAPPROVED playlist track (mixed approval on same album!).
+            if a == 0 {
+                pos += 1;
+                sql.push_str(&format!(
+                    "INSERT INTO catalog_playlist_tracks (id, playlist_id, position, track_name, \
+                       artist_name, album_name, source_type, created_at, library_file_id) VALUES \
+                       ('pe-{pos}', 'pl-carol', {pos}, 'sw-t-00-01', 'Artist A', '{aid}', 'local', \
+                        100, 'sw-t-00-01');"
+                ));
+            }
+        }
+        rig.seed(sql).await;
+    }
+
+    let (st, switched) = rig
+        .call(
+            "PUT",
+            &format!("/api/v3/admin/users/{carol_id}/library"),
+            &admin_hdr,
+            Some(serde_json::json!({
+                "library_mode": "own",
+                "adds_need_approval": true,
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{switched}");
+    assert_eq!(switched["library_mode"], "own");
+    assert_eq!(switched["adds_need_approval"], true);
+
+    let db = rig.db();
+    let partials: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM library_user_partial_albums WHERE user_id = ?1",
+            [&carol_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(partials, 30, "all 30 albums seeded in part across chunks");
+    let total_marks: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM library_user_track_marks WHERE user_id = ?1",
+            [&carol_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        total_marks,
+        30 * 19,
+        "all 570 non-approved tracks marked (including missing tracks and mixed-approval asked mark)"
+    );
+    let mixed_asked_state: String = db
+        .query_row(
+            "SELECT state FROM library_user_track_marks \
+             WHERE user_id = ?1 AND local_track_id = 'sw-t-00-01'",
+            [&carol_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        mixed_asked_state, "asked",
+        "unapproved song on same album as approved song must wait as asked"
+    );
+    let approved_mark: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM library_user_track_marks \
+             WHERE user_id = ?1 AND local_track_id = 'sw-t-00-00'",
+            [&carol_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        approved_mark, 0,
+        "approved song on mixed album is owned immediately"
+    );
 }

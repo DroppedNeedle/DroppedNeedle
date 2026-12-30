@@ -100,7 +100,7 @@ async fn events_stream_journey_presence_notices_and_replay() {
             .playback
             .presence
             .clone()
-            .run(Default::default()),
+            .run(state.media.playback.sessions.clone(), Default::default()),
     );
     let app = create_app(state);
 
@@ -236,4 +236,204 @@ async fn events_stream_journey_presence_notices_and_replay() {
     }
     assert_eq!(newest[0], late_seq, "molly's notice is not the admin's");
     assert!(newest[1] > late_seq, "it is molly's");
+}
+
+/// `approvals.changed` is strictly admin-only on live delivery, replay, and
+/// heartbeat `seq` cursors, while `profile.display_name_changed` broadcasts
+/// from `PATCH /api/v3/me` to every signed-in stream.
+#[tokio::test]
+async fn approvals_changed_is_admin_only_and_display_name_broadcasts() {
+    let e2e = E2e::open("events-stream-admin-scope").await;
+    let state = e2e.state();
+    let hub = state.events.clone();
+    let app = create_app(state);
+
+    let (_, admin_token) = setup_admin(
+        app.clone(),
+        "scope-owner",
+        "scope-owner-password-1",
+        "bearer",
+    )
+    .await;
+    let admin_token = admin_token.as_str().expect("admin token").to_owned();
+    let admin_auth = format!("Bearer {admin_token}");
+    let (status, body, _) = call(
+        app.clone(),
+        "POST",
+        "/api/v3/admin/users",
+        &[("authorization", admin_auth.as_str())],
+        Some(json!({"username": "molly", "password": "molly-password-1234"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let molly_id = body["id"].as_str().expect("molly id").to_owned();
+    let (status, body, _) = login(app.clone(), "molly", "molly-password-1234", "bearer").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let molly_token = body["token"].as_str().expect("molly token").to_owned();
+    let molly_auth = format!("Bearer {molly_token}");
+
+    let mut admin = Stream::open(app.clone(), &admin_token).await;
+    let mut molly = Stream::open(app.clone(), &molly_token).await;
+    assert_eq!(admin.frame().await, "retry: 5000");
+    assert_eq!(molly.frame().await, "retry: 5000");
+    let (_, admin_hello) = admin.event().await;
+    let (_, molly_hello) = molly.event().await;
+    let initial_seq = admin_hello["seq"].as_u64().expect("initial seq");
+    assert_eq!(molly_hello["seq"].as_u64(), Some(initial_seq));
+
+    // Emit admin-only approvals.changed: admin receives it and their cursor advances;
+    // molly's cursor does NOT advance.
+    hub.approvals_changed();
+    let (name, data) = admin.event().await;
+    assert_eq!(name, "approvals.changed");
+    assert!(data["event_id"].as_str().is_some_and(|s| !s.is_empty()));
+
+    let mut newest = Vec::new();
+    for auth in [&admin_auth, &molly_auth] {
+        let (status, body, _) = call(
+            app.clone(),
+            "POST",
+            "/api/v3/now-playing",
+            &[("authorization", auth.as_str())],
+            Some(json!({"track_name": "Meridian Dawn", "artist_name": "The Tests"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        newest.push(body["seq"].as_u64().expect("seq"));
+    }
+    assert!(
+        newest[0] > initial_seq,
+        "admin cursor advances on approvals.changed"
+    );
+    assert_eq!(
+        newest[1], initial_seq,
+        "non-admin cursor never advances on approvals.changed"
+    );
+
+    // Updating display name broadcasts profile.display_name_changed to everyone.
+    // Because molly never received approvals.changed, this is the very first live event she gets.
+    let (status, body, _) = call(
+        app.clone(),
+        "PATCH",
+        "/api/v3/me",
+        &[("authorization", molly_auth.as_str())],
+        Some(json!({"display_name": "Molly M"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    for stream in [&mut admin, &mut molly] {
+        let (ev_name, ev_data) = stream.event().await;
+        assert_eq!(
+            ev_name, "profile.display_name_changed",
+            "molly must never see approvals.changed before broadcast"
+        );
+        assert_eq!(
+            ev_data,
+            json!({"user_id": molly_id, "display_name": "Molly M"})
+        );
+    }
+
+    // Late replay: admin replays approvals.changed and profile.display_name_changed;
+    // non-admin replays profile.display_name_changed ONLY (never approvals.changed).
+    let mut late_admin = Stream::open(app.clone(), &admin_token).await;
+    assert_eq!(late_admin.frame().await, "retry: 5000");
+    assert_eq!(late_admin.event().await.0, "stream.hello");
+    assert_eq!(late_admin.event().await.0, "approvals.changed");
+    assert_eq!(late_admin.event().await.0, "profile.display_name_changed");
+
+    let mut late_molly = Stream::open(app.clone(), &molly_token).await;
+    assert_eq!(late_molly.frame().await, "retry: 5000");
+    assert_eq!(late_molly.event().await.0, "stream.hello");
+    assert_eq!(late_molly.event().await.0, "profile.display_name_changed");
+    hub.close();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), late_molly.body.next())
+            .await
+            .expect("stream ends in time")
+            .is_none(),
+        "non-admin late stream never replays approvals.changed"
+    );
+}
+
+/// A demoted admin's open SSE stream closes on session recheck instead of
+/// continuing to receive `approvals.changed` under its stale admin subscription.
+#[tokio::test]
+async fn demoted_admin_stream_closes_on_recheck_without_delivering_approvals_changed() {
+    let e2e = E2e::open("events-stream-demoted-admin").await;
+    let state = e2e.state();
+    let hub = state.events.clone();
+    let app = create_app(state);
+
+    let (_, owner_token) = setup_admin(
+        app.clone(),
+        "demote-owner",
+        "demote-owner-password-1",
+        "bearer",
+    )
+    .await;
+    let owner_auth = format!("Bearer {}", owner_token.as_str().expect("owner token"));
+
+    let (status, body, _) = call(
+        app.clone(),
+        "POST",
+        "/api/v3/admin/users",
+        &[("authorization", owner_auth.as_str())],
+        Some(json!({
+            "username": "second-admin",
+            "password": "second-admin-password-1",
+            "role": "admin"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let second_id = body["id"].as_str().expect("second admin id").to_owned();
+
+    let (status, body, _) = login(
+        app.clone(),
+        "second-admin",
+        "second-admin-password-1",
+        "bearer",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let second_token = body["token"].as_str().expect("second token").to_owned();
+
+    // Pause virtual time before opening the stream so `recheck_at` uses Tokio's
+    // virtual clock and advancing past `SESSION_RECHECK` triggers the recheck.
+    tokio::time::pause();
+    let mut second = Stream::open(app.clone(), &second_token).await;
+    assert_eq!(second.frame().await, "retry: 5000");
+    assert_eq!(second.event().await.0, "stream.hello");
+
+    // While still admin, `approvals.changed` is delivered.
+    hub.approvals_changed();
+    assert_eq!(second.event().await.0, "approvals.changed");
+
+    // Demote the second admin to regular user.
+    let (status, body, _) = call(
+        app.clone(),
+        "PUT",
+        &format!("/api/v3/admin/users/{second_id}/role"),
+        &[("authorization", owner_auth.as_str())],
+        Some(json!({"role": "user"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Advance past SESSION_RECHECK and emit another approvals.changed: the stream
+    // must end cleanly (`None`) without ever delivering the admin-only frame.
+    tokio::time::advance(
+        droppedneedle_auth::session::event_stream::SESSION_RECHECK + Duration::from_secs(1),
+    )
+    .await;
+    hub.approvals_changed();
+
+    let next_chunk = tokio::time::timeout(Duration::from_secs(5), second.body.next())
+        .await
+        .expect("stream resolves in time");
+    assert!(
+        next_chunk.is_none(),
+        "demoted admin stream must close cleanly without delivering approvals.changed, got: {next_chunk:?}"
+    );
 }

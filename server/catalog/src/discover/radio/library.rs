@@ -41,6 +41,7 @@ fn track(row: radio_sql::RadioTrackColumns) -> RadioPlanTrack {
         local_file_id: Some(row.id),
         local_album_id: Some(row.local_album_id),
         file_format: row.file_format.map(|format| format.to_ascii_lowercase()),
+        bit_depth: row.bit_depth,
         duration_s: row.duration_seconds,
         reason: None,
     }
@@ -211,25 +212,9 @@ impl RadioLibrary {
         Ok(Some(PlaylistSeeds { name, track_ids }))
     }
 
-    /// The library tracks `user_id` skipped within `early_ms` of their
-    /// start on a station at least `times` times since `since_ms`. It reads
-    /// how plays ended, which is no play count, scrobble or statistic.
-    pub async fn rested(
-        &self,
-        user_id: &str,
-        early_ms: i64,
-        since_ms: i64,
-        times: i64,
-    ) -> Result<Vec<String>, String> {
-        read_all(
-            &self.db,
-            "discover.radio.rested",
-            sql::RADIO_RESTED.text(),
-            (user_id.to_owned(), early_ms, since_ms, times),
-            |row| row.get::<_, String>(0),
-        )
-        .await
-        .map_err(|error| format!("radio skips read: {error}"))
+    /// The underlying database handle for unified discover reads (such as skip learning).
+    pub(crate) fn db(&self) -> &Db {
+        &self.db
     }
 
     /// `user_id`'s own Daily Mix `mix_id` as a station's seeds: its name,
@@ -337,8 +322,12 @@ impl RadioLibrary {
         let picks: Vec<Option<String>> = entries
             .iter()
             .map(|entry| {
-                seed_mbid(entry.artist_id.as_deref())
-                    .or_else(|| seed_mbid(entry.recording_artist_mbid.as_deref()))
+                let named = if entry.local_artist {
+                    entry.local_artist_mbid.as_deref()
+                } else {
+                    entry.artist_id.as_deref()
+                };
+                seed_mbid(named).or_else(|| seed_mbid(entry.recording_artist_mbid.as_deref()))
             })
             .collect();
         let unresolved = entries

@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
+import { stubLocalStorage } from '$lib/test/fixtures';
 
 const state = vi.hoisted(() => ({
 	memory: vi.fn(),
@@ -27,10 +28,7 @@ import {
 	sayLastWords
 } from './userSessionCleanup';
 
-const storage = new Map<string, string>();
-vi.stubGlobal('localStorage', {
-	removeItem: (key: string) => storage.delete(key)
-});
+const storage = stubLocalStorage().store;
 
 beforeEach(() => {
 	state.memory.mockReset();

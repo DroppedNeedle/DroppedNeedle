@@ -1,5 +1,5 @@
 <script lang="ts">
-	import Button from '$lib/ui/Button.svelte';
+	import IconButton from '$lib/ui/IconButton.svelte';
 	import { ChevronLeft, ChevronRight } from 'lucide-svelte';
 
 	interface Props {
@@ -13,25 +13,35 @@
 </script>
 
 {#if pages > 1}
-	<div class="mt-8 flex items-center justify-center gap-2">
-		<Button
-			variant="ghost"
+	<nav class="rm-pager mt-8 flex items-center justify-center gap-3" aria-label="Pagination">
+		<IconButton
+			variant="neutral"
 			size="sm"
 			icon={ChevronLeft}
 			disabled={page === 0}
 			onclick={() => ongo(page - 1)}
-			aria-label="Previous page"
+			label="Previous page"
 		/>
-		<span class="text-sm text-muted">
+		<span class="font-mono text-sm text-muted tabular-nums">
 			Page {page + 1} of {pages}
 		</span>
-		<Button
-			variant="ghost"
+		<IconButton
+			variant="neutral"
 			size="sm"
 			icon={ChevronRight}
 			disabled={page >= pages - 1}
 			onclick={() => ongo(page + 1)}
-			aria-label="Next page"
+			label="Next page"
 		/>
-	</div>
+	</nav>
 {/if}
+
+<style>
+	@media (pointer: coarse) {
+		.rm-pager :global(.btn) {
+			--size: 2.75rem;
+			min-width: 2.75rem;
+			min-height: 2.75rem;
+		}
+	}
+</style>

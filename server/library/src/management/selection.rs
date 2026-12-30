@@ -96,7 +96,7 @@ pub fn albums(
 }
 
 fn track_albums(conn: &Connection, ids: &str) -> rusqlite::Result<Vec<AlbumScope>> {
-    let mut statement = conn.prepare(crate::management::sql::TRACK_ALBUMS.text())?;
+    let mut statement = conn.prepare_cached(crate::management::sql::TRACK_ALBUMS.text())?;
     let rows = statement.query_map([ids], TrackAlbum::read)?;
     let mut scopes: Vec<AlbumScope> = Vec::new();
     for row in rows {
@@ -179,4 +179,58 @@ pub fn tracks(conn: &Connection, scope: &AlbumScope) -> Result<Vec<CatalogTrack>
         tracks.retain(|track| picked.contains(&track.id));
     }
     Ok(tracks)
+}
+
+/// Batched indexed tracks for `album_ids` in 500-ID `json_each` chunks,
+/// grouped by `local_album_id` and sorted in Rust by
+/// `(disc_number, track_number, relative_path)` (zero temp B-tree).
+pub fn tracks_for_albums(
+    conn: &Connection,
+    album_ids: &[String],
+) -> Result<std::collections::HashMap<String, Vec<CatalogTrack>>, ManagementError> {
+    const CHUNK: usize = 500;
+    let mut grouped: std::collections::HashMap<String, Vec<CatalogTrack>> =
+        std::collections::HashMap::new();
+    if album_ids.is_empty() {
+        return Ok(grouped);
+    }
+    let mut unique: Vec<&str> = album_ids.iter().map(String::as_str).collect();
+    unique.sort_unstable();
+    unique.dedup();
+    let mut statement = conn.prepare_cached(crate::management::sql::TRACKS_FOR_ALBUMS.text())?;
+    for chunk in unique.chunks(CHUNK) {
+        let ids_json = serde_json::to_string(chunk)?;
+        for row in statement.query_map(
+            params![ids_json],
+            crate::management::sql::AlbumTrackRow::read,
+        )? {
+            let row = row?;
+            grouped
+                .entry(row.local_album_id)
+                .or_default()
+                .push(CatalogTrack {
+                    id: row.id,
+                    root_id: row.root_id,
+                    relative_path: row.relative_path,
+                    title: row.title,
+                    artist_name: row.artist_name,
+                    album_title: row.album_title,
+                    track_number: row.track_number,
+                    disc_number: row.disc_number,
+                    file_format: row.file_format,
+                    bit_rate: row.bit_rate,
+                    sample_rate: row.sample_rate,
+                    bit_depth: row.bit_depth,
+                });
+        }
+    }
+    for tracks in grouped.values_mut() {
+        tracks.sort_by(|a, b| {
+            a.disc_number
+                .cmp(&b.disc_number)
+                .then_with(|| a.track_number.cmp(&b.track_number))
+                .then_with(|| a.relative_path.cmp(&b.relative_path))
+        });
+    }
+    Ok(grouped)
 }

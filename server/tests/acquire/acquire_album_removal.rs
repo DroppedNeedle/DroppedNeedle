@@ -573,3 +573,223 @@ async fn album_cleanup_settles_watches_by_removal_time() {
 fn millis(seconds: f64) -> i64 {
     (seconds * 1000.0).round() as i64
 }
+
+/// Album removal cleanup cancels >500 historical failed/partial tasks across
+/// bounded PK chunks (leaving newer tasks untouched) and always releases
+/// claimed held entries if a write fails after `claim_removed_album`.
+#[tokio::test]
+async fn album_cleanup_chunks_over_500_tasks_and_releases_held_claims_on_error() {
+    let db = AcquireDb::scratch().expect("scratch db");
+    db.add_user("fan", "Fan", "user").await.expect("user");
+    let (platform, queue) = start(&db).await;
+
+    let removed_at = removal_time();
+    let before_ms = millis(removed_at - 60.0);
+    let after_ms = millis(removed_at + 60.0);
+    let held_dir = platform.config.cache_dir.join("held");
+    std::fs::create_dir_all(&held_dir).expect("held folder");
+    std::fs::write(held_dir.join("chunk.flac"), b"old").expect("held file");
+    std::fs::write(held_dir.join("err.flac"), b"err").expect("err held file");
+
+    let conn = droppedneedle_kernel::db::open_connection(db.path()).expect("db opens");
+    conn.execute_batch("BEGIN").expect("begin");
+    for n in 0..505 {
+        let status = if n % 5 == 0 { "partial" } else { "failed" };
+        conn.execute(
+            "INSERT INTO download_tasks (id, user_id, release_group_mbid, artist_name, \
+             album_title, status, created_at, updated_at) \
+             VALUES (?1, 'fan', 'rg-505', 'Band', 'Big', ?2, ?3, ?3)",
+            rusqlite::params![format!("t505-{n:04}"), status, before_ms],
+        )
+        .expect("seed 505 task");
+    }
+    conn.execute_batch(&format!(
+        "INSERT INTO download_tasks (id, user_id, release_group_mbid, artist_name, \
+           album_title, status, created_at, updated_at) \
+           VALUES ('t505-after', 'fan', 'rg-505', 'Band', 'Big', 'failed', {after_ms}, {after_ms}), \
+                  ('t-err-old', 'fan', 'rg-err', 'Band', 'Err', 'failed', {before_ms}, {before_ms}); \
+         INSERT INTO acquire_held_entries (id, user_id, origin, group_key, release_group_mbid, \
+           state, created_at, expires_at) \
+           VALUES (101, 'fan', 'download', 'album:rg-505', 'rg-505', 'held', {before_ms}, {after_ms}), \
+                  (102, 'fan', 'download', 'album:rg-err', 'rg-err', 'held', {before_ms}, {after_ms}); \
+         INSERT INTO acquire_held_files (entry_id, root, path, original_name, source, reason, \
+           state, created_at) \
+           VALUES (101, 'held', 'chunk.flac', '01.flac', 'soulseek', 'weak_match', 'held', {before_ms}), \
+                  (102, 'held', 'err.flac', '01.flac', 'soulseek', 'weak_match', 'held', {before_ms}); \
+         INSERT INTO download_quarantine (identity, release_group_mbid, reason, quarantined_at) \
+           VALUES ('peer-err', 'rg-err', 'corrupt', {before_ms}); \
+         COMMIT;",
+    ))
+    .expect("seed batch");
+
+    // 1. >500 tasks cancel cleanly across chunked writes; newer task stays failed.
+    let job_505 = AlbumRemovedJob {
+        release_group_mbid: "rg-505".to_owned(),
+        local_album_id: None,
+        stop_wanted: true,
+        removed_at,
+    };
+    run_job(&platform.db, &queue, "removal-505", &job_505).await;
+    let (cancelled_505, after_status, entry_101_state): (i64, String, String) = (
+        conn.query_row(
+            "SELECT COUNT(*) FROM download_tasks WHERE release_group_mbid = 'rg-505' \
+             AND status = 'cancelled'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("cancelled count"),
+        conn.query_row(
+            "SELECT status FROM download_tasks WHERE id = 't505-after'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("after status"),
+        conn.query_row(
+            "SELECT state FROM acquire_held_entries WHERE id = 101",
+            [],
+            |r| r.get(0),
+        )
+        .expect("entry 101 state"),
+    );
+    assert_eq!(cancelled_505, 505);
+    assert_eq!(after_status, "failed");
+    assert_ne!(entry_101_state, "placing");
+
+    // 2. Simulated write failure during downloads.removed_album releases claimed
+    // held entries back from 'placing' instead of leaking them until restart.
+    conn.execute_batch(
+        "CREATE TRIGGER test_fail_quarantine_delete \
+         BEFORE DELETE ON download_quarantine \
+         WHEN OLD.release_group_mbid = 'rg-err' \
+         BEGIN \
+           SELECT RAISE(ABORT, 'simulated cleanup failure'); \
+         END;",
+    )
+    .expect("install abort trigger");
+
+    let mut commits = platform.db.commits();
+    let job_err = AlbumRemovedJob {
+        release_group_mbid: "rg-err".to_owned(),
+        local_album_id: None,
+        stop_wanted: true,
+        removed_at,
+    };
+    let err_id = enqueue(&platform.db, &queue, "removal-err", &job_err).await;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let latest = queue
+            .latest(ALBUM_REMOVED, "removal-err")
+            .await
+            .expect("job reads")
+            .expect("job row");
+        if latest.id == err_id && latest.attempts >= 1 && latest.state != State::Running {
+            assert_eq!(
+                latest.state,
+                State::Queued,
+                "failed cleanup schedules retry"
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "cleanup error retry never recorded"
+        );
+        tokio::time::timeout(Duration::from_secs(2), commits.changed())
+            .await
+            .expect("commit observed before timeout")
+            .expect("commit channel open");
+    }
+
+    let entry_102_state: String = conn
+        .query_row(
+            "SELECT state FROM acquire_held_entries WHERE id = 102",
+            [],
+            |r| r.get(0),
+        )
+        .expect("entry 102 state");
+    assert_eq!(
+        entry_102_state, "held",
+        "held entry claimed before error must be released back to 'held', not stuck in 'placing'"
+    );
+}
+
+/// Blocker #5: When an album is removed and re-armed for replacement
+/// (`stop_wanted = false`), a restricted own-mode user who holds a partial
+/// album (`library_user_albums.state = 'added'`) AND has a pending whole-album
+/// ask (`library_user_partial_albums.whole_asked = 1`) must carry an
+/// UNAPPROVED wait (`approved = 0`), never auto-approving the whole album.
+#[tokio::test]
+async fn replacement_rearm_keeps_restricted_partial_whole_ask_unapproved() {
+    let db = AcquireDb::scratch().expect("scratch db");
+    let (platform, queue) = start(&db).await;
+    let conn = droppedneedle_kernel::db::open_connection(db.path()).expect("db opens");
+    let removed_at = removal_time();
+    let before_ms = millis(removed_at - 60.0);
+
+    conn.execute_batch(&format!(
+        "BEGIN; \
+         INSERT INTO auth_users (id, display_name, role, created_at, library_mode, adds_need_approval) VALUES \
+           ('u_whole_ask', 'WholeAsk', 'user', 0, 'own', 1), \
+           ('u_part_only', 'PartOnly', 'user', 0, 'own', 1), \
+           ('u_owner', 'Owner', 'user', 0, 'own', 0); \
+         INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+           album_artist_id, grouping_source, created_at, updated_at) VALUES \
+           ('al-old', 'music', 'al-old', 'Old', 'old', '00000000-0000-4000-8000-000000000002', \
+            'automatic', 0, 0); \
+         INSERT INTO wanted_watches (release_group_mbid_lower, release_group_mbid, user_id, \
+           artist_name, album_title, kind, state, created_at, next_check_at, check_count) VALUES \
+           ('rg-rep', 'rg-rep', 'u_owner', 'Artist', 'Old', 'missing', 'fulfilled', {before_ms}, \
+            {before_ms}, 1); \
+         INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) VALUES \
+           ('u_whole_ask', 'al-old', 'added', {before_ms}), \
+           ('u_part_only', 'al-old', 'added', {before_ms}); \
+         INSERT INTO library_user_partial_albums (user_id, local_album_id, whole_asked) VALUES \
+           ('u_whole_ask', 'al-old', 1), \
+           ('u_part_only', 'al-old', 0); \
+         COMMIT;"
+    ))
+    .expect("seed replacement state");
+
+    let job = AlbumRemovedJob {
+        release_group_mbid: "rg-rep".to_owned(),
+        local_album_id: Some("al-old".to_owned()),
+        stop_wanted: false,
+        removed_at,
+    };
+    run_job(&platform.db, &queue, "removal-rep", &job).await;
+
+    let whole_ask_approved: bool = conn
+        .query_row(
+            "SELECT approved FROM acquire_album_waits \
+             WHERE request_key = 'rg-rep' AND user_id = 'u_whole_ask'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("u_whole_ask wait row");
+    assert!(
+        !whole_ask_approved,
+        "partial holder with whole_asked = 1 must NOT be auto-approved on replacement"
+    );
+
+    let part_only_approved: bool = conn
+        .query_row(
+            "SELECT approved FROM acquire_album_waits \
+             WHERE request_key = 'rg-rep' AND user_id = 'u_part_only'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("u_part_only wait row");
+    assert!(
+        part_only_approved,
+        "partial holder without whole_asked carries their existing approved part"
+    );
+    let carried_from: Option<String> = conn
+        .query_row(
+            "SELECT carried_from FROM acquire_wait_origins \
+             WHERE request_key = 'rg-rep' AND user_id = 'u_part_only'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("u_part_only origin");
+    assert_eq!(carried_from.as_deref(), Some("al-old"));
+}

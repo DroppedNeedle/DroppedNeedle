@@ -29,6 +29,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use droppedneedle_library::identify::artist_links::placeholder;
+use droppedneedle_library::scan::naming::{UNKNOWN_ARTIST_ID, VARIOUS_ARTISTS_ID};
 use droppedneedle_providers::musicbrainz::is_valid_mbid;
 
 use super::build::{BuildContext, normalize, or_empty};
@@ -163,10 +164,40 @@ pub(in crate::discover) fn links_listening(user: &UserMusic) -> bool {
 }
 
 /// A usable seed id: a MusicBrainz artist id, lowercased, not a
-/// special-purpose one.
+/// special-purpose one or a local library sentinel id.
 pub(in crate::discover) fn seed_mbid(value: Option<&str>) -> Option<String> {
     let mbid = normalize(value).filter(|mbid| is_valid_mbid(mbid))?;
-    (!placeholder(&mbid)).then_some(mbid)
+    (!placeholder(&mbid) && mbid != VARIOUS_ARTISTS_ID && mbid != UNKNOWN_ARTIST_ID).then_some(mbid)
+}
+
+/// Primary artist display name stripped of featuring credits (`feat.`, `ft.`,
+/// `featuring`, bare or parenthesized/bracketed) so joint credit strings such
+/// as `"BABYMETAL feat. Poppy"` never appear as a seed artist's name.
+pub(in crate::discover) fn primary_artist_name(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let markers = [
+        " (feat. ",
+        " (feat ",
+        " (ft. ",
+        " (ft ",
+        " (featuring ",
+        " [feat. ",
+        " [feat ",
+        " [ft. ",
+        " [ft ",
+        " [featuring ",
+        " feat. ",
+        " feat ",
+        " ft. ",
+        " ft ",
+        " featuring ",
+    ];
+    let cut = markers.iter().filter_map(|marker| lower.find(marker)).min();
+    match cut {
+        Some(index) => trimmed[..index].trim_end(),
+        None => trimmed,
+    }
 }
 
 fn ln_1p(count: i64) -> f64 {
@@ -216,9 +247,13 @@ impl Tallies {
     /// The artist `mbid` known, with nothing counted for it; nothing for a
     /// row without a usable id.
     fn known(&mut self, mbid: Option<&str>, name: &str) -> Option<&mut Tally> {
+        let clean = primary_artist_name(name);
+        if clean.is_empty() && !name.trim().is_empty() {
+            return None;
+        }
         let tally = self.0.entry(seed_mbid(mbid)?).or_default();
         if tally.name.is_empty() {
-            tally.name = name.trim().to_owned();
+            tally.name = clean.to_owned();
         }
         Some(tally)
     }
@@ -232,9 +267,13 @@ impl Tallies {
         input: SeedInput,
         weight: f64,
     ) -> Option<&mut Tally> {
+        let clean = primary_artist_name(name);
+        if clean.is_empty() && !name.trim().is_empty() {
+            return None;
+        }
         let tally = self.0.entry(seed_mbid(mbid)?).or_default();
         if tally.name.is_empty() {
-            tally.name = name.trim().to_owned();
+            tally.name = clean.to_owned();
         }
         if !tally.inputs.contains(&input) {
             tally.inputs.push(input);

@@ -21,7 +21,6 @@ use contrib::worker::{Claim, SPEC, VERIFY, Verdict, VerificationWorker};
 use droppedneedle_kernel::db::{Db, Lane};
 use droppedneedle_kernel::jobs::queue::{JobQueue, Outcome};
 use droppedneedle_kernel::test_support::ManualClock;
-use droppedneedle_library::contrib::attachment::MatchingAttachmentEvidence;
 use droppedneedle_library::test_support::*;
 use droppedneedle_providers::RequestPriority;
 use futures_util::future::BoxFuture;
@@ -138,7 +137,6 @@ impl Rig {
         let catalog = Arc::new(RecordingCatalog::default());
         let service = Arc::new(ContributionService::new(
             store.clone(),
-            Arc::new(MatchingAttachmentEvidence),
             contrib::ContribProviders {
                 discogs: discogs.clone(),
                 musicbrainz: musicbrainz.clone(),
@@ -206,11 +204,11 @@ impl Rig {
                      relative_path, path_hash, file_size_bytes, file_mtime_ns, stat_revision, \
                      tag_revision, title, title_folded, artist_name, album_title, \
                      album_title_folded, disc_number, track_number, duration_seconds, \
-                     file_format, ingest_source, imported_at, membership_source, \
-                     applied_policy_revision) \
+                     duration_measured, file_format, ingest_source, imported_at, \
+                     membership_source, applied_policy_revision) \
                      VALUES (?1, ?2, 'root-1', '/music/' || ?1 || '.flac', ?1 || '.flac', ?1, 1, \
                      1, 'stat-1', 'tag-1', ?3, lower(?3), 'Test Artist', 'Test Album', \
-                     'test album', 1, ?4, ?5, 'flac', 'scan', ?6, 'automatic', ?7)",
+                     'test album', 1, ?4, ?5, 1, 'flac', 'scan', ?6, 'automatic', ?7)",
                     params![id, album, title, number, seconds, NOW, POLICY],
                 )
                 .unwrap();
@@ -1200,9 +1198,33 @@ async fn brief_attach_leaves_a_link_that_would_join_namesakes() {
     assert_eq!(
         merge_offers(&rig),
         vec![
-            format!("{ARTIST} artist-b SHARED_PROVIDER_IDENTITY"),
-            format!("{ARTIST} artist-c SHARED_PROVIDER_IDENTITY"),
+            format!("{ARTIST} artist-b NAMESAKE_LINK_CONFLICT"),
+            format!("{ARTIST} artist-c NAMESAKE_LINK_CONFLICT"),
         ]
+    );
+    let namesake_groups: Vec<_> = droppedneedle_library::reconcile::groups::build(
+        &droppedneedle_library::reconcile::store::inputs(&rig.db).expect("groups read"),
+    )
+    .into_iter()
+    .filter(|group| group.reason_code == "NAMESAKE_LINK_CONFLICT")
+    .collect();
+    assert_eq!(
+        namesake_groups.len(),
+        1,
+        "Duplicate artists must surface the namesake conflict offer: {namesake_groups:?}"
+    );
+    assert_eq!(
+        namesake_groups[0].state.as_str(),
+        "shared_provider_identity"
+    );
+    assert!(
+        namesake_groups[0]
+            .reason
+            .message
+            .to_lowercase()
+            .contains("share a name"),
+        "namesake conflict must carry namesake copy, not shared-provider copy: {:?}",
+        namesake_groups[0].reason
     );
 }
 
@@ -2037,4 +2059,545 @@ fn tracks_align_like_v2() {
         AlignmentClassification::Unmatched
     );
     assert!(alignments[1].provider_position.is_none());
+}
+
+#[tokio::test]
+async fn get_contribution_requires_curator_and_trusted_origin() {
+    use axum::http::StatusCode;
+    use droppedneedle_kernel::config::TrustedProxies;
+    use droppedneedle_kernel::runtime_config::sections::PublicAddress;
+    use serde_json::json;
+
+    async fn seed_ready_contribution(app: &crate::common::TestApp, admin: &str) -> (String, i64) {
+        app.seed(
+            "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) \
+             VALUES ('artist-1', 'Test Artist', 'test artist', 'person', 1, 1); \
+             INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+             album_artist_name, album_artist_id, year, grouping_source, created_at, updated_at) \
+             VALUES ('album-1', 'music', 'k', 'Test Album', 'test album', 'Test Artist', \
+             'artist-1', 2024, 'automatic', 1, 1);",
+        )
+        .await;
+        for (id, number, title) in [("t1", 1, "First Song"), ("t2", 2, "Second Song")] {
+            app.seed_with(
+                "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+                 path_hash, file_size_bytes, file_mtime_ns, stat_revision, tag_revision, title, \
+                 title_folded, artist_name, album_title, album_title_folded, track_number, \
+                 duration_seconds, file_format, ingest_source, imported_at, membership_source) \
+                 VALUES (?1, 'album-1', 'music', ?2, ?2, ?1, 1, 1, ?1, ?1, ?3, lower(?3), \
+                 'Test Artist', 'Test Album', 'test album', ?4, 200.0, 'flac', 'scan', 1, \
+                 'automatic')",
+                params![id, format!("album/{id}.flac"), title, number],
+            )
+            .await;
+        }
+        let headers = [("authorization", admin)];
+        let (status, created) = app
+            .call(
+                "POST",
+                "/api/v3/library/albums/album-1/contributions",
+                &headers,
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{created}");
+        let id = created["id"].as_str().unwrap().to_owned();
+        let (status, ready) = app
+            .call(
+                "PUT",
+                &format!("/api/v3/library/contributions/{id}/draft"),
+                &headers,
+                Some(json!({
+                    "expected_row_revision": created["row_revision"],
+                    "draft": created["draft"],
+                })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{ready}");
+        let (status, checked) = app
+            .call(
+                "POST",
+                &format!("/api/v3/library/contributions/{id}/musicbrainz/duplicates"),
+                &headers,
+                Some(json!({ "expected_row_revision": ready["row_revision"] })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{checked}");
+        (id, checked["row_revision"].as_i64().unwrap())
+    }
+
+    fn seed_redirect_uri(seed: &serde_json::Value) -> String {
+        seed["fields"]
+            .as_array()
+            .expect("seed fields")
+            .iter()
+            .find(|field| field["name"] == json!("redirect_uri"))
+            .and_then(|field| field["value"].as_str())
+            .expect("redirect_uri")
+            .to_owned()
+    }
+
+    // 1. Default app (no trusted proxies): plain User gets 403 on GET contribution,
+    //    Curator gets 200, and spoofed Origin / X-Forwarded-Host headers are ignored.
+    let mut outbound = crate::common::closed_outbound();
+    outbound.contribution_providers =
+        droppedneedle::bootstrap::Port::given(contrib::ContribProviders {
+            discogs: Arc::new(ScriptedDiscogs::new()),
+            musicbrainz: Arc::new(ScriptedMusicBrainz::new()),
+        });
+    let app = crate::common::TestApp::start_hooked_configured(
+        "contrib-posture-origin",
+        outbound,
+        |mut config| {
+            config.trusted_proxies = TrustedProxies::parse("").unwrap();
+            config
+        },
+    )
+    .await;
+    let admin = app.login_admin().await;
+    let plain_user = app.login_user("plain-reader").await.authorization;
+    let curator_account = app.login_user("curator-reader").await;
+    let (status, body) = app
+        .call(
+            "PUT",
+            &format!("/api/v3/admin/users/{}/role", curator_account.user_id),
+            &[("authorization", admin.as_str())],
+            Some(json!({ "role": "trusted" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let curator = curator_account.authorization;
+    let (id, rev) = seed_ready_contribution(&app, &admin).await;
+
+    let (status, body) = app
+        .call(
+            "GET",
+            &format!("/api/v3/library/contributions/{id}"),
+            &[("authorization", plain_user.as_str())],
+            None,
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "plain user must not read contributions: {body}"
+    );
+    let (status, body) = app
+        .call(
+            "GET",
+            &format!("/api/v3/library/contributions/{id}"),
+            &[("authorization", curator.as_str())],
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Spoofed Origin and untrusted X-Forwarded-* must be ignored in favor of Host (test.local).
+    let (status, seed) = app
+        .call(
+            "POST",
+            &format!("/api/v3/library/contributions/{id}/musicbrainz/seed"),
+            &[
+                ("authorization", admin.as_str()),
+                ("origin", "https://evil.test"),
+                ("x-forwarded-host", "evil.test"),
+                ("x-forwarded-proto", "https"),
+            ],
+            Some(json!({ "expected_row_revision": rev })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{seed}");
+    let redirect = seed_redirect_uri(&seed);
+    assert!(
+        redirect.starts_with(
+            "http://test.local/api/v3/library/contributions/musicbrainz/callback?token="
+        ),
+        "expected direct Host origin, got: {redirect}"
+    );
+
+    // Configured PublicAddress upgrades http://test.local -> https://test.local when unambiguous.
+    app.state()
+        .settings
+        .service()
+        .save(PublicAddress {
+            origins: vec!["https://test.local".to_owned()],
+        })
+        .await
+        .expect("public address saves");
+    let (_, refreshed) = app
+        .call(
+            "GET",
+            &format!("/api/v3/library/contributions/{id}"),
+            &[("authorization", admin.as_str())],
+            None,
+        )
+        .await;
+    let rev = refreshed["row_revision"].as_i64().unwrap();
+    let (status, seed_https) = app
+        .call(
+            "POST",
+            &format!("/api/v3/library/contributions/{id}/musicbrainz/seed"),
+            &[("authorization", admin.as_str())],
+            Some(json!({ "expected_row_revision": rev })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{seed_https}");
+    let redirect_https = seed_redirect_uri(&seed_https);
+    assert!(
+        redirect_https.starts_with(
+            "https://test.local/api/v3/library/contributions/musicbrainz/callback?token="
+        ),
+        "expected PublicAddress HTTPS upgrade, got: {redirect_https}"
+    );
+    app.stop().await;
+
+    // 2. Trusted proxy app: honors X-Forwarded-Host + X-Forwarded-Proto from trusted peer.
+    let mut outbound = crate::common::closed_outbound();
+    outbound.contribution_providers =
+        droppedneedle::bootstrap::Port::given(contrib::ContribProviders {
+            discogs: Arc::new(ScriptedDiscogs::new()),
+            musicbrainz: Arc::new(ScriptedMusicBrainz::new()),
+        });
+    let proxied = crate::common::TestApp::start_hooked_configured(
+        "contrib-trusted-proxy",
+        outbound,
+        |mut config| {
+            config.trusted_proxies = TrustedProxies::parse("127.0.0.1/32").unwrap();
+            config
+        },
+    )
+    .await;
+    let admin = proxied.login_admin().await;
+    let (id, rev) = seed_ready_contribution(&proxied, &admin).await;
+    let (status, seed_proxied) = proxied
+        .call(
+            "POST",
+            &format!("/api/v3/library/contributions/{id}/musicbrainz/seed"),
+            &[
+                ("authorization", admin.as_str()),
+                ("origin", "https://evil.test"),
+                ("x-forwarded-host", "music.example"),
+                ("x-forwarded-proto", "https"),
+            ],
+            Some(json!({ "expected_row_revision": rev })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{seed_proxied}");
+    let redirect_proxied = seed_redirect_uri(&seed_proxied);
+    assert!(
+        redirect_proxied.starts_with(
+            "https://music.example/api/v3/library/contributions/musicbrainz/callback?token="
+        ),
+        "expected trusted forwarded origin, got: {redirect_proxied}"
+    );
+    proxied.stop().await;
+}
+
+/// Slow MusicBrainz backlogs past the default 10-minute job timeout complete
+/// under `SPEC`'s generous `run_timeout`, and a permanently hung verification
+/// transitions the draft cleanly to retry/review instead of stranding
+/// `verifying`.
+#[tokio::test(start_paused = true)]
+async fn worker_timeout_does_not_strand_verifying() {
+    use std::time::Duration;
+
+    use contrib::worker::MAX_AUTOMATIC_WINDOW_SECONDS;
+    use droppedneedle_kernel::jobs::queue::{Handlers, start_runners};
+    use droppedneedle_kernel::jobs::{CancellationToken, Supervisor};
+
+    struct DelayedMusicBrainz {
+        delay: Duration,
+        answer: Option<MusicBrainzVerifiedRelease>,
+        started: Arc<tokio::sync::Notify>,
+    }
+
+    impl MusicBrainzContrib for DelayedMusicBrainz {
+        fn get_release_for_verification<'a>(
+            &'a self,
+            _release_mbid: &'a str,
+            _priority: RequestPriority,
+            _bypass_cache: bool,
+        ) -> BoxFuture<'a, Result<Option<MusicBrainzVerifiedRelease>, ProviderFailure>> {
+            let delay = self.delay;
+            let answer = self.answer.clone();
+            let started = Arc::clone(&self.started);
+            Box::pin(async move {
+                started.notify_one();
+                if delay == Duration::MAX {
+                    std::future::pending::<()>().await;
+                } else {
+                    tokio::time::sleep(delay).await;
+                }
+                Ok(answer)
+            })
+        }
+
+        fn resolve_url<'a>(
+            &'a self,
+            _url: &'a str,
+            _relation: UrlRelation,
+            _priority: RequestPriority,
+            _bypass_cache: bool,
+        ) -> BoxFuture<'a, Result<MusicBrainzUrlResolution, ContribError>> {
+            Box::pin(async { Ok(MusicBrainzUrlResolution::default()) })
+        }
+
+        fn search_duplicate_releases<'a>(
+            &'a self,
+            _facts: &'a DuplicateSearchFacts,
+            _limit: usize,
+            _priority: RequestPriority,
+        ) -> BoxFuture<'a, Result<Vec<MusicBrainzVerifiedRelease>, ContribError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+    }
+
+    // 1. Slow 12-minute MusicBrainz response succeeds under SPEC's generous
+    //    run_timeout instead of getting hard-aborted at the 10-minute default.
+    let slow_rig = Rig::new();
+    let slow_verifying = to_verifying(&slow_rig).await;
+    let slow_started = Arc::new(tokio::sync::Notify::new());
+    let slow_worker = Arc::new(VerificationWorker::new(
+        slow_rig.service.clone(),
+        Arc::new(DelayedMusicBrainz {
+            delay: Duration::from_secs(12 * 60),
+            answer: Some(verified_release(MBID_RELEASE, MBID_GROUP)),
+            started: Arc::clone(&slow_started),
+        }),
+    ));
+    let supervisor = Supervisor::new(Arc::new(slow_rig.clock.clone()), CancellationToken::new());
+    start_runners(
+        slow_rig.store.queue(),
+        &supervisor,
+        Handlers::default().with(SPEC, slow_worker.handler()),
+    )
+    .expect("runner starts");
+    slow_started.notified().await;
+    for _ in 0..20 {
+        tokio::time::advance(Duration::from_secs(60)).await;
+        let state = slow_rig
+            .service
+            .get(&slow_verifying.id)
+            .await
+            .unwrap()
+            .state;
+        if state != ContributionState::Verifying {
+            break;
+        }
+    }
+    for _ in 0..64 {
+        let state = slow_rig
+            .service
+            .get(&slow_verifying.id)
+            .await
+            .unwrap()
+            .state;
+        if state != ContributionState::Verifying {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    supervisor.shutdown(Duration::from_secs(5)).await;
+    let slow_done = slow_rig.service.get(&slow_verifying.id).await.unwrap();
+    assert_eq!(
+        slow_done.state,
+        ContributionState::Linked,
+        "12-minute slow MB backlog must finish under SPEC's generous run_timeout"
+    );
+
+    // 2. Routine supervisor shutdown cancellation must leave the draft in
+    //    Verifying and return the job as Outcome::Busy without spending an
+    //    attempt or forcing NeedsReview (even past MAX_AUTOMATIC_WINDOW_SECONDS).
+    let shutdown_rig = Rig::new();
+    let shutdown_verifying = to_verifying(&shutdown_rig).await;
+    shutdown_rig
+        .clock
+        .set(millis(NOW + MAX_AUTOMATIC_WINDOW_SECONDS + 60.0));
+    let shutdown_started = Arc::new(tokio::sync::Notify::new());
+    let shutdown_worker = Arc::new(VerificationWorker::new(
+        shutdown_rig.service.clone(),
+        Arc::new(DelayedMusicBrainz {
+            delay: Duration::MAX,
+            answer: None,
+            started: Arc::clone(&shutdown_started),
+        }),
+    ));
+    let supervisor = Supervisor::new(
+        Arc::new(shutdown_rig.clock.clone()),
+        CancellationToken::new(),
+    );
+    start_runners(
+        shutdown_rig.store.queue(),
+        &supervisor,
+        Handlers::default().with(SPEC, shutdown_worker.handler()),
+    )
+    .expect("runner starts");
+    shutdown_started.notified().await;
+    supervisor.shutdown(Duration::from_secs(5)).await;
+    let shutdown_after = shutdown_rig
+        .service
+        .get(&shutdown_verifying.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        shutdown_after.state,
+        ContributionState::Verifying,
+        "supervisor shutdown must not mutate a verifying draft to NeedsReview"
+    );
+    assert!(
+        shutdown_after.review_reason.is_none(),
+        "supervisor shutdown must not attach a failure review reason"
+    );
+    let (shutdown_job_state, shutdown_attempts): (String, i64) = shutdown_rig
+        .db
+        .query_row(
+            "SELECT state, attempts FROM durable_jobs \
+             WHERE kind = ?1 AND idempotency_key = ?2 ORDER BY id DESC LIMIT 1",
+            params![VERIFY.name(), &shutdown_verifying.id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(shutdown_job_state, "queued");
+    assert_eq!(
+        shutdown_attempts, 0,
+        "shutdown cancellation must return Outcome::Busy without spending an attempt"
+    );
+
+    // 3. A fetch timeout inside MAX_AUTOMATIC_WINDOW_SECONDS must schedule the
+    //    retry strictly in the future relative to post-timeout time (never in
+    //    the past from a stale pre-fetch timestamp).
+    let retry_rig = Rig::new();
+    let retry_verifying = to_verifying(&retry_rig).await;
+    let retry_started = Arc::new(tokio::sync::Notify::new());
+    let retry_worker = Arc::new(VerificationWorker::new(
+        retry_rig.service.clone(),
+        Arc::new(DelayedMusicBrainz {
+            delay: Duration::MAX,
+            answer: None,
+            started: Arc::clone(&retry_started),
+        }),
+    ));
+    let supervisor = Supervisor::new(Arc::new(retry_rig.clock.clone()), CancellationToken::new());
+    start_runners(
+        retry_rig.store.queue(),
+        &supervisor,
+        Handlers::default().with(SPEC, retry_worker.handler()),
+    )
+    .expect("runner starts");
+    retry_started.notified().await;
+    let timeout_secs = contrib::worker::VERIFICATION_FETCH_TIMEOUT.as_secs();
+    let post_timeout_ms = millis(NOW + timeout_secs as f64);
+    let step_secs = 20u64;
+    for _ in 0..(timeout_secs / step_secs) {
+        retry_rig.clock.advance((step_secs * 1_000) as i64);
+        tokio::time::advance(Duration::from_secs(step_secs)).await;
+    }
+    for _ in 0..60 {
+        let (state, attempts): (String, i64) = retry_rig
+            .db
+            .query_row(
+                "SELECT state, attempts FROM durable_jobs \
+                 WHERE kind = ?1 AND idempotency_key = ?2 ORDER BY id DESC LIMIT 1",
+                params![VERIFY.name(), &retry_verifying.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        if state == "queued" && attempts >= 1 {
+            break;
+        }
+        tokio::time::advance(Duration::from_secs(1)).await;
+        tokio::task::yield_now().await;
+    }
+    supervisor.shutdown(Duration::from_secs(5)).await;
+    let retry_after = retry_rig.service.get(&retry_verifying.id).await.unwrap();
+    assert_eq!(
+        retry_after.state,
+        ContributionState::Verifying,
+        "in-window fetch timeout must stay Verifying for retry"
+    );
+    let (retry_state, retry_attempts, retry_error, retry_not_before): (
+        String,
+        i64,
+        Option<String>,
+        i64,
+    ) = retry_rig
+        .db
+        .query_row(
+            "SELECT state, attempts, last_error, not_before_at FROM durable_jobs \
+             WHERE kind = ?1 AND idempotency_key = ?2 ORDER BY id DESC LIMIT 1",
+            params![VERIFY.name(), &retry_verifying.id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(retry_state, "queued");
+    assert_eq!(retry_attempts, 1);
+    assert_eq!(retry_error.as_deref(), Some(FAILURE_MB_UNAVAILABLE));
+    assert!(
+        retry_not_before > post_timeout_ms,
+        "retry due time ({retry_not_before}) must be strictly after post-timeout time ({post_timeout_ms})"
+    );
+
+    // 4. Permanently hung MusicBrainz call past the automatic window must
+    //    transition the draft cleanly to NeedsReview instead of stranding
+    //    Verifying when the fetch times out.
+    let hung_rig = Rig::new();
+    let hung_verifying = to_verifying(&hung_rig).await;
+    hung_rig
+        .clock
+        .set(millis(NOW + MAX_AUTOMATIC_WINDOW_SECONDS + 60.0));
+    let hung_started = Arc::new(tokio::sync::Notify::new());
+    let hung_worker = Arc::new(VerificationWorker::new(
+        hung_rig.service.clone(),
+        Arc::new(DelayedMusicBrainz {
+            delay: Duration::MAX,
+            answer: None,
+            started: Arc::clone(&hung_started),
+        }),
+    ));
+    let supervisor = Supervisor::new(Arc::new(hung_rig.clock.clone()), CancellationToken::new());
+    start_runners(
+        hung_rig.store.queue(),
+        &supervisor,
+        Handlers::default().with(SPEC, hung_worker.handler()),
+    )
+    .expect("runner starts");
+    hung_started.notified().await;
+    for _ in 0..35 {
+        tokio::time::advance(Duration::from_secs(60)).await;
+        let state = hung_rig
+            .service
+            .get(&hung_verifying.id)
+            .await
+            .unwrap()
+            .state;
+        if state != ContributionState::Verifying {
+            break;
+        }
+    }
+    for _ in 0..64 {
+        let state = hung_rig
+            .service
+            .get(&hung_verifying.id)
+            .await
+            .unwrap()
+            .state;
+        if state != ContributionState::Verifying {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    supervisor.shutdown(Duration::from_secs(5)).await;
+    let hung_done = hung_rig.service.get(&hung_verifying.id).await.unwrap();
+    assert_eq!(
+        hung_done.state,
+        ContributionState::NeedsReview,
+        "timed-out verification must transition cleanly to NeedsReview instead of stranding Verifying"
+    );
+    assert_eq!(
+        hung_done
+            .review_reason
+            .as_ref()
+            .map(|reason| reason.code.as_str()),
+        Some(FAILURE_MB_UNAVAILABLE)
+    );
 }

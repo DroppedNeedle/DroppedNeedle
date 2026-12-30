@@ -42,7 +42,9 @@ use crate::catalog_revision::bump_catalog;
 use crate::corrections::artist_convergence::record_move;
 use crate::corrections::continuation::Pair;
 use crate::corrections::release_join::{Verdict, judge};
-use crate::corrections::retag_merge::{JoinCause, MergeOutcome, album_has_record, merge_retagged};
+use crate::corrections::retag_merge::{
+    JoinCause, MergeOutcome, album_has_record, live_work, merge_retagged,
+};
 use crate::identify::artist_links::{mark_stale, placeholder};
 use crate::identify::queue::offer_again;
 use crate::identify::relook::backlog_room;
@@ -50,7 +52,7 @@ use crate::identify::sqlite::{
     chosen_matches_differ, match_chosen, offer_album, release_chosen, retarget_references,
     settle_followed_match,
 };
-use crate::identity::follow::copy_decline_to_first_half;
+use crate::identity::follow::{copy_decline_to_first_half, merge_carried_decline};
 use crate::management::{automatic, takeover};
 use crate::matching::model::EditionHints;
 use crate::matching::strings::strip_featuring_boundary;
@@ -96,7 +98,8 @@ pub(super) use end_passes::{
 };
 pub(crate) use follow::{RetagPair, awaits_retag, waits_for_the_rest};
 pub(crate) use published::{
-    PublishedAlbumTrack, refresh_published_track, sync_published_album_groupings,
+    PublishedAlbumTrack, PublishedStatAction, refresh_published_track,
+    sync_published_album_groupings,
 };
 pub(super) use track::DURATION_TOLERANCE_SECONDS;
 pub(crate) use track::{Adopted, adopt_file, adoptable_track_id};

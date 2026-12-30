@@ -1,5 +1,5 @@
 import { entries } from 'idb-keyval';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('$lib/utils/fullPageLoad', () => ({ loadPage: vi.fn() }));
 
@@ -110,6 +110,8 @@ beforeEach(async () => {
 	localStorage.clear();
 	await clearUserSessionState();
 });
+
+afterEach(() => localStorage.clear());
 
 describe('signing in as another person on the same browser', () => {
 	it('leaves nothing of the first person after a sign-out', async () => {

@@ -8,6 +8,7 @@ import {
 	canRetry,
 	collapseRetryChains,
 	derivedDownloadStatus,
+	isSettled,
 	isWanted,
 	retryDisplay,
 	retryLadderState,
@@ -40,14 +41,12 @@ function task(overrides: Partial<DownloadTask> = {}): DownloadTask {
 		source_username: null,
 		search_job_id: null,
 		candidate_index: null,
-		final_path: null,
 		retry_count: 0,
 		created_at: 0,
 		updated_at: 0,
 		completed_at: null,
 		next_retry_at: null,
 		retry_max: 6,
-		retry_ladder_minutes: [15, 30, 60, 120, 240, 480],
 		acquisition_cleanup_state: 'not_tracked',
 		quality_format: null,
 		quality_bit_depth: null,
@@ -189,16 +188,32 @@ describe('retryLadderState', () => {
 		const t = task({
 			status: 'failed',
 			retry_count: 1,
-			next_retry_at: NOW + 600,
-			retry_ladder_minutes: [15, 30, 60, 120, 240, 480]
+			next_retry_at: NOW + 600
 		});
-		const state = retryLadderState(t, NOW);
+		const state = retryLadderState(t, [15, 30, 60, 120, 240, 480], NOW);
 		expect(state).not.toBeNull();
 		expect(state!.index).toBe(1);
 		expect(state!.attempt).toBe(2);
 		expect(state!.total).toBe(6);
 		expect(state!.secondsUntilNext).toBe(600);
 		expect(state!.fractionElapsed).toBeCloseTo(1 - 600 / (30 * 60), 5);
+	});
+
+	it('caps ladder rungs to task.retry_max so capped tasks show retry 1 of 1', () => {
+		const t = task({
+			status: 'failed',
+			retry_count: 0,
+			retry_max: 1,
+			next_retry_at: NOW + 300
+		});
+		const state = retryLadderState(t, [15, 30, 60, 120, 240, 480], NOW);
+		expect(state).not.toBeNull();
+		expect(state!.rungs).toEqual([15]);
+		expect(state!.index).toBe(0);
+		expect(state!.attempt).toBe(1);
+		expect(state!.total).toBe(1);
+		expect(state!.secondsUntilNext).toBe(300);
+		expect(state!.fractionElapsed).toBeCloseTo(1 - 300 / (15 * 60), 5);
 	});
 });
 
@@ -239,5 +254,75 @@ describe('collapseRetryChains', () => {
 		]);
 		expect(collapsed).toHaveLength(1);
 		expect(collapsed[0].id).toBe('new');
+	});
+});
+
+describe('isSettled', () => {
+	const settledReason = (
+		code:
+			| 'cancelled'
+			| 'already_in_library'
+			| 'already_downloading'
+			| 'no_better_copy'
+			| 'already_owned'
+	) => ({
+		code,
+		kind: 'settled' as const,
+		text: 'note',
+		action: 'action'
+	});
+
+	it('returns false for user-cancelled tasks even though Reason::Cancelled has kind settled', () => {
+		expect(
+			isSettled(
+				task({ status: 'cancelled', outcome_code: null, reason: settledReason('cancelled') })
+			)
+		).toBe(false);
+		expect(
+			isSettled(
+				task({ status: 'cancelled', outcome_code: 'stalled', reason: settledReason('cancelled') })
+			)
+		).toBe(false);
+		expect(
+			isSettled(
+				task({
+					status: 'cancelled',
+					outcome_code: 'cancelled',
+					reason: settledReason('cancelled')
+				})
+			)
+		).toBe(false);
+		expect(
+			isSettled(
+				task({
+					status: 'cancelled',
+					outcome_code: 'cancelled',
+					reason: settledReason('no_better_copy')
+				})
+			)
+		).toBe(false);
+	});
+
+	it('returns true only for cancelled tasks settled by the app', () => {
+		for (const code of [
+			'already_in_library',
+			'already_downloading',
+			'no_better_copy',
+			'already_owned'
+		] as const) {
+			expect(
+				isSettled(task({ status: 'cancelled', outcome_code: code, reason: settledReason(code) })),
+				code
+			).toBe(true);
+		}
+		expect(
+			isSettled(
+				task({
+					status: 'failed',
+					outcome_code: 'already_in_library',
+					reason: settledReason('already_in_library')
+				})
+			)
+		).toBe(false);
 	});
 });

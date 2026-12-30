@@ -7,7 +7,6 @@
 	in the narrow and medium looks.
 -->
 <script lang="ts">
-	import { profilePath, settingsPath } from '$lib/features/settings/state/settingsPages';
 	import type {
 		AlbumRef,
 		ChartSection,
@@ -16,7 +15,7 @@
 		TrackRef
 	} from '$lib/features/discover/queries/types';
 	import type { Snippet } from 'svelte';
-	import { X, Check, Music2, Tv, Sparkles, Search } from 'lucide-svelte';
+	import { X, Check, Disc3, Search } from 'lucide-svelte';
 	import SectionHead from '$lib/ui/SectionHead.svelte';
 	import PlaceMark from '$lib/features/album/components/PlaceMark.svelte';
 	import AddToLibraryButton from '$lib/features/library/components/AddToLibraryButton.svelte';
@@ -32,7 +31,6 @@
 	} from '$lib/utils/entityRoutes';
 	import { formatListenCount, formatListenedAt } from '$lib/utils/formatting';
 	import { libraryStore } from '$lib/stores/library';
-	import { authStore } from '$lib/stores/authStore.svelte';
 	import { EAGER_IMAGE_COUNT } from '$lib/media/lazyImage';
 	import ArtistImage from '$lib/media/ArtistImage.svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
@@ -54,7 +52,7 @@
 
 	interface Props {
 		section: ChartSection;
-		showConnectCard?: boolean;
+		showFallback?: boolean;
 		headerLink?: string | null;
 		headerActions?: Snippet;
 		hideHeader?: boolean;
@@ -67,11 +65,12 @@
 		madeFrom: MadeFrom;
 		/** On Home's board: the widget's look, its rows and covers per row. */
 		board?: { look: BoardLook; rows: number; perRow: number } | null;
+		stateLine?: Snippet;
 	}
 
 	let {
 		section,
-		showConnectCard = true,
+		showFallback = true,
 		headerLink = null,
 		headerActions,
 		hideHeader = false,
@@ -79,7 +78,8 @@
 		eager = false,
 		compact = false,
 		madeFrom,
-		board = null
+		board = null,
+		stateLine
 	}: Props = $props();
 
 	const tileWidth = $derived(
@@ -110,20 +110,6 @@
 		const query = [track.artist_name, track.title].filter(Boolean).join(' ').trim();
 		return query ? withBasePath(`/search?q=${encodeURIComponent(query)}`) : null;
 	}
-
-	// Where the person connects the service a shelf waits on: their own
-	// listening accounts on the profile, a media server in the admin's
-	// settings. Null when they cannot connect it themselves.
-	const connect = $derived.by(() => {
-		switch (section.connect_service) {
-			case 'listenbrainz':
-				return { name: 'ListenBrainz', href: profilePath('my-listenbrainz') };
-			case 'jellyfin':
-				return authStore.isAdmin ? { name: 'Jellyfin', href: settingsPath('jellyfin') } : null;
-			default:
-				return null;
-		}
-	});
 
 	// Where a row of the narrow list opens: the album or artist, else a
 	// track's album here, its artist, or a search for it.
@@ -167,7 +153,7 @@
 			kind="artist"
 			title={item.name}
 			href={artistHref ?? undefined}
-			class="{tileWidth} shrink-0 {artistHref ? '' : 'opacity-80'}"
+			class="{tileWidth} shrink-0 {artistHref ? '' : 'text-muted'}"
 		>
 			{#snippet art()}
 				<ArtistImage
@@ -180,7 +166,12 @@
 				/>
 			{/snippet}
 			{#snippet meta()}
-				{#if item.listen_count}{formatListenCount(item.listen_count)}{:else}&nbsp;{/if}
+				{#if item.album_count != null}{item.album_count}
+					{item.album_count === 1
+						? 'album'
+						: 'albums'}{:else if item.listen_count}{formatListenCount(
+						item.listen_count
+					)}{:else}&nbsp;{/if}
 			{/snippet}
 			{#snippet overlay()}
 				{#if !item.musicbrainz_id}
@@ -207,7 +198,7 @@
 			<MediaTile
 				title={item.title}
 				href={albumHref ?? undefined}
-				class="w-full {albumHref ? '' : 'opacity-90'}"
+				class="w-full {albumHref ? '' : 'text-muted'}"
 			>
 				{#snippet art()}
 					<AlbumImage
@@ -239,6 +230,7 @@
 							albumName={item.title}
 							artistName={item.artist_name || 'Unknown'}
 							coverUrl={item.cover_url || null}
+							artistId={item.artist_id ?? undefined}
 							size="sm"
 							playShown
 						/>
@@ -293,7 +285,7 @@
 				variant="raised"
 				padding="none"
 				href={trackLink ?? undefined}
-				class="w-full {trackLink ? '' : 'cursor-default opacity-90'}"
+				class="w-full {trackLink ? '' : 'cursor-default text-muted'}"
 			>
 				<div class="flex items-center">
 					<figure class="w-16 h-16 shrink-0 rounded-l-box">
@@ -379,25 +371,15 @@
 			{/snippet}
 		</SectionHead>
 	{/if}
+	{@render stateLine?.()}
 
-	{#if section.items.length === 0 && section.fallback_message && showConnectCard}
+	{#if section.items.length === 0 && section.fallback_message && showFallback}
 		<Card variant="bordered" class="border-dashed">
 			<div class="flex flex-col items-center gap-2 text-center">
 				<div class="mb-2">
-					{#if section.connect_service === 'listenbrainz'}
-						<Music2 class="h-5 w-5" />
-					{:else if section.connect_service === 'jellyfin'}
-						<Tv class="h-5 w-5" />
-					{:else}
-						<Sparkles class="h-5 w-5" />
-					{/if}
+					<Disc3 class="h-5 w-5 text-muted" aria-hidden="true" />
 				</div>
 				<p class="text-muted text-sm">{section.fallback_message}</p>
-				{#if connect}
-					<Button variant="primary" size="sm" href={withBasePath(connect.href)} class="mt-2">
-						Connect {connect.name}
-					</Button>
-				{/if}
 			</div>
 		</Card>
 	{:else if section.type === 'genres'}

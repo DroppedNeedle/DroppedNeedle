@@ -495,9 +495,9 @@ async fn a_web_session_counts_its_play_once() {
     }
 }
 
-/// A session that stops while another write holds the lane for two
-/// seconds still records its play, once: the play waits its turn and a
-/// repeated stop does not count it again.
+/// A session that stops while another write holds the lane still records
+/// its play, once: the play waits its turn and a repeated stop does not
+/// count it again.
 #[tokio::test]
 async fn a_play_waits_out_a_held_lane_and_lands_once() {
     let rig = rig();
@@ -505,13 +505,17 @@ async fn a_play_waits_out_a_held_lane_and_lands_once() {
     assert_eq!(status, StatusCode::OK);
     let (held_tx, held_rx) = std::sync::mpsc::channel();
     let holder_db = rig.db.clone();
+    let observe_db = rig.db.clone();
     let holder = std::thread::spawn(move || {
         holder_db.write_blocking(
             droppedneedle_kernel::db::Lane::Background,
             "brief-hold",
             |_tx| {
                 held_tx.send(()).expect("the test waits");
-                std::thread::sleep(Duration::from_secs(2));
+                assert!(
+                    observe_db.wait_queued_writes(1, crate::common::PATIENCE),
+                    "the stop write queues behind the held lane"
+                );
                 Ok::<_, droppedneedle_kernel::db::DbError>(())
             },
         )
@@ -638,8 +642,9 @@ async fn presence_visibility_redacts_and_omits() {
         start(&rig, "user-hidden", "track-1", "local").await;
         let served = rig.deps.presence.compat_now_playing();
         assert_eq!(served.len(), 1, "subsonic");
-        assert_eq!(served[0].1, "track-1", "subsonic");
-        assert_eq!(served[0].0.track_name, "Roads", "subsonic");
+        assert_eq!(served[0].file_id, "track-1", "subsonic");
+        assert_eq!(served[0].user_id.as_deref(), Some("user-1"), "subsonic");
+        assert_eq!(served[0].entry.track_name, "Roads", "subsonic");
     }
 }
 
@@ -778,7 +783,11 @@ async fn the_now_playing_list_goes_out_when_it_changes() {
     let rig = rig();
     let presence = &rig.deps.presence;
     let mut events = rig.events.subscribe("user-1");
-    tokio::spawn(presence.clone().run(Default::default()));
+    tokio::spawn(
+        presence
+            .clone()
+            .run(rig.deps.sessions.clone(), Default::default()),
+    );
     let mut next_list = async || {
         let asked = tokio::time::Instant::now();
         let wait = tokio::time::timeout(Duration::from_secs(600), events.next());
@@ -1187,8 +1196,11 @@ type LastFmForms = Arc<Mutex<Vec<Vec<(String, String)>>>>;
 
 async fn lastfm_scrobble(
     axum::extract::State(forms): axum::extract::State<LastFmForms>,
-    axum::Form(form): axum::Form<Vec<(String, String)>>,
+    body: String,
 ) -> axum::response::Response {
+    let form: Vec<(String, String)> = url::form_urlencoded::parse(body.as_bytes())
+        .into_owned()
+        .collect();
     forms.lock().expect("lock").push(form);
     axum::response::Response::builder()
         .header("content-type", "application/json")
@@ -4048,4 +4060,138 @@ async fn playback_store_retargets_and_detaches_events_in_tx() {
         .await
         .unwrap();
     assert_eq!((total_rows, null_rows, other_left), (3, 2, 1));
+}
+
+/// Now-playing presence never leaks an unchosen `display_name`, `username`, or
+/// `user_id` to other listeners: `user_name` stays empty until
+/// `display_name_chosen = 1`.
+#[tokio::test]
+async fn presence_omits_unchosen_display_name_until_chosen() {
+    let rig = rig();
+    let (status, _, _) = call(
+        app(&rig, Some("user-1")),
+        "POST",
+        "/api/v3/now-playing",
+        Some(json!({
+            "track_name": "Roads",
+            "artist_name": "Portishead",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let before = snapshot(&rig, "user-hidden").await;
+    let sessions = before["sessions"].as_array().expect("sessions");
+    assert_eq!(sessions.len(), 1, "{before}");
+    assert_eq!(
+        sessions[0]["user_name"], "",
+        "unchosen display_name must never be leaked in presence: {before}"
+    );
+
+    rig.sql()
+        .execute(
+            "UPDATE auth_users SET display_name_chosen = 1 WHERE id = 'user-1'",
+            [],
+        )
+        .expect("mark display_name chosen");
+
+    let (status, _, _) = call(
+        app(&rig, Some("user-1")),
+        "POST",
+        "/api/v3/now-playing",
+        Some(json!({
+            "track_name": "Roads",
+            "artist_name": "Portishead",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let after = snapshot(&rig, "user-hidden").await;
+    let sessions = after["sessions"].as_array().expect("sessions");
+    assert_eq!(sessions.len(), 1, "{after}");
+    assert_eq!(
+        sessions[0]["user_name"], "Listener One",
+        "chosen display_name appears in presence: {after}"
+    );
+}
+
+/// Publishing `profile.display_name_changed` updates `PresenceRegistry` (and
+/// broadcasts a fresh `snapshot`) and `SessionStore` immediately, so
+/// `GET /api/v3/now-playing` shows the new display name without a new heartbeat
+/// and subsequent `report_progress` calls never overwrite it with the stale name.
+#[tokio::test]
+async fn display_name_change_updates_live_presence_and_cached_sessions_across_progress() {
+    let rig = rig();
+    rig.sql()
+        .execute(
+            "UPDATE auth_users SET display_name_chosen = 1 WHERE id = 'user-1'",
+            [],
+        )
+        .expect("mark display_name chosen");
+
+    let stop = droppedneedle_kernel::jobs::CancellationToken::new();
+    tokio::spawn(
+        rig.deps
+            .presence
+            .clone()
+            .run(rig.deps.sessions.clone(), stop.clone()),
+    );
+    // Let the background presence loop subscribe to `display_names` before emitting.
+    tokio::task::yield_now().await;
+
+    let (status, _) = start(&rig, "user-1", "track-1", "local").await;
+    assert_eq!(status, StatusCode::OK);
+    let initial = snapshot(&rig, "user-hidden").await;
+    assert_eq!(initial["sessions"][0]["user_name"], "Listener One");
+
+    let mut viewer = rig.events.subscribe("user-hidden");
+    rig.sql()
+        .execute(
+            "UPDATE auth_users SET display_name = 'Renamed One' WHERE id = 'user-1'",
+            [],
+        )
+        .expect("update display_name");
+    rig.events.publish(
+        droppedneedle_kernel::events::Event::ProfileDisplayNameChanged(
+            droppedneedle_kernel::events::ProfileDisplayNameChanged {
+                user_id: "user-1".to_owned(),
+                display_name: "Renamed One".to_owned(),
+            },
+        ),
+    );
+
+    // Wait for the updated `snapshot` broadcast carrying the new name.
+    let mut saw_renamed_snapshot = false;
+    for _ in 0..4 {
+        let frame = tokio::time::timeout(Duration::from_secs(2), viewer.next())
+            .await
+            .expect("event arrives")
+            .expect("hub open");
+        if frame.name() == "snapshot" {
+            let payload: Value = serde_json::from_str(frame.data()).expect("snapshot json");
+            if payload["sessions"][0]["user_name"] == "Renamed One" {
+                saw_renamed_snapshot = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        saw_renamed_snapshot,
+        "live presence snapshot must broadcast the updated display name without a new heartbeat"
+    );
+
+    let after_rename = snapshot(&rig, "user-hidden").await;
+    assert_eq!(after_rename["sessions"][0]["user_name"], "Renamed One");
+
+    // Subsequent progress report uses cached SessionStore and must keep the updated name.
+    let (status, _) = progress(&rig, "user-1", "track-1", Some(30_000), false).await;
+    assert_eq!(status, StatusCode::OK);
+    let after_progress = snapshot(&rig, "user-hidden").await;
+    assert_eq!(
+        after_progress["sessions"][0]["user_name"], "Renamed One",
+        "report_progress must not overwrite presence with the stale cached display name"
+    );
+
+    stop.cancel();
 }

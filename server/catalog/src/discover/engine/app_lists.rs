@@ -30,6 +30,8 @@ use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::{Db, DbError};
 use droppedneedle_kernel::jobs::BoxFuture;
 use droppedneedle_kernel::jobs::queue::{JobCtx, JobHandler, JobKind, KindSpec, Outcome};
+use droppedneedle_kernel::runtime_config::Live;
+use droppedneedle_kernel::runtime_config::sections::SoundAnalysisSettings;
 
 use super::sources::shelves;
 use super::sources::sql as sources_sql;
@@ -38,6 +40,7 @@ use crate::collections::CollectionsState;
 use crate::collections::db::StoreError;
 use crate::collections::discover_lists::{self, DiscoverList, Wanted, Written};
 use crate::discover::cache::ForgetCounts;
+use crate::discover::clock;
 use crate::discover::feedback::Feedback;
 use crate::discover::mixes;
 use crate::discover::sections::{self, Page, SectionKey};
@@ -68,23 +71,33 @@ pub struct AppListJobs {
     collections: CollectionsState,
     clock: Arc<dyn Clock>,
     forgets: ForgetCounts,
+    sound_analysis: Live<SoundAnalysisSettings>,
 }
 
 impl AppListJobs {
     /// The job over `db`, writing through `collections`, dated by `clock`;
-    /// a forget moves `forgets` on.
+    /// a forget moves `forgets` on; `sound_analysis` gates Time-of-Day mixes
+    /// (fail-closed when unreadable).
     pub fn new(
         db: Db,
         collections: CollectionsState,
         clock: Arc<dyn Clock>,
         forgets: ForgetCounts,
+        sound_analysis: Live<SoundAnalysisSettings>,
     ) -> Self {
         Self {
             db,
             collections,
             clock,
             forgets,
+            sound_analysis,
         }
+    }
+
+    fn sound_analysis_enabled(&self) -> bool {
+        self.sound_analysis
+            .read()
+            .is_some_and(|settings| settings.sound_analysis_enabled)
     }
 
     /// The lists `user_id` should have now; a list left out is not kept.
@@ -131,8 +144,15 @@ impl AppListJobs {
                 tracks: unique(tracks),
             });
         }
-        if !off.contains(&SectionKey::DailyMixes) {
-            let hidden = Feedback::load(&self.db, user_id, self.clock.now_ms()).await?;
+        let want_daily = !off.contains(&SectionKey::DailyMixes);
+        let want_time_mixes =
+            self.sound_analysis_enabled() && !off.contains(&SectionKey::SoundBench);
+        let hidden = if want_daily || want_time_mixes {
+            Some(Feedback::load(&self.db, user_id, self.clock.now_ms()).await?)
+        } else {
+            None
+        };
+        if want_daily && let Some(hidden) = hidden.as_ref() {
             for mix in mixes::store::kept(&self.db, user_id).await? {
                 let Some(place) = mix
                     .id
@@ -157,6 +177,27 @@ impl AppListJobs {
                 wanted.push(Wanted {
                     list: DiscoverList::Mix(place),
                     name: mix.name,
+                    tracks: unique(tracks),
+                });
+            }
+        }
+        if want_time_mixes && let Some(hidden) = hidden.as_ref() {
+            for kept in clock::store::kept_for_account(&self.db, user_id).await? {
+                let tracks: Vec<String> = kept
+                    .mix
+                    .tracks
+                    .into_iter()
+                    .filter(|track| {
+                        !hidden.hides_album(
+                            track.release_group_mbid.as_deref(),
+                            track.artist_mbid.as_deref(),
+                        )
+                    })
+                    .map(|track| track.local_track_id)
+                    .collect();
+                wanted.push(Wanted {
+                    list: DiscoverList::TimeMix(kept.mix.slot),
+                    name: kept.mix.name,
                     tracks: unique(tracks),
                 });
             }

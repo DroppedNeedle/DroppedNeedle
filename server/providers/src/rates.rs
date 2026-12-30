@@ -239,6 +239,17 @@ pub const RATES: &[RateRow] = &[
         url: "https://developer.spotify.com/documentation/web-api/concepts/rate-limits",
     },
     RateRow {
+        source: "spotify-links",
+        per_second: Rate::Fixed(2.0),
+        burst: 3,
+        max_in_flight: Some(2),
+        verified_on: "2026-12-24",
+        basis: "No documented limit: Spotify short links (spotify.link / spotify.app.link, \
+                Branch) resolved one hop per pasted link. Kept at 2 per second, two in flight, \
+                separate from the Spotify Web API row.",
+        url: "",
+    },
+    RateRow {
         source: "plextv",
         per_second: Rate::Fixed(1.0),
         burst: 5,
@@ -324,6 +335,16 @@ pub const RATES: &[RateRow] = &[
         basis: "Free API: under 600 calls per minute; kept at 2 per second for a city \
                 picker.",
         url: "https://open-meteo.com/en/terms",
+    },
+    RateRow {
+        source: "soundiiz",
+        per_second: Rate::Fixed(0.1),
+        burst: 4,
+        max_in_flight: Some(2),
+        verified_on: "2026-12-19",
+        basis: "Playlist Import API: up to 10 requests per minute per client IP. A burst \
+                of 4, one every 10 seconds, and at most 2 in flight keep any minute at 10.",
+        url: "https://support.soundiiz.com/hc/articles/36613501259922",
     },
 ];
 

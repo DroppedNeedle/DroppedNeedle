@@ -1,9 +1,11 @@
 <script lang="ts">
 	import { settingsHref } from '$lib/features/settings/state/settingsPages';
+	import { authStore } from '$lib/stores/authStore.svelte';
 	import { getYouTubeLinksQuery } from '$lib/features/youtube/queries/youtube.svelte';
 	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
 	import YouTubeIcon from '$lib/media/icons/YouTubeIcon.svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
+	import MediaTileSkeleton from '$lib/media/MediaTileSkeleton.svelte';
 	import YouTubeLinkModal from '$lib/features/youtube/components/YouTubeLinkModal.svelte';
 	import YouTubeDetailModal from '$lib/features/youtube/components/YouTubeDetailModal.svelte';
 	import ContextMenu from '$lib/ui/ContextMenu.svelte';
@@ -12,9 +14,16 @@
 	import type { YouTubeLink } from '$lib/features/youtube/queries/types';
 	import { Plus, Info, Play, Shuffle, ListMusic } from 'lucide-svelte';
 	import LibraryFilterBar from '$lib/features/remote-library/components/LibraryFilterBar.svelte';
+	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import CardTitle from '$lib/ui/CardTitle.svelte';
+	import EmptyState from '$lib/ui/EmptyState.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
+	import ListPageHeader from '$lib/ui/ListPageHeader.svelte';
+	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
+	import StatusChip from '$lib/ui/StatusChip.svelte';
+	import { withBasePath } from '$lib/utils/basePath';
+	import { count } from '$lib/utils/formatting';
 	import {
 		linkedItems,
 		ytCardQuickPlay,
@@ -26,7 +35,7 @@
 
 	const linksQuery = getYouTubeLinksQuery();
 	const links = $derived(linksQuery.data ?? []);
-	const loading = $derived(linksQuery.isPending);
+	const isEmpty = $derived(linksQuery.data !== undefined && links.length === 0);
 	let searchQuery = $state('');
 	let playingAlbumId = $state<string | null>(null);
 	let shufflingAlbumId = $state<string | null>(null);
@@ -132,160 +141,183 @@
 
 <svelte:head><title>YouTube Links - DroppedNeedle</title></svelte:head>
 
-<div class="container mx-auto p-6">
-	<div class="flex items-center gap-3 mb-6">
-		<YouTubeIcon class="h-8 w-8 text-red-500" />
-		<h1 class="text-2xl font-bold">YouTube Links</h1>
-		<span class="badge badge-neutral">{links.length}</span>
-	</div>
+{#snippet headerActions()}
+	<Button variant="primary" size="display-sm" icon={Plus} onclick={openAddModal}>Add link</Button>
+{/snippet}
 
+<div class="yt-head">
+	<ListPageHeader
+		title="YouTube Links"
+		count={linksQuery.data ? count(links.length, 'link', 'links') : null}
+		ticket="DN / CC 3.2 - YT"
+		fitTitle
+		backHref={withBasePath('/library')}
+		backLabel="Back to library"
+		backStyle="link"
+		actions={isEmpty ? undefined : headerActions}
+	>
+		{#snippet mark()}
+			<span class="yt-head__badge" aria-hidden="true">
+				<YouTubeIcon class="yt-head__icon" />
+			</span>
+		{/snippet}
+	</ListPageHeader>
+</div>
+
+<div class="px-4 pb-10 sm:px-6 lg:px-8">
 	{#if !integrations.current.youtube}
-		<div class="alert alert-warning mb-4">
-			<Info class="h-4 w-4" />
-			<span>
-				YouTube is not enabled. <a href={settingsHref('youtube')} class="link">
-					Enable it in settings
-				</a> to use YouTube features.
-			</span>
-		</div>
+		<Card variant="note" tone="warning" padding="sm" class="mb-6">
+			<div class="flex items-start gap-2.5 text-sm text-base-content">
+				<Info class="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
+				<p>
+					{#if authStore.isAdmin}
+						YouTube is not enabled. <a href={settingsHref('youtube')} class="link">
+							Enable it in Settings
+						</a> to use YouTube features.
+					{:else}
+						YouTube is not enabled. An admin can enable YouTube in Settings.
+					{/if}
+				</p>
+			</div>
+		</Card>
 	{:else if !integrations.current.youtube_api}
-		<div class="alert alert-info mb-4">
-			<Info class="h-4 w-4" />
-			<span>
-				YouTube API is not configured. You can add links manually, or <a
-					href={settingsHref('youtube')}
-					class="link"
-				>
-					enable the API in settings
-				</a> for auto-generation.
-			</span>
-		</div>
+		<Card variant="note" padding="sm" class="mb-6">
+			<div class="flex items-start gap-2.5 text-sm text-base-content">
+				<Info class="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
+				<p>
+					{#if authStore.isAdmin}
+						YouTube API is not configured. You can add links manually, or <a
+							href={settingsHref('youtube')}
+							class="link"
+						>
+							enable the API in Settings
+						</a> for auto-generation.
+					{:else}
+						YouTube API is not configured. You can add links manually, or an admin can enable the
+						API in Settings.
+					{/if}
+				</p>
+			</div>
+		</Card>
 	{/if}
 
-	{#if !loading && links.length > 0}
+	<QueryBoundary query={linksQuery} what="YouTube links">
+		{#snippet loading()}
+			<div class="dn-list-grid">
+				{#each Array(12) as _, i (`skeleton-${i}`)}
+					<MediaTileSkeleton kind="album" />
+				{/each}
+			</div>
+		{/snippet}
+		{#snippet empty()}
+			<EmptyState
+				icon={YouTubeIcon}
+				title="No saved YouTube links"
+				description="Generate links from album pages or add one manually."
+			>
+				{#snippet actions()}
+					<Button variant="primary" size="sm" icon={Plus} onclick={openAddModal}>Add link</Button>
+				{/snippet}
+			</EmptyState>
+		{/snippet}
 		<LibraryFilterBar
 			bind:searchQuery
-			placeholder="Search links..."
+			placeholder="Search links"
 			ariaLabel="Search YouTube links"
 			resultCount={searchQuery.trim() ? filteredLinks.length : null}
 		/>
-	{/if}
 
-	{#if loading}
-		<div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
-			{#each Array(12) as _, i (`skeleton-${i}`)}
-				<Card variant="raised" padding="none" class="animate-pulse">
-					<div class="aspect-square bg-base-300"></div>
-					<div class="p-3">
-						<div class="h-4 bg-base-300 rounded w-3/4"></div>
-						<div class="h-3 bg-base-300 rounded w-1/2 mt-1"></div>
-					</div>
-				</Card>
-			{/each}
-		</div>
-	{:else}
-		<div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
-			<button
-				class="flex aspect-square w-full cursor-pointer items-center justify-center rounded-box border-2 border-dashed border-base-content/20 bg-base-100 shadow-sm transition-colors hover:border-accent"
-				onclick={openAddModal}
-			>
-				<div class="flex flex-col items-center gap-2 opacity-60">
-					<Plus class="h-10 w-10" />
-					<span class="text-sm font-medium">Add Link</span>
-				</div>
-			</button>
+		{#if filteredLinks.length === 0}
+			<EmptyState
+				icon={YouTubeIcon}
+				title="No matching links"
+				description="Try a different search term."
+			/>
+		{:else}
+			<div class="dn-list-grid">
+				{#each filteredLinks as link (link.album_id)}
+					<Card
+						variant="raised"
+						padding="none"
+						as="article"
+						class="yt-card group relative isolate w-full transition-colors hover:border-edge hover:bg-neutral"
+					>
+						<div class="yt-card-art relative aspect-square overflow-hidden">
+							<AlbumImage
+								mbid={link.album_id}
+								customUrl={link.cover_url}
+								alt={link.album_name}
+								size="full"
+								requestSize={250}
+								rounded="none"
+								className="h-full w-full"
+							/>
+						</div>
 
-			{#each filteredLinks as link (link.album_id)}
-				<Card
-					variant="raised"
-					padding="none"
-					class="group relative w-full cursor-pointer transition hover:shadow-md focus-visible:outline-2 focus-visible:outline-primary motion-safe:hover:-translate-y-0.5"
-					onclick={() => openDetail(link)}
-					onkeydown={(e) => {
-						if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
-							e.preventDefault();
-							openDetail(link);
-						}
-					}}
-					role="button"
-					tabindex={0}
-					aria-label={`Open ${link.album_name}`}
-				>
-					<figure class="aspect-square overflow-hidden relative">
-						<AlbumImage
-							mbid={link.album_id}
-							customUrl={link.cover_url}
-							alt={link.album_name}
-							size="full"
-							requestSize={250}
-							rounded="none"
-							className="w-full h-full"
-						/>
-						<div class="absolute top-2 left-2">
-							<div class="badge badge-sm badge-error gap-1">
-								<YouTubeIcon class="h-3 w-3" />
+						<div class="flex flex-1 flex-col gap-1.5 p-3">
+							<CardTitle class="text-sm leading-snug">
+								<button
+									type="button"
+									class="yt-card-trigger line-clamp-2 min-h-10 w-full cursor-pointer text-left after:absolute after:inset-0 after:z-10 after:content-[''] focus-visible:outline-none"
+									aria-label="Open {link.album_name}"
+									onclick={() => openDetail(link)}
+								>
+									{link.album_name}
+								</button>
+							</CardTitle>
+							<p class="truncate text-xs text-muted">{link.artist_name}</p>
+							{#if link.video_id || link.track_count > 0}
+								<div
+									class="mt-auto flex flex-wrap items-center gap-x-1.5 gap-y-1 pt-1 font-mono text-xs text-muted tabular-nums"
+								>
+									{#if link.video_id}
+										<StatusChip tone="info" size="xs">Full video</StatusChip>
+									{/if}
+									{#if link.track_count > 0}
+										<span>{count(link.track_count, 'track', 'tracks')}</span>
+									{/if}
+								</div>
+							{/if}
+						</div>
+
+						<div class="yt-card-overlay">
+							<div class="yt-card-menu absolute top-2 right-2">
+								<ContextMenu
+									items={getCardMenuItems(link)}
+									position="end"
+									size="xs"
+									triggerVariant="neutral"
+									label="More actions for {link.album_name}"
+								/>
 							</div>
-						</div>
-						<div class="absolute top-2 right-2 flex items-start gap-1">
-							{#if link.video_id}
-								<div class="badge badge-sm badge-info">Full Video</div>
-							{/if}
-							{#if link.track_count > 0}
-								<div class="badge badge-sm badge-accent">{link.track_count} tracks</div>
-							{/if}
-						</div>
-						<div class="absolute top-1 right-1 z-30">
+
 							<div
-								class="rounded-full bg-black/50 backdrop-blur-sm opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 transition-opacity"
+								class="yt-card-play absolute right-2 bottom-2 flex items-center gap-1.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
 							>
-								<ContextMenu items={getCardMenuItems(link)} position="end" size="sm" />
+								<IconButton
+									variant="neutral"
+									size="sm"
+									icon={Shuffle}
+									label="Shuffle {link.album_name}"
+									loading={shufflingAlbumId === link.album_id}
+									onclick={(e) => quickShuffle(link, e)}
+								/>
+								<IconButton
+									variant="primary"
+									size="sm"
+									icon={Play}
+									label="Play {link.album_name}"
+									class="[&_svg]:fill-current"
+									loading={playingAlbumId === link.album_id}
+									onclick={(e) => quickPlay(link, e)}
+								/>
 							</div>
 						</div>
-
-						<div
-							class="absolute bottom-2 right-2 flex items-center gap-1.5 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 transition-opacity z-20"
-						>
-							<IconButton
-								variant="neutral"
-								size="sm"
-								icon={Shuffle}
-								label="Shuffle {link.album_name}"
-								loading={shufflingAlbumId === link.album_id}
-								onclick={(e) => quickShuffle(link, e)}
-							/>
-							<IconButton
-								variant="primary"
-								size="sm"
-								icon={Play}
-								label="Play {link.album_name}"
-								class="[&_svg]:fill-current"
-								loading={playingAlbumId === link.album_id}
-								onclick={(e) => quickPlay(link, e)}
-							/>
-						</div>
-					</figure>
-
-					<div class="p-3">
-						<CardTitle class="text-sm line-clamp-2 min-h-10">{link.album_name}</CardTitle>
-						<p class="text-xs opacity-70 line-clamp-1">{link.artist_name}</p>
-					</div>
-				</Card>
-			{/each}
-		</div>
-
-		{#if filteredLinks.length === 0 && links.length > 0}
-			<Card class="mt-4 text-center">
-				<p class="text-lg opacity-60">No matching links</p>
-				<p class="text-sm opacity-40">Try a different search term.</p>
-			</Card>
-		{:else if links.length === 0}
-			<Card class="mt-4 text-center">
-				<YouTubeIcon class="mx-auto h-12 w-12 opacity-20" />
-				<p class="text-lg opacity-60">No saved YouTube links</p>
-				<p class="text-sm opacity-40">Generate links from album pages or add them manually.</p>
-			</Card>
+					</Card>
+				{/each}
+			</div>
 		{/if}
-	{/if}
+	</QueryBoundary>
 </div>
 
 <YouTubeDetailModal
@@ -302,3 +334,84 @@
 	onclose={handleEditModalClose}
 	onsave={handleEditModalSave}
 />
+
+<style>
+	.yt-head__badge {
+		display: grid;
+		place-items: center;
+		width: 4.5rem;
+		height: 4.5rem;
+		margin-top: 1.5rem;
+		border: 1px solid var(--dn-edge);
+		border-radius: 999px;
+		background: var(--color-base-200);
+		color: var(--color-primary);
+	}
+	.yt-head__badge :global(.yt-head__icon) {
+		width: 2.25rem;
+		height: 2.25rem;
+	}
+
+	.yt-card-art {
+		border-radius: calc(var(--radius-box) - 1px) calc(var(--radius-box) - 1px) 0 0;
+	}
+
+	.yt-card-overlay {
+		position: absolute;
+		inset: 0 0 auto 0;
+		z-index: 20;
+		aspect-ratio: 1;
+		pointer-events: none;
+	}
+	.yt-card-overlay > * {
+		pointer-events: auto;
+	}
+
+	:global(.yt-card) {
+		isolation: isolate;
+	}
+
+	:global(.yt-card:has(.yt-card-trigger:focus-visible)) {
+		outline: 2px solid var(--dn-focus);
+		outline-offset: 2px;
+	}
+
+	@media (max-width: 1399px) {
+		.yt-head__badge {
+			width: 3.75rem;
+			height: 3.75rem;
+		}
+		.yt-head__badge :global(.yt-head__icon) {
+			width: 1.875rem;
+			height: 1.875rem;
+		}
+	}
+
+	@media (max-width: 767px) {
+		.yt-head__badge {
+			width: 2.75rem;
+			height: 2.75rem;
+			margin-top: 0;
+		}
+		.yt-head__badge :global(.yt-head__icon) {
+			width: 1.5rem;
+			height: 1.5rem;
+		}
+	}
+
+	@media (pointer: coarse) {
+		.yt-head :global(.dn-lph__backlink) {
+			min-height: 2.75rem;
+		}
+		.yt-card-menu :global(summary) {
+			--size: 2.75rem;
+			width: 2.75rem;
+			height: 2.75rem;
+		}
+		.yt-card-play :global(.btn) {
+			--size: 2.75rem;
+			min-width: 2.75rem;
+			min-height: 2.75rem;
+		}
+	}
+</style>

@@ -60,11 +60,10 @@
 //! command and answers one fixed line; the answers with transcoding on run
 //! through it.
 
-#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
-
 pub mod audio;
+pub mod audio_format;
 pub mod body;
+pub mod error;
 pub mod http;
 pub mod jam_guests;
 pub mod jellyfin;

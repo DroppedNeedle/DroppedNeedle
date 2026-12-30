@@ -302,6 +302,7 @@ describe('the Jam on screen', () => {
 		];
 		const api = fakeApi({
 			[JAM]: { jam: whole, invites: [] },
+			'GET /api/v3/library/tracks/{id}/loudness': {},
 			'POST /api/v3/jam/songs/place': () => places.shift()!(),
 			'DELETE /api/v3/jam/songs': () => removes.shift()!(),
 			'GET /api/v3/me/play-queue': {
@@ -421,6 +422,12 @@ describe('the Jam on screen', () => {
 						asked: { does: 'next', song_id: 2, at_ms: 1_000_000 }
 					}
 				});
+			// The server holds what it told last: a read about a quiet line may answer after it.
+			const tell = (told: JamChanged) => {
+				const songs = [...whole.songs, ...told.songs];
+				held = { jam: { ...whole, ...told, songs }, invites: [] };
+				say('jam_changed', told);
+			};
 			const placeReply = () => apiError(403, 'FORBIDDEN', 'Only the host can do that');
 
 			const api = fakeApi({
@@ -442,12 +449,12 @@ describe('the Jam on screen', () => {
 			expect(next.query()).toBeNull();
 			expect(seek.query()).toBeNull();
 			expect(panel.getByRole('button', { name: 'Drag to reorder' }).elements()).toHaveLength(0);
-			say('jam_changed', change(++rev, { playing: { ...whole.playing, player: 'app:abc' } }));
+			tell(change(++rev, { playing: { ...whole.playing, player: 'app:abc' } }));
 			await expect.element(status).toHaveTextContent('Harvey is playing');
 
 			// Switch turns on: controls and grips appear; app-hosted locks the row with its line.
 			const appSteer = { ...whole.playing, player: 'app:abc' };
-			say('jam_changed', change(++rev, { members_steer: true, playing: appSteer }));
+			tell(change(++rev, { members_steer: true, playing: appSteer }));
 			await expect.element(status).toHaveTextContent('Harvey is playing from an app');
 			await expect.element(prev).toBeDisabled();
 			await expect.element(next).toBeDisabled();
@@ -457,8 +464,7 @@ describe('the Jam on screen', () => {
 			).toBeGreaterThan(0);
 
 			// Paused, quiet (over >= 5 s) and last song ended lock the whole row; first/last disable only that end.
-			say(
-				'jam_changed',
+			tell(
 				change(++rev, { members_steer: true, playing: { ...whole.playing, is_playing: false } })
 			);
 			await expect.element(status).toHaveTextContent('Harvey paused');
@@ -468,15 +474,13 @@ describe('the Jam on screen', () => {
 				members_steer: true,
 				playing: { ...whole.playing, song_id: 2, at_ms: Date.now() - 215_000 }
 			});
-			held = { jam: { ...whole, ...quiet, songs: whole.songs }, invites: [] };
-			say('jam_changed', quiet);
+			tell(quiet);
 			await expect.element(status).toHaveTextContent('Waiting for Harvey');
 			await expect.element(prev).toBeDisabled();
 			await expect.element(next).toBeDisabled();
 			await expect.element(seek).toBeDisabled();
 
-			say(
-				'jam_changed',
+			tell(
 				change(++rev, {
 					members_steer: true,
 					playing: { ...whole.playing, song_id: 5, at_ms: Date.now() - 205_000 }
@@ -487,8 +491,7 @@ describe('the Jam on screen', () => {
 			await expect.element(next).toBeDisabled();
 			await expect.element(seek).toBeDisabled();
 
-			say(
-				'jam_changed',
+			tell(
 				change(++rev, {
 					members_steer: true,
 					playing: { ...whole.playing, song_id: 5, at_ms: Date.now() }
@@ -497,8 +500,7 @@ describe('the Jam on screen', () => {
 			await expect.element(prev).toBeEnabled();
 			await expect.element(next).toBeDisabled();
 
-			say(
-				'jam_changed',
+			tell(
 				change(++rev, {
 					members_steer: true,
 					playing: { ...whole.playing, song_id: 1, at_ms: Date.now() }
@@ -512,8 +514,7 @@ describe('the Jam on screen', () => {
 				...song(9, 'Unknown', 2),
 				track: { ...song(9, 'Unknown', 2).track, duration_seconds: null }
 			};
-			say(
-				'jam_changed',
+			tell(
 				change(++rev, {
 					members_steer: true,
 					queue: [1, 2, 9, 3, 4, 5],
@@ -526,8 +527,7 @@ describe('the Jam on screen', () => {
 			await expect.element(seek).toBeDisabled();
 
 			// Back to normal song 2: pressing Next shows busy, keeps focus after answer.
-			say(
-				'jam_changed',
+			tell(
 				change(++rev, {
 					members_steer: true,
 					queue: whole.queue,
@@ -547,8 +547,7 @@ describe('the Jam on screen', () => {
 			});
 
 			// An unrelated word keeping the same wish does not clear busy; answering clears it and keeps focus.
-			say(
-				'jam_changed',
+			tell(
 				change(++rev, {
 					members_steer: true,
 					playing: {
@@ -561,8 +560,7 @@ describe('the Jam on screen', () => {
 			await tick();
 			await expect.element(next).toHaveAttribute('aria-busy', 'true');
 
-			say(
-				'jam_changed',
+			tell(
 				change(++rev, {
 					members_steer: true,
 					playing: { ...whole.playing, song_id: 3, position_ms: 0 }
@@ -596,11 +594,10 @@ describe('the Jam on screen', () => {
 				song_id: 3,
 				position_ms: 90_000
 			});
-			say(
-				'jam_changed',
+			tell(
 				change(++rev, {
 					members_steer: true,
-					playing: { ...whole.playing, song_id: 3, position_ms: 12_000 }
+					playing: { ...whole.playing, song_id: 3, position_ms: 12_000, at_ms: Date.now() }
 				})
 			);
 			await expect.element(seek).toBeEnabled();
@@ -621,8 +618,7 @@ describe('the Jam on screen', () => {
 			await vi.advanceTimersByTimeAsync(5_000);
 			await expect.element(next).toBeEnabled();
 			await expect.element(status).toHaveTextContent("Harvey's device didn't answer");
-			say(
-				'jam_changed',
+			tell(
 				change(++rev, {
 					members_steer: true,
 					playing: { ...whole.playing, song_id: 4, position_ms: 0 }
@@ -647,8 +643,7 @@ describe('the Jam on screen', () => {
 			await expect.element(status).toHaveTextContent('Harvey is playing');
 
 			// Someone else's wish never shows a spinner or "didn't answer" here.
-			say(
-				'jam_changed',
+			tell(
 				change(++rev, {
 					members_steer: true,
 					playing: {
@@ -665,10 +660,7 @@ describe('the Jam on screen', () => {
 			await expect.element(status).toHaveTextContent('Harvey is playing');
 
 			// Switch turned off mid-drag: 403 snaps row back, shows server message, refetches and hides controls.
-			say(
-				'jam_changed',
-				change(++rev, { members_steer: true, playing: { ...whole.playing, song_id: 2 } })
-			);
+			tell(change(++rev, { members_steer: true, playing: { ...whole.playing, song_id: 2 } }));
 			await tick();
 			held = { jam: { ...whole, revision: ++rev, members_steer: false }, invites: [] };
 			const titles = () =>
@@ -695,6 +687,7 @@ describe('the Jam on screen', () => {
 		try {
 			const api = fakeApi({
 				[JAM]: { jam: whole, invites: [] },
+				'GET /api/v3/library/tracks/{id}/loudness': {},
 				'PATCH /api/v3/jam': () => change(9, { members_steer: true }),
 				'POST /api/v3/jam/playing/ask': () =>
 					change(8, {

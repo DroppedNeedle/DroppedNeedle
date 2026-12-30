@@ -7,6 +7,7 @@
 -->
 <script lang="ts" generics="T extends string">
 	import type { HTMLSelectAttributes } from 'svelte/elements';
+	import { readonlyMap } from '$lib/utils/collections';
 	import Field from './Field.svelte';
 
 	interface Option {
@@ -29,6 +30,7 @@
 		size?: 'sm' | 'md';
 		/** Extra classes on the dropdown, e.g. a minimum width for a bare one. */
 		class?: string;
+		onchange?: (value: T) => void;
 		ref?: HTMLSelectElement | null;
 	}
 
@@ -42,12 +44,33 @@
 		bare = false,
 		size = 'md',
 		class: className = '',
+		onchange,
 		ref = $bindable(null)
 	}: Props = $props();
 
-	const groups = $derived([
-		...new Set(options.flatMap((o) => (o.group === undefined ? [] : [o.group])))
-	]);
+	type SelectEntry =
+		{ kind: 'option'; option: Option } | { kind: 'group'; label: string; options: Option[] };
+
+	const hasWidth = $derived(/(?:^|\s)w-/.test(className));
+
+	const entries = $derived.by((): SelectEntry[] => {
+		const out: SelectEntry[] = [];
+		const seenGroups = readonlyMap<string, Option[]>();
+		for (const option of options) {
+			if (option.group === undefined) {
+				out.push({ kind: 'option', option });
+			} else {
+				let list = seenGroups.get(option.group);
+				if (!list) {
+					list = [];
+					seenGroups.set(option.group, list);
+					out.push({ kind: 'group', label: option.group, options: list });
+				}
+				list.push(option);
+			}
+		}
+		return out;
+	});
 </script>
 
 {#snippet dropdown(
@@ -57,28 +80,29 @@
 		{...control}
 		class={[
 			'select',
-			bare ? 'w-auto' : 'w-full',
+			!hasWidth && (bare ? 'w-auto' : 'w-full'),
 			size === 'sm' && 'select-sm',
 			error && 'select-error',
 			className
 		]}
 		{disabled}
 		bind:value
+		onchange={(event) => onchange?.(event.currentTarget.value as T)}
 		bind:this={ref}
 	>
-		{#if groups.length > 0}
-			{#each groups as group (group)}
-				<optgroup label={group}>
-					{#each options.filter((o) => o.group === group) as option (option.value)}
+		{#each entries as entry (entry.kind === 'group' ? `group:${entry.label}` : `opt:${entry.option.value}`)}
+			{#if entry.kind === 'group'}
+				<optgroup label={entry.label}>
+					{#each entry.options as option (option.value)}
 						<option value={option.value} disabled={option.disabled}>{option.label}</option>
 					{/each}
 				</optgroup>
-			{/each}
-		{:else}
-			{#each options as option (option.value)}
-				<option value={option.value} disabled={option.disabled}>{option.label}</option>
-			{/each}
-		{/if}
+			{:else}
+				<option value={entry.option.value} disabled={entry.option.disabled}>
+					{entry.option.label}
+				</option>
+			{/if}
+		{/each}
 	</select>
 {/snippet}
 

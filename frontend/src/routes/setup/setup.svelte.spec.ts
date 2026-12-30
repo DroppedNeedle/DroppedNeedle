@@ -39,7 +39,7 @@ describe('setup on a fresh server', () => {
 		});
 		await renderWithQuery(SetupPage, {});
 
-		await expect.element(page.getByLabelText('Display Name')).toBeVisible();
+		await expect.element(page.getByLabelText('Display name')).toBeVisible();
 		await expect.element(page.getByLabelText('Code from the server log')).not.toBeInTheDocument();
 		expect(attempts).toBe(2);
 	});
@@ -54,11 +54,11 @@ describe('setup on a fresh server', () => {
 
 		await expect.element(page.getByText('docker compose logs droppedneedle')).toBeVisible();
 		await page.getByLabelText('Code from the server log').fill('ABCD-EFGH');
-		await page.getByLabelText('Display Name').fill('Owner');
+		await page.getByLabelText('Display name').fill('Owner');
 		await page.getByLabelText('Username').fill('owner');
 		await page.getByLabelText('Password', { exact: true }).fill('a long fresh password');
-		await page.getByLabelText('Confirm Password').fill('a long fresh password');
-		await page.getByRole('button', { name: 'Create Admin Account' }).click();
+		await page.getByLabelText('Confirm password').fill('a long fresh password');
+		await page.getByRole('button', { name: 'Create admin account' }).click();
 
 		await expect.element(page.getByText('That code did not work')).toBeVisible();
 		expect(api.calls('POST /api/v3/auth/setup')[0]?.body).toMatchObject({
@@ -93,18 +93,18 @@ describe('setup on a fresh server', () => {
 		const passwordInput = page.getByLabelText('Password', { exact: true });
 		await expect.element(passwordInput).toHaveAttribute('placeholder', 'Min. 6 characters');
 
-		await page.getByLabelText('Display Name').fill('Owner');
+		await page.getByLabelText('Display name').fill('Owner');
 		await page.getByLabelText('Username').fill('owner');
 		await passwordInput.fill('short');
-		await page.getByLabelText('Confirm Password').fill('short');
-		await page.getByRole('button', { name: 'Create Admin Account' }).click();
+		await page.getByLabelText('Confirm password').fill('short');
+		await page.getByRole('button', { name: 'Create admin account' }).click();
 
 		await expect.element(page.getByText('Password must be at least 6 characters')).toBeVisible();
 		expect(api.calls('POST /api/v3/auth/setup')).toHaveLength(0);
 
 		await passwordInput.fill('sixchr');
-		await page.getByLabelText('Confirm Password').fill('sixchr');
-		await page.getByRole('button', { name: 'Create Admin Account' }).click();
+		await page.getByLabelText('Confirm password').fill('sixchr');
+		await page.getByRole('button', { name: 'Create admin account' }).click();
 
 		await expect.poll(() => api.calls('POST /api/v3/auth/setup').length).toBe(1);
 	});

@@ -6,7 +6,7 @@
 -->
 <script lang="ts">
 	import ListPageHeader from '$lib/ui/ListPageHeader.svelte';
-	import Button from '$lib/ui/Button.svelte';
+	import PageTabs, { type PageTab } from '$lib/ui/PageTabs.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 	import { isLinkQuery } from './searchStatus';
 
@@ -28,24 +28,19 @@
 
 	const hasQuery = $derived(query.length > 0);
 	const showTabs = $derived(hasQuery && !isLinkQuery(query));
+	const pageTabs = $derived<PageTab[]>(
+		tabs.map((tab) => ({
+			id: tab.id,
+			label: tab.label,
+			href: withBasePath(`${tab.path}?q=${encodeURIComponent(query)}`)
+		}))
+	);
 </script>
 
 <svelte:head><title>{hasQuery ? `Search: ${query}` : 'Search'} - DroppedNeedle</title></svelte:head>
 
 {#snippet tabsRow()}
-	<nav class="search-tabs" aria-label="Search results">
-		{#each tabs as tab (tab.id)}
-			<Button
-				href={withBasePath(`${tab.path}?q=${encodeURIComponent(query)}`)}
-				variant={tab.id === current ? 'primary' : 'outline'}
-				size="sm"
-				pill
-				aria-current={tab.id === current ? 'page' : undefined}
-			>
-				{tab.label}
-			</Button>
-		{/each}
-	</nav>
+	<PageTabs tabs={pageTabs} {current} label="Search results" />
 {/snippet}
 
 <ListPageHeader
@@ -55,19 +50,3 @@
 	ticket="DN / CC 3.2 - SRCH"
 	below={showTabs ? tabsRow : undefined}
 />
-
-<style>
-	.search-tabs {
-		display: flex;
-		gap: 0.625rem;
-		margin: -3px;
-		padding: 3px;
-		overflow-x: auto;
-		scrollbar-width: none;
-	}
-	.search-tabs :global(.btn) {
-		flex: none;
-		min-width: 4.5rem;
-		--fontsize: 0.9375rem;
-	}
-</style>

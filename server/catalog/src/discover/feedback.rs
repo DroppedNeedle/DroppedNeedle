@@ -35,6 +35,7 @@ use droppedneedle_kernel::db::time::Millis;
 use droppedneedle_kernel::db::{Db, DbError, writer::Lane};
 use droppedneedle_kernel::runtime_config::Live;
 use droppedneedle_kernel::runtime_config::secret_sections::AdvancedSettings;
+use droppedneedle_kernel::text::normalize_mbid;
 
 /// Whether an answer is about an album or an artist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
@@ -132,23 +133,17 @@ fn checked_mbid(value: Option<&str>, what: &str) -> Result<Option<String>, Feedb
     let Some(trimmed) = value.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(None);
     };
-    if !droppedneedle_providers::musicbrainz::is_valid_mbid(trimmed) {
-        return Err(FeedbackError::Invalid(format!(
-            "{what} must be a MusicBrainz id"
-        )));
-    }
-    Ok(Some(trimmed.to_ascii_lowercase()))
+    normalize_mbid(trimmed)
+        .map(Some)
+        .ok_or_else(|| FeedbackError::Invalid(format!("{what} must be a MusicBrainz id")))
 }
 
 /// The parsed target of an undo: its kind from the path, and its id.
 pub fn checked_target(target: &str, mbid: &str) -> Result<(FeedbackTarget, String), String> {
     let target = FeedbackTarget::parse(target.trim())
         .ok_or_else(|| "target must be album or artist".to_owned())?;
-    let mbid = mbid.trim();
-    if !droppedneedle_providers::musicbrainz::is_valid_mbid(mbid) {
-        return Err("mbid must be a MusicBrainz id".to_owned());
-    }
-    Ok((target, mbid.to_ascii_lowercase()))
+    let mbid = normalize_mbid(mbid).ok_or_else(|| "mbid must be a MusicBrainz id".to_owned())?;
+    Ok((target, mbid))
 }
 
 fn entry(row: sql::FeedbackColumns) -> DiscoverFeedbackEntry {

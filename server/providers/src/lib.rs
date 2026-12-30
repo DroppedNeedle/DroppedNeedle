@@ -36,9 +36,6 @@
 //! (`providers::musicbrainz::MusicBrainzClient`). The names are not
 //! re-exported here because several collide across modules.
 
-#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
-
 pub mod acoustid;
 pub mod audiodb;
 pub mod cache;
@@ -68,6 +65,7 @@ pub mod preview;
 pub mod rates;
 pub mod singleflight;
 pub mod skiddle;
+pub mod soundiiz;
 pub mod spotify;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
@@ -86,7 +84,7 @@ pub use cache::{CacheKey, Fetched, Policy, ProviderCacheStore, Source};
 pub use calls::CallOutcome;
 pub use degradation::{IntegrationStatus, record_current, scoped};
 pub use error::{PayloadKind, ProviderError, TransportKind};
-pub use executor::{Executor, ReqwestWire, Wire};
+pub use executor::{Executor, PeerPolicy, ReqwestWire, Wire};
 pub use limiter::{LimiterSet, RateLimiter, RatePolicy, RequestPriority};
 pub use singleflight::Singleflight;
 pub use web_address::WebAddress;
@@ -145,6 +143,9 @@ pub struct ProviderEndpoints {
     pub github_codeload: String,
     /// Spotify Web API root.
     pub spotify_api: String,
+    /// Spotify's short-link origin (`spotify.link`), which song links
+    /// follow one hop.
+    pub spotify_links: String,
     /// Spotify accounts origin: the authorize page and the token grants.
     pub spotify_accounts: String,
     /// A playlist cover origin allowed beside Spotify's CDN: the tests'
@@ -154,6 +155,8 @@ pub struct ProviderEndpoints {
     pub plex_tv: String,
     /// The Pwned Passwords range API, up to the hash prefix.
     pub pwned_passwords: String,
+    /// Soundiiz's playlist import endpoint.
+    pub soundiiz: String,
 }
 
 /// The shared provider dependencies, built once at boot and shared by
@@ -221,6 +224,8 @@ pub struct Providers {
     pub newznab: newznab::NewznabIndexers,
     /// Pwned Passwords range lookups for the password screen.
     pub hibp: hibp::HibpClient,
+    /// Soundiiz import links for the share pages' "Save to" buttons.
+    pub soundiiz: soundiiz::SoundiizClient,
     /// The OIDC provider an admin configured: discovery, signing keys,
     /// the token endpoint and userinfo, on one bucket.
     pub oidc: oidc::OidcClient,
@@ -351,8 +356,10 @@ impl Providers {
         let spotify = spotify::SpotifyClient::new(
             executor(&spotify::SPEC, spotify::SOURCE),
             executor(&spotify::ACCOUNTS_SPEC, spotify::SOURCE),
+            executor(&spotify::LINKS_SPEC, spotify::LINKS_SOURCE),
             &endpoints.spotify_api,
             &endpoints.spotify_accounts,
+            &endpoints.spotify_links,
         );
         let plextv =
             plextv::PlexTvClient::new(executor(&plextv::SPEC, plextv::SOURCE), &endpoints.plex_tv);
@@ -365,6 +372,10 @@ impl Providers {
         let hibp = hibp::HibpClient::new(
             executor(&hibp::SPEC, hibp::SOURCE),
             &endpoints.pwned_passwords,
+        );
+        let soundiiz = soundiiz::SoundiizClient::new(
+            executor(&soundiiz::SPEC, soundiiz::SOURCE),
+            &endpoints.soundiiz,
         );
         let oidc = oidc::OidcClient::new(
             executor(&oidc::SPEC, oidc::SOURCE),
@@ -397,6 +408,7 @@ impl Providers {
             plextv,
             newznab,
             hibp,
+            soundiiz,
             oidc,
         }
     }

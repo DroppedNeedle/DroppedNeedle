@@ -14,8 +14,9 @@ async function fetchConnections(signal?: AbortSignal): Promise<ConnectionsRespon
 	return { connections: connections.filter((link) => link.enabled) };
 }
 
-export const getConnectionsQuery = () =>
+export const getConnectionsQuery = (getEnabled: () => boolean = () => true) =>
 	createQuery(() => ({
+		enabled: getEnabled(),
 		queryKey: ConnectionsQueryKeyFactory.list(authStore.user?.id),
 		queryFn: ({ signal }) => fetchConnections(signal)
 	}));

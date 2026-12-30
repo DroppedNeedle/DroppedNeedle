@@ -1,7 +1,5 @@
 //! SQL statements for saved smart playlists and their legacy-shape rating batch summary.
 
-#![allow(unused_parens, clippy::double_parens)]
-
 use crate::collections::sql::preferred_album_cover_expr;
 use crate::local::view::sql::MineRule;
 
@@ -67,9 +65,9 @@ droppedneedle_kernel::sql! {
          FROM catalog_user_ratings ur INDEXED BY idx_catalog_user_ratings_user_kind_rating \
          CROSS JOIN local_tracks t ON t.id = ur.item_id AND t.availability = 'indexed' \
          CROSS JOIN local_albums a ON a.id = t.local_album_id AND a.retired_into_album_id IS NULL";
-    /// What follows the album's own test.
+    /// What follows the song's own test.
     fragment SMART_RATING_SUMMARY_TAIL = " LEFT JOIN local_album_artwork w \
-           ON w.local_album_id = a.id AND w.source IN ('folder', 'embedded') \
+           ON w.local_album_id = a.id AND w.source IN ('folder', 'embedded', 'manual') \
          LEFT JOIN local_album_external_identities ae \
            ON ae.local_album_id = a.id AND ae.provider = 'musicbrainz' \
          WHERE ur.user_id = ?1 AND ur.item_kind = 'track' AND ur.rating BETWEEN 1 AND 5 \
@@ -121,16 +119,16 @@ droppedneedle_kernel::sql! {
 }
 
 /// `SMART_RATING_SUMMARY`: binds the person.
-pub(crate) fn smart_rating_summary(rule: MineRule) -> String {
+pub fn smart_rating_summary(rule: MineRule) -> String {
     rule.text(format!(
         "{SMART_RATING_SUMMARY_HEAD}{}{SMART_RATING_SUMMARY_TAIL}",
-        rule.on("a", "id")
+        rule.on_track("t")
     ))
 }
 
 /// `ARTISTS_BY_FOLDED_NAME`: live artists matching the folded names on an
 /// album or track the reader's library shows.
-pub(crate) fn artists_by_folded_name(rule: MineRule) -> String {
+pub fn artists_by_folded_name(rule: MineRule) -> String {
     let owned = crate::local::view::sql::owned_artist_kept("a", rule);
     format!(
         "SELECT q.value AS folded, a.id AS id, a.display_name AS display_name \
@@ -141,6 +139,6 @@ pub(crate) fn artists_by_folded_name(rule: MineRule) -> String {
              SELECT 1 FROM local_track_artists lta \
              CROSS JOIN local_tracks lt ON lt.id = lta.local_track_id \
              WHERE lta.local_artist_id = a.id AND lt.availability = 'indexed'{} ))",
-        rule.on("lt", "local_album_id")
+        rule.on_track("lt")
     )
 }

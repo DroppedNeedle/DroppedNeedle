@@ -27,11 +27,7 @@ fn fold_title(text: &str) -> String {
 
 /// Folded whole-word tokens (with `&` normalised to `" and "`).
 fn folded_word_tokens(text: &str) -> Vec<String> {
-    text.replace('&', " and ")
-        .split(|ch: char| !ch.is_alphanumeric())
-        .map(fold)
-        .filter(|word| !word.is_empty())
-        .collect()
+    crate::folded_words(&text.replace('&', " and "))
 }
 
 /// Folded whole-word tokens with apostrophes dropped (`DJ Foo's` -> `dj foos`).

@@ -5,7 +5,8 @@ use std::collections::BTreeSet;
 use axum::http::{Method, StatusCode};
 use droppedneedle::docs::ApiDoc;
 use droppedneedle_auth::session::scope::{
-    GLOBAL_DENY_EXACT, READ_ONLY_DENY_EXACT, STATS_HEALTH_ALLOWLIST, check as check_scope,
+    GLOBAL_DENY_EXACT, GLOBAL_DENY_PREFIXES, READ_ONLY_DENY_EXACT, STATS_HEALTH_ALLOWLIST,
+    check as check_scope,
 };
 use droppedneedle_auth::users::models::ApiKeyScope;
 use serde_json::{Value, json};
@@ -351,7 +352,7 @@ async fn scopes_and_csrf_exemption() {
         assert_eq!(status, StatusCode::FORBIDDEN, "stats_health blocked {path}");
     }
 
-    // read_only: 200 on library reads & /me; 403 on mutations, settings, plugins, spotify auth url.
+    // read_only: 200 on library reads & /me; 403 on mutations, settings, plugins.
     for path in [
         "/api/v3/library/stats",
         "/api/v3/library/albums",
@@ -371,7 +372,7 @@ async fn scopes_and_csrf_exemption() {
         "/api/v3/settings/library",
         "/api/v3/settings/connect-apps",
         "/api/v3/plugins",
-        "/api/v3/acquire/spotify/auth/url",
+        "/api/v3/acquire/listenbrainz/playlists",
         "/api/v3/acquire/lidarr-import/config",
         "/api/v3/admin/backups",
         "/api/v3/admin/support-bundle",
@@ -461,6 +462,7 @@ async fn scopes_and_csrf_exemption() {
         ("GET", "/api/v3/me/connections"),
         ("GET", "/api/v3/admin/scrobble-servers"),
         ("GET", "/api/v3/remotes/jellyfin/connection"),
+        ("POST", "/api/v3/acquire/spotify/auth/url"),
         ("GET", "/api/v3/settings/security"),
         ("PUT", "/api/v3/settings/new-accounts"),
         ("GET", "/api/v3/settings/oidc"),
@@ -487,6 +489,41 @@ async fn scopes_and_csrf_exemption() {
             status,
             StatusCode::FORBIDDEN,
             "full_access must be blocked on {method} {path}"
+        );
+    }
+
+    // Spotify OAuth start is POST-only (GET -> 405 before session gate) and
+    // denied on POST across every API key scope.
+    let (status, _, _) = call(
+        app.clone(),
+        "GET",
+        "/api/v3/acquire/spotify/auth/url",
+        &[("x-api-key", ro_key.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::METHOD_NOT_ALLOWED,
+        "GET /api/v3/acquire/spotify/auth/url must 405"
+    );
+    for (name, key) in [
+        ("stats_health", stats_key.as_str()),
+        ("read_only", ro_key.as_str()),
+        ("full_access", full_key.as_str()),
+    ] {
+        let (status, _, _) = call(
+            app.clone(),
+            "POST",
+            "/api/v3/acquire/spotify/auth/url",
+            &[("x-api-key", key)],
+            None,
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "{name} must be blocked on POST /api/v3/acquire/spotify/auth/url"
         );
     }
 }
@@ -738,6 +775,19 @@ fn openapi_routes_align_with_api_key_scope_policy() {
         );
     }
 
+    // Every global denylist prefix must match at least one documented OpenAPI
+    // path (catches stale or mistyped prefixes like /api/v3/settings/hibp).
+    for &prefix in GLOBAL_DENY_PREFIXES {
+        let matched = paths.keys().any(|path| {
+            path.strip_prefix(prefix)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        });
+        assert!(
+            matched,
+            "GLOBAL_DENY_PREFIXES entry matches no OpenAPI path: {prefix}"
+        );
+    }
+
     // Walk every documented path and verify critical sensitive/plugin/auth/key routes are denied.
     let mut checked_sensitive = BTreeSet::new();
     for (path, item) in paths {
@@ -764,9 +814,22 @@ fn openapi_routes_align_with_api_key_scope_policy() {
                 || path.starts_with("/api/v3/settings/oidc")
                 || path.starts_with("/api/v3/settings/jellyfin")
                 || path.starts_with("/api/v3/settings/plex")
+                || path.starts_with("/api/v3/settings/navidrome")
+                || path.starts_with("/api/v3/settings/download-client")
+                || path.starts_with("/api/v3/settings/prowlarr")
+                || path.starts_with("/api/v3/settings/indexers")
+                || path.starts_with("/api/v3/settings/appearance")
                 || path.starts_with("/api/v3/settings/wrapped")
                 || path.starts_with("/api/v3/settings/app-connect")
                 || path.starts_with("/api/v3/settings/public-address")
+                || path.starts_with("/api/v3/acquire/lidarr-import")
+                || path.starts_with("/api/v3/acquire/spotify")
+                || path.starts_with("/api/v3/custom-cards")
+                || path.starts_with("/api/v3/admin/layouts")
+                || path.starts_with("/api/v3/admin/css-themes")
+                || path.starts_with("/api/v3/admin/backups")
+                || path.starts_with("/api/v3/me/layouts")
+                || path.starts_with("/api/v3/me/appearance")
                 || path == "/api/v3/events/stream"
                 || path == "/api/v3/remotes/{source}/connection"
             {
@@ -780,6 +843,7 @@ fn openapi_routes_align_with_api_key_scope_policy() {
             }
             if path.starts_with("/api/v3/settings")
                 || path.starts_with("/api/v3/acquire/spotify")
+                || path.starts_with("/api/v3/acquire/listenbrainz")
                 || path.starts_with("/api/v3/acquire/lidarr-import")
                 || path.starts_with("/api/v3/admin/backups")
             {
@@ -790,6 +854,26 @@ fn openapi_routes_align_with_api_key_scope_policy() {
             }
         }
     }
+    // Guest appearances on albums stay allowed to API keys (exact segment match, not substring).
+    assert!(
+        paths.contains_key("/api/v3/library/artists/{id}/appearances"),
+        "expected /api/v3/library/artists/{{id}}/appearances in OpenAPI"
+    );
+    assert!(check_scope(
+        ApiKeyScope::FullAccess,
+        &Method::GET,
+        Some("/api/v3/library/artists/{id}/appearances")
+    ));
+    assert!(check_scope(
+        ApiKeyScope::ReadOnly,
+        &Method::GET,
+        Some("/api/v3/library/artists/{id}/appearances")
+    ));
+    // Verify the real HIBP verify route is covered by /api/v3/settings/security.
+    assert!(
+        checked_sensitive.contains("/api/v3/settings/security/verify-hibp"),
+        "/api/v3/settings/security/verify-hibp must be globally denied"
+    );
     // An admin's changes to people's libraries sit under the users prefix.
     for path in [
         "/api/v3/admin/users/{id}/library",
@@ -806,5 +890,529 @@ fn openapi_routes_align_with_api_key_scope_policy() {
         checked_sensitive.len() >= 15,
         "expected OpenAPI walk to check sensitive routes, saw {}",
         checked_sensitive.len()
+    );
+}
+
+#[tokio::test]
+async fn full_access_denied_credentials_cards_css_layouts_backups_hibp() {
+    let (e2e, _clock) = E2e::with_manual_clock("api-keys-mc05-lockdown").await;
+    let app = e2e.router_with_fresh_buckets();
+
+    let (_admin, admin_token) = setup_admin(app.clone(), "admin", ADMIN_PASS, "bearer").await;
+    let admin_token = admin_token.as_str().unwrap().to_owned();
+    let (status, created) = create_key(
+        app.clone(),
+        &admin_token,
+        "full-script",
+        "full_access",
+        "never",
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let key = created["token"].as_str().unwrap().to_owned();
+
+    let denied_routes = [
+        ("GET", "/api/v3/settings/navidrome", None),
+        ("GET", "/api/v3/settings/download-client/config", None),
+        ("GET", "/api/v3/settings/download-clients/sabnzbd", None),
+        ("GET", "/api/v3/settings/prowlarr/config", None),
+        ("GET", "/api/v3/settings/indexers", None),
+        ("GET", "/api/v3/settings/appearance", None),
+        (
+            "POST",
+            "/api/v3/settings/security/verify-hibp",
+            Some(json!({ "hibp_local_path": "/nonexistent" })),
+        ),
+        ("GET", "/api/v3/acquire/lidarr-import/config", None),
+        ("GET", "/api/v3/acquire/spotify/settings", None),
+        ("GET", "/api/v3/custom-cards", None),
+        ("GET", "/api/v3/admin/layouts/home", None),
+        ("GET", "/api/v3/admin/css-themes", None),
+        ("GET", "/api/v3/admin/backups", None),
+        ("GET", "/api/v3/me/layouts/home", None),
+        ("GET", "/api/v3/me/appearance", None),
+    ];
+    for (method, path, body) in denied_routes {
+        let (status, resp, _) = call_once(
+            app.clone(),
+            method,
+            path,
+            &[("x-api-key", key.as_str())],
+            body,
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "full_access key must be denied on {method} {path}, got {status}: {resp}"
+        );
+    }
+}
+
+#[test]
+fn secret_debug_impls_redact_sensitive_fields() {
+    use droppedneedle::cards::feeds::models::{CreateCardFeedRequest, HeaderInput};
+    use droppedneedle::cards::models::CardFeedFormat;
+    use droppedneedle::notifications::{
+        AdminEventsView, AdminTargetInput, NotificationKind, PutUserTargetRequest,
+        TestNtfyServerRequest,
+    };
+    use droppedneedle::upgrade_mode::routes::UpgradeSignInBody;
+    use droppedneedle_auth::compat_auth::jellyfin::JellyfinRequest;
+    use droppedneedle_auth::compat_auth::subsonic::AppSecret;
+    use droppedneedle_auth::federated::oidc::{OidcConfig, OidcTokens, TokenRequest};
+    use droppedneedle_auth::federated::plex::{PinClaim, PlexProfile, PlexStart};
+    use droppedneedle_auth::passwords::{StoredPassword, Verdict};
+    use droppedneedle_auth::routes::models::{LoginBody, PlexConnectPollResult, TransportDto};
+    use droppedneedle_auth::session::extract::{CredentialKind, ExtractedCredential, Transport};
+    use droppedneedle_auth::users::models::LastFmTokenResponse;
+    use droppedneedle_compat::subsonic::auth::Credentials;
+    use droppedneedle_media::playback::models::ListenBrainzConnectRequest;
+
+    const SENTINEL: &str = "SUPER_SECRET_SENTINEL_9f8e7d6c";
+    let assert_redacted = |label: &str, formatted: String| {
+        assert!(
+            !formatted.contains(SENTINEL),
+            "{label} leaked secret in Debug output: {formatted}"
+        );
+        assert!(
+            formatted.contains("[REDACTED]"),
+            "{label} should print [REDACTED]: {formatted}"
+        );
+    };
+
+    let oidc_cfg = OidcConfig {
+        client_secret: Some(SENTINEL.to_owned()),
+        ..Default::default()
+    };
+    assert_redacted("OidcConfig", format!("{oidc_cfg:?}"));
+    assert_redacted("Option<OidcConfig>", format!("{:?}", Some(&oidc_cfg)));
+    assert_redacted("Vec<OidcConfig>", format!("{:?}", vec![&oidc_cfg]));
+
+    let tokens = OidcTokens {
+        access_token: SENTINEL.to_owned(),
+        refresh_token: SENTINEL.to_owned(),
+        id_token: SENTINEL.to_owned(),
+    };
+    assert_redacted("OidcTokens", format!("{tokens:?}"));
+
+    let tok_req = TokenRequest {
+        token_endpoint: "https://idp.test/token".to_owned(),
+        code: SENTINEL.to_owned(),
+        redirect_uri: "https://app.test/cb".to_owned(),
+        client_id: "cid".to_owned(),
+        client_secret: Some(SENTINEL.to_owned()),
+        code_verifier: Some(SENTINEL.to_owned()),
+    };
+    assert_redacted("TokenRequest", format!("{tok_req:?}"));
+
+    let cred = ExtractedCredential {
+        token: SENTINEL.to_owned(),
+        transport: Transport::Bearer,
+        kind: CredentialKind::Session,
+    };
+    assert_redacted("ExtractedCredential", format!("{cred:?}"));
+
+    let app_secret = AppSecret {
+        sha256: SENTINEL.to_owned(),
+        plaintext: SENTINEL.to_owned(),
+    };
+    assert_redacted("AppSecret", format!("{app_secret:?}"));
+
+    let jf_req = JellyfinRequest {
+        authorization: Some(SENTINEL),
+        emby_authorization: Some(SENTINEL),
+        emby_token: Some(SENTINEL),
+        mediabrowser_token: Some(SENTINEL),
+        query_apikey: Some(SENTINEL),
+        query_api_key: Some(SENTINEL),
+    };
+    assert_redacted("JellyfinRequest", format!("{jf_req:?}"));
+
+    let login_body = LoginBody {
+        username: "ada".to_owned(),
+        password: SENTINEL.to_owned(),
+        transport: TransportDto::Cookie,
+    };
+    assert_redacted("LoginBody", format!("{login_body:?}"));
+
+    let plex_poll = PlexConnectPollResult {
+        completed: true,
+        auth_token: Some(SENTINEL.to_owned()),
+    };
+    assert_redacted("PlexConnectPollResult", format!("{plex_poll:?}"));
+
+    let plex_start = PlexStart {
+        pin_id: 1,
+        authorize_url: "https://app.plex.tv/auth".to_owned(),
+        pin_secret: SENTINEL.to_owned(),
+    };
+    assert_redacted("PlexStart", format!("{plex_start:?}"));
+
+    let pin_claim = PinClaim {
+        pin_id: 1,
+        pin_secret: SENTINEL,
+        user_id: Some("u1"),
+    };
+    assert_redacted("PinClaim", format!("{pin_claim:?}"));
+
+    let plex_profile = PlexProfile {
+        uuid: "u".to_owned(),
+        email: "a@b.c".to_owned(),
+        display_name: "Ada".to_owned(),
+        thumb: None,
+        auth_token: SENTINEL.to_owned(),
+        server_access_token: SENTINEL.to_owned(),
+    };
+    assert_redacted("PlexProfile", format!("{plex_profile:?}"));
+
+    let stored_pw = StoredPassword {
+        scheme: "argon2id".to_owned(),
+        hash: SENTINEL.to_owned(),
+    };
+    assert_redacted("StoredPassword", format!("{stored_pw:?}"));
+
+    let verdict = Verdict::Verified {
+        rehash: Some(SENTINEL.to_owned()),
+    };
+    assert_redacted("Verdict", format!("{verdict:?}"));
+
+    let sub_creds = Credentials::Password {
+        username: "ada".to_owned(),
+        password: SENTINEL.to_owned(),
+        client: None,
+    };
+    assert_redacted("Credentials::Password", format!("{sub_creds:?}"));
+
+    let lb = ListenBrainzConnectRequest {
+        user_token: SENTINEL.to_owned(),
+        username: "ada".to_owned(),
+        replace_history: false,
+        import_history: false,
+    };
+    assert_redacted("ListenBrainzConnectRequest", format!("{lb:?}"));
+
+    let feed_req = CreateCardFeedRequest {
+        slug: "s".to_owned(),
+        description: String::new(),
+        url: "https://feed.test".to_owned(),
+        format: CardFeedFormat::Json,
+        header_name: "Authorization".to_owned(),
+        header_value: SENTINEL.to_owned(),
+        cache_ttl_seconds: 300,
+        allow_lan: false,
+        allow_members: false,
+    };
+    assert_redacted("CreateCardFeedRequest", format!("{feed_req:?}"));
+
+    let header_in = HeaderInput::Plaintext {
+        name: "Authorization".to_owned(),
+        value: SENTINEL.to_owned(),
+    };
+    assert_redacted("HeaderInput::Plaintext", format!("{header_in:?}"));
+
+    let ntfy = TestNtfyServerRequest {
+        ntfy_server: "https://ntfy.test".to_owned(),
+        ntfy_allow_lan: false,
+        ntfy_token: SENTINEL.to_owned(),
+        topic: None,
+    };
+    assert_redacted("TestNtfyServerRequest", format!("{ntfy:?}"));
+
+    let user_target = PutUserTargetRequest {
+        ntfy_topic: None,
+        discord_webhook: Some(format!("https://discord.com/api/webhooks/1/{SENTINEL}")),
+    };
+    assert_redacted("PutUserTargetRequest", format!("{user_target:?}"));
+
+    let lastfm_tok = LastFmTokenResponse {
+        token: SENTINEL.to_owned(),
+        auth_url: format!("https://www.last.fm/api/auth/?api_key={SENTINEL}&token={SENTINEL}"),
+    };
+    assert_redacted("LastFmTokenResponse", format!("{lastfm_tok:?}"));
+
+    let admin_discord = AdminTargetInput {
+        name: "Ops".to_owned(),
+        kind: NotificationKind::Discord,
+        ntfy_topic: None,
+        url: Some(format!("https://discord.com/api/webhooks/1/{SENTINEL}")),
+        secret: Some(SENTINEL.to_owned()),
+        allow_lan: false,
+        enabled: true,
+        events: AdminEventsView::from_mask(0),
+    };
+    assert_redacted("AdminTargetInput(Discord)", format!("{admin_discord:?}"));
+
+    let admin_webhook = AdminTargetInput {
+        name: "Hook".to_owned(),
+        kind: NotificationKind::Webhook,
+        ntfy_topic: None,
+        url: Some(format!(
+            "https://hooks.example.test/notify?token={SENTINEL}"
+        )),
+        secret: None,
+        allow_lan: false,
+        enabled: true,
+        events: AdminEventsView::from_mask(0),
+    };
+    assert_redacted("AdminTargetInput(Webhook)", format!("{admin_webhook:?}"));
+
+    let upgrade_pw = UpgradeSignInBody::Password {
+        username: "admin".to_owned(),
+        password: SENTINEL.to_owned(),
+    };
+    assert_redacted("UpgradeSignInBody::Password", format!("{upgrade_pw:?}"));
+}
+
+#[tokio::test]
+async fn unheld_preview_requires_admin_blocks_scoped_keys_and_save_advanced_clears_clocks() {
+    let (e2e, _clock) = E2e::with_manual_clock("unheld-preview").await;
+    let app = e2e.router_with_fresh_buckets();
+    let (_admin, admin_token) = setup_admin(app.clone(), "admin", ADMIN_PASS, "bearer").await;
+    let admin_token = admin_token.as_str().unwrap().to_owned();
+    let admin_auth = bearer_header(&admin_token);
+
+    let (s, _, _) = call(
+        app.clone(),
+        "POST",
+        "/api/v3/admin/users",
+        &[("authorization", admin_auth.as_str())],
+        Some(json!({ "username": "listener", "password": USER_PASS, "role": "user" })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED);
+    let (s, plain_login, _) = login(app.clone(), "listener", USER_PASS, "bearer").await;
+    assert_eq!(s, StatusCode::OK);
+    let plain_auth = bearer_header(plain_login["token"].as_str().unwrap());
+
+    let (s, stats_res) =
+        create_key(app.clone(), &admin_token, "Stats", "stats_health", "never").await;
+    assert_eq!(s, StatusCode::CREATED);
+    let stats_key = stats_res["token"].as_str().unwrap().to_owned();
+
+    let (s, ro_res) = create_key(app.clone(), &admin_token, "RO", "read_only", "never").await;
+    assert_eq!(s, StatusCode::CREATED);
+    let ro_key = ro_res["token"].as_str().unwrap().to_owned();
+
+    let preview_path = "/api/v3/settings/retention/unheld-preview?days=30";
+    // Non-admin user and scoped API keys are refused with 403.
+    let (status, _, _) = call(
+        app.clone(),
+        "GET",
+        preview_path,
+        &[("authorization", plain_auth.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "plain user blocked");
+    let (status, _, _) = call(
+        app.clone(),
+        "GET",
+        preview_path,
+        &[("x-api-key", stats_key.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "stats_health key blocked");
+    let (status, _, _) = call(
+        app.clone(),
+        "GET",
+        preview_path,
+        &[("x-api-key", ro_key.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "read_only key blocked");
+
+    // Admin gets 200 with valid bounds, 400 out of range.
+    let (status, body, _) = call(
+        app.clone(),
+        "GET",
+        preview_path,
+        &[("authorization", admin_auth.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "admin preview: {body}");
+    assert_eq!(body["tracking_active"], false);
+    assert_eq!(body["days"], 30);
+    assert_eq!(body["due_now_tracks"], 0);
+    assert_eq!(body["due_now_bytes"], 0);
+    assert_eq!(body["recycle_bin_retention_days"], 30);
+    assert!(body["whole_library_users"].as_u64().unwrap() >= 1);
+
+    for bad in [
+        "/api/v3/settings/retention/unheld-preview?days=0",
+        "/api/v3/settings/retention/unheld-preview?days=3651",
+    ] {
+        let (status, _, _) = call(
+            app.clone(),
+            "GET",
+            bad,
+            &[("authorization", admin_auth.as_str())],
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "out of range {bad}");
+    }
+
+    // Seed a removed unheld track and verify preview counts + custom `?days=7`.
+    e2e.db()
+        .write(
+            droppedneedle_kernel::db::Lane::Foreground,
+            "seed.unheld",
+            |tx| {
+                tx.execute_batch(
+                    "UPDATE auth_users SET library_mode = 'own';
+                     INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+                       album_artist_id, grouping_source, created_at, updated_at)
+                       VALUES ('a1', 'r1', 'a1', 'Al', 'al', '00000000-0000-4000-8000-000000000002', 'automatic', 1, 1);
+                     INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path,
+                       path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+                       album_title, album_title_folded, file_format, availability, ingest_source,
+                       imported_at, membership_source)
+                       VALUES ('t1', 'a1', 'r1', '/m/1.flac', '1.flac', 'h1', 4321, 1, '4321:1',
+                       'One', 'one', 'Al', 'al', 'flac', 'indexed', 'scan', 1, 'automatic');
+                     INSERT INTO library_user_track_marks (user_id, local_track_id, state, changed_at)
+                       SELECT id, 't1', 'removed', 1000 FROM auth_users LIMIT 1;
+                     INSERT INTO acquire_unheld_songs (local_track_id, unheld_since)
+                       VALUES ('t1', 100);",
+                )?;
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            },
+        )
+        .await
+        .expect("seed unheld row");
+
+    let (status, custom, _) = call(
+        app.clone(),
+        "GET",
+        "/api/v3/settings/retention/unheld-preview?days=7",
+        &[("authorization", admin_auth.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "custom days preview: {custom}");
+    assert_eq!(custom["days"], 7);
+    assert_eq!(custom["unheld_tracks"], 1);
+    assert_eq!(custom["unheld_albums"], 1);
+    assert_eq!(custom["unheld_bytes"], 4321);
+    assert_eq!(custom["due_now_tracks"], 0);
+    assert_eq!(custom["whole_library_users"], 0);
+
+    let (status, mut adv, _) = call(
+        app.clone(),
+        "GET",
+        "/api/v3/settings/advanced",
+        &[("authorization", admin_auth.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    adv["unheld_songs_auto_recycle_enabled"] = json!(true);
+    let (status, saved, _) = call(
+        app.clone(),
+        "PUT",
+        "/api/v3/settings/advanced",
+        &[("authorization", admin_auth.as_str())],
+        Some(adv.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "enable auto-recycle: {saved}");
+    assert_eq!(saved["unheld_songs_auto_recycle_enabled"], true);
+
+    let count_tracked = || async {
+        e2e.db()
+            .read("count.unheld", |conn| {
+                Ok::<_, droppedneedle_kernel::db::DbError>(conn.query_row(
+                    "SELECT COUNT(*) FROM acquire_unheld_songs",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )?)
+            })
+            .await
+            .unwrap()
+    };
+    assert_eq!(
+        count_tracked().await,
+        0,
+        "OFF -> ON transition clears clocks"
+    );
+
+    // Re-insert a tracked row, then make an unrelated AdvancedSettings save
+    // while still enabled: clocks must be preserved!
+    e2e.db()
+        .write(
+            droppedneedle_kernel::db::Lane::Foreground,
+            "reseed.unheld",
+            |tx| {
+                tx.execute(
+                    "INSERT INTO acquire_unheld_songs (local_track_id, unheld_since) VALUES ('t1', 200)",
+                    [],
+                )?;
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            },
+        )
+        .await
+        .unwrap();
+    adv["request_history_retention_days"] = json!(120);
+    let (status, _, _) = call(
+        app.clone(),
+        "PUT",
+        "/api/v3/settings/advanced",
+        &[("authorization", admin_auth.as_str())],
+        Some(adv.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        count_tracked().await,
+        1,
+        "unrelated AdvancedSettings save while enabled preserves clocks"
+    );
+
+    // Flipping ON -> OFF clears clocks.
+    adv["unheld_songs_auto_recycle_enabled"] = json!(false);
+    let (status, _, _) = call(
+        app.clone(),
+        "PUT",
+        "/api/v3/settings/advanced",
+        &[("authorization", admin_auth.as_str())],
+        Some(adv),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        count_tracked().await,
+        0,
+        "ON -> OFF transition clears clocks"
+    );
+
+    // Out-of-range stored `library_management` makes `recycle_bin_retention_days` fall back to null.
+    let bin_app = crate::common::TestApp::start("unheld-null-bin").await;
+    let (bin_app, ()) = bin_app
+        .while_stopped(|config| {
+            let db = rusqlite::Connection::open(&config.library_db_path).unwrap();
+            db.execute_batch(
+                "INSERT INTO config_sections (key, value_json, revision, updated_at) \
+                 VALUES ('library_management', '{\"recycle_retention_days\": 0}', 1, 1) \
+                 ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json, revision = revision + 1;",
+            )
+            .unwrap();
+        })
+        .await;
+    let bin_admin = bin_app.login_admin().await;
+    let (status, null_bin) = bin_app
+        .call(
+            "GET",
+            preview_path,
+            &[("authorization", bin_admin.as_str())],
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "null bin preview: {null_bin}");
+    assert!(
+        null_bin["recycle_bin_retention_days"].is_null(),
+        "unreadable library_management must yield null recycle_bin_retention_days: {null_bin}"
     );
 }

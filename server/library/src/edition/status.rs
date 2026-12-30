@@ -11,7 +11,7 @@ use crate::edition::sql::LooksWrongAlbumRow;
 use crate::edition::sql::MatchStateRow;
 use crate::edition::sql::WaitingAlbumRow;
 use crate::identify::models::CandidateEvidence;
-use crate::identity::reads::undo_available;
+use crate::identity::reads::{live_automatic_edition_undo, undo_available};
 use crate::matching::score::FINGERPRINT_DISPUTED;
 use crate::reasons;
 use crate::reasons::Reason;
@@ -61,6 +61,9 @@ pub struct EditionStatus {
     /// The closest candidates the matcher scored, best first.
     pub candidates: Vec<CandidateEvidence>,
     pub undo_available: bool,
+    /// Revisions to echo when undoing a live automatic edition acceptance,
+    /// `(album_revision, identity_revision)`.
+    pub automatic_undo: Option<(i64, i64)>,
     /// The identity's row revision, 0 when there is none.
     pub identity_revision: i64,
     pub edition_kind: EditionKind,
@@ -278,6 +281,7 @@ pub fn edition_status(
         reason,
         candidates,
         undo_available: undo_available(conn, album_id)?,
+        automatic_undo: live_automatic_edition_undo(conn, album_id)?,
         identity_revision,
         edition_kind,
         placing_attempts,
@@ -371,7 +375,7 @@ pub fn waiting_albums(
         params![state],
         |row| row.get(0),
     )?;
-    let mut stmt = conn.prepare(crate::edition::sql::WAITING_ALBUM_PAGE.text())?;
+    let mut stmt = conn.prepare_cached(crate::edition::sql::WAITING_ALBUM_PAGE.text())?;
     let rows = stmt
         .query_map(
             params![state, PROVIDER, limit, offset],
@@ -433,7 +437,7 @@ fn looks_wrong_albums(
         |row| row.get(0),
     )?;
     let flagged = conn
-        .prepare(crate::edition::sql::LOOKS_WRONG_PAGE.text())?
+        .prepare_cached(crate::edition::sql::LOOKS_WRONG_PAGE.text())?
         .query_map(params![limit, offset], LooksWrongAlbumRow::read)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut albums = Vec::with_capacity(flagged.len());

@@ -119,8 +119,13 @@
 		error = null;
 		try {
 			const pin = await plexPin.mutateAsync();
+			const href = outsideLink(pin.auth_url);
+			if (!href) {
+				error = 'Could not start Plex sign-in.';
+				return;
+			}
 			pendingLinks.setPlex(pin.pin_id);
-			window.open(pin.auth_url, '_blank', 'popup=yes,noopener,noreferrer');
+			window.open(href, '_blank', 'popup=yes,noopener,noreferrer');
 		} catch (e) {
 			error = failure(e, 'Could not start Plex sign-in.');
 		}

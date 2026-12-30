@@ -216,7 +216,7 @@ enum Found {
 
 /// Run one expiry pass. `bins` builds the sandbox of the library folders
 /// and the bins that may be pruned now (`None`: the pass waits); it is
-/// built again under each `hold`, which the caller makes the publish
+/// prepared lock-free before each `hold`, which the caller makes the publish
 /// lock. The lock is taken a chunk of rows at a time: first every copy
 /// found gone is decided and marked, then the due copies are deleted, then
 /// old entries no row names are emptied under a hold of their own. A row
@@ -230,8 +230,33 @@ pub fn expire<G>(
     hold: impl Fn() -> G,
     go_on: &dyn Fn() -> bool,
 ) -> Result<ExpiryReport, PublishError> {
+    expire_prepared(
+        db,
+        pass,
+        memory,
+        bins,
+        || {
+            let sandbox = bins()?;
+            let held = hold();
+            Some((sandbox, held))
+        },
+        go_on,
+    )
+}
+
+/// Like [`expire`], letting the caller prepare the expiry [`Sandbox`]
+/// completely outside the publish write lock and atomically validate revisions
+/// once the lock is held.
+pub(crate) fn expire_prepared<G>(
+    db: &Db,
+    pass: &ExpiryPass,
+    memory: &ExpiryMemory,
+    initial_bins: &dyn Fn() -> Option<Sandbox>,
+    prepare_and_hold: impl Fn() -> Option<(Sandbox, G)>,
+    go_on: &dyn Fn() -> bool,
+) -> Result<ExpiryReport, PublishError> {
     let mut report = ExpiryReport::default();
-    let Some(sandbox) = bins() else {
+    let Some(sandbox) = initial_bins() else {
         return Ok(report);
     };
     let cutoff = pass.cutoff_secs();
@@ -262,8 +287,7 @@ pub fn expire<G>(
         if !go_on() {
             return Ok(report);
         }
-        let _held = hold();
-        let Some(sandbox) = bins() else {
+        let Some((sandbox, _held)) = prepare_and_hold() else {
             return Ok(report);
         };
         let held = held_copies(db)?;
@@ -296,8 +320,7 @@ pub fn expire<G>(
         if !go_on() {
             return Ok(report);
         }
-        let _held = hold();
-        let Some(sandbox) = bins() else {
+        let Some((sandbox, _held)) = prepare_and_hold() else {
             return Ok(report);
         };
         let held = held_copies(db)?;
@@ -341,8 +364,7 @@ pub fn expire<G>(
     if !go_on() {
         return Ok(report);
     }
-    let _held = hold();
-    let Some(sandbox) = bins() else {
+    let Some((sandbox, _held)) = prepare_and_hold() else {
         return Ok(report);
     };
     let mut touched = HashSet::new();

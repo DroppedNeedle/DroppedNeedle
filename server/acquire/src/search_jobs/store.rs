@@ -249,7 +249,7 @@ fn mark_turned_down_copies(
         return Ok(());
     };
     let turned_down = DownloadStore::new(conn)
-        .album_rejected_copies(group, true)
+        .album_rejected_copies_filtered(group, crate::downloads::store::RejectedCopiesFilter::all())
         .map_err(|error| store_failed("search_jobs.turned_down", error))?;
     mark_turned_down(&mut payload.candidates, &turned_down);
     Ok(())

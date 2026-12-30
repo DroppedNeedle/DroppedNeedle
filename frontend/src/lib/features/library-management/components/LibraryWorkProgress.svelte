@@ -60,13 +60,13 @@
 		align-items: baseline;
 		justify-content: space-between;
 		gap: 0.75rem;
-		font-size: 0.7rem;
+		font-size: 0.75rem;
 	}
 
 	.library-live-progress__copy span {
 		min-width: 0;
 		overflow: hidden;
-		color: color-mix(in oklab, var(--color-base-content) 58%, transparent);
+		color: var(--dn-muted);
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
@@ -74,9 +74,10 @@
 	.library-live-progress__copy strong {
 		flex: none;
 		font-family: var(--font-mono);
-		font-size: 0.65rem;
-		font-weight: 650;
-		color: color-mix(in oklab, var(--color-base-content) 68%, transparent);
+		font-size: 0.75rem;
+		font-variant-numeric: tabular-nums;
+		font-weight: 600;
+		color: var(--dn-muted);
 	}
 
 	.library-live-progress__track {
@@ -84,7 +85,7 @@
 		height: 0.38rem;
 		overflow: hidden;
 		border-radius: 9999px;
-		background: color-mix(in oklab, var(--color-base-content) 11%, transparent);
+		background: var(--color-base-300);
 	}
 
 	.library-live-progress__fill {

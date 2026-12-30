@@ -48,7 +48,6 @@ export type { PlaylistV3UserId };
 
 export type PlaylistRequestStateV3 = components['schemas']['PlaylistRequestState'];
 export type PlaylistEntryStateV3 = components['schemas']['PlaylistEntryState'];
-export type PlaylistTrackJobStateV3 = components['schemas']['PlaylistTrackJobState'];
 export type TrackRequestFailureReasonV3 = components['schemas']['TrackRequestFailureReason'];
 export type ImportFailureReasonV3 = components['schemas']['ImportFailureReason'];
 
@@ -100,11 +99,13 @@ export const getPlaylistRequestStateQuery = (
 };
 
 export type PlaylistSyncV3 = components['schemas']['PlaylistSync'];
+export type PlaylistSyncAttentionV3 = components['schemas']['PlaylistSyncAttention'];
 export type SyncFailureV3 = components['schemas']['SyncFailure'];
+export type SyncSourceV3 = components['schemas']['SyncSource'];
 
 /**
- * A playlist's Spotify sync, for its owner and editors. Sync events
- * refresh it; nothing polls.
+ * A playlist's sync (Spotify or ListenBrainz), for its owner and editors.
+ * Sync events refresh it; nothing polls.
  */
 export const getPlaylistSyncQuery = (getId: Getter<string>, getEnabled: Getter<boolean>) =>
 	createQuery(() => ({
@@ -116,8 +117,6 @@ export const getPlaylistSyncQuery = (getId: Getter<string>, getEnabled: Getter<b
 				signal
 			})
 	}));
-
-export type PlaylistMemberV3 = components['schemas']['PlaylistMember'];
 
 /** The people the caller's playlist is shared with. */
 export const getPlaylistMembersV3Query = (getId: Getter<string>, getEnabled: Getter<boolean>) =>
@@ -149,7 +148,7 @@ export const getUserDirectoryV3Query = (getEnabled: Getter<boolean>) =>
 
 // Resolving looks up where each track can play and stores what it heals on the
 // server, so one answer serves repeat visits for the slow tier.
-export const getPlaylistSourcesV3QueryOptions = (userId: PlaylistV3UserId, playlistId: string) =>
+const getPlaylistSourcesV3QueryOptions = (userId: PlaylistV3UserId, playlistId: string) =>
 	queryOptions({
 		queryKey: PlaylistQueryKeyFactory.sources(userId, playlistId),
 		queryFn: async ({ signal }) =>
@@ -163,6 +162,19 @@ export const getPlaylistSourcesV3QueryOptions = (userId: PlaylistV3UserId, playl
 				)
 			).sources,
 		staleTime: STALE_SLOW
+	});
+
+export const getPlaylistSourcesV3Query = (
+	getPlaylistId: Getter<string>,
+	getEnabled: Getter<boolean> = () => true
+) =>
+	createQuery(() => {
+		const playlistId = getPlaylistId();
+		return {
+			...getPlaylistSourcesV3QueryOptions(authStore.user?.id, playlistId),
+			enabled: getEnabled() && Boolean(authStore.user?.id) && Boolean(playlistId),
+			retry: false
+		};
 	});
 
 /** The caller's playlists as they are now, for the add-to-playlist dialog. */

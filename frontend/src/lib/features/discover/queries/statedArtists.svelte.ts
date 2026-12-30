@@ -3,11 +3,9 @@ import { createQuery } from '@tanstack/svelte-query';
 import type { Getter } from 'runed';
 
 import { api } from '$lib/api/client';
-import { ApiError } from '$lib/api/errors';
 import type { components } from '$lib/api/v3/openapi';
 import { createAppMutation, statedArtistsChanged } from '$lib/queries/effects';
 import { authStore } from '$lib/stores/authStore.svelte';
-import { toastStore } from '$lib/stores/toast';
 import { DiscoverQueryKeyFactory } from './DiscoverQueryKeyFactory';
 
 export type StatedArtist = components['schemas']['StatedArtist'];
@@ -35,15 +33,7 @@ export const createNameStatedArtistMutation = () =>
 				{ artist_name: name }
 			),
 		effects: () => [statedArtistsChanged(authStore.user?.id)],
-		onError: (error) =>
-			toastStore.show({
-				// A refusal says why, such as a full list; anything else stays generic.
-				message:
-					error instanceof ApiError && error.status < 500
-						? error.message
-						: "Couldn't add that artist.",
-				type: 'error'
-			})
+		errorFallback: "Couldn't add that artist."
 	}));
 
 /** Takes one artist off the caller's list. */
@@ -54,5 +44,5 @@ export const createRemoveStatedArtistMutation = () =>
 				v3('/api/v3/discover/stated-artists/{artist_mbid}', { path: { artist_mbid: mbid } })
 			),
 		effects: () => [statedArtistsChanged(authStore.user?.id)],
-		onError: () => toastStore.show({ message: "Couldn't remove that artist.", type: 'error' })
+		errorFallback: "Couldn't remove that artist."
 	}));

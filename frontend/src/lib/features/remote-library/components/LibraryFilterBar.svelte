@@ -3,6 +3,7 @@
 	import Button from '$lib/ui/Button.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import Input from '$lib/ui/Input.svelte';
+	import SelectField from '$lib/ui/SelectField.svelte';
 	import { count } from '$lib/utils/formatting';
 
 	interface Props {
@@ -72,29 +73,23 @@
 	);
 	let isAscending = $derived(sortOrder === ascValue);
 
+	const genreOptions = $derived([
+		{ value: '', label: 'All genres' },
+		...(genres ?? []).map((genre) => ({ value: genre, label: genre }))
+	]);
+	const moodOptions = $derived([
+		{ value: '', label: `All ${moodLabel.toLowerCase()}s` },
+		...(moods ?? []).map((mood) => ({ value: mood, label: mood }))
+	]);
+
 	function clearSearch(): void {
 		searchQuery = '';
 		onSearchInput?.();
 	}
-
-	function handleSortSelect(e: Event): void {
-		const value = (e.target as HTMLSelectElement).value;
-		onSortChange?.(value);
-	}
-
-	function handleGenreSelect(e: Event): void {
-		const value = (e.target as HTMLSelectElement).value;
-		onGenreChange?.(value);
-	}
-
-	function handleMoodSelect(e: Event): void {
-		const value = (e.target as HTMLSelectElement).value;
-		onMoodChange?.(value);
-	}
 </script>
 
 <div class="mb-6">
-	<div class="relative">
+	<div class="lfb-search relative">
 		<Input
 			icon={Search}
 			label={ariaLabel}
@@ -108,21 +103,25 @@
 				size="sm"
 				icon={X}
 				label="Clear search"
-				class="absolute right-2 top-1/2 -translate-y-1/2"
+				class="lfb-clear absolute right-2 top-1/2 -translate-y-1/2"
 				onclick={clearSearch}
 			/>
 		{/if}
 	</div>
 
 	{#if hasSecondRow}
-		<div class="flex flex-wrap items-center gap-3 mt-3">
+		<div class="lfb-controls mt-3 flex flex-wrap items-center gap-2.5">
 			{#if hasSortControls}
-				<select class="select select-sm" onchange={handleSortSelect} aria-label="Sort by">
-					{#each sortOptions! as opt (opt.value)}
-						<option value={opt.value} selected={sortBy === opt.value}>{opt.label}</option>
-					{/each}
-				</select>
+				<SelectField
+					bare
+					size="sm"
+					label="Sort by"
+					class="max-w-full"
+					options={sortOptions!}
+					bind:value={() => sortBy ?? sortOptions![0]?.value ?? '', (next) => onSortChange?.(next)}
+				/>
 				<IconButton
+					variant="neutral"
 					size="sm"
 					icon={ArrowDown}
 					label={isAscending ? 'Switch to descending sort' : 'Switch to ascending sort'}
@@ -132,29 +131,31 @@
 			{/if}
 
 			{#if hasGenreFilter}
-				<select class="select select-sm" onchange={handleGenreSelect} aria-label="Filter by genre">
-					<option value="">All genres</option>
-					{#each genres! as genre (genre)}
-						<option value={genre} selected={selectedGenre === genre}>{genre}</option>
-					{/each}
-				</select>
+				<SelectField
+					bare
+					size="sm"
+					label="Filter by genre"
+					class="max-w-full"
+					options={genreOptions}
+					bind:value={() => selectedGenre ?? '', (next) => onGenreChange?.(next)}
+				/>
 			{/if}
 
 			{#if hasMoodFilter}
-				<select
-					class="select select-sm"
-					onchange={handleMoodSelect}
-					aria-label="Filter by {moodLabel.toLowerCase()}"
-				>
-					<option value="">All {moodLabel.toLowerCase()}s</option>
-					{#each moods! as mood (mood)}
-						<option value={mood} selected={selectedMood === mood}>{mood}</option>
-					{/each}
-				</select>
+				<SelectField
+					bare
+					size="sm"
+					label="Filter by {moodLabel.toLowerCase()}"
+					class="max-w-full"
+					options={moodOptions}
+					bind:value={() => selectedMood ?? '', (next) => onMoodChange?.(next)}
+				/>
 			{/if}
 
 			{#if resultCount != null && !loading}
-				<span class="text-sm text-muted">{count(resultCount, 'result', 'results')}</span>
+				<span class="font-mono text-xs tracking-wider text-muted uppercase tabular-nums">
+					{count(resultCount, 'result', 'results')}
+				</span>
 			{/if}
 		</div>
 	{/if}
@@ -179,7 +180,39 @@
 </div>
 
 {#snippet chip(text: string, selected: boolean, onclick: () => void)}
-	<Button variant={selected ? 'primary' : 'ghost'} size="xs" pill aria-pressed={selected} {onclick}>
+	<Button
+		variant={selected ? 'primary' : 'neutral'}
+		size="xs"
+		pill
+		aria-pressed={selected}
+		class="lfb-chip"
+		{onclick}
+	>
 		{text}
 	</Button>
 {/snippet}
+
+<style>
+	@media (pointer: coarse) {
+		.lfb-search :global(.input) {
+			--size: 2.75rem;
+			min-height: 2.75rem;
+			padding-right: 3.5rem;
+		}
+		.lfb-search :global(.lfb-clear),
+		.lfb-controls :global(.btn) {
+			--size: 2.75rem;
+			min-width: 2.75rem;
+			min-height: 2.75rem;
+		}
+		.lfb-controls :global(.select) {
+			--size: 2.75rem;
+			min-height: 2.75rem;
+		}
+		:global(.lfb-chip) {
+			--size: 2.75rem;
+			min-height: 2.75rem;
+			padding-inline: 0.875rem;
+		}
+	}
+</style>

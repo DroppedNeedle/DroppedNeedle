@@ -19,7 +19,8 @@ use droppedneedle_kernel::runtime_config::sections::{
 };
 
 /// How a settings change affects file-writing scope for an active root.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum DriftKind {
     /// No write-scope change (identical write behavior).
     Harmless,
@@ -837,6 +838,52 @@ pub fn classify_assignment_drift(
     }
 
     drift
+}
+
+/// Classify per-root automatic write-scope drift between `current` and
+/// `candidate` in deterministic sorted root-id order.
+pub fn classify_roots_drift(
+    current: &LibraryManagement,
+    candidate: &LibraryManagement,
+) -> Vec<crate::settings_models::RootDriftEntry> {
+    let current_assignments: BTreeMap<&str, &LibraryManagementRootAssignment> = current
+        .root_assignments
+        .iter()
+        .map(|assignment| (assignment.root_id.as_str(), assignment))
+        .collect();
+    let candidate_assignments: BTreeMap<&str, &LibraryManagementRootAssignment> = candidate
+        .root_assignments
+        .iter()
+        .map(|assignment| (assignment.root_id.as_str(), assignment))
+        .collect();
+    let mut root_ids: BTreeSet<&str> = BTreeSet::new();
+    root_ids.extend(current_assignments.keys().copied());
+    root_ids.extend(candidate_assignments.keys().copied());
+
+    root_ids
+        .into_iter()
+        .map(|root_id| {
+            let old_assignment = current_assignments.get(root_id).copied();
+            let new_assignment = candidate_assignments.get(root_id).copied();
+            let old_active = active_automatic(old_assignment);
+            let new_active = active_automatic(new_assignment);
+            let drift = match (old_active, new_active) {
+                (false, true) => DriftKind::Widening,
+                (true, false) => DriftKind::Narrowing,
+                (false, false) => DriftKind::Harmless,
+                (true, true) => match (old_assignment, new_assignment) {
+                    (Some(old_a), Some(new_a)) => {
+                        classify_assignment_drift(current, old_a, candidate, new_a)
+                    }
+                    _ => DriftKind::Widening,
+                },
+            };
+            crate::settings_models::RootDriftEntry {
+                root_id: root_id.to_owned(),
+                drift,
+            }
+        })
+        .collect()
 }
 
 /// Impact verdict for a candidate: classification, preview requirement,

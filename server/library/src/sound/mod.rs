@@ -31,169 +31,96 @@
 //! de-duplicates tracks by it.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use droppedneedle_kernel::clock::Clock;
-use droppedneedle_kernel::db::{CancelFlag, Db, DbError, Lane};
+use droppedneedle_kernel::db::{CancelFlag, Db, Lane};
 use droppedneedle_kernel::runtime_config::Live;
 use droppedneedle_kernel::runtime_config::sections::SoundAnalysisSettings;
 
 use crate::loudness::Loudness;
 use crate::sweep::{CheckedFile, FILE_BUDGET, WaitTracker, check_due_file, present_roots, stat};
-use crate::tags::TrackFile;
 use crate::wiring::{LibraryCore, ScanCoordinator};
 
+mod index;
+pub mod map;
+pub mod models;
+pub mod path;
 mod run;
+pub mod scope;
 pub mod search;
 pub(crate) mod sql;
+pub mod tags;
+mod topk;
+mod vectors;
 
 pub use crate::sweep::{PACE, Pace};
+pub use index::SoundIndex;
+pub use map::{AlbumMap2D, MapRegionLabel, SoundMapProjection, album_track_offsets};
+pub use models::{
+    ANALYSIS_VERSION, AlchemyHit, AlchemyResult, Closeness, Coverage, EMBEDDING, LastNotAnalysed,
+    MODEL, MODEL_LABEL, Neighbour, PassReport, SECONDS_PER_TRACK, SimilarAlbumHit, SoundAlbum,
+    SoundArtist, SoundEngine, SoundError, SoundMark, SoundOutcome, SoundState, SoundStatus,
+    SoundStatusCounts, SoundTrack, SoundVectors, SoundWaitReason, StoredSound, TAG_COUNT, TAGS,
+    TagCount, TaggedTrackHit, TagsSummary, TrackDisplay, TrackSound, Unanalysed,
+};
+pub use path::{
+    JourneyBias, JourneyOptions, JourneyPath, JourneyStep, RerollHopHit, reroll_hop,
+    reroll_hop_from_shortlist, reroll_hop_shortlist,
+};
 pub use run::{SOUND_JOB, spawn_on};
-pub use search::{Closeness, Neighbour, SoundIndex, SoundSearch, SoundTrack};
+pub use scope::{
+    AlbumAllow, RawSoundLayoutStats, SoundLayoutStats, SoundViewScope, global_stat_metrics_on,
+    stat_metrics_for_principal_on, stat_metrics_for_principal_with_global_on,
+};
+pub use search::SoundSearch;
+pub use tags::{CURATED_TAG_VERSION, CuratedSoundTag, MapLabelTag, TagStats};
+pub use vectors::dot200;
 
-/// The analysis every new row is written at. Bump it when the model or
-/// anything in the audio preparation changes, the resampler's settings for
-/// any rate included.
-pub const ANALYSIS_VERSION: i64 = 1;
+/// The API error code sound routes answer while sound analysis is off.
+pub const SOUND_ANALYSIS_OFF: &str = "SOUND_ANALYSIS_OFF";
+/// The API error code sound routes answer while sound analysis settings cannot
+/// be read.
+pub const SOUND_ANALYSIS_UNREADABLE: &str = "SOUND_ANALYSIS_UNREADABLE";
 
-/// The model's name, as rows and the status say it.
-pub const MODEL: &str = "MSD_musicnn";
-/// Values in a track vector.
-pub const EMBEDDING: usize = 200;
-/// Tag scores.
-pub const TAG_COUNT: usize = 50;
+/// Tracks read from the database at a time; their results go back in one
+/// short write.
+const BATCH: usize = 10;
+/// Results held while the database is busy before a pass reads no more.
+const MOST_HELD: usize = 100;
+/// Maximum old-version analysis or curated-tag rows deleted per background
+/// writer turn during version cutover.
+const DRAIN_CHUNK: usize = 500;
 
-/// The tags the model scores, in its output order (musicnn's
-/// `MSD_LABELS`).
-pub const TAGS: [&str; TAG_COUNT] = [
-    "rock",
-    "pop",
-    "alternative",
-    "indie",
-    "electronic",
-    "female vocalists",
-    "dance",
-    "00s",
-    "alternative rock",
-    "jazz",
-    "beautiful",
-    "metal",
-    "chillout",
-    "male vocalists",
-    "classic rock",
-    "soul",
-    "indie rock",
-    "Mellow",
-    "electronica",
-    "80s",
-    "folk",
-    "90s",
-    "chill",
-    "instrumental",
-    "punk",
-    "oldies",
-    "blues",
-    "hard rock",
-    "ambient",
-    "acoustic",
-    "experimental",
-    "female vocalist",
-    "guitar",
-    "Hip-Hop",
-    "70s",
-    "party",
-    "country",
-    "easy listening",
-    "sexy",
-    "catchy",
-    "funk",
-    "electro",
-    "heavy metal",
-    "Progressive rock",
-    "60s",
-    "rnb",
-    "indie pop",
-    "sad",
-    "House",
-    "happy",
-];
-
-/// What a track sounds like.
-#[derive(Debug, Clone, PartialEq)]
-pub struct TrackSound {
-    /// The mean of every patch's 200 values.
-    pub vector: Vec<f32>,
-    /// Each of the 50 tags' scores, 0 to 255.
-    pub tags: Vec<u8>,
-    /// Patches analysed.
-    pub patches: usize,
-    /// Seconds of audio analysed (at most the first 600).
-    pub seconds: f64,
+/// The analysis version sound reads currently answer from on `conn`: the
+/// newest older version while [`ANALYSIS_VERSION`] does not cover the library
+/// yet, else [`ANALYSIS_VERSION`]. Exposed so higher crates (such as Smart
+/// Playlists in `catalog/`) never name `library_sound_analyses` directly.
+pub fn serving_version_on(conn: &rusqlite::Connection) -> rusqlite::Result<i64> {
+    conn.prepare_cached(sql::SERVING_VERSION.text())?
+        .query_row([ANALYSIS_VERSION], |row| row.get::<_, i64>(0))
 }
 
-impl TrackSound {
-    /// The vector as stored: 200 little-endian 32-bit floats.
-    #[must_use]
-    pub fn vector_bytes(&self) -> Vec<u8> {
-        self.vector
-            .iter()
-            .flat_map(|value| value.to_le_bytes())
-            .collect()
+/// The analysis version live sound reads answer from while a cutover drain
+/// may be in progress: flips immediately to [`ANALYSIS_VERSION`] once Phase 1
+/// starts draining old rows so concurrent readers never see a half-drained
+/// old version.
+pub(super) fn effective_serving_version(
+    draining_to_version: &AtomicI64,
+    conn: &rusqlite::Connection,
+) -> rusqlite::Result<i64> {
+    if draining_to_version.load(Ordering::Acquire) == ANALYSIS_VERSION {
+        return Ok(ANALYSIS_VERSION);
     }
+    serving_version_on(conn)
 }
 
-/// Why a file gave no sound.
-#[derive(Debug, Clone, thiserror::Error)]
-pub enum Unanalysed {
-    /// It could not be decoded, or stopped early.
-    #[error("the file would not decode")]
-    Undecodable,
-    /// Shorter than one patch, about 3 seconds.
-    #[error("the file is shorter than 3 seconds")]
-    TooShort,
-    /// It took longer than a file may.
-    #[error("the file took too long to read")]
-    OverTime,
-    /// Asked to stop.
-    #[error("stopped")]
-    Stopped,
-    /// The model failed, whatever the file.
-    #[error("sound model: {0}")]
-    Model(String),
-    /// The audio preparation failed, whatever the file.
-    #[error("audio preparation: {0}")]
-    Front(String),
-}
-
-/// What works out one file's sound. The one implementation lives in the
-/// `droppedneedle-sound` crate: keeping the ONNX runtime out of this crate
-/// keeps its models and static constructors out of `droppedneedle-tool`,
-/// which links the library but never analyses sound.
-pub trait SoundEngine: Send {
-    /// Load the model plans if they are not already resident.
-    fn ensure_loaded(&mut self) -> Result<(), String>;
-    /// Release resident model plans when caught up or switched off.
-    fn unload(&mut self);
-    /// Analyse one library audio file up to `deadline` or until `stop()`
-    /// returns true.
-    fn analyse_file(
-        &self,
-        file: TrackFile<'_>,
-        deadline: Instant,
-        stop: &dyn Fn() -> bool,
-    ) -> Result<TrackSound, Unanalysed>;
-}
-
-/// Seconds one track takes, rest included, before the loop has timed any
-/// file here: 5.28 s of work for a 4-minute track on one core of a fast
-/// desktop processor, doubled by the rest after it.
-pub const SECONDS_PER_TRACK: f64 = 10.6;
-
-/// Carry a track's sound analysis forward from `old_stat_revision` to
-/// `new_stat_revision` inside the caller's transaction when a publish proved
-/// the track's audio payload remained byte-identical.
+/// Carry a track's sound analysis and materialized curated sound tags forward
+/// from `old_stat_revision` to `new_stat_revision` inside the caller's
+/// transaction when a publish proved the track's audio payload remained
+/// byte-identical.
 pub(crate) fn carry_forward_stat(
     conn: &rusqlite::Connection,
     track_id: &str,
@@ -203,102 +130,45 @@ pub(crate) fn carry_forward_stat(
     if old_stat_revision == new_stat_revision {
         return Ok(0);
     }
-    conn.prepare_cached(sql::CARRY_FORWARD_STAT.text())?
+    let moved = conn
+        .prepare_cached(sql::CARRY_FORWARD_STAT.text())?
         .execute(rusqlite::params![
             track_id,
             old_stat_revision,
             new_stat_revision
-        ])
-}
-
-/// What analysing a file came to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum SoundOutcome {
-    /// Its sound was worked out.
-    Analysed,
-    /// It would not decode, or stopped early.
-    Undecodable,
-    /// It is shorter than one patch, about 3 seconds.
-    TooShort,
-    /// It took longer than a file may.
-    OverTime,
-}
-
-droppedneedle_kernel::spelled!(SoundOutcome {
-    Analysed => "analysed",
-    Undecodable => "undecodable",
-    TooShort => "too_short",
-    OverTime => "over_time",
-});
-
-/// Why sound analysis did not finish.
-#[derive(Debug, Clone, thiserror::Error)]
-pub enum SoundError {
-    /// The database was too busy; nothing is lost and it is tried again.
-    #[error("the database is busy: {0}")]
-    Busy(String),
-    /// A store fault, or a model that would not load or run.
-    #[error("sound analysis: {0}")]
-    Failed(String),
-}
-
-impl From<DbError> for SoundError {
-    fn from(error: DbError) -> Self {
-        match error {
-            DbError::Busy { .. } | DbError::LaneClosed => Self::Busy(error.to_string()),
-            other => Self::Failed(other.to_string()),
-        }
+        ])?;
+    let moved_tags = conn
+        .prepare_cached(sql::CARRY_FORWARD_TAG_STAT.text())?
+        .execute(rusqlite::params![
+            track_id,
+            old_stat_revision,
+            new_stat_revision
+        ])?;
+    if moved > 0 || moved_tags > 0 {
+        droppedneedle_kernel::db::notify_on_commit(droppedneedle_kernel::db::topics::SOUND);
     }
+    Ok(moved)
 }
 
-impl From<rusqlite::Error> for SoundError {
-    fn from(error: rusqlite::Error) -> Self {
-        DbError::from(error).into()
+/// Delete a track's sound analysis and materialized curated sound tags at
+/// `stat_revision` inside the caller's transaction when a publish cannot
+/// verify the audio stayed byte-identical and the placed file landed on the
+/// same stat revision.
+pub(crate) fn invalidate_stat(
+    conn: &rusqlite::Connection,
+    track_id: &str,
+    stat_revision: &str,
+) -> rusqlite::Result<usize> {
+    let dropped = conn
+        .prepare_cached(sql::INVALIDATE_STAT.text())?
+        .execute(rusqlite::params![track_id, stat_revision])?;
+    let dropped_tags = conn
+        .prepare_cached(sql::INVALIDATE_TAG_STAT.text())?
+        .execute(rusqlite::params![track_id, stat_revision])?;
+    if dropped > 0 || dropped_tags > 0 {
+        droppedneedle_kernel::db::notify_on_commit(droppedneedle_kernel::db::topics::SOUND);
     }
-}
-
-/// Tracks read from the database at a time; their results go back in one
-/// short write.
-const BATCH: usize = 10;
-/// Results held while the database is busy before a pass reads no more.
-const MOST_HELD: usize = 100;
-
-/// Why the loop is waiting. It carries on by itself once the reason goes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum SoundWaitReason {
-    /// A library scan is running.
-    Scan,
-    /// The loudness loop has files to measure first.
-    Loudness,
-    /// Someone is playing music through a transcode.
-    Streaming,
-    /// The tracks left are under a library folder that is not there.
-    FolderMissing,
-    /// The library is switched off.
-    LibraryOff,
-    /// The sound analysis settings cannot be read.
-    SettingsUnreadable,
-}
-
-/// What the loop is doing, as the status shows it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum SoundState {
-    /// The switch is off.
-    Off,
-    /// Switched on, and the loop has not looked yet: it does within a
-    /// minute.
-    Starting,
-    /// Analysing files.
-    Running,
-    /// Waiting for something; see the reason.
-    Waiting,
-    /// Paused by an admin.
-    Paused,
-    /// Every track that can be reached is analysed.
-    Done,
+    Ok(dropped)
 }
 
 /// What the loop last reported, kept in memory only.
@@ -339,48 +209,6 @@ pub struct Sweep {
     loudness_clear_at: Option<u64>,
 }
 
-/// What one pass did.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct PassReport {
-    /// Files read, analysed or not.
-    pub read: usize,
-    /// Rows written.
-    pub kept: usize,
-    /// Seconds of audio analysed.
-    pub audio_seconds: f64,
-    /// Time spent reading and analysing.
-    pub spent: Duration,
-    /// Nothing is due now.
-    pub finished: bool,
-    /// Why the pass stopped short, when something held it back.
-    pub held_back: Option<SoundWaitReason>,
-}
-
-impl PassReport {
-    fn add(&mut self, other: &Self) {
-        self.read += other.read;
-        self.kept += other.kept;
-        self.audio_seconds += other.audio_seconds;
-        self.spent += other.spent;
-    }
-
-    /// One line on what a batch analysed and how fast, for the heat check.
-    fn log(&self) {
-        if self.read == 0 {
-            return;
-        }
-        let spent = self.spent.as_secs_f64();
-        tracing::info!(
-            files = self.read,
-            kept = self.kept,
-            audio_seconds = self.audio_seconds.round(),
-            seconds = (spent * 100.0).round() / 100.0,
-            seconds_per_file = (spent / self.read as f64 * 100.0).round() / 100.0,
-            "track sound analysed"
-        );
-    }
-}
-
 /// Whether a batch went on to its end.
 enum Flow {
     Go,
@@ -393,6 +221,83 @@ enum Switch {
     Off,
     Paused,
     Unreadable,
+}
+
+/// Two-phase even/odd seqlock guard on [`SoundAnalysis::full_reloads`].
+///
+/// Created outside a `write_blocking` call and armed inside the transaction
+/// before commit (`2k -> 2k + 1`). Dropping the guard after `write_blocking`
+/// returns settles the counter to the next even generation (`2k + 1 -> 2k + 2`),
+/// even on error or unwind, and strictly before `changes` advances.
+struct FullReloadGuard {
+    counter: Arc<AtomicU64>,
+    armed: bool,
+}
+
+impl FullReloadGuard {
+    fn new(counter: Arc<AtomicU64>) -> Self {
+        Self {
+            counter,
+            armed: false,
+        }
+    }
+
+    fn arm(&mut self) {
+        if !self.armed {
+            self.counter.fetch_add(1, Ordering::Release);
+            self.armed = true;
+        }
+    }
+}
+
+impl Drop for FullReloadGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.counter.fetch_add(1, Ordering::Release);
+        }
+    }
+}
+
+/// Guard pinning [`SoundAnalysis::draining_to_version`] to [`ANALYSIS_VERSION`]
+/// across the chunked Phase 1 drain. Before any old-version row is deleted,
+/// early exit or unwind resets the pin to `0`; once at least one chunk has
+/// been deleted (`keep_pinned`), early exit on error (e.g. `Busy`) or stop
+/// leaves the pin active so readers never fall back to a half-drained old
+/// version until Phase 1 finishes (`finish`).
+struct DrainingGuard {
+    target: Arc<AtomicI64>,
+    clear_on_drop: bool,
+}
+
+impl DrainingGuard {
+    fn new(target: Arc<AtomicI64>) -> Self {
+        Self {
+            target,
+            clear_on_drop: false,
+        }
+    }
+
+    fn arm(&mut self, version: i64) {
+        let prev = self.target.swap(version, Ordering::AcqRel);
+        self.clear_on_drop = prev != version;
+    }
+
+    fn keep_pinned(&mut self) {
+        self.clear_on_drop = false;
+    }
+
+    fn finish(&mut self) {
+        self.target.store(0, Ordering::Release);
+        self.clear_on_drop = false;
+    }
+}
+
+impl Drop for DrainingGuard {
+    fn drop(&mut self) {
+        if self.clear_on_drop {
+            self.target.store(0, Ordering::Release);
+        }
+    }
 }
 
 /// The sound analysis service: the loop's passes, its status and the
@@ -408,81 +313,16 @@ pub struct SoundAnalysis {
     activity: Arc<Mutex<Activity>>,
     /// Moved after every write that kept or dropped rows, for [`SoundMark`].
     changes: Arc<AtomicU64>,
-    /// The search over what is analysed, which hears `changes`.
+    /// Two-phase even/odd seqlock counter for in-place updates and old-version
+    /// drops: armed to odd before commit and settled to even after
+    /// `write_blocking` returns so [`SoundSearch`] runs a full reload.
+    full_reloads: Arc<AtomicU64>,
+    /// Set to [`ANALYSIS_VERSION`] while Phase 1 drains old `library_sound_analyses`
+    /// rows across chunks so live sound reads flip atomically to the new version.
+    draining_to_version: Arc<AtomicI64>,
+    /// The search over what is analysed, which hears `changes`, `full_reloads`,
+    /// and `draining_to_version`.
     search: SoundSearch,
-}
-
-/// One track's stored sound.
-#[derive(Debug, Clone, PartialEq)]
-pub struct StoredSound {
-    pub track_id: String,
-    /// The track vector: 200 values, not normalised.
-    pub vector: Vec<f32>,
-    /// The 50 tag scores in [`TAGS`] order, 0 to 255.
-    pub tags: Vec<u8>,
-}
-
-/// Every analysed track's sound at the version reads answer from.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SoundVectors {
-    pub analysis_version: i64,
-    pub tracks: Vec<StoredSound>,
-}
-
-/// How much of the library is analysed at [`ANALYSIS_VERSION`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Coverage {
-    /// Indexed tracks under the library folders the settings name.
-    pub tracks: u64,
-    /// With a sound for their current bytes.
-    pub analysed: u64,
-    /// Read and found not analysable for their current bytes.
-    pub not_analysed: u64,
-}
-
-impl Coverage {
-    /// Tracks still to read.
-    #[must_use]
-    pub fn to_go(&self) -> u64 {
-        self.tracks
-            .saturating_sub(self.analysed + self.not_analysed)
-    }
-}
-
-/// A cheap answer to "has the analysis changed", read without walking a
-/// table. It differs whenever [`SoundAnalysis::vectors`] could answer
-/// differently: this process kept or dropped rows (`changes`), a row was
-/// added (`newest_row`, its rowid), a commit changed catalog rows, such as
-/// a scan reading a file again (its row stops counting) or a track going
-/// (its row goes with it) (`catalog_revision`), or the switch moved
-/// (`enabled`). A restart starts `changes` again, so a reader keeps its
-/// mark in memory only.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SoundMark {
-    pub enabled: bool,
-    pub catalog_revision: i64,
-    pub newest_row: i64,
-    pub changes: u64,
-}
-
-/// The last file found not analysable, where it lies below its library
-/// folder, and why.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LastNotAnalysed {
-    pub relative_path: String,
-    pub outcome: SoundOutcome,
-}
-
-/// Everything the settings card shows.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SoundStatus {
-    pub state: SoundState,
-    pub waiting_for: Option<SoundWaitReason>,
-    pub coverage: Coverage,
-    /// Seconds one track takes, rest included: measured here once the loop
-    /// has timed files, else [`SECONDS_PER_TRACK`].
-    pub seconds_per_track: f64,
-    pub last_not_analysed: Option<LastNotAnalysed>,
 }
 
 fn coverage_of(row: &sql::Coverage) -> Coverage {
@@ -494,18 +334,8 @@ fn coverage_of(row: &sql::Coverage) -> Coverage {
     }
 }
 
-fn decode_vector(bytes: &[u8]) -> Option<Vec<f32>> {
-    (bytes.len() == EMBEDDING * 4).then(|| {
-        let (chunks, _) = bytes.as_chunks::<4>();
-        chunks
-            .iter()
-            .map(|chunk| f32::from_le_bytes(*chunk))
-            .collect()
-    })
-}
-
 fn stored(row: sql::Vector) -> Option<StoredSound> {
-    let vector = decode_vector(&row.vector);
+    let vector = models::decode_vector(&row.vector);
     if vector.is_none() || row.tags.len() != TAG_COUNT {
         tracing::warn!(
             track_id = row.track_id,
@@ -529,8 +359,16 @@ impl SoundAnalysis {
         clock: Arc<dyn Clock>,
     ) -> Self {
         let changes: Arc<AtomicU64> = Arc::default();
+        let full_reloads: Arc<AtomicU64> = Arc::default();
+        let draining_to_version: Arc<AtomicI64> = Arc::default();
         Self {
-            search: SoundSearch::sharing(db.clone(), settings.clone(), Arc::clone(&changes)),
+            search: SoundSearch::sharing(
+                db.clone(),
+                settings.clone(),
+                Arc::clone(&changes),
+                Arc::clone(&full_reloads),
+                Arc::clone(&draining_to_version),
+            ),
             db,
             core,
             coordinator,
@@ -539,6 +377,8 @@ impl SoundAnalysis {
             clock,
             activity: Arc::default(),
             changes,
+            full_reloads,
+            draining_to_version,
         }
     }
 
@@ -583,8 +423,33 @@ impl SoundAnalysis {
         busy: &dyn Fn() -> bool,
         rest: &dyn Fn(Duration) -> bool,
     ) -> Result<PassReport, SoundError> {
+        self.pass_inner(sweep, engine, pace, stop, busy, rest, &|| {}, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn pass_inner(
+        &self,
+        sweep: &mut Sweep,
+        engine: &mut dyn SoundEngine,
+        pace: &Pace,
+        stop: &dyn Fn() -> bool,
+        busy: &dyn Fn() -> bool,
+        rest: &dyn Fn(Duration) -> bool,
+        heartbeat: &dyn Fn(),
+        skip_tag_backfill: bool,
+    ) -> Result<PassReport, SoundError> {
         let mut report = PassReport::default();
         self.note(|activity| activity.started = true);
+        // Zero-ONNX curated tag backfill runs before `holds_back` whenever
+        // sound analysis is on or paused, covering both the serving version
+        // and `ANALYSIS_VERSION` (skipped when `run.rs` drives backfill retries).
+        if !skip_tag_backfill && matches!(self.switch(), Switch::On | Switch::Paused) {
+            match self.backfill_curated_tags(stop, heartbeat) {
+                Ok(_) => {}
+                Err(SoundError::Busy(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
         match self.keep_held(sweep) {
             Ok(kept) => report.kept += kept,
             Err(SoundError::Busy(cause)) if sweep.held.len() >= MOST_HELD => {
@@ -607,7 +472,7 @@ impl SoundAnalysis {
                 )));
             }
             if due.is_empty() {
-                self.finish_pass(&mut report, sweep, engine)?;
+                self.finish_pass(&mut report, sweep, engine, stop, heartbeat)?;
                 return Ok(report);
             }
             engine.ensure_loaded().map_err(SoundError::Failed)?;
@@ -650,38 +515,134 @@ impl SoundAnalysis {
         report: &mut PassReport,
         sweep: &mut Sweep,
         engine: &mut dyn SoundEngine,
+        stop: &dyn Fn() -> bool,
+        heartbeat: &dyn Fn(),
     ) -> Result<(), SoundError> {
         report.finished = true;
         engine.unload();
         let serving = self.db.read_blocking("library.sound_serving", |conn| {
-            conn.prepare_cached(sql::SERVING_VERSION.text())?
-                .query_row([ANALYSIS_VERSION], |row| row.get::<_, i64>(0))
-                .map_err(SoundError::from)
+            serving_version_on(conn).map_err(SoundError::from)
         })?;
         let library_reads = self.core.library.read().is_some();
         let named = self.core.live_registry().root_paths();
+        // Phase 0 + Phase 1: once every indexed track under configured roots
+        // has a row at `ANALYSIS_VERSION`, drain old `library_sound_analyses`
+        // rows in bounded 500-row background turns before touching old tags.
         // No folder named, or a library section that does not read (the
         // registry then keeps what it had, empty at boot), says nothing
         // about coverage: the old rows stay.
-        let dropped = if serving == ANALYSIS_VERSION || !library_reads || named.is_empty() {
-            0
-        } else {
+        let mut dropped = 0usize;
+        if serving != ANALYSIS_VERSION && library_reads && !named.is_empty() {
             let roots = self.configured_roots()?;
-            self.db
-                .write_blocking(Lane::Background, "library.sound_drop_old", |tx| {
-                    Ok::<_, SoundError>(
-                        tx.prepare_cached(sql::DROP_OLD_VERSIONS.text())?
-                            .execute(rusqlite::params![ANALYSIS_VERSION, roots])?,
-                    )
-                })?
+            let uncovered =
+                self.db
+                    .read_long("library.sound_uncovered", &CancelFlag::never(), |conn| {
+                        conn.prepare_cached(sql::HAS_UNCOVERED_INDEXED.text())?
+                            .query_row(rusqlite::params![ANALYSIS_VERSION, roots], |row| {
+                                row.get::<_, bool>(0)
+                            })
+                            .map_err(SoundError::from)
+                    })?;
+            if !uncovered {
+                {
+                    let mut full_reload = FullReloadGuard::new(Arc::clone(&self.full_reloads));
+                    let mut draining = DrainingGuard::new(Arc::clone(&self.draining_to_version));
+                    full_reload.arm();
+                    draining.arm(ANALYSIS_VERSION);
+                    while !stop() {
+                        let old_ver = self.db.read_blocking("library.sound_serving", |conn| {
+                            serving_version_on(conn).map_err(SoundError::from)
+                        })?;
+                        if old_ver == ANALYSIS_VERSION {
+                            draining.finish();
+                            break;
+                        }
+                        while !stop() {
+                            let deleted = self.db.write_blocking(
+                                Lane::Background,
+                                "library.sound_drop_old",
+                                |tx| {
+                                    let deleted = tx
+                                        .prepare_cached(sql::DROP_OLD_ANALYSES_CHUNK.text())?
+                                        .execute([old_ver])
+                                        .map_err(SoundError::from)?;
+                                    if deleted > 0 {
+                                        droppedneedle_kernel::db::notify_on_commit(
+                                            droppedneedle_kernel::db::topics::SOUND,
+                                        );
+                                    }
+                                    Ok::<_, SoundError>(deleted)
+                                },
+                            )?;
+                            if deleted > 0 {
+                                dropped += deleted;
+                                draining.keep_pinned();
+                            }
+                            heartbeat();
+                            if deleted < DRAIN_CHUNK {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if dropped > 0 {
+                    self.changes.fetch_add(1, Ordering::AcqRel);
+                    tracing::info!(
+                        dropped,
+                        version = ANALYSIS_VERSION,
+                        "the new sound analysis covers the library; the old rows are dropped"
+                    );
+                }
+            }
+        }
+        // Phase 2: once `library_sound_analyses` serves `ANALYSIS_VERSION`,
+        // drain any old `library_track_sound_tags` rows in bounded 500-row
+        // chunks. Also runs when `serving == ANALYSIS_VERSION` on entry to
+        // heal orphaned old tags left by a crash after Phase 1, with zero
+        // writer locks when clean.
+        let serving_now = if serving == ANALYSIS_VERSION {
+            ANALYSIS_VERSION
+        } else {
+            self.db.read_blocking("library.sound_serving", |conn| {
+                serving_version_on(conn).map_err(SoundError::from)
+            })?
         };
-        if dropped > 0 {
-            self.changes.fetch_add(1, Ordering::AcqRel);
-            tracing::info!(
-                dropped,
-                version = ANALYSIS_VERSION,
-                "the new sound analysis covers the library; the old rows are dropped"
-            );
+        if serving_now == ANALYSIS_VERSION {
+            self.draining_to_version.store(0, Ordering::Release);
+            while !stop() {
+                let old_tag_ver =
+                    self.db
+                        .read_blocking("library.sound_old_tag_version", |conn| {
+                            conn.prepare_cached(sql::OLD_TAG_VERSION.text())?
+                                .query_row([ANALYSIS_VERSION], |row| row.get::<_, i64>(0))
+                                .map_err(SoundError::from)
+                        })?;
+                if old_tag_ver == ANALYSIS_VERSION {
+                    break;
+                }
+                while !stop() {
+                    let deleted = self.db.write_blocking(
+                        Lane::Background,
+                        "library.sound_drop_old_tags",
+                        |tx| {
+                            let deleted = tx
+                                .prepare_cached(sql::DROP_OLD_TAG_VERSIONS_CHUNK.text())?
+                                .execute([old_tag_ver])
+                                .map_err(SoundError::from)?;
+                            if deleted > 0 {
+                                droppedneedle_kernel::db::notify_on_commit(
+                                    droppedneedle_kernel::db::topics::SOUND,
+                                );
+                            }
+                            Ok::<_, SoundError>(deleted)
+                        },
+                    )?;
+                    heartbeat();
+                    if deleted < DRAIN_CHUNK {
+                        break;
+                    }
+                }
+            }
         }
         let present: HashSet<String> = present_roots(&self.core)
             .into_iter()
@@ -768,7 +729,10 @@ impl SoundAnalysis {
                         Err(crate::loudness::LoudnessError::Busy(cause)) => {
                             return Err(SoundError::Busy(cause));
                         }
-                        Err(crate::loudness::LoudnessError::Failed(cause)) => {
+                        Err(
+                            crate::loudness::LoudnessError::Failed(cause)
+                            | crate::loudness::LoudnessError::Unavailable(cause),
+                        ) => {
                             return Err(SoundError::Failed(cause));
                         }
                     }
@@ -925,6 +889,49 @@ impl SoundAnalysis {
             })
     }
 
+    /// Backfill `library_track_sound_tags` in 500-row zero-ONNX chunks for both
+    /// the current serving version and [`ANALYSIS_VERSION`] while sound analysis
+    /// is on or paused, calling `heartbeat` after every batch. Blocking.
+    pub fn backfill_curated_tags(
+        &self,
+        stop: &dyn Fn() -> bool,
+        heartbeat: &dyn Fn(),
+    ) -> Result<usize, SoundError> {
+        if !matches!(self.switch(), Switch::On | Switch::Paused) {
+            return Ok(0);
+        }
+        let serving = self.db.read_blocking("library.sound_serving", |conn| {
+            serving_version_on(conn).map_err(SoundError::from)
+        })?;
+        let versions: Vec<i64> = if serving == ANALYSIS_VERSION {
+            vec![ANALYSIS_VERSION]
+        } else {
+            vec![serving, ANALYSIS_VERSION]
+        };
+        let mut total = 0usize;
+        for version in versions {
+            while !stop() {
+                let done = self.db.write_blocking(
+                    Lane::Background,
+                    "library.sound_tags_backfill",
+                    |tx| {
+                        tags::backfill_batch(tx, version, tags::BACKFILL_BATCH_LIMIT)
+                            .map_err(SoundError::from)
+                    },
+                )?;
+                heartbeat();
+                total += done;
+                if done < tags::BACKFILL_BATCH_LIMIT {
+                    break;
+                }
+            }
+        }
+        if total > 0 {
+            tracing::info!(tracks = total, "curated sound tags backfilled");
+        }
+        Ok(total)
+    }
+
     /// Write the held results in one short transaction; each lands only
     /// while its track is at the revision it was read at. A busy database
     /// keeps them held; any other failure drops them, and their files are
@@ -934,31 +941,64 @@ impl SoundAnalysis {
             return Ok(0);
         }
         let held = &sweep.held;
-        let kept = self
-            .db
-            .write_blocking(Lane::Background, "library.sound_keep", |tx| {
-                let mut keep = tx.prepare_cached(sql::KEEP.text())?;
-                let mut kept = 0;
-                for found in held {
-                    kept += keep.execute(rusqlite::params![
-                        found.track_id,
-                        found.stat_revision,
-                        ANALYSIS_VERSION,
-                        MODEL,
-                        found.outcome,
-                        found.sound.as_ref().map(TrackSound::vector_bytes),
-                        found.sound.as_ref().map(|sound| sound.tags.clone()),
-                        found.seconds,
-                        found.at_ms,
-                    ])?;
-                }
-                Ok::<_, SoundError>(kept)
-            });
+        let kept = {
+            let mut full_reload = FullReloadGuard::new(Arc::clone(&self.full_reloads));
+            self.db
+                .write_blocking(Lane::Background, "library.sound_keep", |tx| {
+                    let mut high_water: i64 = tx
+                        .prepare_cached(sql::MAX_ROWID.text())?
+                        .query_row([], |row| row.get(0))?;
+                    let mut keep = tx.prepare_cached(sql::KEEP.text())?;
+                    let mut kept = 0usize;
+                    let mut updated_existing = false;
+                    for found in held {
+                        let rowids = keep
+                            .query_map(
+                                rusqlite::params![
+                                    found.track_id,
+                                    found.stat_revision,
+                                    ANALYSIS_VERSION,
+                                    MODEL,
+                                    found.outcome,
+                                    found.sound.as_ref().map(TrackSound::vector_bytes),
+                                    found.sound.as_ref().map(|sound| sound.tags.clone()),
+                                    found.seconds,
+                                    found.at_ms,
+                                    tags::CURATED_TAG_VERSION,
+                                ],
+                                |row| row.get::<_, i64>(0),
+                            )?
+                            .collect::<rusqlite::Result<Vec<_>>>()?;
+                        // Update or delete curated tags only when KEEP affected a row.
+                        if let Some(&rowid) = rowids.first() {
+                            if rowid <= high_water {
+                                updated_existing = true;
+                            } else {
+                                high_water = rowid;
+                            }
+                            tags::write_track_tags(
+                                tx,
+                                &found.track_id,
+                                ANALYSIS_VERSION,
+                                &found.stat_revision,
+                                found.sound.as_ref().map(|sound| sound.tags.as_slice()),
+                            )?;
+                            kept += rowids.len();
+                        }
+                    }
+                    if updated_existing {
+                        // Arm BEFORE commit (even -> odd); dropping the guard after
+                        // `write_blocking` returns settles to even before `changes`.
+                        full_reload.arm();
+                    }
+                    Ok::<_, SoundError>(kept)
+                })
+        };
         if !matches!(kept, Err(SoundError::Busy(_))) {
             sweep.held.clear();
         }
         if matches!(kept, Ok(count) if count > 0) {
-            self.changes.fetch_add(1, Ordering::AcqRel);
+            self.changes.fetch_add(1, Ordering::Release);
         }
         kept
     }
@@ -1029,9 +1069,7 @@ impl SoundAnalysis {
             // The version and its rows must agree: a drop of the old rows
             // between two reads would leave the second empty.
             |conn| {
-                let version: i64 = conn
-                    .prepare_cached(sql::SERVING_VERSION.text())?
-                    .query_row([ANALYSIS_VERSION], |row| row.get(0))?;
+                let version = effective_serving_version(&self.draining_to_version, conn)?;
                 let rows = conn
                     .prepare_cached(sql::VECTORS.text())?
                     .query_map([version], sql::Vector::read)?
@@ -1054,9 +1092,7 @@ impl SoundAnalysis {
         }
         let row = self.db.read_blocking("library.sound_track", |conn| {
             // The version and the row must agree, as in `vectors`.
-            let version: i64 = conn
-                .prepare_cached(sql::SERVING_VERSION.text())?
-                .query_row([ANALYSIS_VERSION], |row| row.get(0))?;
+            let version = effective_serving_version(&self.draining_to_version, conn)?;
             conn.prepare_cached(sql::TRACK_VECTOR.text())?
                 .query_map(rusqlite::params![version, track_id], sql::Vector::read)?
                 .next()

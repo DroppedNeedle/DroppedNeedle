@@ -158,25 +158,94 @@ describe('api client', () => {
 				vi.useRealTimers();
 			}
 		});
+		it('forwards Content-Type on upload error responses so HTML proxy replies are scrubbed', async () => {
+			class ProxyErrorXhr {
+				upload = { onprogress: (_event: ProgressEvent) => {}, onload: () => {} };
+				onload = () => {};
+				status = 413;
+				responseText = 'Request Entity Too Large';
+				getResponseHeader(name: string) {
+					return name.toLowerCase() === 'content-type' ? 'text/html; charset=utf-8' : null;
+				}
+				open() {}
+				send() {
+					queueMicrotask(() => this.onload());
+				}
+				abort() {}
+			}
+			vi.stubGlobal('XMLHttpRequest', ProxyErrorXhr);
+
+			const error = await api
+				.upload(v3('/api/v3/import/uploads'), new FormData())
+				.catch((cause: unknown) => cause);
+			expect(error).toBeInstanceOf(ApiError);
+			expect((error as ApiError).status).toBe(413);
+			expect((error as ApiError).message).toBe(
+				'The server returned an unexpected error (HTTP 413).'
+			);
+		});
 	});
 
 	describe('handleResponse', () => {
-		it('throws ApiError with raw text when not JSON', async () => {
-			mockGlobalFetch.mockResolvedValue(errorResponse(500, undefined));
-			const res = {
-				ok: false,
-				status: 500,
-				headers: new Headers(),
-				text: () => Promise.resolve('Internal Server Error')
-			} as unknown as Response;
-			mockGlobalFetch.mockResolvedValue(res);
-			try {
-				await api.v3.GET(HEALTH);
-				expect.unreachable('should have thrown');
-			} catch (e) {
-				expect(e).toBeInstanceOf(ApiError);
-				expect((e as ApiError).message).toBe('Internal Server Error');
+		it('scrubs non-JSON 5xx proxy HTML, plain text, and malformed JSON error messages into a safe HTTP message', async () => {
+			const html502 =
+				'<html><head><title>502 Bad Gateway</title></head><body><center><h1>502 Bad Gateway</h1></center><hr><center>nginx/1.25.3</center></body></html>';
+			for (const [status, body, contentType] of [
+				[502, html502, 'text/html; charset=utf-8'],
+				[500, 'Internal Server Error', 'text/plain'],
+				[504, '', ''],
+				[413, '<!DOCTYPE html><html><body>413 Request Entity Too Large</body></html>', 'text/html'],
+				[
+					500,
+					JSON.stringify({ error: { message: '   ', code: 'INTERNAL_ERROR' } }),
+					'application/json'
+				],
+				[502, JSON.stringify({ error: { message: 502 } }), 'application/json'],
+				[500, JSON.stringify({ detail: { nested: true } }), 'application/json']
+			] as const) {
+				mockGlobalFetch.mockResolvedValue({
+					ok: false,
+					status,
+					headers: new Headers(contentType ? { 'content-type': contentType } : {}),
+					text: () => Promise.resolve(body)
+				} as unknown as Response);
+
+				const error = await api.v3.GET(HEALTH).catch((e: unknown) => e);
+				expect(error).toBeInstanceOf(ApiError);
+				expect((error as ApiError).status).toBe(status);
+				expect((error as ApiError).message).toBe(
+					`The server returned an unexpected error (HTTP ${status}).`
+				);
+				expect((error as ApiError).message).not.toContain('<html');
+				expect((error as ApiError).message).not.toContain('nginx');
 			}
+		});
+
+		it('preserves plain-text 4xx messages and structured 503 provider outage notices', async () => {
+			mockGlobalFetch.mockResolvedValueOnce({
+				ok: false,
+				status: 400,
+				headers: new Headers({ 'content-type': 'text/plain' }),
+				text: () => Promise.resolve('Invalid request token')
+			} as unknown as Response);
+			const plain4xx = await api.v3.GET(HEALTH).catch((e: unknown) => e);
+			expect(plain4xx).toBeInstanceOf(ApiError);
+			expect((plain4xx as ApiError).message).toBe('Invalid request token');
+
+			mockGlobalFetch.mockResolvedValueOnce(
+				errorResponse(503, {
+					error: {
+						code: 'PROVIDER_UNAVAILABLE',
+						message: 'Upstream down',
+						details: { provider: 'musicbrainz', retry_after: 30 }
+					}
+				})
+			);
+			const outage = await api.v3.GET(HEALTH).catch((e: unknown) => e);
+			expect(outage).toBeInstanceOf(ApiError);
+			expect((outage as ApiError).message).toBe(
+				'MusicBrainz is not answering. Try again in 30 seconds.'
+			);
 		});
 
 		it('keeps an internal error id and quotes its short ref in the message', async () => {

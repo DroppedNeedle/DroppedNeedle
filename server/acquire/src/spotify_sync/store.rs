@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use rusqlite::{OptionalExtension, Transaction, params};
 
-use super::models::{SyncFailure, SyncHold};
+use super::models::{SyncFailure, SyncHold, SyncSource};
 use super::{KIND, SyncJob, sql, sync_key};
 use crate::imports::jobs as imports;
 use crate::requests::ledger::ApprovalState;
@@ -22,7 +22,8 @@ pub struct SyncRow {
     pub enabled: bool,
     /// New songs are asked for as whole albums.
     pub whole_albums: bool,
-    /// Spotify's version of the playlist at the last full read.
+    /// The source's version of the playlist at the last full read, when it
+    /// keeps one.
     pub snapshot_id: Option<String>,
     /// When the songs were last read in full, unix ms.
     pub read_at: Option<i64>,
@@ -68,6 +69,29 @@ pub(super) fn enqueue(
     };
     queue.enqueue(tx, KIND, &sync_key(playlist_id), &job)?;
     Ok(())
+}
+
+/// Queue playlist `playlist_id`'s pass now on `tx`, while its sync is on.
+/// Answers whether it is on.
+fn wake_tx(
+    tx: &Transaction,
+    queue: &JobQueue,
+    playlist_id: &str,
+    now: i64,
+) -> Result<bool, JobError> {
+    let on = tx
+        .query_row(
+            sql::SYNC_ROW.text(),
+            params![playlist_id],
+            sql::SyncColumns::read,
+        )
+        .optional()?
+        .is_some_and(|row| row.enabled);
+    if on {
+        tx.execute(sql::SET_NEXT_CHECK.text(), params![playlist_id, now])?;
+        enqueue(queue, tx, playlist_id)?;
+    }
+    Ok(on)
 }
 
 /// The sync rows and the queue their passes run on.
@@ -223,32 +247,32 @@ impl SyncStore {
         let (playlist_id, now, queue) = (playlist_id.to_owned(), self.now_ms(), self.queue.clone());
         self.db
             .write(Lane::Foreground, "spotify_sync.wake", move |tx| {
-                let on = tx
-                    .query_row(
-                        sql::SYNC_ROW.text(),
-                        params![playlist_id],
-                        sql::SyncColumns::read,
-                    )
-                    .optional()?
-                    .is_some_and(|row| row.enabled);
-                if on {
-                    tx.execute(sql::SET_NEXT_CHECK.text(), params![playlist_id, now])?;
-                    enqueue(&queue, tx, &playlist_id)?;
-                }
-                Ok(on)
+                wake_tx(tx, &queue, &playlist_id, now)
             })
             .await
     }
 
-    /// Queue a pass now for each of user `user_id`'s syncs that failed for
-    /// want of a working link: they just connected Spotify again.
-    pub async fn wake_unlinked(&self, user_id: &str) -> Result<usize, JobError> {
+    /// Queue playlist `playlist_id`'s pass now on the caller's write
+    /// transaction, while its sync is on. Answers whether it is on.
+    pub(crate) fn wake_in_tx(
+        &self,
+        tx: &Transaction,
+        playlist_id: &str,
+        now: i64,
+    ) -> Result<bool, JobError> {
+        wake_tx(tx, &self.queue, playlist_id, now)
+    }
+
+    /// Queue a pass now for each of user `user_id`'s `source` syncs that
+    /// failed for want of a working link: they just connected again.
+    pub async fn wake_unlinked(&self, user_id: &str, source: SyncSource) -> Result<usize, JobError> {
         let (user_id, now, queue) = (user_id.to_owned(), self.now_ms(), self.queue.clone());
+        let (lo, hi) = source.ref_range();
         self.db
             .write(Lane::Foreground, "spotify_sync.wake_unlinked", move |tx| {
                 let woken: Vec<String> = tx
-                    .prepare(sql::WAKE_UNLINKED.text())?
-                    .query_map(params![user_id, now], |row| row.get(0))?
+                    .prepare_cached(sql::WAKE_UNLINKED.text())?
+                    .query_map(params![user_id, now, lo, hi], |row| row.get(0))?
                     .collect::<rusqlite::Result<_>>()?;
                 for playlist_id in &woken {
                     enqueue(&queue, tx, playlist_id)?;
@@ -258,13 +282,18 @@ impl SyncStore {
             .await
     }
 
-    /// The synced playlists due by `now`.
-    pub async fn due(&self, now: i64) -> Result<Vec<String>, DbError> {
+    /// The synced playlists due by `now` for the enabled sources.
+    pub async fn due(
+        &self,
+        now: i64,
+        spotify: bool,
+        listenbrainz: bool,
+    ) -> Result<Vec<String>, DbError> {
         self.db
             .read("spotify_sync.due", move |conn| {
                 Ok(conn
-                    .prepare(sql::DUE.text())?
-                    .query_map(params![now], |row| row.get(0))?
+                    .prepare_cached(sql::DUE.text())?
+                    .query_map(params![now, spotify, listenbrainz], |row| row.get(0))?
                     .collect::<rusqlite::Result<_>>()?)
             })
             .await
@@ -295,8 +324,8 @@ impl SyncStore {
             .await
     }
 
-    /// The songs of `playlist_id` were read in full now, at Spotify's
-    /// version `snapshot` (none for Liked Songs).
+    /// The songs of `playlist_id` were read in full now, at source version
+    /// `snapshot` (none for Liked Songs or ListenBrainz).
     pub async fn set_read(
         &self,
         playlist_id: &str,
@@ -356,7 +385,7 @@ impl SyncStore {
         self.db
             .read("spotify_sync.synced_sources", move |conn| {
                 Ok(conn
-                    .prepare(sql::SYNCED_SOURCES.text())?
+                    .prepare_cached(sql::SYNCED_SOURCES.text())?
                     .query_map(params![user_id], |row| row.get(0))?
                     .collect::<rusqlite::Result<_>>()?)
             })
@@ -382,4 +411,149 @@ pub(crate) async fn pending_grant_count(db: &Db) -> Result<u32, DbError> {
         Ok(u32::try_from(count).unwrap_or(u32::MAX))
     })
     .await
+}
+
+#[cfg(test)]
+mod plan_tests {
+    use super::*;
+
+    fn explain(conn: &rusqlite::Connection, sql: &str, params: &[&dyn rusqlite::ToSql]) -> String {
+        let plan_sql = format!("EXPLAIN QUERY PLAN {sql}");
+        let mut stmt = conn.prepare(&plan_sql).unwrap();
+        stmt.query_map(params, |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+            .join("\n")
+    }
+
+    #[tokio::test]
+    async fn due_and_wake_unlinked_stay_indexed_and_scoped() {
+        let dir =
+            std::env::temp_dir().join(format!("dn-spotify-sync-plan-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sync-plan.db");
+        droppedneedle_kernel::db::migrate::migrate_file(
+            &path,
+            &droppedneedle_kernel::schema::CHAIN,
+        )
+        .unwrap();
+        let runtime = droppedneedle_kernel::db::factory::open_runtime(
+            &droppedneedle_kernel::db::factory::DbConfig::new(
+                &path,
+                std::sync::Arc::new(droppedneedle_kernel::clock::SystemClock),
+            ),
+        )
+        .await
+        .unwrap();
+        runtime
+            .db()
+            .write(Lane::Foreground, "test.plan.seed_syncs", |tx| {
+                tx.execute_batch(
+                    "INSERT INTO auth_users (id, display_name, role, created_at) \
+                     VALUES ('u1', 'Ada', 'user', 1); \
+                     INSERT INTO catalog_playlists \
+                     (id, user_id, name, source_ref, is_public, created_at, updated_at) \
+                     VALUES ('pl-sp', 'u1', 'SP', 'spotify:sp1', 0, 1, 1), \
+                            ('pl-lb', 'u1', 'LB', 'listenbrainz:lb1', 0, 1, 1), \
+                            ('pl-jf', 'u1', 'JF', 'jellyfin:x', 0, 1, 1), \
+                            ('pl-loc', 'u1', 'Local', NULL, 0, 1, 1); \
+                     INSERT INTO acquire_playlist_syncs \
+                     (playlist_id, enabled, whole_albums, enabled_at, next_check_at, failure) \
+                     VALUES ('pl-sp', 1, 0, 1, 2, 'not_linked'), \
+                            ('pl-lb', 1, 0, 1, 1, 'not_linked'), \
+                            ('pl-jf', 1, 0, 1, 1, 'not_linked');",
+                )?;
+                // Add other users with future synced playlists so ANALYZE reflects
+                // realistic per-user selectivity rather than a single-user table.
+                for i in 0..30 {
+                    let user = format!("u{}", i + 2);
+                    let playlist = format!("pl-u-{i}");
+                    tx.execute(
+                        "INSERT INTO auth_users (id, display_name, role, created_at) \
+                         VALUES (?1, ?1, 'user', 1)",
+                        params![user],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO catalog_playlists \
+                         (id, user_id, name, source_ref, is_public, created_at, updated_at) \
+                         VALUES (?1, ?2, ?1, ?3, 0, 1, 1)",
+                        params![playlist, user, format!("spotify:u-{i}")],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO acquire_playlist_syncs \
+                         (playlist_id, enabled, whole_albums, enabled_at, next_check_at, failure) \
+                         VALUES (?1, 1, 0, 1, 9999, 'not_linked')",
+                        params![playlist],
+                    )?;
+                }
+                Ok::<_, DbError>(())
+            })
+            .await
+            .unwrap();
+        for analyzed in [false, true] {
+            if analyzed {
+                runtime
+                    .db()
+                    .write(Lane::Foreground, "test.plan.analyze", |tx| {
+                        tx.execute_batch("ANALYZE")?;
+                        Ok::<_, DbError>(())
+                    })
+                    .await
+                    .unwrap();
+            }
+            for (spotify, listenbrainz, expected) in [
+                (true, true, vec!["pl-lb", "pl-sp"]),
+                (true, false, vec!["pl-sp"]),
+                (false, true, vec!["pl-lb"]),
+            ] {
+                let (plan, rows) = runtime
+                    .db()
+                    .read("test.plan.due", move |conn| {
+                        let plan = explain(conn, sql::DUE.text(), &[&10_i64, &spotify, &listenbrainz]);
+                        let rows = conn
+                            .prepare(sql::DUE.text())?
+                            .query_map(params![10_i64, spotify, listenbrainz], |row| {
+                                row.get::<_, String>(0)
+                            })?
+                            .collect::<Result<Vec<_>, _>>()?;
+                        Ok::<_, DbError>((plan, rows))
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(rows, expected, "DUE rows (analyzed={analyzed}, sp={spotify}, lb={listenbrainz})");
+                assert!(
+                    plan.contains("idx_acquire_playlist_syncs_due")
+                        && !plan.contains("SCAN s")
+                        && !plan.contains("SCAN p")
+                        && !plan.contains("TEMP B-TREE"),
+                    "DUE (analyzed={analyzed}, sp={spotify}, lb={listenbrainz}) must stay index-driven:\n{plan}"
+                );
+            }
+            for source in [SyncSource::Spotify, SyncSource::Listenbrainz] {
+                let (lo, hi) = source.ref_range();
+                let plan = runtime
+                    .db()
+                    .read("test.plan.wake_unlinked", move |conn| {
+                        Ok::<_, DbError>(explain(
+                            conn,
+                            sql::WAKE_UNLINKED.text(),
+                            &[&"u1", &500_i64, &lo, &hi],
+                        ))
+                    })
+                    .await
+                    .unwrap();
+                assert!(
+                    plan.contains("idx_catalog_playlists_user_source_ref")
+                        && !plan.contains("SCAN p")
+                        && !plan.contains("SCAN catalog_playlists")
+                        && !plan.contains("SCAN acquire_playlist_syncs")
+                        && !plan.contains("TEMP B-TREE"),
+                    "WAKE_UNLINKED (analyzed={analyzed}, source={source:?}) must stay index-driven:\n{plan}"
+                );
+            }
+        }
+        runtime.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

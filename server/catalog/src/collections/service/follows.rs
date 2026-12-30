@@ -9,11 +9,13 @@ use super::CollectionsService;
 use crate::collections::error::CollectionsError;
 use crate::collections::models::{
     FollowStatusResponse, FollowedArtist, FollowedArtistListResponse, NewReleaseItem,
-    NewReleaseListResponse, RecentReleasesQuery, UnseenCountResponse,
+    NewReleaseListResponse, RecentReleasesQuery, ReleaseWindow, UnseenCountResponse,
 };
 use crate::collections::state::AutoDownloadState;
 use crate::collections::store::FollowStore;
-use crate::collections::store::follows::{FollowRow, ReleaseFilter, ReleaseRow, utc_date};
+use crate::collections::store::follows::{
+    FollowRow, ReleaseFilter, ReleaseRow, ReleaseScope, utc_date,
+};
 use crate::local::view::LibraryView;
 
 /// Release log window in days: default and largest.
@@ -149,21 +151,29 @@ impl CollectionsService<'_> {
         view: &LibraryView,
         query: &RecentReleasesQuery,
     ) -> Result<NewReleaseListResponse, CollectionsError> {
-        let days = query.days.unwrap_or(RECENT_DAYS_DEFAULT);
-        if !(1..=RECENT_DAYS_MAX).contains(&days) {
-            return Err(CollectionsError::invalid(&format!(
-                "days must be between 1 and {RECENT_DAYS_MAX}"
-            )));
-        }
-        let days = i64::from(days);
         let now = self.state.stores.follows.now_real();
-        let cutoff_ts = now - (days * 86_400) as f64;
+        let scope = match query.window.unwrap_or_default() {
+            ReleaseWindow::Recent => {
+                let days = query.days.unwrap_or(RECENT_DAYS_DEFAULT);
+                if !(1..=RECENT_DAYS_MAX).contains(&days) {
+                    return Err(CollectionsError::invalid(&format!(
+                        "days must be between 1 and {RECENT_DAYS_MAX}"
+                    )));
+                }
+                let days = i64::from(days);
+                let cutoff_ts = now - (days * 86_400) as f64;
+                ReleaseScope::Recent {
+                    from: date_days_ago(now as i64, days),
+                    to: date_days_ago(now as i64, 0),
+                    discovered: cutoff_ts,
+                }
+            }
+            ReleaseWindow::Upcoming => ReleaseScope::Upcoming {
+                after: date_days_ago(now as i64, 0),
+            },
+        };
         let filter = ReleaseFilter {
-            since: Some((
-                date_days_ago(now as i64, days),
-                date_days_ago(now as i64, 0),
-                cutoff_ts,
-            )),
+            scope,
             owned_too: query.include_owned.unwrap_or(true),
             limit: page_size(query.limit, RECENT_LIMIT_DEFAULT, RECENT_LIMIT_MAX)?,
             offset: 0,

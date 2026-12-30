@@ -23,6 +23,8 @@
 //! serialized: the daily sweep and a manual refresh never race to create the
 //! same playlist.
 
+pub mod import;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -49,18 +51,22 @@ use droppedneedle_kernel::db::statement::ListLen;
 use droppedneedle_kernel::events::{
     EventHub, PersonalMixRefreshed, UserNotice, model::new_event_id,
 };
+use droppedneedle_kernel::text::VARIOUS_ARTISTS_MBID;
 use droppedneedle_media::playback::listening::{ListeningStore, PrefsPatch};
 use droppedneedle_media::playback::models::MixGrantState;
-use droppedneedle_providers::ProviderError;
 use droppedneedle_providers::listenbrainz::playlists::{
-    RecommendationPlaylist, RecommendationTrack, RecommendedRecording,
+    PlaylistPage, RecommendationPlaylist, RecommendationTrack, RecommendedRecording, UserPlaylist,
 };
 use droppedneedle_providers::listenbrainz::{
     ListenBrainzCredentials, RECORDING_BATCH, SimilarArtist, TopRecording,
 };
+use droppedneedle_providers::{ProviderError, RequestPriority};
 
 /// The playlist's display name.
 pub const PLAYLIST_NAME: &str = "Your Weekly Mix";
+/// The priority of a build's playlist and album reads: the weekly sweep is
+/// scheduled and a manual refresh runs in a spawned task.
+const BUILD: RequestPriority = RequestPriority::BackgroundSync;
 /// Source-ref prefix that marks a user's mix playlist.
 pub const SOURCE_REF_PREFIX: &str = "personal-mix:";
 /// A mix younger than this is fresh; the daily sweep leaves it alone.
@@ -90,8 +96,6 @@ const RECENTLY_HEARD_SECS: i64 = 60 * 86_400;
 /// Most recommended recordings dealt by one artist, as in the weekly
 /// playlists. The top-up adds none by an artist who has that many.
 const PER_ARTIST: usize = 2;
-/// MusicBrainz "Various Artists": never a useful similar artist.
-const VARIOUS_ARTISTS_MBID: &str = "89ad4ac3-39f7-470e-963a-56509c546377";
 
 /// Why a build produced no mix. The wire form is the stable code the
 /// `personal_mix_refreshed` event carries.
@@ -177,8 +181,9 @@ pub struct MixSweep {
     pub errors: u32,
 }
 
-/// The ListenBrainz reads a build needs. Errors carry a log-only cause;
-/// the builder treats every read as optional and carries on without it.
+/// The ListenBrainz reads a build and a playlist import need. Errors carry
+/// a log-only cause; the builder treats every read as optional and carries
+/// on without it.
 /// The artist reads lend `user_id`'s own link: ListenBrainz answers an
 /// artist's top songs only to a linked account.
 pub trait MixSources: Send + Sync {
@@ -195,12 +200,20 @@ pub trait MixSources: Send + Sync {
         &'a self,
         creds: &'a ListenBrainzCredentials,
     ) -> BoxFuture<'a, Result<Vec<RecommendationPlaylist>, String>>;
-    /// One playlist's tracks.
-    fn playlist_tracks<'a>(
+    /// The playlists the user made and the ones they edit, without tracks.
+    fn user_playlists<'a>(
+        &'a self,
+        creds: &'a ListenBrainzCredentials,
+        priority: RequestPriority,
+    ) -> BoxFuture<'a, Result<Vec<UserPlaylist>, ProviderError>>;
+    /// One playlist with its title and tracks; `None` when ListenBrainz
+    /// reports it missing or private.
+    fn playlist<'a>(
         &'a self,
         playlist_id: &'a str,
         creds: &'a ListenBrainzCredentials,
-    ) -> BoxFuture<'a, Result<Vec<RecommendationTrack>, String>>;
+        priority: RequestPriority,
+    ) -> BoxFuture<'a, Result<Option<PlaylistPage>, ProviderError>>;
     /// The recordings ListenBrainz recommends to the user, each with when
     /// they last heard it.
     fn recommended_recordings<'a>(
@@ -219,7 +232,8 @@ pub trait MixSources: Send + Sync {
         &'a self,
         recording_mbids: &'a [String],
         creds: &'a ListenBrainzCredentials,
-    ) -> BoxFuture<'a, Result<HashMap<String, String>, String>>;
+        priority: RequestPriority,
+    ) -> BoxFuture<'a, Result<HashMap<String, String>, ProviderError>>;
     /// Artists similar to each of `artist_mbids`, best first, in their
     /// order: one pass, so every neighbour is counted in one read. A seed
     /// whose read failed has its cause in place of its list.
@@ -344,13 +358,16 @@ impl PersonalMixBuilder {
         if !enabled || role.is_curator() {
             return;
         }
-        if let Err(error) = self
+        match self
             .requests
             .mixes
             .file_pending(user_id, self.now_epoch())
             .await
         {
-            tracing::error!(?error, "personal mix approval could not be queued");
+            Ok(()) => self.events.approvals_changed(),
+            Err(error) => {
+                tracing::error!(?error, "personal mix approval could not be queued");
+            }
         }
     }
 
@@ -591,10 +608,11 @@ impl PersonalMixBuilder {
         for playlist in playlists {
             match self
                 .sources
-                .playlist_tracks(&playlist.playlist_id, creds)
+                .playlist(&playlist.playlist_id, creds, BUILD)
                 .await
             {
-                Ok(found) => tracks.extend(found),
+                Ok(Some(found)) => tracks.extend(found.tracks),
+                Ok(None) => {}
                 Err(cause) => {
                     let patch = &playlist.source_patch;
                     tracing::warn!(%cause, %patch, "personal mix: playlist unavailable");
@@ -609,7 +627,7 @@ impl PersonalMixBuilder {
             .iter()
             .filter_map(|track| track.recording_mbid.clone())
             .collect();
-        let groups = match self.sources.release_groups(&recordings, creds).await {
+        let groups = match self.sources.release_groups(&recordings, creds, BUILD).await {
             Ok(groups) => groups,
             Err(cause) => {
                 tracing::warn!(%cause, "personal mix: album lookup unavailable");
@@ -753,7 +771,7 @@ impl PersonalMixBuilder {
             return Vec::new();
         }
         let ids: Vec<String> = picks.iter().map(|(_, _, id)| id.clone()).collect();
-        let groups = match self.sources.release_groups(&ids, creds).await {
+        let groups = match self.sources.release_groups(&ids, creds, BUILD).await {
             Ok(groups) => groups,
             Err(cause) => {
                 tracing::warn!(%cause, "personal mix: top-up album lookup unavailable");
@@ -991,6 +1009,8 @@ impl PersonalMixBuilder {
                 monitor_artist: false,
                 auto_download_artist: false,
                 made_from: Some(MadeFrom::WeeklyMix),
+                release_date: None,
+                search_now: false,
             };
             match service.request_album_granted(principal, &intake).await {
                 Ok(response) if response.task_id.is_some() => requested += 1,
@@ -1061,16 +1081,21 @@ fn store_fault(error: droppedneedle_catalog::collections::db::StoreError) -> Req
     RequestsError::internal(&error)
 }
 
-/// The scrobble-settings hooks over the mix builder: the toggle feeds the
-/// approval queue and the prefs response reads the real grant state.
+/// The scrobble-settings hooks over the mix builder and playlist sync rows:
+/// the toggle feeds the approval queue, the prefs response reads the real
+/// grant state, and ListenBrainz reconnects wake unlinked playlist syncs.
 pub struct MixGrantHooks {
     mixer: Arc<PersonalMixBuilder>,
+    syncs: crate::spotify_sync::store::SyncStore,
 }
 
 impl MixGrantHooks {
-    /// Hooks over the mix builder.
-    pub fn new(mixer: Arc<PersonalMixBuilder>) -> Self {
-        Self { mixer }
+    /// Hooks over the mix builder and playlist sync store.
+    pub fn new(
+        mixer: Arc<PersonalMixBuilder>,
+        syncs: crate::spotify_sync::store::SyncStore,
+    ) -> Self {
+        Self { mixer, syncs }
     }
 }
 
@@ -1089,6 +1114,26 @@ impl droppedneedle_media::playback::listening_routes::MixGrants for MixGrantHook
             self.mixer
                 .auto_request_state(user_id, role, toggle_on)
                 .await
+        })
+    }
+
+    fn on_listenbrainz_linked<'a>(&'a self, user_id: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if !self.mixer.reads_on() {
+                return;
+            }
+            // Best effort: a sync held for want of a link runs at its next due
+            // check anyway.
+            if let Err(error) = self
+                .syncs
+                .wake_unlinked(
+                    user_id,
+                    crate::spotify_sync::models::SyncSource::Listenbrainz,
+                )
+                .await
+            {
+                tracing::warn!(%error, "listenbrainz syncs not woken after a reconnect");
+            }
         })
     }
 }

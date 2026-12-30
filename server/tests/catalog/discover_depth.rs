@@ -6,7 +6,6 @@
 //! records the depth it was dealt at.
 
 use std::collections::HashSet;
-use std::sync::Arc;
 
 use droppedneedle_catalog::discover::engine::pool_store;
 use droppedneedle_catalog::discover::engine::select::{self, Exposure, Floors, Share};
@@ -15,15 +14,14 @@ use droppedneedle_catalog::discover::models::DiscoverPrefs;
 use droppedneedle_catalog::discover::services::DiscoverDeps;
 use droppedneedle_kernel::clock::Clock as _;
 use droppedneedle_kernel::db::Db;
-use droppedneedle_providers::Providers;
 
 use crate::common::Probe;
 use crate::common::auth::AuthRig;
-use crate::discover_pool::{album, albums, counted, id, list};
-use crate::discover_queue::{Script, discover_deps, insert, own};
+use crate::discover_common::{
+    DAY, HOUR, USER, USER_ONE, album, albums, build_pool as run_pool, counted, deps, id, insert,
+    list, own, queued_count, seed, taste_artist_sql, taste_build_sql, taste_group_sql,
+};
 
-const DAY: i64 = 86_400_000;
-const HOUR: i64 = 3_600_000;
 const SEEDS: usize = 4;
 const NEIGHBOURS: usize = 12;
 /// Listeners of neighbour `j`, by `j % 3`.
@@ -32,10 +30,6 @@ const TIERS: [i64; 3] = [1_000, 50_000, 2_500_000];
 const ZERO: usize = 50;
 /// Seed 2's neighbour whose listeners are not counted.
 const UNKNOWN: usize = 51;
-
-fn seed(s: usize) -> String {
-    id(1, s)
-}
 
 fn artist(s: usize, j: usize) -> String {
     id(2, s * 100 + j)
@@ -47,28 +41,24 @@ fn group(s: usize, j: usize) -> String {
 
 /// Ada's taste build at `at`: four seeds of one weight in one group.
 fn taste(at: i64) -> String {
-    let mut rows = format!(
-        "INSERT INTO auth_users (id, display_name, role, created_at) \
-         VALUES ('user-1', 'Ada', 'user', 0); \
-         INSERT INTO auth_tokens (id, user_id, token_hash, issued_at, expires_at, \
-         last_seen_at, revoked) VALUES ('t1', 'user-1', 't1', 0, {end}, {at}, 0); \
-         INSERT INTO catalog_taste_builds (user_id, built_at, plays_counted, \
-         imported_listens_counted, artists_played, seeds, history_from_at, history_to_at, \
-         incomplete) VALUES ('user-1', {at}, 400, 0, {SEEDS}, {SEEDS}, {from}, {at}, 0); \
-         INSERT INTO catalog_taste_groups (user_id, group_no, anchor_artist_mbid, \
-         anchor_name, share, recent_share, trend) VALUES ('user-1', 0, '{anchor}', 'Anchor', \
-         1.0, 1.0, 'steady');",
-        end = at + 365 * DAY,
-        from = at - 400 * DAY,
-        anchor = seed(0),
-    );
+    let mut rows = String::from(USER_ONE)
+        + &format!(
+            "INSERT INTO auth_tokens (id, user_id, token_hash, issued_at, expires_at, \
+             last_seen_at, revoked) VALUES ('t1', 'user-1', 't1', 0, {end}, {at}, 0);",
+            end = at + 365 * DAY,
+        )
+        + &taste_build_sql(
+            USER,
+            at,
+            400,
+            0,
+            SEEDS,
+            SEEDS,
+            (Some(at - 400 * DAY), Some(at)),
+        )
+        + &taste_group_sql(USER, 0, &seed(0), "Anchor", 1.0);
     for s in 0..SEEDS {
-        rows += &format!(
-            "INSERT INTO catalog_taste_artists (user_id, artist_mbid_lower, artist_mbid, name, \
-             plays, imported_listens, months_active, weight, is_seed, group_no) \
-             VALUES ('user-1', '{id}', '{id}', 'Seed {s}', 5, 0, 1, 1.0, 1, 0);",
-            id = seed(s)
-        );
+        rows += &taste_artist_sql(USER, &seed(s), &format!("Seed {s}"), 5, 0, 1.0, Some(0));
     }
     rows
 }
@@ -144,22 +134,14 @@ fn lists(at: i64) -> String {
     rows
 }
 
-fn deps(rig: &AuthRig, dir: &std::path::Path) -> DiscoverDeps {
-    let script = Arc::new(Script::default());
-    discover_deps(rig, dir, Providers::closed(), move |slot| *slot = script)
-}
-
 async fn build_pool(deps: &DiscoverDeps) {
-    deps.pool
-        .run_once("user-1", |_| Ok(()))
-        .await
-        .expect("the pool job runs");
+    run_pool(deps, USER).await;
 }
 
 async fn choose(deps: &DiscoverDeps, set_day: SetDay, depth: Depth) {
     deps.weekly
         .save_prefs(
-            "user-1",
+            USER,
             DiscoverPrefs {
                 set_day,
                 depth,
@@ -172,13 +154,7 @@ async fn choose(deps: &DiscoverDeps, set_day: SetDay, depth: Depth) {
 
 /// How many pool builds are queued for Ada, clearing them.
 fn pool_builds_queued(db: &Db) -> i64 {
-    let queued = db.one(
-        "SELECT COUNT(*) FROM durable_jobs WHERE kind = 'discover.pool' \
-         AND idempotency_key = 'user-1' AND state = 'queued'",
-        [],
-    );
-    db.exec("DELETE FROM durable_jobs WHERE kind = 'discover.pool'", []);
-    queued
+    queued_count(db, "discover.pool", USER)
 }
 
 /// The stored pool, in order: each album with its support and artist's

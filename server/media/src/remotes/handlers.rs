@@ -20,6 +20,7 @@ use droppedneedle_auth::User;
 use droppedneedle_kernel::error::ApiError;
 use droppedneedle_kernel::extract::{ValidJson, ValidQuery};
 use droppedneedle_kernel::mount::{Routes, routes};
+use droppedneedle_kernel::page::{Page, PageRequest};
 
 use super::error::RemotesError;
 use super::jellyfin::MixSeed;
@@ -30,8 +31,8 @@ use super::models::{
     FavoritesQuery, FavoritesView, FilterFacetsView, FolderResolutionView, FolderSave,
     GenreSongsQuery, HistoryPage, HistoryQuery, HubView, ImageQuery, ImportResult, InfoView,
     LinkedAccount, LinkedAccounts, LyricsQuery, LyricsView, MatchQuery, MatchView, MixQuery,
-    PageQuery, PlaylistCollection, PlaylistDetail, RandomQuery, SearchQuery, SearchResults,
-    SourceName, StatsView, TrackBrowseQuery, TrackPage,
+    PageQuery, PlaylistCollection, PlaylistDetail, RandomQuery, RecentQuery, SearchQuery,
+    SearchResults, SourceName, StatsView, TrackBrowseQuery, TrackPage,
 };
 use super::service::{RemotesFailure, RemotesService};
 use super::source::{AlbumBrowse, ArtistBrowse, TrackBrowse};
@@ -300,17 +301,48 @@ pub async fn search(
 
 /// Recently played albums.
 #[utoipa::path(get, tag = "remotes", path = "/api/v3/remotes/{source}/recent", operation_id = "remotes_list_recent",
-    params(("source" = SourceName, Path, description = "Remote source"), PageQuery),
-    responses((status = 200, description = "Recently played", body = Vec<AlbumView>)))]
+    params(("source" = SourceName, Path, description = "Remote source"), RecentQuery),
+    responses((status = 200, description = "Recently played", body = Page<AlbumView>)))]
 pub async fn get_recent(
     State(deps): State<RemotesDeps>,
     User(user): User,
     Path(source): Path<String>,
-    ValidQuery(query): ValidQuery<PageQuery>,
-) -> Result<Json<Vec<AlbumView>>, ApiError> {
+    ValidQuery(query): ValidQuery<RecentQuery>,
+) -> Result<Json<Page<AlbumView>>, ApiError> {
+    const RECENT_DEFAULT: usize = 50;
+    const RECENT_MAX: usize = 500;
     let source = parse_source(&source)?;
-    let (limit, _) = query.clamped();
-    reply(deps.service.recent(user.user_id(), source, limit).await)
+    let paging = PageRequest::<u64>::read(
+        query.limit,
+        query.cursor.as_deref(),
+        RECENT_DEFAULT,
+        RECENT_MAX,
+    )?;
+    let offset = paging.after.unwrap_or(0);
+    let limit = u64::try_from(paging.limit).unwrap_or(RECENT_MAX as u64);
+    if offset >= RECENT_MAX as u64 {
+        return Ok(Json(Page::new(Vec::new(), Option::<u64>::None)));
+    }
+    let fetch = offset
+        .saturating_add(limit)
+        .saturating_add(1)
+        .min(RECENT_MAX as u64);
+    let all = deps
+        .service
+        .recent(user.user_id(), source, fetch as i64)
+        .await
+        .map_err(|failure| ApiError::from(render(failure)))?;
+    let total = u64::try_from(all.len()).unwrap_or(u64::MAX);
+    let items: Vec<AlbumView> = all
+        .into_iter()
+        .skip(usize::try_from(offset).unwrap_or(usize::MAX))
+        .take(paging.limit)
+        .collect();
+    let mut paged = Page::at_offset(items, offset, limit, total);
+    if paged.next_cursor.is_some() {
+        paged.total = None;
+    }
+    Ok(Json(paged))
 }
 
 /// Favorite artists, albums, and tracks.

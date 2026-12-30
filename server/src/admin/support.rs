@@ -363,7 +363,7 @@ fn local_reads(
     let mut wal = db_path.clone().into_os_string();
     wal.push("-wal");
     let loaded: Vec<_> = host
-        .list_plugins()
+        .snapshot_plugins()
         .into_iter()
         .filter(|plugin| plugin.enabled)
         .filter(|plugin| droppedneedle_plugins::manifest::valid_plugin_name(&plugin.manifest.name))
@@ -658,8 +658,9 @@ impl Problems {
 async fn bundle_counts(db: &Db) -> BundleCounts {
     let mut counts = BundleCounts::default();
     match db
-        .read("support.library-counts", |conn| {
-            conn.query_row(sql::BUNDLE_COUNTS.text(), [], sql::BundleCountsRow::read)
+        .read_long_async("support.library-counts", |conn| {
+            conn.prepare_cached(sql::BUNDLE_COUNTS.text())?
+                .query_row([], sql::BundleCountsRow::read)
                 .map_err(DbError::from)
         })
         .await

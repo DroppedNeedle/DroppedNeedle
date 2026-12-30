@@ -299,22 +299,56 @@ fn expected_user(name: &str, id: &str) -> Value {
     user
 }
 
+/// Read-only and disjoint additive Jellyfin wire-shape checks sharing one
+/// booted app: strictly read-only phases run first over the untouched scanned
+/// library, then additive non-interfering phases (browse dialects, sound
+/// similarity, cover mosaics, artist MBID, query token decoding), then the
+/// terminal disabled-API walk right before shutdown. Mutating, transcoding,
+/// lockout, v2-carry/restart, unscanned-scale, and fault-injection tests stay
+/// isolated on their own boots.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn gates_and_system_routes() {
-    let rig = CompatApp::start("jf-gates").await;
+async fn jellyfin_read_wire_shapes() {
+    let rig = CompatApp::start("jf-read-wire-shapes").await;
     let auth = finamp(&rig.secret);
 
-    let denied = refused(&rig, "GET", "/jellyfin/System/Info", None, None).await;
-    assert_eq!(denied.bare(), (401, 0));
-    let info = get(&rig, "/jellyfin/System/Info", Some(&auth)).await;
-    assert_eq!(info.header("content-type"), "application/json");
+    // Layer 1: strictly read-only checks over the untouched scanned library.
+    phase_gates_and_system_routes(&rig, &auth).await;
+    phase_login_echoes_the_app_password_and_users_me_matches(&rig, &auth).await;
+    phase_audio_routes_stream_direct_while_transcoding_is_off(&rig, &auth).await;
+    phase_finamp_file_universal_and_hls_routes(&rig, &auth).await;
+    phase_playback_info_urls_play_and_transcode_fields_follow_policy(&rig, &auth).await;
+    phase_token_transports_and_the_older_item_address(&rig, &auth).await;
+    phase_every_route_is_public_or_signed_in_by_the_table(&rig).await;
+
+    // Layer 2: disjoint additive read-shape checks in non-interfering order.
+    phase_browse_query_dialects(&rig, &auth).await;
+    phase_similar_and_instant_mix_answer_by_sound(&rig, &auth).await;
+    phase_images_serve_anonymously(&rig, &auth).await;
+    phase_an_identified_artist_sends_its_musicbrainz_id(&rig, &auth).await;
+    phase_query_tokens_are_percent_decoded_exactly_once(&rig, &auth).await;
+
+    // Layer 3: terminal disabled-API checks right before shutdown.
+    phase_disabled_jellyfin_api(&rig, &auth).await;
+
+    rig.stop().await;
+}
+
+async fn phase_gates_and_system_routes(rig: &CompatApp, auth: &str) {
+    let denied = refused(rig, "GET", "/jellyfin/System/Info", None, None).await;
+    assert_eq!(denied.bare(), (401, 0), "gates: System/Info unauth");
+    let info = get(rig, "/jellyfin/System/Info", Some(auth)).await;
+    assert_eq!(
+        info.header("content-type"),
+        "application/json",
+        "gates: content-type"
+    );
     let mut body = info.json();
     // Both depend on the build host; only that they are named is pinned.
     for key in ["OperatingSystemDisplayName", "SystemArchitecture"] {
         let value = body.as_object_mut().expect("object").remove(key);
         assert!(
             value.is_some_and(|value| value.as_str().is_some_and(|text| !text.is_empty())),
-            "{key} is named"
+            "gates: {key} is named"
         );
     }
     assert_shape(
@@ -346,7 +380,7 @@ async fn gates_and_system_routes() {
             "EncoderLocation": "NotFound",
             "TranscodingTempPath": "",
         }),
-        "$",
+        "gates.$",
     );
     // No host path reaches the answer, so no value starts with a slash.
     assert!(
@@ -355,7 +389,7 @@ async fn gates_and_system_routes() {
             .expect("object")
             .values()
             .all(|value| !value.as_str().unwrap_or("").starts_with('/')),
-        "a System/Info value is a path"
+        "gates: a System/Info value is a path"
     );
     // A trusted proxy (the app's peer here) that says https is believed.
     let forwarded = vec![
@@ -363,55 +397,45 @@ async fn gates_and_system_routes() {
         ("x-forwarded-host", "music.example"),
     ];
     let proxied = raw(
-        &rig,
+        rig,
         "GET",
         "/jellyfin/System/Info",
         forwarded,
-        Some(&auth),
+        Some(auth),
         None,
     )
     .await;
     assert_eq!(
         proxied.json()["LocalAddress"],
-        "https://music.example/jellyfin"
+        "https://music.example/jellyfin",
+        "gates: proxied LocalAddress"
     );
 
-    let quick = get(&rig, "/jellyfin/QuickConnect/Enabled", None).await;
+    let quick = get(rig, "/jellyfin/QuickConnect/Enabled", None).await;
     assert_eq!(
         (quick.status, quick.body.as_slice()),
-        (StatusCode::OK, &b"false"[..])
+        (StatusCode::OK, &b"false"[..]),
+        "gates: QuickConnect"
     );
     // Signing out needs sign-in, as on a real server, and ends nothing: the
     // token is the app password, which keeps working.
-    let anonymous = refused(&rig, "POST", "/jellyfin/Sessions/Logout", None, None).await;
-    assert_eq!(anonymous.bare(), (401, 0));
-    let logout = send(&rig, "POST", "/jellyfin/Sessions/Logout", Some(&auth), None).await;
-    assert_eq!(logout.bare(), (204, 0));
+    let anonymous = refused(rig, "POST", "/jellyfin/Sessions/Logout", None, None).await;
+    assert_eq!(anonymous.bare(), (401, 0), "gates: anonymous logout");
+    let logout = send(rig, "POST", "/jellyfin/Sessions/Logout", Some(auth), None).await;
+    assert_eq!(logout.bare(), (204, 0), "gates: logout");
     assert_eq!(
-        get(&rig, "/jellyfin/Users/Me", Some(&auth)).await.status,
-        StatusCode::OK
+        get(rig, "/jellyfin/Users/Me", Some(auth)).await.status,
+        StatusCode::OK,
+        "gates: Users/Me after logout"
     );
-
-    // Turned off in Settings: every route 404s with an empty body, signed
-    // in or not.
-    set_jellyfin(&rig, false).await;
-    for (uri, header) in [
-        ("/jellyfin/System/Info/Public", None),
-        ("/jellyfin/Items", Some(auth.as_str())),
-    ] {
-        assert_eq!(get(&rig, uri, header).await.bare(), (404, 0), "{uri}");
-    }
-    rig.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn login_echoes_the_app_password_and_users_me_matches() {
-    let rig = CompatApp::start("jf-login").await;
+async fn phase_login_echoes_the_app_password_and_users_me_matches(rig: &CompatApp, auth: &str) {
     let login = "/jellyfin/Users/AuthenticateByName";
     // Finamp sends an undocumented `UserId`; the lenient decode accepts it.
     let body = json!({"Username": PLAYER, "Pw": rig.secret, "UserId": "zzz"});
-    let echo = send(&rig, "POST", login, None, Some(body)).await;
-    assert_eq!(echo.status, StatusCode::OK);
+    let echo = send(rig, "POST", login, None, Some(body)).await;
+    assert_eq!(echo.status, StatusCode::OK, "login");
     let echo = echo.json();
     assert_shape(
         &echo,
@@ -454,53 +478,57 @@ async fn login_echoes_the_app_password_and_users_me_matches() {
             },
             "ServerId": server_id(),
         }),
-        "$",
+        "login.$",
     );
 
     // Client, device and version facts from the header land in SessionInfo.
     let header = "MediaBrowser Client=\"Jellify\", Device=\"Pixel\", DeviceId=\"abc\", \
                   Version=\"1.2.3\", Token=\"unused\"";
     let body = json!({"Username": PLAYER, "Pw": rig.secret});
-    let jellify = send(&rig, "POST", login, Some(header), Some(body))
+    let jellify = send(rig, "POST", login, Some(header), Some(body))
         .await
         .json();
-    assert_eq!(jellify["SessionInfo"]["Client"], "Jellify");
-    assert_eq!(jellify["SessionInfo"]["DeviceName"], "Pixel");
-    assert_eq!(jellify["SessionInfo"]["DeviceId"], "abc");
-    assert_eq!(jellify["SessionInfo"]["ApplicationVersion"], "1.2.3");
+    assert_eq!(jellify["SessionInfo"]["Client"], "Jellify", "login");
+    assert_eq!(jellify["SessionInfo"]["DeviceName"], "Pixel", "login");
+    assert_eq!(jellify["SessionInfo"]["DeviceId"], "abc", "login");
     assert_eq!(
-        jellify["SessionInfo"]["Capabilities"]["SupportsPersistentIdentifier"],
-        true
+        jellify["SessionInfo"]["ApplicationVersion"], "1.2.3",
+        "login"
+    );
+    assert_eq!(
+        jellify["SessionInfo"]["Capabilities"]["SupportsPersistentIdentifier"], true,
+        "login"
     );
 
     // A wrong app password and the account password both fail; no body is
     // a 400.
     for pw in ["nope".to_owned(), format!("{PLAYER}-password-1234")] {
         let body = json!({"Username": PLAYER, "Pw": pw});
-        let reply = refused(&rig, "POST", login, None, Some(body)).await;
-        assert_eq!(reply.bare(), (401, 0), "{pw}");
+        let reply = refused(rig, "POST", login, None, Some(body)).await;
+        assert_eq!(reply.bare(), (401, 0), "login refused: {pw}");
     }
     assert_eq!(
-        send(&rig, "POST", login, None, None).await.status,
-        StatusCode::BAD_REQUEST
+        send(rig, "POST", login, None, None).await.status,
+        StatusCode::BAD_REQUEST,
+        "login empty body"
     );
 
     // `/Users/Me` and `/Users/{any id}` both answer the caller, equal to
     // the login echo's User but for the two dates, which move.
-    let auth = finamp(&rig.secret);
     let mut signed_in = echo["User"].clone();
     for date in ["LastLoginDate", "LastActivityDate"] {
         signed_in[date] = json!("__ISO_NET__");
     }
     for uri in ["/jellyfin/Users/Me", "/jellyfin/Users/someone-else"] {
-        assert_shape(&json(&rig, uri, &auth).await, &signed_in, uri);
+        assert_shape(
+            &json(rig, uri, auth).await,
+            &signed_in,
+            &format!("login.{uri}"),
+        );
     }
-    rig.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn browse_query_dialects() {
-    let rig = CompatApp::start("jf-browse").await;
+async fn phase_browse_query_dialects(rig: &CompatApp, auth: &str) {
     // Give One a second genre the way a scan writes a two-genre tag.
     rig.app
         .seed(
@@ -515,7 +543,6 @@ async fn browse_query_dialects() {
              UPDATE library_catalog_revision SET value = value + 1;",
         )
         .await;
-    let auth = finamp(&rig.secret);
     let names = |page: &Value| -> Vec<String> {
         let items = page.get("Items").unwrap_or(page);
         items
@@ -525,18 +552,18 @@ async fn browse_query_dialects() {
             .map(|item| item["Name"].as_str().unwrap_or_default().to_owned())
             .collect()
     };
-    let airbag = track_id(&rig, &auth, "Airbag").await;
-    let one_song = track_id(&rig, &auth, "One").await;
-    let ok_computer = album_id(&rig, &auth, "OK Computer").await;
-    let achtung_baby = album_id(&rig, &auth, "Achtung Baby").await;
-    let guest = artist_id(&rig, &auth, "Artist One").await;
-    let radiohead = artist_id(&rig, &auth, "Radiohead").await;
-    let views = json(&rig, "/jellyfin/UserViews", &auth).await;
+    let airbag = track_id(rig, auth, "Airbag").await;
+    let one_song = track_id(rig, auth, "One").await;
+    let ok_computer = album_id(rig, auth, "OK Computer").await;
+    let achtung_baby = album_id(rig, auth, "Achtung Baby").await;
+    let guest = artist_id(rig, auth, "Artist One").await;
+    let radiohead = artist_id(rig, auth, "Radiohead").await;
+    let views = json(rig, "/jellyfin/UserViews", auth).await;
     let library = views["Items"][0]["Id"]
         .as_str()
         .expect("view id")
         .to_owned();
-    play(&rig, &auth, &airbag).await;
+    play(rig, auth, &airbag).await;
 
     let none = "f".repeat(32);
     let newest_year_first = vec![
@@ -642,9 +669,9 @@ async fn browse_query_dialects() {
         (format!("/jellyfin/Items/{none}/Similar"), vec![]),
     ];
     for (uri, expected) in cases {
-        let page = json(&rig, &uri, &auth).await;
+        let page = json(rig, &uri, auth).await;
         if uri.contains("Latest") {
-            assert!(page.is_array(), "{uri}: Latest is a bare array");
+            assert!(page.is_array(), "browse: {uri}: Latest is a bare array");
         }
         let items = page["Items"].as_array().or(page.as_array());
         for artist in items
@@ -652,55 +679,59 @@ async fn browse_query_dialects() {
             .flatten()
             .filter(|item| item["Type"] == "MusicArtist")
         {
-            assert_ne!(artist["ChildCount"], 0, "{uri}: an empty artist is listed");
+            assert_ne!(
+                artist["ChildCount"], 0,
+                "browse: {uri}: an empty artist is listed"
+            );
         }
         let mut got = names(&page);
         if uri.contains("Similar") || uri.contains("InstantMix") {
             got.sort();
             let mut want: Vec<String> = expected.iter().map(|s| (*s).to_owned()).collect();
             want.sort();
-            assert_eq!(got, want, "{uri}");
+            assert_eq!(got, want, "browse: {uri}");
         } else {
-            assert_eq!(got, expected, "{uri}");
+            assert_eq!(got, expected, "browse: {uri}");
         }
     }
     // Asked for no total, the page's length is sent in its place, as
     // Jellyfin 10.10.6 does; asked for one, it is every match.
     for (types, every) in [("MusicAlbum", 5), ("Audio", 6)] {
         let uri = format!("/jellyfin/Items?IncludeItemTypes={types}&StartIndex=1&Limit=2");
-        let counted = json(&rig, &uri, &auth).await;
-        assert_eq!(counted["TotalRecordCount"], every, "{uri}");
+        let counted = json(rig, &uri, auth).await;
+        assert_eq!(counted["TotalRecordCount"], every, "browse: {uri}");
         let uri = format!("{uri}&EnableTotalRecordCount=false");
-        let uncounted = json(&rig, &uri, &auth).await;
-        assert_eq!(names(&uncounted), names(&counted), "{uri}");
-        assert_eq!(uncounted["TotalRecordCount"], 2, "{uri}");
-        assert_eq!(uncounted["StartIndex"], 1, "{uri}");
+        let uncounted = json(rig, &uri, auth).await;
+        assert_eq!(names(&uncounted), names(&counted), "browse: {uri}");
+        assert_eq!(uncounted["TotalRecordCount"], 2, "browse: {uri}");
+        assert_eq!(uncounted["StartIndex"], 1, "browse: {uri}");
     }
     // Latest is a bare array of albums, newest first; under the library it
     // is the same list, and Limit bounds it.
-    let latest = json(&rig, "/jellyfin/Items/Latest", &auth).await;
+    let latest = json(rig, "/jellyfin/Items/Latest", auth).await;
     let mut all = names(&latest);
-    assert!(latest.is_array(), "Latest is a bare array");
+    assert!(latest.is_array(), "browse: Latest is a bare array");
     assert_eq!(
         names(
             &json(
-                &rig,
+                rig,
                 &format!("/jellyfin/Items/Latest?ParentId={library}"),
-                &auth
+                auth
             )
             .await
         ),
-        all
+        all,
+        "browse: Latest under library"
     );
-    let one = json(&rig, "/jellyfin/Users/x/Items/Latest?Limit=1", &auth).await;
-    assert!(one.is_array(), "Latest is a bare array");
-    assert_eq!(names(&one), all[..1]);
+    let one = json(rig, "/jellyfin/Users/x/Items/Latest?Limit=1", auth).await;
+    assert!(one.is_array(), "browse: Latest is a bare array");
+    assert_eq!(names(&one), all[..1], "browse: Latest Limit=1");
     all.sort();
-    assert_eq!(all, by_name);
+    assert_eq!(all, by_name, "browse: Latest names");
 
     // Manet boots on these: the music view and the filter lists.
-    assert_eq!(views["Items"][0]["CollectionType"], "music");
-    let filters = json(&rig, "/jellyfin/Items/Filters", &auth).await;
+    assert_eq!(views["Items"][0]["CollectionType"], "music", "browse: view");
+    let filters = json(rig, "/jellyfin/Items/Filters", auth).await;
     assert_eq!(
         filters,
         json!({
@@ -708,15 +739,16 @@ async fn browse_query_dialects() {
             "Tags": [],
             "OfficialRatings": [],
             "Years": [1991, 1997, 1998, 2001, 2015],
-        })
+        }),
+        "browse: Filters"
     );
     // Multi-genre album and track both carry all split genres in Genres and GenreItems.
     for (label, id) in [("album", &achtung_baby), ("track", &one_song)] {
-        let item = json(&rig, &format!("/jellyfin/Items/{id}"), &auth).await;
+        let item = json(rig, &format!("/jellyfin/Items/{id}"), auth).await;
         assert_eq!(
             item["Genres"],
             json!(["Rock", "Shoegaze"]),
-            "{label}: {item}"
+            "browse {label}: {item}"
         );
         let item_genres: Vec<&str> = item["GenreItems"]
             .as_array()
@@ -724,25 +756,24 @@ async fn browse_query_dialects() {
             .iter()
             .map(|g| g["Name"].as_str().expect("genre name"))
             .collect();
-        assert_eq!(item_genres, ["Rock", "Shoegaze"], "{label}: {item}");
+        assert_eq!(item_genres, ["Rock", "Shoegaze"], "browse {label}: {item}");
     }
     // .NET "O" dates keep seven fractional digits even on whole seconds.
-    let album = json(&rig, &format!("/jellyfin/Items/{ok_computer}"), &auth).await;
+    let album = json(rig, &format!("/jellyfin/Items/{ok_computer}"), auth).await;
     let created = album["DateCreated"].as_str().expect("DateCreated");
-    assert!(is_net_date(created), "{created}");
+    assert!(is_net_date(created), "browse: {created}");
     // Unknown ids and genre ids (a genre is no item) 404 with the
     // problem object.
-    let genres = json(&rig, "/jellyfin/Genres", &auth).await;
+    let genres = json(rig, "/jellyfin/Genres", auth).await;
     let genre = genres["Items"][0]["Id"]
         .as_str()
         .expect("genre id")
         .to_owned();
     for id in [none, genre] {
-        let reply = get(&rig, &format!("/jellyfin/Items/{id}"), Some(&auth)).await;
-        assert_eq!(reply.status, StatusCode::NOT_FOUND, "{id}");
-        assert_eq!(reply.json()["title"], "Not Found", "{id}");
+        let reply = get(rig, &format!("/jellyfin/Items/{id}"), Some(auth)).await;
+        assert_eq!(reply.status, StatusCode::NOT_FOUND, "browse 404: {id}");
+        assert_eq!(reply.json()["title"], "Not Found", "browse 404: {id}");
     }
-    rig.stop().await;
 }
 
 /// Once sound analysis covers the library, Similar and both InstantMix
@@ -751,10 +782,7 @@ async fn browse_query_dialects() {
 /// their tracks. Airbag sits at 0 degrees with the rest around it
 /// (Paranoid Android far off), so every seed walks the same way. An unknown
 /// id is still an empty result.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn similar_and_instant_mix_answer_by_sound() {
-    let rig = CompatApp::start("jf-sound").await;
-    let auth = finamp(&rig.secret);
+async fn phase_similar_and_instant_mix_answer_by_sound(rig: &CompatApp, auth: &str) {
     for (title, degrees) in [
         ("Airbag", 0.0),
         ("Teardrop", 5.0),
@@ -766,9 +794,9 @@ async fn similar_and_instant_mix_answer_by_sound() {
         rig.plant_sound(title, degrees).await;
     }
     rig.set_sound_analysis(true).await;
-    let airbag = track_id(&rig, &auth, "Airbag").await;
-    let ok_computer = album_id(&rig, &auth, "OK Computer").await;
-    let radiohead = artist_id(&rig, &auth, "Radiohead").await;
+    let airbag = track_id(rig, auth, "Airbag").await;
+    let ok_computer = album_id(rig, auth, "OK Computer").await;
+    let radiohead = artist_id(rig, auth, "Radiohead").await;
     let walked = ["Teardrop", "Song A", "One", "桃源へ"];
     for uri in [
         format!("/jellyfin/Items/{airbag}/Similar"),
@@ -776,36 +804,36 @@ async fn similar_and_instant_mix_answer_by_sound() {
         format!("/jellyfin/Items/{ok_computer}/InstantMix"),
         format!("/jellyfin/Artists/{radiohead}/InstantMix"),
     ] {
-        let page = json(&rig, &uri, &auth).await;
+        let page = json(rig, &uri, auth).await;
         let got: Vec<&str> = page["Items"]
             .as_array()
             .expect("items")
             .iter()
             .map(|item| item["Name"].as_str().expect("name"))
             .collect();
-        assert_eq!(got, walked, "{uri}");
+        assert_eq!(got, walked, "sound: {uri}");
     }
     let limited = json(
-        &rig,
+        rig,
         &format!("/jellyfin/Items/{airbag}/InstantMix?Limit=2"),
-        &auth,
+        auth,
     )
     .await;
-    assert_eq!(limited["Items"].as_array().map(Vec::len), Some(2));
+    assert_eq!(
+        limited["Items"].as_array().map(Vec::len),
+        Some(2),
+        "sound: Limit=2"
+    );
     let none = "f".repeat(32);
-    let empty = json(&rig, &format!("/jellyfin/Items/{none}/InstantMix"), &auth).await;
-    assert_eq!(empty["Items"], json!([]), "{empty}");
-    rig.stop().await;
+    let empty = json(rig, &format!("/jellyfin/Items/{none}/InstantMix"), auth).await;
+    assert_eq!(empty["Items"], json!([]), "sound: {empty}");
 }
 
 /// An artist matched to MusicBrainz sends that id as `MusicBrainzArtist`,
 /// on the artist and on its tracks. (An album's ids are pinned by
 /// `an_album_sends_the_accepted_ids_else_its_tags`.)
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_identified_artist_sends_its_musicbrainz_id() {
+async fn phase_an_identified_artist_sends_its_musicbrainz_id(rig: &CompatApp, auth: &str) {
     const MBID: &str = "a74b1b7f-71a5-4011-9441-d0b5e4122711";
-    let rig = CompatApp::start("jf-artist-id").await;
-    let auth = finamp(&rig.secret);
     let local: String = rig
         .app
         .db()
@@ -826,75 +854,85 @@ async fn an_identified_artist_sends_its_musicbrainz_id() {
         )
         .await;
 
-    let artists = json(&rig, "/jellyfin/Artists", &auth).await;
+    let artists = json(rig, "/jellyfin/Artists", auth).await;
     let radiohead = named(&artists["Items"], "Name", "Radiohead");
     assert_eq!(
         radiohead["ProviderIds"],
         json!({"MusicBrainzArtist": MBID}),
-        "{radiohead}"
+        "artist_mbid: {radiohead}"
     );
-    let airbag = track_id(&rig, &auth, "Airbag").await;
-    let track = json(&rig, &format!("/jellyfin/Items/{airbag}"), &auth).await;
-    assert_eq!(track["ProviderIds"]["MusicBrainzArtist"], MBID, "{track}");
-    rig.stop().await;
+    let airbag = track_id(rig, auth, "Airbag").await;
+    let track = json(rig, &format!("/jellyfin/Items/{airbag}"), auth).await;
+    assert_eq!(
+        track["ProviderIds"]["MusicBrainzArtist"], MBID,
+        "artist_mbid: {track}"
+    );
 }
 
 /// Pictures open without credentials; a miss names the item. An artist with
 /// no MusicBrainz link shows the mosaic of their albums' art.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn images_serve_anonymously() {
+async fn phase_images_serve_anonymously(rig: &CompatApp, auth: &str) {
     use crate::compat_subsonic_library::{GREEN, RED, assert_quadrants, two_covers_for_radiohead};
-    let rig = CompatApp::start("jf-images").await;
-    let auth = finamp(&rig.secret);
-    let views = json(&rig, "/jellyfin/UserViews", &auth).await;
+    let views = json(rig, "/jellyfin/UserViews", auth).await;
     let library_id = views["Items"][0]["Id"].as_str().expect("view id");
     let library = get(
-        &rig,
+        rig,
         &format!("/jellyfin/Items/{library_id}/Images/Primary"),
         None,
     )
     .await;
     assert_eq!(
         (library.status, library.header("content-type")),
-        (StatusCode::OK, "image/png")
+        (StatusCode::OK, "image/png"),
+        "images: library primary"
     );
     // Asked for without a tag, as Finamp asks, a picture is kept a day.
-    assert_eq!(library.header("cache-control"), "public, max-age=86400");
-    assert!(library.body.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert_eq!(
+        library.header("cache-control"),
+        "public, max-age=86400",
+        "images: cache-control"
+    );
+    assert!(
+        library.body.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "images: png"
+    );
 
     // A miss is a 404 with no placeholder (unlike Subsonic), and an album
     // or artist miss names the item. Only Primary serves.
-    let mezzanine = album_id(&rig, &auth, "Mezzanine").await;
-    let massive = artist_id(&rig, &auth, "Massive Attack").await;
+    let mezzanine = album_id(rig, auth, "Mezzanine").await;
+    let massive = artist_id(rig, auth, "Massive Attack").await;
     for (id, name) in [(&mezzanine, "Mezzanine"), (&massive, "Massive Attack")] {
-        let reply = get(&rig, &format!("/jellyfin/Items/{id}/Images/Primary"), None).await;
-        assert_eq!(reply.status, StatusCode::NOT_FOUND, "{name}");
+        let reply = get(rig, &format!("/jellyfin/Items/{id}/Images/Primary"), None).await;
+        assert_eq!(reply.status, StatusCode::NOT_FOUND, "images miss: {name}");
         assert_eq!(
             reply.json(),
             json!(format!("{name} does not have an image of type Primary")),
-            "{name}"
+            "images miss: {name}"
         );
     }
     let backdrop = get(
-        &rig,
+        rig,
         &format!("/jellyfin/Items/{mezzanine}/Images/Backdrop"),
         None,
     )
     .await;
-    assert_eq!(backdrop.bare(), (404, 0));
+    assert_eq!(backdrop.bare(), (404, 0), "images: Backdrop");
 
     // An artist with no MusicBrainz link advertises a picture when their
     // albums have art, and it is the mosaic the web UI shows, at the bucket
     // the size asks for. One with no art advertises none.
-    two_covers_for_radiohead(&rig).await;
-    let artists = json(&rig, "/jellyfin/Artists", &auth).await;
+    two_covers_for_radiohead(rig).await;
+    let artists = json(rig, "/jellyfin/Artists", auth).await;
     let radiohead = named(&artists["Items"], "Name", "Radiohead");
-    assert!(radiohead["ImageTags"]["Primary"].is_string(), "{radiohead}");
+    assert!(
+        radiohead["ImageTags"]["Primary"].is_string(),
+        "images mosaic: {radiohead}"
+    );
     let massive = named(&artists["Items"], "Name", "Massive Attack");
-    assert_eq!(massive["ImageTags"], json!({}), "{massive}");
+    assert_eq!(massive["ImageTags"], json!({}), "images bare: {massive}");
     let id = radiohead["Id"].as_str().expect("artist id");
     let reply = get(
-        &rig,
+        rig,
         &format!("/jellyfin/Items/{id}/Images/Primary?fillWidth=200"),
         None,
     )
@@ -902,10 +940,9 @@ async fn images_serve_anonymously() {
     assert_eq!(
         (reply.status, reply.header("content-type")),
         (StatusCode::OK, "image/jpeg"),
-        "mosaic"
+        "images mosaic"
     );
     assert_quadrants(&reply.body, 250, [RED, GREEN, GREEN, RED]);
-    rig.stop().await;
 }
 
 /// A library or id read that fails is a server error with an empty body,
@@ -1045,28 +1082,32 @@ async fn favorite_dialects_and_played_markers() {
 
 /// Audio routes without ffmpeg: every accepted request streams the
 /// file as it is, whatever container, codec or ceiling the app asks for.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn audio_routes_stream_direct_while_transcoding_is_off() {
-    let rig = CompatApp::start("jf-audio").await;
-    let auth = finamp(&rig.secret);
-    let one = track_id(&rig, &auth, "One").await;
-    let ok_computer = album_id(&rig, &auth, "OK Computer").await;
+async fn phase_audio_routes_stream_direct_while_transcoding_is_off(rig: &CompatApp, auth: &str) {
+    let one = track_id(rig, auth, "One").await;
+    let ok_computer = album_id(rig, auth, "OK Computer").await;
     let file = rig.file("one");
     let audio = |tail: &str| format!("/jellyfin/Audio/{one}/{tail}");
     // No credential at all: 401, so nobody streams or transcodes anonymously.
-    let anonymous = refused(&rig, "GET", &audio("stream.mp3?static=true"), None, None).await;
-    assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
+    let anonymous = refused(rig, "GET", &audio("stream.mp3?static=true"), None, None).await;
+    assert_eq!(
+        anonymous.status,
+        StatusCode::UNAUTHORIZED,
+        "audio: anonymous"
+    );
     // Headerless players carry the token as `api_key`, the way PlaybackInfo
     // hands out its URLs.
     let direct = get(
-        &rig,
+        rig,
         &audio(&format!("stream.mp3?static=true&api_key={}", rig.secret)),
         None,
     )
     .await;
-    assert_eq!(direct.status, StatusCode::OK);
-    assert!(direct.headers.get("content-encoding").is_none());
-    assert!(direct.body == file, "stream serves another file");
+    assert_eq!(direct.status, StatusCode::OK, "audio: direct");
+    assert!(
+        direct.headers.get("content-encoding").is_none(),
+        "audio: encoding"
+    );
+    assert!(direct.body == file, "audio: stream serves another file");
 
     // Unknown tails and non-track ids 404 on GET and HEAD alike.
     for (method, uri) in [
@@ -1074,8 +1115,8 @@ async fn audio_routes_stream_direct_while_transcoding_is_off() {
         ("HEAD", audio("bogus")),
         ("GET", format!("/jellyfin/Audio/{ok_computer}/stream")),
     ] {
-        let reply = send(&rig, method, &uri, Some(&auth), None).await;
-        assert_eq!(reply.bare(), (404, 0), "{method} {uri}");
+        let reply = send(rig, method, &uri, Some(auth), None).await;
+        assert_eq!(reply.bare(), (404, 0), "audio: {method} {uri}");
     }
 
     for tail in [
@@ -1084,102 +1125,111 @@ async fn audio_routes_stream_direct_while_transcoding_is_off() {
         "universal?Container=ogg&AudioCodec=opus",
         "stream?audioBitRate=64000",
     ] {
-        let reply = get(&rig, &audio(tail), Some(&auth)).await;
-        assert_eq!(reply.status, StatusCode::OK, "{tail}");
-        assert!(reply.body == file, "{tail} serves another file");
+        let reply = get(rig, &audio(tail), Some(auth)).await;
+        assert_eq!(reply.status, StatusCode::OK, "audio: {tail}");
+        assert!(reply.body == file, "audio: {tail} serves another file");
     }
-    rig.stop().await;
 }
 
 /// Finamp 1.0.1: direct play and downloads via `/Items/{id}/File`,
 /// transcoded downloads via `/Audio/{id}/Universal` (capital U), and
 /// transcoded playback via the HLS playlist, which is not offered while
 /// the app has no ffmpeg.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn finamp_file_universal_and_hls_routes() {
-    let rig = CompatApp::start("jf-finamp-routes").await;
-    let auth = finamp(&rig.secret);
-    let one = track_id(&rig, &auth, "One").await;
+async fn phase_finamp_file_universal_and_hls_routes(rig: &CompatApp, auth: &str) {
+    let one = track_id(rig, auth, "One").await;
     let size = rig.file("one").len();
     let file = format!("/jellyfin/Items/{one}/File?ApiKey={}", rig.secret);
-    let direct = get(&rig, &file, None).await;
-    assert_eq!(direct.bare(), (200, size));
-    assert_eq!(direct.header("accept-ranges"), "bytes");
-    let head = send(&rig, "HEAD", &file, None, None).await;
-    assert_eq!(head.bare(), (200, 0));
-    assert_eq!(head.header("content-length"), size.to_string());
+    let direct = get(rig, &file, None).await;
+    assert_eq!(direct.bare(), (200, size), "finamp: File");
+    assert_eq!(
+        direct.header("accept-ranges"),
+        "bytes",
+        "finamp: accept-ranges"
+    );
+    let head = send(rig, "HEAD", &file, None, None).await;
+    assert_eq!(head.bare(), (200, 0), "finamp: HEAD File");
+    assert_eq!(
+        head.header("content-length"),
+        size.to_string(),
+        "finamp: HEAD length"
+    );
     let anonymous = refused(
-        &rig,
+        rig,
         "GET",
         &format!("/jellyfin/Items/{one}/File"),
         None,
         None,
     )
     .await;
-    assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        anonymous.status,
+        StatusCode::UNAUTHORIZED,
+        "finamp: anonymous File"
+    );
 
     let audio = |tail: &str| format!("/jellyfin/Audio/{one}/{tail}");
     let universal = get(
-        &rig,
+        rig,
         &audio(&format!("Universal?Container=mp3&ApiKey={}", rig.secret)),
         None,
     )
     .await;
-    assert_eq!(universal.bare(), (200, size));
+    assert_eq!(universal.bare(), (200, size), "finamp: Universal");
 
     let query = format!(
         "audioCodec=aac&segmentContainer=ts&audioBitRate=128000&ApiKey={}",
         rig.secret
     );
-    let playlist = get(&rig, &audio(&format!("main.m3u8?{query}")), None).await;
-    assert_eq!(playlist.status, StatusCode::NOT_FOUND);
-    rig.stop().await;
+    let playlist = get(rig, &audio(&format!("main.m3u8?{query}")), None).await;
+    assert_eq!(playlist.status, StatusCode::NOT_FOUND, "finamp: HLS");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn playback_info_urls_play_and_transcode_fields_follow_policy() {
-    let rig = CompatApp::start("jf-playback-info").await;
-    let auth = finamp(&rig.secret);
-    let one = track_id(&rig, &auth, "One").await;
+async fn phase_playback_info_urls_play_and_transcode_fields_follow_policy(
+    rig: &CompatApp,
+    auth: &str,
+) {
+    let one = track_id(rig, auth, "One").await;
     let info_uri = format!("/jellyfin/Items/{one}/PlaybackInfo");
     // The advertised direct URL plays with no auth header (Jellify, Manet).
-    let info = json(&rig, &info_uri, &auth).await;
+    let info = json(rig, &info_uri, auth).await;
     let source = &info["MediaSources"][0];
-    assert!(source.get("TranscodingUrl").is_none(), "{source}");
+    assert!(
+        source.get("TranscodingUrl").is_none(),
+        "playback_info: {source}"
+    );
     let url = source["DirectStreamUrl"].as_str().expect("direct url");
     let path = url.strip_prefix("http://test.local").expect("origin");
-    let played = get(&rig, path, None).await;
-    assert_eq!(played.bare(), (200, rig.file("one").len()));
+    let played = get(rig, path, None).await;
+    assert_eq!(
+        played.bare(),
+        (200, rig.file("one").len()),
+        "playback_info: direct url"
+    );
 
     // Without ffmpeg a low ceiling, in the query or in a POST body
     // (where Finamp's `UserId` is tolerated), still adds no transcoding
     // fields.
-    let low = json(
-        &rig,
-        &format!("{info_uri}?maxStreamingBitrate=64000"),
-        &auth,
-    )
-    .await;
+    let low = json(rig, &format!("{info_uri}?maxStreamingBitrate=64000"), auth).await;
     assert!(
         low["MediaSources"][0].get("TranscodingUrl").is_none(),
-        "{low}"
+        "playback_info: {low}"
     );
     let body = json!({"MaxStreamingBitrate": 64000, "UserId": "zzz"});
-    let posted = send(&rig, "POST", &info_uri, Some(&auth), Some(body)).await;
-    assert_eq!(posted.status, StatusCode::OK);
+    let posted = send(rig, "POST", &info_uri, Some(auth), Some(body)).await;
+    assert_eq!(posted.status, StatusCode::OK, "playback_info POST");
     assert!(
         posted.json()["MediaSources"][0]
             .get("TranscodingUrl")
             .is_none(),
-        "transcoding offered without ffmpeg"
+        "playback_info: transcoding offered without ffmpeg"
     );
 
     let unknown = format!("/jellyfin/Items/{}/PlaybackInfo", "c".repeat(32));
     assert_eq!(
-        get(&rig, &unknown, Some(&auth)).await.status,
-        StatusCode::NOT_FOUND
+        get(rig, &unknown, Some(auth)).await.status,
+        StatusCode::NOT_FOUND,
+        "playback_info unknown"
     );
-    rig.stop().await;
 }
 
 /// With an ffmpeg (the stand-in) and transcoding on: the user policy and
@@ -1574,19 +1624,31 @@ async fn stop_reports_record_how_each_playback_ended() {
         .as_str()
         .expect("song id")
         .to_owned();
-    let stop = |ignore: bool| {
+    let stop = |position_ms: i64, ignore: bool| {
         format!(
-            "reportPlayback?mediaId={airbag}&mediaType=song&positionMs=0&state=stopped\
+            "reportPlayback?mediaId={airbag}&mediaType=song&positionMs={position_ms}&state=stopped\
              &ignoreScrobble={ignore}"
         )
     };
-    ask(stop(true)).await;
+    // Subsonic scrobble never writes a playback event; reportPlayback always
+    // records how the playback ended, counting a play only when !ignoreScrobble
+    // and the native threshold is reached.
     ask(format!("scrobble?id={airbag}&submission=true")).await;
-    assert_eq!(playback_events(&rig).len(), 5, "neither records an event");
-    ask(stop(false)).await;
+    assert_eq!(playback_events(&rig).len(), 5, "scrobble records no event");
+    ask(stop(0, true)).await;
     assert_eq!(
         playback_events(&rig)[5],
-        event("Airbag", "subsonic", 0, "stopped", true)
+        event("Airbag", "subsonic", 0, "stopped", false)
+    );
+    ask(stop(0, false)).await;
+    assert_eq!(
+        playback_events(&rig)[6],
+        event("Airbag", "subsonic", 0, "stopped", false)
+    );
+    ask(stop(170_000, false)).await;
+    assert_eq!(
+        playback_events(&rig)[7],
+        event("Airbag", "subsonic", 170_000, "finished", true)
     );
     rig.stop().await;
 }
@@ -1704,36 +1766,32 @@ async fn playlists_create_add_move_remove() {
 /// One item at the older address, the one with a user id in the path,
 /// is the same item: the id is not read, the token decides whose library
 /// answers.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn token_transports_and_the_older_item_address() {
-    let rig = CompatApp::start("jf-tokens").await;
-    let auth = finamp(&rig.secret);
+async fn phase_token_transports_and_the_older_item_address(rig: &CompatApp, auth: &str) {
     let bad = refused(
-        &rig,
+        rig,
         "GET",
         "/jellyfin/Items",
         Some(&finamp("wrong-secret")),
         None,
     )
     .await;
-    assert_eq!(bad.bare(), (401, 0));
+    assert_eq!(bad.bare(), (401, 0), "tokens: bad token");
     let by_query = get(
-        &rig,
+        rig,
         &format!("/jellyfin/Items?api_key={}&Limit=0", rig.secret),
         None,
     )
     .await;
-    assert_eq!(by_query.status, StatusCode::OK);
+    assert_eq!(by_query.status, StatusCode::OK, "tokens: api_key query");
 
-    let airbag = track_id(&rig, &auth, "Airbag").await;
-    let newer = json(&rig, &format!("/jellyfin/Items/{airbag}"), &auth).await;
+    let airbag = track_id(rig, auth, "Airbag").await;
+    let newer = json(rig, &format!("/jellyfin/Items/{airbag}"), auth).await;
     for user in [rig.user_id.as_str(), "someone-else"] {
         let uri = format!("/jellyfin/Users/{user}/Items/{airbag}");
-        assert_eq!(json(&rig, &uri, &auth).await, newer, "{user}");
-        let anonymous = refused(&rig, "GET", &uri, None, None).await;
-        assert_eq!(anonymous.bare(), (401, 0), "{user}");
+        assert_eq!(json(rig, &uri, auth).await, newer, "tokens: {user}");
+        let anonymous = refused(rig, "GET", &uri, None, None).await;
+        assert_eq!(anonymous.bare(), (401, 0), "tokens unauth: {user}");
     }
-    rig.stop().await;
 }
 
 /// Point the app password `secret` at the token `token` instead, as one
@@ -1755,11 +1813,8 @@ async fn retoken(rig: &CompatApp, secret: &str, token: &str) {
 /// `%3D`, and both are the same token. The value is decoded once, and one
 /// that does not decode is refused. A `+` stays a plus and is never a
 /// space.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn query_tokens_are_percent_decoded_exactly_once() {
-    let rig = CompatApp::start("jf-query-tokens").await;
-    let auth = finamp(&rig.secret);
-    let one = track_id(&rig, &auth, "One").await;
+async fn phase_query_tokens_are_percent_decoded_exactly_once(rig: &CompatApp, auth: &str) {
+    let one = track_id(rig, auth, "One").await;
     let secret = rig.secret.clone();
     let bare = secret.strip_suffix('=').expect("an app password ends in =");
     let first = secret.chars().next().expect("first character");
@@ -1777,8 +1832,8 @@ async fn query_tokens_are_percent_decoded_exactly_once() {
             format!("{bare}%3d"),
             format!("%{:02X}{}%3D", u32::from(first), &bare[1..]),
         ] {
-            let reply = get(&rig, &play(key, &played), None).await;
-            assert_eq!(reply.status, StatusCode::OK, "{key}={played}");
+            let reply = get(rig, &play(key, &played), None).await;
+            assert_eq!(reply.status, StatusCode::OK, "query_tokens: {key}={played}");
         }
         let mut refusals = vec![
             "wrong-secret%3D".to_owned(),
@@ -1796,52 +1851,61 @@ async fn query_tokens_are_percent_decoded_exactly_once() {
             refusals.push(format!("{flipped}{}%3D", &bare[1..]));
         }
         for refused_token in refusals {
-            let reply = refused(&rig, "GET", &play(key, &refused_token), None, None).await;
+            let reply = refused(rig, "GET", &play(key, &refused_token), None, None).await;
             assert_eq!(
                 reply.status,
                 StatusCode::UNAUTHORIZED,
-                "{key}={refused_token}"
+                "query_tokens refused: {key}={refused_token}"
             );
         }
     }
     // A token in a header is taken as written.
     let header = refused(
-        &rig,
+        rig,
         "GET",
         "/jellyfin/Items?Limit=0",
         Some(&finamp(&format!("{bare}%3D"))),
         None,
     )
     .await;
-    assert_eq!(header.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        header.status,
+        StatusCode::UNAUTHORIZED,
+        "query_tokens header"
+    );
     // A query token that does not decode refuses the request, even beside
     // a header token that is good.
-    let beside = get(&rig, "/jellyfin/Items?Limit=0", Some(&auth)).await;
-    assert_eq!(beside.status, StatusCode::OK);
+    let beside = get(rig, "/jellyfin/Items?Limit=0", Some(auth)).await;
+    assert_eq!(beside.status, StatusCode::OK, "query_tokens beside ok");
     let beside = refused(
-        &rig,
+        rig,
         "GET",
         "/jellyfin/Items?Limit=0&api_key=%zz",
-        Some(&auth),
+        Some(auth),
         None,
     )
     .await;
-    assert_eq!(beside.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        beside.status,
+        StatusCode::UNAUTHORIZED,
+        "query_tokens beside bad"
+    );
 
     // Plus and space: the player's token becomes `d+s=`, the admin's
     // `d s=`.
-    retoken(&rig, &secret, "d+s=").await;
+    retoken(rig, &secret, "d+s=").await;
     let admin = rig.admin_secret().await;
-    retoken(&rig, &admin, "d s=").await;
+    retoken(rig, &admin, "d s=").await;
     for (token, name) in [
         ("d+s=", PLAYER),
         ("d%2Bs%3D", PLAYER),
         ("d%20s%3D", "admin"),
     ] {
-        let me = json_anonymous(&rig, &format!("/jellyfin/Users/Me?api_key={token}")).await;
-        assert_eq!(me["Name"], json!(name), "{token}");
+        let me = json_anonymous(rig, &format!("/jellyfin/Users/Me?api_key={token}")).await;
+        assert_eq!(me["Name"], json!(name), "query_tokens retoken: {token}");
     }
-    rig.stop().await;
+    retoken(rig, "d+s=", &secret).await;
+    retoken(rig, "d s=", &admin).await;
 }
 
 async fn json_anonymous(rig: &CompatApp, uri: &str) -> Value {
@@ -1906,11 +1970,8 @@ fn walk() -> Vec<(&'static str, String, Access, &'static str)> {
 
 /// Who may call a route is the table's access column and nothing else:
 /// with no token, every signed-in route answers an empty 401 and no public
-/// one does, and a method a route does not serve is a 405. With the API
-/// off, every route is the empty 404, a wrong method included, with no
-/// `Allow` to tell a real route from a missing one.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn every_route_is_public_or_signed_in_by_the_table() {
+/// one does, and a method a route does not serve is a 405.
+async fn phase_every_route_is_public_or_signed_in_by_the_table(rig: &CompatApp) {
     let mut public: Vec<(&str, &str)> = ROUTES
         .iter()
         .filter(|row| row.access == Access::Public)
@@ -1919,14 +1980,16 @@ async fn every_route_is_public_or_signed_in_by_the_table() {
     public.sort_unstable();
     let mut expected = PUBLIC.to_vec();
     expected.sort_unstable();
-    assert_eq!(public, expected, "the public rows of the route table");
+    assert_eq!(
+        public, expected,
+        "route_table: the public rows of the route table"
+    );
 
-    let rig = CompatApp::start("jf-route-walk").await;
     for (verb, path, access, template) in walk() {
         let from = walker_address();
         let headers = vec![("x-forwarded-for", from.as_str())];
-        let reply = raw(&rig, verb, &path, headers, None, None).await;
-        let what = format!("{verb} {path}");
+        let reply = raw(rig, verb, &path, headers, None, None).await;
+        let what = format!("route_table: {verb} {path}");
         match access {
             Access::SignedIn => assert_eq!(reply.bare(), (401, 0), "{what}"),
             Access::Public => {
@@ -1940,35 +2003,57 @@ async fn every_route_is_public_or_signed_in_by_the_table() {
         }
     }
     for path in ["/jellyfin/Users/Public", "/jellyfin/users/public"] {
-        let reply = get(&rig, path, None).await;
-        assert_eq!(reply.status, StatusCode::OK, "{path}");
-        assert_eq!(reply.json(), json!([]), "{path}");
+        let reply = get(rig, path, None).await;
+        assert_eq!(reply.status, StatusCode::OK, "route_table: {path}");
+        assert_eq!(reply.json(), json!([]), "route_table: {path}");
     }
     for (unserved, path) in unserved_methods() {
         let from = walker_address();
         let headers = vec![("x-forwarded-for", from.as_str())];
-        let reply = raw(&rig, unserved, &path, headers, None, None).await;
-        let what = format!("{unserved} {path}");
+        let reply = raw(rig, unserved, &path, headers, None, None).await;
+        let what = format!("route_table unserved: {unserved} {path}");
         assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED, "{what}");
     }
+}
 
-    set_jellyfin(&rig, false).await;
+/// Turned off in Settings, every Jellyfin route 404s with an empty body,
+/// signed in or not, a wrong method included, with CORS and no `Allow`.
+async fn phase_disabled_jellyfin_api(rig: &CompatApp, auth: &str) {
+    assert_eq!(
+        get(rig, "/jellyfin/Users/Me", Some(auth)).await.status,
+        StatusCode::OK,
+        "disabled_api precondition: auth is valid while Jellyfin is on"
+    );
+    set_jellyfin(rig, false).await;
+    for (uri, header) in [
+        ("/jellyfin/System/Info/Public", None),
+        ("/jellyfin/Items", Some(auth)),
+    ] {
+        assert_eq!(
+            get(rig, uri, header).await.bare(),
+            (404, 0),
+            "disabled_api: {uri}"
+        );
+    }
     for (verb, path, _, _) in walk() {
         let from = walker_address();
         let headers = vec![("x-forwarded-for", from.as_str())];
-        let reply = raw(&rig, verb, &path, headers, None, None).await;
-        assert_eq!(reply.bare(), (404, 0), "{verb} {path} with the API off");
+        let reply = raw(rig, verb, &path, headers, None, None).await;
+        assert_eq!(
+            reply.bare(),
+            (404, 0),
+            "disabled_api: {verb} {path} with the API off"
+        );
     }
     for (unserved, path) in unserved_methods() {
         let from = walker_address();
         let headers = vec![("x-forwarded-for", from.as_str())];
-        let reply = raw(&rig, unserved, &path, headers, None, None).await;
-        let what = format!("{unserved} {path} with the API off");
+        let reply = raw(rig, unserved, &path, headers, None, None).await;
+        let what = format!("disabled_api: {unserved} {path} with the API off");
         assert_eq!(reply.bare(), (404, 0), "{what}");
         assert_eq!(reply.header("access-control-allow-origin"), "*", "{what}");
         assert_eq!(reply.header("allow"), "", "{what}");
     }
-    rig.stop().await;
 }
 
 /// One method each template of the route table does not serve, with its
@@ -2715,5 +2800,710 @@ async fn multi_album_artist_ownership_and_credits_in_jellyfin() {
         );
     }
 
+    rig.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn started_bounded_start_time_and_favorites_filters_and_hls_head() {
+    let rig = CompatApp::transcoding("jf-favorites-hls-head").await;
+    let auth = finamp(&rig.secret);
+    let user = rig.user_id.clone();
+
+    let airbag = track_id(&rig, &auth, "Airbag").await;
+    let one = track_id(&rig, &auth, "One").await;
+    let ok_computer = album_id(&rig, &auth, "OK Computer").await;
+    let radiohead = artist_id(&rig, &auth, "Radiohead").await;
+
+    // 1. HEAD on Jellyfin HLS segment main.ts must answer 200 without spawning ffmpeg.
+    let hls_head = send(
+        &rig,
+        "HEAD",
+        &format!("/jellyfin/Audio/{airbag}/main.ts?AudioCodec=mp3&MaxStreamingBitrate=128000"),
+        Some(&auth),
+        None,
+    )
+    .await;
+    assert_eq!(
+        hls_head.status,
+        StatusCode::OK,
+        "HEAD on Jellyfin HLS main.ts must succeed: {:?}",
+        hls_head.headers
+    );
+    assert!(hls_head.body.is_empty());
+    assert_eq!(hls_head.header("accept-ranges"), "none");
+    assert!(
+        hls_head.headers.get("content-length").is_none(),
+        "HLS transcode HEAD must omit Content-Length: {:?}",
+        hls_head.headers
+    );
+    assert!(
+        rig.ffmpeg_runs("airbag").is_empty(),
+        "HEAD on main.ts must not spawn ffmpeg"
+    );
+
+    // 2. Favorite Airbag, One, OK Computer, and Radiohead, then test combined filters.
+    for id in [&airbag, &one, &ok_computer, &radiohead] {
+        let starred = send(
+            &rig,
+            "POST",
+            &format!("/jellyfin/Users/{user}/FavoriteItems/{id}"),
+            Some(&auth),
+            None,
+        )
+        .await;
+        assert_eq!(starred.status, StatusCode::OK, "star {id}");
+    }
+
+    let names = |body: &Value| -> Vec<String> {
+        body["Items"]
+            .as_array()
+            .expect("Items")
+            .iter()
+            .map(|i| i["Name"].as_str().expect("Name").to_owned())
+            .collect()
+    };
+
+    let by_artist = json(
+        &rig,
+        &format!("/jellyfin/Items?IncludeItemTypes=Audio&IsFavorite=true&ArtistIds={radiohead}"),
+        &auth,
+    )
+    .await;
+    assert_eq!(by_artist["TotalRecordCount"], 1, "{by_artist}");
+    assert_eq!(names(&by_artist), vec!["Airbag"]);
+
+    let by_search = json(
+        &rig,
+        "/jellyfin/Items?IncludeItemTypes=Audio&IsFavorite=true&SearchTerm=One",
+        &auth,
+    )
+    .await;
+    assert_eq!(by_search["TotalRecordCount"], 1, "{by_search}");
+    assert_eq!(names(&by_search), vec!["One"]);
+
+    let by_parent = json(
+        &rig,
+        &format!("/jellyfin/Items?IncludeItemTypes=Audio&IsFavorite=true&ParentId={ok_computer}"),
+        &auth,
+    )
+    .await;
+    assert_eq!(by_parent["TotalRecordCount"], 1, "{by_parent}");
+    assert_eq!(names(&by_parent), vec!["Airbag"]);
+
+    let sorted_asc = json(
+        &rig,
+        "/jellyfin/Items?IncludeItemTypes=Audio&IsFavorite=true&SortBy=SortName&SortOrder=Ascending",
+        &auth,
+    )
+    .await;
+    assert_eq!(names(&sorted_asc), vec!["Airbag", "One"]);
+
+    let sorted_desc = json(
+        &rig,
+        "/jellyfin/Items?IncludeItemTypes=Audio&IsFavorite=true&SortBy=SortName&SortOrder=Descending",
+        &auth,
+    )
+    .await;
+    assert_eq!(names(&sorted_desc), vec!["One", "Airbag"]);
+
+    let fav_artists_items = json(
+        &rig,
+        "/jellyfin/Items?IncludeItemTypes=MusicArtist&IsFavorite=true",
+        &auth,
+    )
+    .await;
+    assert_eq!(
+        fav_artists_items["TotalRecordCount"], 1,
+        "{fav_artists_items}"
+    );
+    assert_eq!(names(&fav_artists_items), vec!["Radiohead"]);
+
+    let fav_artists = json(&rig, "/jellyfin/Artists?IsFavorite=true", &auth).await;
+    assert_eq!(fav_artists["TotalRecordCount"], 1, "{fav_artists}");
+    assert_eq!(names(&fav_artists), vec!["Radiohead"]);
+
+    let fav_album_artists = json(
+        &rig,
+        "/jellyfin/Artists/AlbumArtists?IsFavorite=true",
+        &auth,
+    )
+    .await;
+    assert_eq!(
+        fav_album_artists["TotalRecordCount"], 1,
+        "{fav_album_artists}"
+    );
+    assert_eq!(names(&fav_album_artists), vec!["Radiohead"]);
+
+    let fav_genres = json(
+        &rig,
+        "/jellyfin/Items?IncludeItemTypes=MusicGenre&IsFavorite=true",
+        &auth,
+    )
+    .await;
+    assert_eq!(fav_genres["TotalRecordCount"], 0, "{fav_genres}");
+
+    // Favorite MusicAlbum + ArtistIds / SearchTerm filters.
+    let fav_albums = json(
+        &rig,
+        "/jellyfin/Items?IncludeItemTypes=MusicAlbum&IsFavorite=true",
+        &auth,
+    )
+    .await;
+    assert_eq!(fav_albums["TotalRecordCount"], 1, "{fav_albums}");
+    assert_eq!(names(&fav_albums), vec!["OK Computer"]);
+
+    let fav_albums_by_artist = json(
+        &rig,
+        &format!(
+            "/jellyfin/Items?IncludeItemTypes=MusicAlbum&IsFavorite=true&ArtistIds={radiohead}"
+        ),
+        &auth,
+    )
+    .await;
+    assert_eq!(
+        fav_albums_by_artist["TotalRecordCount"], 1,
+        "{fav_albums_by_artist}"
+    );
+    assert_eq!(names(&fav_albums_by_artist), vec!["OK Computer"]);
+
+    let fav_albums_search = json(
+        &rig,
+        "/jellyfin/Items?IncludeItemTypes=MusicAlbum&IsFavorite=true&SearchTerm=Computer",
+        &auth,
+    )
+    .await;
+    assert_eq!(
+        fav_albums_search["TotalRecordCount"], 1,
+        "{fav_albums_search}"
+    );
+    assert_eq!(names(&fav_albums_search), vec!["OK Computer"]);
+
+    let fav_albums_miss = json(
+        &rig,
+        "/jellyfin/Items?IncludeItemTypes=MusicAlbum&IsFavorite=true&SearchTerm=NoMatch",
+        &auth,
+    )
+    .await;
+    assert_eq!(fav_albums_miss["TotalRecordCount"], 0, "{fav_albums_miss}");
+
+    // Combined Filters=IsFavorite,IsPlayed and Filters=IsFavorite,IsUnplayed on tracks and albums.
+    let marked_airbag = send(
+        &rig,
+        "POST",
+        &format!("/jellyfin/Users/{user}/PlayedItems/{airbag}"),
+        Some(&auth),
+        None,
+    )
+    .await;
+    assert_eq!(marked_airbag.status, StatusCode::OK);
+
+    let fav_played = json(
+        &rig,
+        "/jellyfin/Items?IncludeItemTypes=Audio&Filters=IsFavorite,IsPlayed",
+        &auth,
+    )
+    .await;
+    assert_eq!(fav_played["TotalRecordCount"], 1, "{fav_played}");
+    assert_eq!(names(&fav_played), vec!["Airbag"]);
+
+    let fav_unplayed = json(
+        &rig,
+        "/jellyfin/Items?IncludeItemTypes=Audio&Filters=IsFavorite,IsUnplayed",
+        &auth,
+    )
+    .await;
+    assert_eq!(fav_unplayed["TotalRecordCount"], 1, "{fav_unplayed}");
+    assert_eq!(names(&fav_unplayed), vec!["One"]);
+
+    let marked_album = send(
+        &rig,
+        "POST",
+        &format!("/jellyfin/Users/{user}/PlayedItems/{ok_computer}"),
+        Some(&auth),
+        None,
+    )
+    .await;
+    assert_eq!(marked_album.status, StatusCode::OK);
+
+    let fav_albums_played = json(
+        &rig,
+        "/jellyfin/Items?IncludeItemTypes=MusicAlbum&Filters=IsFavorite,IsPlayed",
+        &auth,
+    )
+    .await;
+    assert_eq!(
+        fav_albums_played["TotalRecordCount"], 1,
+        "{fav_albums_played}"
+    );
+    assert_eq!(names(&fav_albums_played), vec!["OK Computer"]);
+
+    let fav_albums_unplayed = json(
+        &rig,
+        "/jellyfin/Items?IncludeItemTypes=MusicAlbum&Filters=IsFavorite,IsUnplayed",
+        &auth,
+    )
+    .await;
+    assert_eq!(
+        fav_albums_unplayed["TotalRecordCount"], 0,
+        "{fav_albums_unplayed}"
+    );
+
+    // 3. Direct Jellyfin stream carries private, no-cache and honors If-None-Match -> 304.
+    let stream_uri = format!("/jellyfin/Audio/{airbag}/stream?static=true");
+    let first = get(&rig, &stream_uri, Some(&auth)).await;
+    assert_eq!(first.status, StatusCode::OK);
+    assert_eq!(first.header("cache-control"), "private, no-cache");
+    let etag = first.header("etag").to_owned();
+    assert!(!etag.is_empty(), "direct stream must carry ETag");
+    let revalidated = raw(
+        &rig,
+        "GET",
+        &stream_uri,
+        vec![("if-none-match", etag.as_str())],
+        Some(&auth),
+        None,
+    )
+    .await;
+    assert_eq!(revalidated.status, StatusCode::NOT_MODIFIED);
+    assert!(revalidated.body.is_empty());
+    assert!(revalidated.headers.get("content-length").is_none());
+
+    rig.stop().await;
+
+    // 4. Jellyfin playing_stopped attributes plays to /Sessions/Playing start time
+    //    (not stop time) and pops started entries on Failed=true and <90% stops.
+    {
+        use std::net::SocketAddr;
+        use std::sync::Arc;
+
+        use axum::body::Body;
+        use axum::extract::ConnectInfo;
+        use droppedneedle_auth::users::roles::Role;
+        use droppedneedle_compat::CompatSetup;
+        use droppedneedle_compat::setup::CompatDeps;
+        use droppedneedle_kernel::db::{DbConfig, open_runtime};
+        use droppedneedle_kernel::runtime_config::sections::ConnectApps;
+        use droppedneedle_kernel::test_support::ManualClock;
+        use tower::ServiceExt as _;
+
+        use crate::common::probe::Probe as _;
+
+        const SECRET: &str = "start-time-secret";
+        let dir = crate::common::ScratchDir::new("jf-start-time");
+        let db_path = dir.join("app.db");
+        crate::common::migrated_db(&db_path);
+        let clock = Arc::new(ManualClock::at(1_700_000_000_000));
+        let runtime = open_runtime(&DbConfig::new(&db_path, clock.clone()))
+            .await
+            .expect("runtime opens");
+        let platform = crate::common::TestPlatform::on(runtime.db(), &dir)
+            .clock(clock.clone())
+            .build()
+            .await;
+        let auth_rig = crate::common::auth::AuthRig::on(&platform);
+        let u = auth_rig.seed_user("alice", Role::User).await;
+        auth_rig.seed_app_password(&u.id, SECRET).await;
+        runtime.exec(
+            "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) \
+             VALUES ('artist-s', 'Radiohead', 'radiohead', 'group', 0, 0)",
+            [],
+        );
+        runtime.exec(
+            "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+             album_artist_id, grouping_source, created_at, updated_at) \
+             VALUES ('album-s', 'root-s', 'group-s', 'OK Computer', 'ok computer', \
+             'artist-s', 'manual', 0, 0)",
+            [],
+        );
+        runtime.exec(
+            "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+             path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+             artist_name, artist_name_folded, album_title, album_title_folded, duration_seconds, \
+             file_format, availability, ingest_source, imported_at, membership_source) \
+             VALUES ('track-s', 'album-s', 'root-s', '/tmp/airbag.flac', 'airbag.flac', 'h1', \
+             1000, 0, 's', 'Airbag', 'airbag', 'Radiohead', 'radiohead', 'OK Computer', \
+             'ok computer', 180.0, 'flac', 'indexed', 'scan', 0, 'manual')",
+            [],
+        );
+        let (library, _) = crate::common::library::library_at(&platform);
+        let playback = crate::common::playback_store(&platform);
+        let collections = crate::common::bundles::collections_at(&platform);
+        let catalog_setup = crate::common::bundles::catalog_setup_at(
+            &platform,
+            auth_rig.deps.clone(),
+            crate::common::catalog_inputs(&platform),
+            &library,
+            collections.wired(),
+            None,
+            playback.clone(),
+        );
+        let acquire = crate::common::bundles::acquire_at(
+            &platform,
+            auth_rig.deps.clone(),
+            &library,
+            &collections.stores,
+        );
+        let media = crate::common::bundles::media_at(
+            &platform,
+            auth_rig.deps.clone(),
+            &library,
+            &catalog_setup,
+            &acquire,
+            playback,
+        );
+        platform
+            .settings
+            .save_blocking(ConnectApps {
+                jellyfin_enabled: true,
+                ..ConnectApps::default()
+            })
+            .expect("connect apps save");
+        let deps = CompatDeps::over_reads(
+            &platform,
+            auth_rig.deps.clone(),
+            media.playback.clone(),
+            media.stream.engine.clone(),
+            library.scans.clone(),
+            &catalog_setup,
+            library.sound.clone(),
+            &droppedneedle_providers::Providers::closed(),
+        );
+        let compat = CompatSetup::build(deps);
+        compat
+            .jellyfin_ids()
+            .fill()
+            .pass()
+            .await
+            .expect("jellyfin ids fill");
+        let router = compat.router();
+        let jf_auth = finamp(SECRET);
+
+        let call_jf = |method: &'static str, uri: &'static str, body: Option<Value>| {
+            let router = router.clone();
+            let jf_auth = jf_auth.clone();
+            async move {
+                let mut builder = axum::http::Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header("authorization", jf_auth);
+                let req_body = match body {
+                    Some(payload) => {
+                        builder = builder.header("content-type", "application/json");
+                        Body::from(payload.to_string())
+                    }
+                    None => Body::empty(),
+                };
+                let mut req = builder.body(req_body).expect("request builds");
+                req.extensions_mut()
+                    .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40_000))));
+                let resp = router.oneshot(req).await.expect("response");
+                let status = resp.status();
+                let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+                    .await
+                    .expect("body reads");
+                (status, bytes)
+            }
+        };
+
+        let (status, items_bytes) =
+            call_jf("GET", "/jellyfin/Items?IncludeItemTypes=Audio", None).await;
+        assert_eq!(status, StatusCode::OK);
+        let items: Value = serde_json::from_slice(&items_bytes).expect("items json");
+        let jf_track_id = items["Items"][0]["Id"]
+            .as_str()
+            .expect("track id")
+            .to_owned();
+
+        let played_at_rows = || -> Vec<i64> {
+            let conn = rusqlite::Connection::open(&db_path).expect("db opens");
+            let mut stmt = conn
+                .prepare("SELECT played_at FROM library_play_history ORDER BY rowid ASC")
+                .expect("prepare");
+            stmt.query_map([], |row| row.get::<_, i64>(0))
+                .expect("query")
+                .collect::<Result<Vec<_>, _>>()
+                .expect("rows")
+        };
+
+        // 4a. Start at T=1_700_000_000, stop 175s later at >90%: played_at must be start time.
+        let (s, _) = call_jf(
+            "POST",
+            "/jellyfin/Sessions/Playing",
+            Some(json!({"ItemId": jf_track_id, "PlaySessionId": "ps-start"})),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        clock.advance(175_000);
+        let (s, _) = call_jf(
+            "POST",
+            "/jellyfin/Sessions/Playing/Stopped",
+            Some(json!({
+                "ItemId": jf_track_id,
+                "PlaySessionId": "ps-start",
+                "PositionTicks": 1_750_000_000_i64,
+                "RunTimeTicks": 1_800_000_000_i64,
+            })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        assert_eq!(
+            played_at_rows(),
+            vec![1_700_000_000_000],
+            "completed stop must attribute played_at to /Sessions/Playing start time"
+        );
+
+        // 4b. Failed=true stop pops started entry so a later stop does not inherit stale start time.
+        clock.set(1_700_000_500_000);
+        let (s, _) = call_jf(
+            "POST",
+            "/jellyfin/Sessions/Playing",
+            Some(json!({"ItemId": jf_track_id, "PlaySessionId": "ps-fail"})),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        clock.advance(50_000);
+        let (s, _) = call_jf(
+            "POST",
+            "/jellyfin/Sessions/Playing/Stopped",
+            Some(json!({
+                "ItemId": jf_track_id,
+                "PlaySessionId": "ps-fail",
+                "Failed": true,
+            })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        assert_eq!(played_at_rows().len(), 1, "failed stop must not scrobble");
+        clock.set(1_700_004_500_000);
+        let (s, _) = call_jf(
+            "POST",
+            "/jellyfin/Sessions/Playing/Stopped",
+            Some(json!({
+                "ItemId": jf_track_id,
+                "PlaySessionId": "ps-fail",
+                "PositionTicks": 1_750_000_000_i64,
+                "RunTimeTicks": 1_800_000_000_i64,
+            })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        assert_eq!(
+            played_at_rows(),
+            vec![1_700_000_000_000, 1_700_004_500_000],
+            "Failed=true stop must have popped ps-fail so later stop uses current time"
+        );
+
+        // 4c. <90% stop pops started entry so a later stop does not inherit stale start time.
+        clock.set(1_700_009_000_000);
+        let (s, _) = call_jf(
+            "POST",
+            "/jellyfin/Sessions/Playing",
+            Some(json!({"ItemId": jf_track_id, "PlaySessionId": "ps-short"})),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        clock.advance(30_000);
+        let (s, _) = call_jf(
+            "POST",
+            "/jellyfin/Sessions/Playing/Stopped",
+            Some(json!({
+                "ItemId": jf_track_id,
+                "PlaySessionId": "ps-short",
+                "PositionTicks": 300_000_000_i64,
+                "RunTimeTicks": 1_800_000_000_i64,
+            })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        assert_eq!(played_at_rows().len(), 2, "<90% stop must not scrobble");
+        clock.set(1_700_009_200_000);
+        let (s, _) = call_jf(
+            "POST",
+            "/jellyfin/Sessions/Playing/Stopped",
+            Some(json!({
+                "ItemId": jf_track_id,
+                "PlaySessionId": "ps-short",
+                "PositionTicks": 1_750_000_000_i64,
+                "RunTimeTicks": 1_800_000_000_i64,
+            })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        assert_eq!(
+            played_at_rows(),
+            vec![1_700_000_000_000, 1_700_004_500_000, 1_700_009_200_000],
+            "<90% stop must have popped ps-short so later stop uses current time"
+        );
+    }
+}
+
+/// A restricted own-mode user holding only `Airbag` of `OK Computer`
+/// (`Paranoid Android` absent) sees ONLY `Airbag` (with `TotalRecordCount == 1`)
+/// on `/jellyfin/Items?ParentId=<album>` and `/jellyfin/Users/{id}/Items?ParentId=<album>`,
+/// and gets an empty response when requesting `/jellyfin/Items/{hidden}/Similar`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn partial_album_children_and_similar_hide_unowned_tracks() {
+    let rig = CompatApp::start("compat-jf-partial").await;
+    for (title, degrees) in [
+        ("Airbag", 0.0_f64),
+        ("Paranoid Android", 12.0),
+        ("Teardrop", 18.0),
+        ("Song A", 24.0),
+        ("One", 30.0),
+        ("桃源へ", 36.0),
+    ] {
+        rig.plant_sound(title, degrees).await;
+    }
+    rig.set_sound_analysis(true).await;
+
+    let admin_auth = rig.jellyfin_auth();
+    let all_tracks = json(
+        &rig,
+        "/jellyfin/Items?Recursive=true&IncludeItemTypes=Audio",
+        &admin_auth,
+    )
+    .await;
+    let items = all_tracks["Items"].as_array().expect("items");
+    let airbag_item = items
+        .iter()
+        .find(|it| it["Name"] == "Airbag")
+        .expect("Airbag");
+    let paranoid_item = items
+        .iter()
+        .find(|it| it["Name"] == "Paranoid Android")
+        .expect("Paranoid Android");
+    let ok_computer_jf = airbag_item["AlbumId"]
+        .as_str()
+        .expect("album id")
+        .to_owned();
+    let paranoid_jf = paranoid_item["Id"]
+        .as_str()
+        .expect("paranoid id")
+        .to_owned();
+
+    let (ok_computer_id, paranoid_id): (String, String) = {
+        let conn = rig.app.db();
+        let paranoid_id: String = conn
+            .query_row(
+                "SELECT id FROM local_tracks WHERE title = 'Paranoid Android'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let album_id: String = conn
+            .query_row(
+                "SELECT local_album_id FROM local_tracks WHERE id = ?1",
+                [&paranoid_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        (album_id, paranoid_id)
+    };
+
+    // Create restricted own-mode user `ada` owning only `Airbag` on OK Computer.
+    let ada = rig.app.login_user("ada").await;
+    let ada_id = ada.user_id.clone();
+    let ada_pw = rig.app_password(&ada.authorization).await;
+    let ada_jf_auth = format!("MediaBrowser Client=\"PartialTest\", Token=\"{ada_pw}\"");
+    rig.app
+        .seed(format!(
+            "UPDATE auth_users SET library_mode = 'own', adds_need_approval = 1 WHERE id = '{ada_id}'; \
+             INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+               VALUES ('{ada_id}', '{ok_computer_id}', 'added', 1000); \
+             INSERT INTO library_user_partial_albums (user_id, local_album_id) \
+               VALUES ('{ada_id}', '{ok_computer_id}'); \
+             INSERT INTO library_user_track_marks (user_id, local_track_id, state, changed_at) \
+               VALUES ('{ada_id}', '{paranoid_id}', 'absent', 1000);"
+        ))
+        .await;
+
+    let item_names = |v: &Value| -> Vec<String> {
+        v["Items"]
+            .as_array()
+            .expect("Items")
+            .iter()
+            .map(|it| it["Name"].as_str().expect("Name").to_owned())
+            .collect()
+    };
+
+    // 1. Blocker #4: Both `/Items?ParentId=` and `/Users/{id}/Items?ParentId=`
+    // return ONLY `Airbag` with `TotalRecordCount == 1`, and album item metadata
+    // reports trimmed `ChildCount == 1` and trimmed `RunTimeTicks`.
+    let admin_album = json(
+        &rig,
+        &format!("/jellyfin/Items/{ok_computer_jf}"),
+        &admin_auth,
+    )
+    .await;
+    let admin_ticks = admin_album["RunTimeTicks"]
+        .as_i64()
+        .expect("admin album RunTimeTicks");
+    let mut airbag_ticks = None;
+    for uri in [
+        format!("/jellyfin/Items?ParentId={ok_computer_jf}"),
+        format!("/jellyfin/Users/{ada_id}/Items?ParentId={ok_computer_jf}"),
+    ] {
+        let body = json(&rig, &uri, &ada_jf_auth).await;
+        assert_eq!(
+            body["TotalRecordCount"],
+            json!(1),
+            "{uri} must report TotalRecordCount == 1: {body}"
+        );
+        assert_eq!(
+            item_names(&body),
+            vec!["Airbag".to_owned()],
+            "{uri} must return only owned track Airbag: {body}"
+        );
+        airbag_ticks = body["Items"][0]["RunTimeTicks"].as_i64();
+    }
+    let airbag_ticks = airbag_ticks.expect("Airbag RunTimeTicks");
+    assert!(
+        airbag_ticks > 0 && airbag_ticks < admin_ticks,
+        "partial album duration ({airbag_ticks}) must be strictly less than full album ({admin_ticks})"
+    );
+    for uri in [
+        format!("/jellyfin/Items/{ok_computer_jf}"),
+        format!("/jellyfin/Users/{ada_id}/Items/{ok_computer_jf}"),
+    ] {
+        let album_item = json(&rig, &uri, &ada_jf_auth).await;
+        assert_eq!(
+            album_item["ChildCount"],
+            json!(1),
+            "{uri} must report trimmed ChildCount == 1: {album_item}"
+        );
+        assert_eq!(
+            album_item["RunTimeTicks"],
+            json!(airbag_ticks),
+            "{uri} must report trimmed RunTimeTicks == Airbag ({airbag_ticks}): {album_item}"
+        );
+    }
+
+    // 2. Blocker #3: `/Items/{hidden}/Similar` returns 0 items (sound AND artist fallback blocked).
+    let sim = json(
+        &rig,
+        &format!("/jellyfin/Items/{paranoid_jf}/Similar"),
+        &ada_jf_auth,
+    )
+    .await;
+    assert_eq!(
+        sim["TotalRecordCount"],
+        json!(0),
+        "Similar on hidden partial track must be empty: {sim}"
+    );
+    assert!(
+        item_names(&sim).is_empty(),
+        "Similar on hidden partial track must leak no tracks: {sim}"
+    );
+
+    // 3. Major #7: FavoriteItems on partial album succeeds with caller view.
+    let fav = send(
+        &rig,
+        "POST",
+        &format!("/jellyfin/Users/{ada_id}/FavoriteItems/{ok_computer_jf}"),
+        Some(&ada_jf_auth),
+        None,
+    )
+    .await;
+    assert_eq!(fav.status, StatusCode::OK, "FavoriteItems on partial album");
     rig.stop().await;
 }

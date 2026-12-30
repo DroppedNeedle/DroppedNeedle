@@ -12,6 +12,7 @@ import {
 } from '@tanstack/svelte-query';
 import {
 	createIDBStorage,
+	getPersistedCacheEpoch,
 	removePersistedQueries,
 	type PersistedQueryPredicate
 } from './IndexedDbPersister.svelte';
@@ -49,6 +50,7 @@ export const setQueryDataWithPersister = async <
 	options?: SetDataOptions,
 	client: QueryClient = queryClient
 ) => {
+	const epoch = getPersistedCacheEpoch();
 	// eslint-disable-next-line no-restricted-syntax -- this is the helper
 	await client.setQueryData<TQueryFnData, TTaggedQueryKey, TInferredQueryFnData>(
 		queryKey,
@@ -56,7 +58,7 @@ export const setQueryDataWithPersister = async <
 		options
 	);
 	const query = client.getQueryCache().find({ queryKey, exact: true });
-	if (query) await queryPersister.save(query);
+	if (query) await queryPersister.save(query, undefined, epoch);
 };
 
 export const invalidateQueriesWithPersister = async <TTaggedQueryKey extends QueryKey = QueryKey>(

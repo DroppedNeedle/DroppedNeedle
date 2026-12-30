@@ -11,6 +11,12 @@
 //! go in stays where it is, as an entry of the held list that belongs to no
 //! user, only admins see, and never expires.
 //!
+//! A folder that is not one album (nothing identifies it, some of its songs
+//! are tagged with another album or album artist than the one found, or it
+//! holds over 60 audio files) runs as one item per album tag and explicit
+//! album artist (or compilation flag). Its untagged files are held together
+//! without inheriting the parent folder name, and its sidecars stay.
+//!
 //! The albums waiting are drop import's own item rows, which this loop is
 //! the one reader of: a wait on MusicBrainz, AcoustID, the library or a
 //! scan leaves them queued and spends no try. Before each album the folder
@@ -28,7 +34,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use droppedneedle_kernel::jobs::{
-    AlreadyRunning, FnTick, Next, Schedule, Supervisor, TickCtx, TickError,
+    AlreadyRunning, CancellationToken, FnTick, Next, Schedule, Supervisor, TickCtx, TickError,
 };
 use serde::Serialize;
 use utoipa::ToSchema;
@@ -50,6 +56,14 @@ const QUIET_MS: i64 = 3 * 60_000;
 const INTERVAL: Duration = Duration::from_secs(60);
 const JITTER: Duration = Duration::from_secs(10);
 const BACKOFF_CAP: Duration = Duration::from_secs(30 * 60);
+
+/// Short pauses between bounded retries when SQLite is transiently busy
+/// inside a single import-folder pass.
+const BUSY_GAPS: [Duration; 3] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+];
 
 /// What the import folder is doing, or why it waits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
@@ -124,10 +138,24 @@ impl ImportFolders {
     /// done arriving, then run the queue one album at a time until it is
     /// empty, a scan starts or the folder changes. An album that waits on
     /// something of its own (an earlier publish still being recovered) is
-    /// passed over; a wait on something every album needs (MusicBrainz,
-    /// AcoustID, the library) ends the pass as an error, so the loop backs
-    /// off.
+    /// passed over; transient DB busy retries briefly before returning `Ok(())`
+    /// with `Retrying`; a wait on something every album needs (MusicBrainz,
+    /// AcoustID, disk full, missing library folder) ends the pass as an error
+    /// so the loop backs off.
     pub async fn pass(&self) -> Result<(), TickError> {
+        self.pass_with_token(&CancellationToken::new()).await
+    }
+
+    /// Like [`Self::pass`], cancelling bounded DB-busy waits on `token`.
+    pub async fn pass_with_token(&self, token: &CancellationToken) -> Result<(), TickError> {
+        self.pass_inner(token, &BUSY_GAPS).await
+    }
+
+    pub(crate) async fn pass_inner(
+        &self,
+        token: &CancellationToken,
+        busy_gaps: &[Duration],
+    ) -> Result<(), TickError> {
         let folder = match self.check().await {
             Ok(folder) => folder,
             Err(unusable) => {
@@ -152,8 +180,14 @@ impl ImportFolders {
         }
         self.remove_imported(&folder, &text).await;
         self.discover(&folder, &text).await;
-        let mut passed_over: HashSet<i64> = HashSet::new();
+        let mut after_id: i64 = 0;
+        let mut had_passed_over = false;
+        let mut shared_folders: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut busy_tries: usize = 0;
         loop {
+            if token.is_cancelled() {
+                return Ok(());
+            }
             let library = self.library.clone();
             if tokio::task::spawn_blocking(move || library.scanning())
                 .await
@@ -165,10 +199,31 @@ impl ImportFolders {
             if self.check().await.ok().as_ref() != Some(&folder) {
                 return Ok(());
             }
-            let next = match self.drops.store().folder_items(&text).await {
-                Ok(items) => items
-                    .into_iter()
-                    .find(|item| !passed_over.contains(&item.id)),
+            let next = match self.drops.store().next_folder_item(&text, after_id).await {
+                Ok(item) => item,
+                Err(crate::drop_import::store::StoreError::Busy { operation }) => {
+                    if let Some(gap) = busy_gaps.get(busy_tries).copied() {
+                        busy_tries += 1;
+                        tracing::info!(
+                            operation,
+                            attempt = busy_tries,
+                            "import folder: database busy reading queue; retrying briefly"
+                        );
+                        if !gap.is_zero() {
+                            tokio::select! {
+                                () = token.cancelled() => return Ok(()),
+                                () = tokio::time::sleep(gap) => {}
+                            }
+                        }
+                        continue;
+                    }
+                    tracing::info!(
+                        operation,
+                        "import folder: database stayed busy; waiting for next pass"
+                    );
+                    self.note(Some((folder, ImportFolderState::Retrying)));
+                    return Ok(());
+                }
                 Err(error) => {
                     tracing::warn!(%error, "import folder: the albums to run do not read");
                     return Err(TickError::new("IMPORT_FOLDER_UNREADABLE", error));
@@ -177,12 +232,93 @@ impl ImportFolders {
             let Some(item) = next else {
                 break;
             };
+            let shared_folder = if let Some(folders) = shared_folders.get(&item.job_id) {
+                folders.contains(&item.folder_name)
+            } else {
+                match self.drops.store().shared_folders_of_job(&item.job_id).await {
+                    Ok(folders) => {
+                        let is_shared = folders.contains(&item.folder_name);
+                        shared_folders.insert(item.job_id.clone(), folders);
+                        is_shared
+                    }
+                    Err(crate::drop_import::store::StoreError::Busy { operation }) => {
+                        if let Some(gap) = busy_gaps.get(busy_tries).copied() {
+                            busy_tries += 1;
+                            tracing::info!(
+                                operation,
+                                attempt = busy_tries,
+                                "import folder: database busy reading shared folders; retrying briefly"
+                            );
+                            if !gap.is_zero() {
+                                tokio::select! {
+                                    () = token.cancelled() => return Ok(()),
+                                    () = tokio::time::sleep(gap) => {}
+                                }
+                            }
+                            continue;
+                        }
+                        tracing::info!(
+                            operation,
+                            "import folder: database stayed busy; waiting for next pass"
+                        );
+                        self.note(Some((folder, ImportFolderState::Retrying)));
+                        return Ok(());
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "import folder: shared folders do not read");
+                        return Err(TickError::new("IMPORT_FOLDER_UNREADABLE", error));
+                    }
+                }
+            };
             self.note(Some((folder.clone(), ImportFolderState::Importing)));
             let item_id = item.id;
-            match self.drops.run_folder_item(&folder, item).await {
-                FolderRun::Done => self.remove_imported(&folder, &text).await,
+            let item_job_id = item.job_id.clone();
+            let item_folder_name = item.folder_name.clone();
+            match self
+                .drops
+                .run_folder_item(&folder, item, shared_folder, token)
+                .await
+            {
+                FolderRun::Done => {
+                    busy_tries = 0;
+                    self.remove_imported(&folder, &text).await;
+                }
+                FolderRun::Split => {
+                    busy_tries = 0;
+                    shared_folders
+                        .entry(item_job_id)
+                        .or_default()
+                        .insert(item_folder_name);
+                }
                 FolderRun::PassOver => {
-                    passed_over.insert(item_id);
+                    busy_tries = 0;
+                    shared_folders.remove(&item_job_id);
+                    after_id = item_id;
+                    had_passed_over = true;
+                }
+                FolderRun::Busy => {
+                    shared_folders.remove(&item_job_id);
+                    if let Some(gap) = busy_gaps.get(busy_tries).copied() {
+                        busy_tries += 1;
+                        tracing::info!(
+                            item_id,
+                            attempt = busy_tries,
+                            "import folder: database busy; retrying briefly"
+                        );
+                        if !gap.is_zero() {
+                            tokio::select! {
+                                () = token.cancelled() => return Ok(()),
+                                () = tokio::time::sleep(gap) => {}
+                            }
+                        }
+                        continue;
+                    }
+                    tracing::info!(
+                        item_id,
+                        "import folder: database stayed busy; waiting for next pass"
+                    );
+                    self.note(Some((folder, ImportFolderState::Retrying)));
+                    return Ok(());
                 }
                 FolderRun::Waits => {
                     self.note(Some((folder, ImportFolderState::Retrying)));
@@ -191,13 +327,22 @@ impl ImportFolders {
                         "an outside service or the library is not there now",
                     ));
                 }
+                FolderRun::LibraryOff => {
+                    self.note(Some((folder, ImportFolderState::LibraryOff)));
+                    return Ok(());
+                }
                 FolderRun::Stopped => return Ok(()),
             }
         }
         if let Err(error) = self.drops.store().settle_folder_jobs().await {
             tracing::warn!(%error, "import folder: finished jobs not settled");
         }
-        self.note(Some((folder, ImportFolderState::Watching)));
+        let final_state = if had_passed_over {
+            ImportFolderState::Retrying
+        } else {
+            ImportFolderState::Watching
+        };
+        self.note(Some((folder, final_state)));
         Ok(())
     }
 
@@ -380,14 +525,20 @@ impl ImportFolders {
                 }
             };
             let (root, rels) = (folder.to_path_buf(), item.staging_paths.clone());
-            if let Err(error) =
-                tokio::task::spawn_blocking(move || remove_imported_files(&root, &rels, &placed))
-                    .await
+            let confirmed = match tokio::task::spawn_blocking(move || {
+                remove_imported_files(&root, &rels, &placed)
+            })
+            .await
             {
-                tracing::error!(item_id = item.id, %error, "import folder removal did not run");
-                continue;
-            }
-            if let Err(error) = self.drops.store().clear_removals(item.id).await {
+                Ok(confirmed) => confirmed,
+                Err(error) => {
+                    tracing::error!(item_id = item.id, %error, "import folder removal did not run");
+                    continue;
+                }
+            };
+            if !confirmed.is_empty()
+                && let Err(error) = self.drops.store().prune_removals(item.id, &confirmed).await
+            {
                 tracing::warn!(item_id = item.id, %error, "import folder: removed files not recorded");
             }
         }
@@ -396,41 +547,64 @@ impl ImportFolders {
 
 /// Remove each file at `rels` below `folder` that has bytes the library
 /// holds (`placed`, their hashes), beneath the folder and only while it is
-/// the file that was hashed, then the folders that leaves empty. A file
-/// with other bytes, or one that does not read, stays, logged. Blocking.
-pub(crate) fn remove_imported_files(folder: &Path, rels: &[String], placed: &HashSet<String>) {
+/// the file that was hashed, then the folders that leaves empty. Returns
+/// every path that is now settled (removed, already absent, changed bytes,
+/// non-matching hash, refused path, or symlink); any path that failed with a
+/// transient read or unlink error is omitted so the next pass retries it.
+/// Blocking.
+pub(crate) fn remove_imported_files(
+    folder: &Path,
+    rels: &[String],
+    placed: &HashSet<String>,
+) -> Vec<String> {
     let folders = vec![folder.to_path_buf()];
+    let mut confirmed = Vec::with_capacity(rels.len());
     for rel in rels {
         let Some(path) = crate::held::below(folder, rel) else {
             tracing::warn!(rel, "import folder: a path that climbs out is left alone");
+            confirmed.push(rel.clone());
             continue;
         };
         match confine::hash_beneath(&folders, &path) {
             Ok(hashed) if placed.contains(&hashed.sha256) => {
                 match confine::remove_beneath_if_unchanged(&folders, &path, &hashed.identity) {
-                    Ok(true) => {}
+                    Ok(true) => confirmed.push(rel.clone()),
                     Ok(false) => {
                         tracing::info!(
                             rel,
                             "import folder: a file changed after it went in; it stays"
                         );
+                        confirmed.push(rel.clone());
                     }
                     Err(error) => {
                         tracing::warn!(rel, %error, "import folder: a file that went in was not removed");
                     }
                 }
             }
-            Ok(_) => tracing::debug!(
-                rel,
-                "import folder: the library holds other bytes; the file stays"
-            ),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(_) => {
+                tracing::debug!(
+                    rel,
+                    "import folder: the library holds other bytes; the file stays"
+                );
+                confirmed.push(rel.clone());
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                confirmed.push(rel.clone());
+            }
+            Err(error)
+                if droppedneedle_kernel::beneath::met_a_link(&error)
+                    || error.kind() == std::io::ErrorKind::InvalidInput =>
+            {
+                tracing::warn!(rel, %error, "import folder: a link or non-regular entry is left alone");
+                confirmed.push(rel.clone());
+            }
             Err(error) => {
                 tracing::warn!(rel, %error, "import folder: a file that went in does not read; it stays");
             }
         }
         remove_empty_folders(folder, &path);
     }
+    confirmed
 }
 
 /// Remove the folders above `path` that are empty now, deepest first, up
@@ -466,7 +640,7 @@ pub(crate) fn spawn_import_folder(
             async move {
                 tokio::select! {
                     () = ctx.token().cancelled() => Ok(Next::Continue),
-                    passed = folders.pass() => passed.map(|()| Next::Continue),
+                    passed = folders.pass_with_token(ctx.token()) => passed.map(|()| Next::Continue),
                 }
             }
         }),

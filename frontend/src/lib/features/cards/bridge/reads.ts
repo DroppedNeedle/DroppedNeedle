@@ -1,4 +1,4 @@
-// Canonical 27 built-in read-only feeds for `dn.read(id, params)` and visual
+// Canonical 30 built-in read-only feeds for `dn.read(id, params)` and visual
 // cards. Every read runs through TanStack Query (`queryClient.fetchQuery`) and
 // the typed v3 client so cards share cache with Home, never duplicate network
 // requests, and never trigger ListenBrainz/MetaBrainz upstream calls.
@@ -14,13 +14,16 @@ import { DownloadQueryKeyFactory } from '$lib/features/downloads/queries/Downloa
 import { FollowQueryKeyFactory } from '$lib/features/following/queries/FollowQueryKeyFactory';
 import { getHomeQueryOptions } from '$lib/features/home/queries/home.svelte';
 import { LibraryQueryKeyFactory } from '$lib/features/library/queries/LibraryQueryKeyFactory';
+import { playbackTelemetry } from '$lib/features/player/state/playbackTelemetry.svelte';
 import { playerStore } from '$lib/features/player/state/player.svelte';
+import { queueDjModeChoice } from '$lib/features/player/state/queueDjMode.svelte';
 import { PlaylistQueryKeyFactory } from '$lib/features/playlists/queries/PlaylistQueryKeyFactory';
 import { RequestQueryKeyFactory } from '$lib/features/requests/queries/RequestQueryKeyFactory';
 import { queryClient } from '$lib/queries/QueryClient';
 import {
 	CardQueryKeyFactory,
 	ProblemsQueryKeyFactory,
+	SoundQueryKeyFactory,
 	SystemQueryKeyFactory,
 	YearReviewQueryKeyFactory
 } from '$lib/queries/featureKeys';
@@ -37,6 +40,7 @@ type ArtistListSort = Schemas['ArtistListSort'];
 type TrackListSort = Schemas['TrackListSort'];
 type ListOrder = Schemas['ListOrder'];
 type RatingMode = Schemas['RatingMode'];
+type TaskStatus = Schemas['TaskStatus'];
 
 export const MAX_CARD_READ_LIMIT = 24;
 
@@ -59,6 +63,15 @@ const ARTIST_SORTS = new Set<ArtistListSort>([
 	'date_added'
 ]);
 const TRACK_SORTS = new Set<TrackListSort>(['title', 'date_added', 'artist', 'album', 'random']);
+const TASK_STATUSES = new Set<TaskStatus>([
+	'queued',
+	'downloading',
+	'processing',
+	'completed',
+	'partial',
+	'failed',
+	'cancelled'
+]);
 
 function clampLimit(raw: unknown, fallback = 12, max = MAX_CARD_READ_LIMIT): number {
 	if (typeof raw !== 'number' || !Number.isFinite(raw)) return Math.min(fallback, max);
@@ -117,6 +130,36 @@ function browserTimeZone(): string | undefined {
 	}
 }
 
+const LOSSLESS_CODECS = new Set([
+	'flac',
+	'alac',
+	'wav',
+	'aiff',
+	'aif',
+	'ape',
+	'wv',
+	'wavpack',
+	'pcm',
+	'dsd',
+	'dsf',
+	'dff'
+]);
+
+function deriveSignalPathTier(): string | null {
+	const np = playerStore.nowPlaying;
+	if (!np) return null;
+	const loudness = playbackTelemetry.currentLoudness;
+	if (loudness?.transcode_verdict === 'suspect') return 'suspect';
+	if (np.isPreview || np.sourceType === 'preview') return 'preview';
+	if (np.sourceType === 'youtube') return 'youtube';
+	if (playerStore.converting || playbackTelemetry.transcodeFormat) return 'transcoded';
+	const codec = np.format?.trim().toLowerCase() ?? '';
+	if (LOSSLESS_CODECS.has(codec)) {
+		return (np.bitDepth ?? 0) > 16 || (np.sampleRate ?? 0) > 48_000 ? 'hi_res' : 'lossless';
+	}
+	return codec ? 'lossy' : 'direct';
+}
+
 /**
  * Snapshot of the live audio player state exposed to `dn.player.state`,
  * `dn.read('player.now')`, and throttled `dn.on('player', ...)` pushes.
@@ -125,6 +168,12 @@ export function readPlayerSnapshot(): DnPlayerState {
 	const np = playerStore.nowPlaying;
 	const rawState = playerStore.playbackState;
 	const state: DnPlayerState['state'] = rawState === 'buffering' ? 'loading' : rawState;
+	const loudness = playbackTelemetry.currentLoudness;
+	const drScore =
+		loudness?.dr_score != null ? Math.round(loudness.dr_score * 10) / 10 : null;
+	const lufs =
+		loudness?.track_gain_db != null ? Math.round((-18 - loudness.track_gain_db) * 10) / 10 : null;
+	const djValue = queueDjModeChoice.value;
 
 	let coverRef: DnEntityRef | null = null;
 	if (np?.albumId) {
@@ -144,13 +193,21 @@ export function readPlayerSnapshot(): DnPlayerState {
 					artist_id: np.artistId ?? null,
 					cover_ref: coverRef,
 					duration: playerStore.duration,
-					format: np.format ?? null
+					format: np.format ?? null,
+					codec: np.format ?? null,
+					bitDepth: np.bitDepth ?? null,
+					sampleRate: np.sampleRate ?? null,
+					channels: np.audioChannels ?? null,
+					drScore,
+					lufs,
+					signalPathTier: deriveSignalPathTier()
 				}
 			: null,
 		progress: playerStore.progress,
 		duration: playerStore.duration,
 		queue_length: playerStore.queue.length,
-		queue_index: playerStore.currentIndex
+		queue_index: playerStore.currentIndex,
+		djMode: djValue === 'off' ? null : djValue
 	};
 }
 
@@ -181,7 +238,41 @@ export function getCardReadQueryOptions(
 		case 'player.now':
 		case 'admin.downloads':
 		case 'admin.health':
+		case 'admin.audio_health':
 			return null;
+
+		case 'sound.clock': {
+			const tz = browserTimeZone();
+			return {
+				queryKey: SoundQueryKeyFactory.clock(userId, tz ?? null),
+				staleTime: STALE_DEFAULT,
+				queryFn: ({ signal }) =>
+					api.v3.GET(v3('/api/v3/sound/clock', tz ? { query: { tz } } : {}), { signal })
+			};
+		}
+
+		case 'sound.tags': {
+			const view: Schemas['SoundViewScope'] = params.view === 'server' ? 'server' : 'mine';
+			const selected = optionalString(params.selected, 128);
+			const selectedList = selected
+				? selected
+						.split(',')
+						.map((s) => s.trim())
+						.filter(Boolean)
+						.slice(0, 3)
+				: [];
+			return {
+				queryKey: SoundQueryKeyFactory.tags(userId, view, selectedList),
+				staleTime: STALE_DEFAULT,
+				queryFn: ({ signal }) =>
+					api.v3.GET(
+						v3('/api/v3/sound/tags', {
+							query: { view, ...(selectedList.length > 0 ? { selected: selectedList.join(',') } : {}) }
+						}),
+						{ signal }
+					)
+			};
+		}
 
 		case 'library.stats':
 			return {
@@ -575,7 +666,11 @@ export async function executeCardRead(
 			throw new CardBridgeError('unavailable', 'Admin access is required to read downloads.');
 		}
 		const pageSize = clampLimit(params.limit, 20, MAX_CARD_READ_LIMIT);
-		const status = optionalString(params.status, 32);
+		const rawStatus = optionalString(params.status, 32);
+		const status: TaskStatus | undefined =
+			rawStatus && TASK_STATUSES.has(rawStatus as TaskStatus)
+				? (rawStatus as TaskStatus)
+				: undefined;
 		const taskQuery = { page: 1, page_size: pageSize, status };
 		const useRecentKey = pageSize === 20 && status === undefined;
 		const [summary, tasks] = await Promise.all([
@@ -613,6 +708,24 @@ export async function executeCardRead(
 			})
 		]);
 		return { health, problems };
+	}
+
+	if (readId === 'admin.audio_health') {
+		if (!authStore.isAdmin) {
+			throw new CardBridgeError('unavailable', 'Admin access is required to read audio health.');
+		}
+		const data = await queryClient.fetchQuery({
+			queryKey: cardReadKey(userId, readId),
+			staleTime: STALE_LIVE,
+			queryFn: ({ signal }) =>
+				api.v3.GET(v3('/api/v3/library/management/audio-health', { query: { limit: 1 } }), {
+					signal
+				})
+		});
+		return {
+			counts: data.counts,
+			progress: data.progress
+		};
 	}
 
 	const options = getCardReadQueryOptions(readId, params, userId);

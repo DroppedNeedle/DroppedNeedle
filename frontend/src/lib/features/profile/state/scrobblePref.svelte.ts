@@ -32,8 +32,8 @@ export function createScrobblePref<K extends Field>(
 		try {
 			await update.mutateAsync({ [field]: next } as ScrobblePreferencesUpdate);
 			await scrobbleManager.refreshSettings();
-		} catch {
-			toastStore.show({ message: failed, type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, failed);
 		} finally {
 			out -= 1;
 			if (out === 0) shown = null;

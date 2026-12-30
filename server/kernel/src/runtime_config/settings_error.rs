@@ -15,12 +15,11 @@
 //! [`ConfigError::Validation`]: crate::runtime_config::ConfigError::Validation
 //! [`ConfigError::SectionDecode`]: crate::runtime_config::ConfigError::SectionDecode
 
+pub use crate::error::STALE_REVISION;
 use crate::error::{ApiError, Unavailable};
 use axum::http::StatusCode;
 use serde_json::json;
 
-/// Expected revision does not match the stored one; refresh and retry.
-pub const STALE_REVISION: &str = "STALE_REVISION";
 /// Enabling or widening automatic management requires a confirmed sample check or dry run.
 pub const ACTIVATION_CONFIRMATION_REQUIRED: &str = "ACTIVATION_CONFIRMATION_REQUIRED";
 

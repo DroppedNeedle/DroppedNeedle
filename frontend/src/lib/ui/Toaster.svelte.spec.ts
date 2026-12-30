@@ -52,3 +52,16 @@ it('shows the ref without a Copy button where the page has no clipboard', async 
 	// so the ref must still be on screen after it.
 	await expect.element(ref).toBeVisible();
 });
+
+it('renders a receipt-stub Undo button on notifyWithUndo and runs it on click', async () => {
+	const undo = vi.fn();
+	toastStore.notifyWithUndo('Upcoming queue cleared', undo);
+	render(Toaster);
+
+	await expect.element(page.getByText('Upcoming queue cleared', { exact: true })).toBeVisible();
+	const button = page.getByRole('button', { name: 'Undo' });
+	await expect.element(button).toBeVisible();
+	await button.click();
+	expect(undo).toHaveBeenCalledTimes(1);
+	expect(get(toastStore)).toBeNull();
+});

@@ -123,7 +123,9 @@ fn statfs_magic(path: &Path) -> std::io::Result<i64> {
     use std::os::unix::ffi::OsStrExt as _;
 
     let bytes = CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: an all-zero `libc::statfs` is a valid buffer for `libc::statfs` to fill.
     let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `bytes` is a NUL-terminated path and `&mut stat` is a valid writable `statfs` buffer.
     let status = unsafe { libc::statfs(bytes.as_ptr(), &mut stat) };
     if status != 0 {
         return Err(std::io::Error::last_os_error());

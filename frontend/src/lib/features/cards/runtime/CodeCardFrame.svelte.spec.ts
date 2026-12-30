@@ -3,16 +3,16 @@
 
 import { page } from 'vitest/browser';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { render } from 'vitest-browser-svelte';
+import { cleanup, render } from 'vitest-browser-svelte';
 import { toAuthUser } from '$lib/features/auth/queries/types';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { fakeApi } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 import type { CardCapabilities } from '../queries/cards.svelte';
 import { cardConsole } from '../console/log.svelte';
-import { resetCardFontCache } from '../bridge/fonts';
+import { getTransferableCardFonts, resetCardFontCache } from '../bridge/fonts';
 import { openAsCode } from '../studio/openAsCode';
-import { templateById } from '../studio/templates';
+import { TEMPLATES } from '../studio/templates';
 import { fnv1a32, dayKey } from '../visual/seed';
 import CodeCardFrame from './CodeCardFrame.svelte';
 import { parseCodeCardManifest } from './manifest';
@@ -55,13 +55,16 @@ function makeCardHtml(scriptBody: string, markup = '<div id="out">loading</div>'
 }
 
 beforeEach(() => {
+	authStore.clear();
 	window.sessionStorage.clear();
 	cardSafeStart.reset();
 	cardConsole.clearAll();
 	resetCardFontCache();
 });
 
-afterEach(() => {
+afterEach(async () => {
+	await cleanup();
+	authStore.clear();
 	window.sessionStorage.clear();
 	cardSafeStart.reset();
 });
@@ -240,6 +243,8 @@ it('tears down the iframe and renders a fault plate if the card triggers a secon
 		capabilities: makeCaps(),
 		settings: {},
 		eager: true,
+		// This test checks the second load: a slow first load must not count as a hang.
+		bootTimeoutMs: 30_000,
 		onfault
 	});
 
@@ -535,6 +540,8 @@ it('pauses all code cards under ?nocustomcards=1 until Start them is clicked', a
 				username_display: 'ada'
 			})
 		);
+		// the frame's fonts come from the web UI itself, read before the API is faked
+		await getTransferableCardFonts();
 
 		const api = fakeApi({
 			'GET /api/v3/custom-cards/{card_id}': {
@@ -579,8 +586,10 @@ it('pauses all code cards under ?nocustomcards=1 until Start them is clicked', a
 			.poll(() => api.calls('GET /api/v3/custom-cards/{card_id}').length, { timeout: 10_000 })
 			.toBe(1);
 	} finally {
+		await cleanup();
 		window.history.replaceState({}, '', originalHref);
 		cardSafeStart.reset();
+		authStore.clear();
 	}
 });
 
@@ -620,7 +629,9 @@ it('reloads a fresh iframe cleanly when the html prop changes', async () => {
 });
 
 it('boots a Studio card opened as code, reading its shuffle by the day and drawing its cover', async () => {
-	const html = openAsCode(templateById('pick').build({ artist: null }));
+	const pickTemplate = TEMPLATES.find((template) => template.id === 'pick');
+	if (!pickTemplate) throw new Error('missing pick template');
+	const html = openAsCode(pickTemplate.build({ artist: null }));
 	const parsed = parseCodeCardManifest(html);
 	if (!parsed.ok) throw new Error(parsed.message);
 	const album = {

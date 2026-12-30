@@ -29,63 +29,72 @@ use crate::flows::loops::{
     FOLLOW_JOB, PRUNE_JOB, PruneDeps, SYNC_JOB, UPGRADE_JOB, WANTED_JOB, spawn_follow_loop,
     spawn_prune_loop, spawn_sweep_loop, spawn_sync_loop, spawn_wanted_loop,
 };
-use crate::flows::seams::{ReleasePoll, TickSink};
-use crate::held::{HeldFolders, HeldService};
+use crate::flows::seams::TickSink;
+pub use crate::folder_overlap::app_dirs;
+use crate::folder_overlap::{deemix_tree, download_trees, slskd_trees};
+use crate::held::{HeldFolders, HeldService, bulk_job::HeldBulkJobs};
 use crate::import_folder::ImportFolders;
 use crate::import_folder::site::ImportSite;
-use crate::imports::handlers::ImportsDeps;
-use crate::imports::jobs::{SpotifyImportJobs, SpotifyImports};
-use crate::imports::lidarr::LidarrClient;
-use crate::imports::playlist_identify::PlaylistIdentifyJobs;
-use crate::imports::spotify::SpotifyImportService;
-use crate::imports::spotify_albums::AlbumResolver;
-use crate::imports::spotify_client::SpotifyClient;
-use crate::imports::spotify_store::{
-    CollectionsPlaylistBridge, SqliteSpotifyLinks, SqliteSpotifyStates,
+use crate::imports::{
+    handlers::ImportsDeps,
+    jobs::{SpotifyImportJobs, SpotifyImports},
+    lidarr::LidarrClient,
+    playlist_identify::PlaylistIdentifyJobs,
+    saved_albums::SavedAlbumsFiling,
+    spotify::SpotifyImportService,
+    spotify_albums::AlbumResolver,
+    spotify_client::SpotifyClient,
+    spotify_store::{CollectionsPlaylistBridge, SqliteSpotifyLinks, SqliteSpotifyStates},
 };
-use crate::landing::LandingService;
-use crate::landing::ports::LandingLibrary;
-use crate::playlist_requests::PlaylistRequests;
-use crate::playlist_requests::tracks::PlaylistRequestTracksJobs;
+use crate::landing::{LandingService, ports::LandingLibrary};
+use crate::playlist_requests::{PlaylistRequests, tracks::PlaylistRequestTracksJobs};
 use crate::probes::{DeemixChecks, DeemixFolders, LiveProbes, ProbeCache};
 use crate::readiness::{SourceNotices, SourceReadiness};
-use crate::requests::error::RequestsError;
-use crate::requests::mix::PersonalMixBuilder;
-use crate::requests::quota::QuotaLedger;
-use crate::requests::sqlite::WantedStore;
-use crate::requests::state::{AcquireReadiness, MixRoutes, RequestsPorts, RequestsState};
-use crate::search_jobs::SearchJobs;
-use crate::search_jobs::store::JobStore;
+use crate::requests::{
+    error::RequestsError,
+    mix::PersonalMixBuilder,
+    quota::QuotaLedger,
+    sqlite::WantedStore,
+    state::{AcquireReadiness, MixRoutes, RequestsPorts, RequestsState},
+};
+use crate::search::MusicBrainzReleasePoll;
+use crate::search_jobs::{SearchJobs, store::JobStore};
 use crate::settings::{ConfigLidarrSettings, ConfigSpotifySettings};
 use crate::setup_folders::SetupFolders;
-use crate::spotify_sync::job::SpotifySyncJobs;
-use crate::spotify_sync::store::SyncStore;
-use crate::spotify_sync::{SpotifySync, WalkPorts};
-use crate::target::Targets;
-use crate::target::lookup::AlbumLookup;
-use crate::usenet::indexer::{Indexer, PluginIndexers};
-use crate::usenet::newznab::NewznabIndexer;
-use crate::usenet::prowlarr::ProwlarrIndexer;
-use droppedneedle_auth::users::UsersDeps;
-use droppedneedle_catalog::collections::store::Stores as CollectionsStores;
-use droppedneedle_kernel::clock::Clock;
-use droppedneedle_kernel::db::DbError;
-use droppedneedle_kernel::events::EventHub;
-use droppedneedle_kernel::ids::IdGenerator;
-use droppedneedle_kernel::jobs::queue::JobQueue;
-use droppedneedle_kernel::jobs::{AlreadyRunning, Supervisor};
-use droppedneedle_kernel::platform::Platform;
-use droppedneedle_kernel::runtime_config::secret_sections::{
-    DownloadClients, Indexers as ConfigIndexers, ProwlarrConnection, SlskdConnection, TypedLibrary,
+use crate::spotify_sync::{SpotifySync, WalkPorts, job::SpotifySyncJobs, store::SyncStore};
+use crate::target::{Targets, lookup::AlbumLookup};
+use crate::usenet::{
+    indexer::{Indexer, PluginIndexers},
+    newznab::NewznabIndexer,
+    prowlarr::ProwlarrIndexer,
 };
-use droppedneedle_kernel::runtime_config::sections::{
-    DeemixConnection, DownloadPolicy, ImportFolder, LibraryManagement, UsenetBackend,
-    UsenetBackendSetting,
+use droppedneedle_auth::{session::stated::StatedAddresses, users::UsersDeps};
+use droppedneedle_catalog::{
+    collections::store::{Stores as CollectionsStores, playlists::PlaylistStore},
+    discover::facts::KeptFacts,
 };
-use droppedneedle_kernel::runtime_config::{ConfigStore, Live, Section};
-use droppedneedle_library::edition::port::EditionPlans;
-use droppedneedle_library::publish::bin::DownloadTrees;
-use droppedneedle_library::removal::Mutations;
+use droppedneedle_kernel::{
+    clock::Clock,
+    db::DbError,
+    events::EventHub,
+    ids::IdGenerator,
+    jobs::{AlreadyRunning, Supervisor, queue::JobQueue},
+    platform::Platform,
+    runtime_config::{
+        ConfigStore, Live, Section,
+        secret_sections::{
+            DownloadClients, Indexers as ConfigIndexers, ProwlarrConnection, SlskdConnection,
+            TypedLibrary,
+        },
+        sections::{
+            DeemixConnection, DownloadPolicy, ImportFolder, LibraryManagement, UsenetBackend,
+            UsenetBackendSetting,
+        },
+    },
+};
+use droppedneedle_library::{
+    edition::port::EditionPlans, publish::bin::DownloadTrees, removal::Mutations,
+};
 use droppedneedle_media::playback::listening::ListeningStore;
 use droppedneedle_plugins::host::PluginHost;
 use droppedneedle_providers::Providers;
@@ -263,6 +272,8 @@ pub struct AcquireSetup {
     pub drops: Arc<DropImports>,
     /// The held list: every file waiting for a person's decision.
     pub held: Arc<HeldService>,
+    /// Runs queued held bulk actions; registered on the jobs table.
+    pub held_bulk_jobs: Arc<HeldBulkJobs>,
     /// The import folder: music copied there goes in by itself.
     pub import_folder: Arc<ImportFolders>,
     /// Runs the Spotify import jobs; registered on the jobs table.
@@ -295,6 +306,7 @@ fn drop_imports(
     events: &EventHub,
     flows: &FlowsBundle,
     site: Arc<ImportSite>,
+    albums: Arc<dyn AlbumLookup>,
 ) -> Arc<DropImports> {
     Arc::new(DropImports::new(
         DropStore::new(db.clone()),
@@ -304,6 +316,7 @@ fn drop_imports(
         flows.ticks.clone(),
         flows.ledger.clone(),
         site,
+        albums,
     ))
 }
 
@@ -362,7 +375,7 @@ pub struct AcquirePorts {
     /// prefers the edition its album page shows.
     pub catalog: droppedneedle_catalog::metadata::Catalog,
     /// The follow poll's MusicBrainz reader.
-    pub release_poll: Arc<dyn ReleasePoll>,
+    pub release_poll: Arc<MusicBrainzReleasePoll>,
     /// Plugin download sources, plugin indexers that feed usenet, and
     /// plugin events.
     pub plugins: Arc<PluginHost>,
@@ -378,19 +391,22 @@ pub struct AcquirePorts {
     /// The app's listening store: the Weekly Mix reads ListenBrainz links
     /// and the auto-request preference through it.
     pub listening: ListeningStore,
+    /// Process-wide kept facts and ListenBrainz background read budget.
+    pub facts: Arc<KeptFacts>,
 }
 
 /// What the durable core reaches outside acquisition.
 struct CorePorts {
     requests: RequestsPorts,
-    release_poll: Arc<dyn ReleasePoll>,
+    release_poll: Arc<MusicBrainzReleasePoll>,
     /// MusicBrainz reads the wanted watcher dates its watches with.
     targets: Arc<Targets>,
     /// What the Weekly Mix builder reads: ListenBrainz through the shared
     /// providers, the listening store and the playlists it writes.
     providers: Arc<Providers>,
     listening: ListeningStore,
-    playlists: droppedneedle_catalog::collections::store::playlists::PlaylistStore,
+    playlists: PlaylistStore,
+    facts: Arc<KeptFacts>,
 }
 
 /// The durable core.
@@ -423,6 +439,7 @@ fn core(
         ports.listening,
         ports.playlists,
         events,
+        ports.facts,
         settings.live(),
     );
     let ticks = stores.ticks.clone();
@@ -459,31 +476,6 @@ pub(crate) fn usenet_indexers(
         UsenetBackend::Prowlarr => prowlarr.clone(),
     };
     vec![primary, Arc::new(PluginIndexers::new(plugins.clone()))]
-}
-
-/// The download folders no recycle bin may overlap: the staging folder,
-/// slskd's downloads and incomplete folders while slskd is set up,
-/// each Usenet client's completed-downloads folder, each enabled download
-/// plugin's folders, and Deemix's downloads folder while Deemix is set up.
-/// An empty folder setting names no folder, so it guards nothing.
-fn download_trees(
-    staging_root: &Path,
-    slskd: Option<(PathBuf, PathBuf)>,
-    usenet_mounts: Vec<PathBuf>,
-    plugins: Vec<PathBuf>,
-    deemix: Option<PathBuf>,
-) -> Vec<PathBuf> {
-    std::iter::once(staging_root.to_owned())
-        .chain(
-            slskd
-                .into_iter()
-                .flat_map(|(downloads, incomplete)| [downloads, incomplete]),
-        )
-        .chain(usenet_mounts)
-        .chain(plugins)
-        .chain(deemix)
-        .filter(|tree| !tree.as_os_str().is_empty())
-        .collect()
 }
 
 /// The folders each enabled download plugin's landings read and remove
@@ -568,22 +560,6 @@ fn plugin_trees(store: &ConfigStore, plugins_dir: &Path) -> Option<Vec<PathBuf>>
         }
     }
     Some(trees)
-}
-
-/// slskd's downloads mount (`slskd_downloads`, the whole of it, whatever
-/// subfolder slskd saves to) and incomplete folder, while slskd is set up.
-fn slskd_trees(section: &SlskdConnection, slskd_downloads: &Path) -> Option<(PathBuf, PathBuf)> {
-    (!section.url.is_empty()).then(|| {
-        (
-            slskd_downloads.to_owned(),
-            PathBuf::from(section.slskd_incomplete_mount.trim()),
-        )
-    })
-}
-
-/// Deemix's downloads folder, while Deemix is set up.
-fn deemix_tree(section: &DeemixConnection) -> Option<PathBuf> {
-    (!section.url.is_empty()).then(|| PathBuf::from(section.downloads_mount.trim()))
 }
 
 /// The settings the download folders come from, read on each use.
@@ -677,18 +653,6 @@ impl AppFolders {
             app: app_dirs(config),
         }
     }
-}
-
-/// The cache, config and database folders.
-fn app_dirs(config: &droppedneedle_kernel::config::AppConfig) -> Vec<PathBuf> {
-    [
-        Some(config.cache_dir.clone()),
-        Some(config.config_dir.clone()),
-        config.library_db_path.parent().map(Path::to_path_buf),
-    ]
-    .into_iter()
-    .flatten()
-    .collect()
 }
 
 /// The folders Deemix's downloads folder stays clear of, by kind: the
@@ -845,6 +809,7 @@ impl AcquireSetup {
         let probe_wake = Arc::new(watch::Sender::new(0));
         let deemix = DeemixWiring::build(platform, probe_wake.clone());
         let deemix_checks = deemix.checks().clone();
+        let album_lookup = ports.album_lookup.clone();
         let clients = Arc::new(LiveClients::new(
             platform.http.no_redirect().clone(),
             platform.http.same_host_redirects().clone(),
@@ -897,6 +862,7 @@ impl AcquireSetup {
                 providers: ports.providers,
                 listening: ports.listening,
                 playlists: collections.playlists.clone(),
+                facts: ports.facts,
             },
         );
         let prune = Arc::new(PruneDeps {
@@ -905,6 +871,8 @@ impl AcquireSetup {
             ledger: core.requests.store.clone(),
             watches: core.requests.wanted.clone(),
             search_jobs: JobStore::new(db.clone()),
+            albums: core.requests.albums.clone(),
+            unheld_clean_while_off: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         });
 
         // Imports deps.
@@ -925,7 +893,16 @@ impl AcquireSetup {
             resolver.clone(),
             sync_store.clone(),
         ));
-        let spotify_import_jobs = Arc::new(SpotifyImportJobs::new(spotify_service, events.clone()));
+        let saved_albums = Arc::new(SavedAlbumsFiling::new(
+            core.requests.clone(),
+            collections.favorites.clone(),
+        ));
+        let spotify_import_jobs = Arc::new(SpotifyImportJobs::new(
+            spotify_service,
+            saved_albums,
+            core.requests.follows.clone(),
+            events.clone(),
+        ));
         let playlist_identify_jobs = Arc::new(PlaylistIdentifyJobs::new(
             collections.playlists.clone(),
             resolver.clone(),
@@ -947,15 +924,16 @@ impl AcquireSetup {
                 resolver: resolver.clone(),
                 catalog: ports.catalog.clone(),
             },
+            core.mixer.clone(),
         ));
         let spotify_sync_jobs = Arc::new(SpotifySyncJobs::new(spotify_sync.clone()));
         let playlist_requests = Arc::new(PlaylistRequests::new(
             core.requests.clone(),
             collections.playlists.clone(),
-            ports.catalog,
+            ports.catalog.clone(),
             resolver.clone(),
             spotify_imports.clone(),
-            queue,
+            queue.clone(),
             sync_store.clone(),
         ));
         let playlist_request_tracks_jobs = Arc::new(PlaylistRequestTracksJobs::new(
@@ -975,10 +953,10 @@ impl AcquireSetup {
             resolver,
             spotify_imports,
             syncs: sync_store,
-            probes: Arc::new(LiveProbes::bundle(&probes)),
-            ids: ids.clone(),
+            probes: probes.clone(),
             base_path: config.base_path.clone(),
             trusted_proxies: config.trusted_proxies.clone(),
+            stated: StatedAddresses::new(config_store.live()),
         };
 
         // Finished downloads reach the library through its import seam.
@@ -1033,6 +1011,7 @@ impl AcquireSetup {
             &events,
             &core.flows,
             site.clone(),
+            album_lookup,
         );
         let held = Arc::new(HeldService::new(
             core.journal.clone(),
@@ -1040,7 +1019,10 @@ impl AcquireSetup {
             drops.clone(),
             stores.folders.clone(),
             site.clone(),
+            ports.catalog,
+            queue,
         ));
+        let held_bulk_jobs = Arc::new(HeldBulkJobs::new(held.clone(), events.clone()));
         let setup_folders = Arc::new(SetupFolders::new(
             site.clone(),
             landing.library().clone(),
@@ -1079,6 +1061,7 @@ impl AcquireSetup {
             search_jobs,
             drops,
             held,
+            held_bulk_jobs,
             import_folder,
             spotify_import_jobs,
             playlist_identify_jobs,
@@ -1160,6 +1143,18 @@ impl AcquireSetup {
     pub fn spawn_loops(&self, supervisor: &Supervisor) -> Result<(), AlreadyRunning> {
         spawn_wanted_loop(supervisor, self.flows.wanted_deps.clone())?;
         spawn_follow_loop(supervisor, self.flows.follow_deps.clone())?;
+        let mut scheduled_wake = self.requests.scheduled_wake.subscribe();
+        scheduled_wake.mark_changed();
+        crate::flows::loops::spawn_scheduled_requests_loop(
+            supervisor,
+            scheduled_wake,
+            Arc::new(crate::flows::loops::ScheduledDeps {
+                requests: Arc::new(crate::requests::service::RequestsService::new(
+                    &self.requests,
+                )),
+                clock: Arc::clone(supervisor.clock()),
+            }),
+        )?;
         spawn_sweep_loop(supervisor, self.flows.sweep_deps.clone())?;
         spawn_sync_loop(supervisor, self.flows.sync_deps.clone())?;
         spawn_prune_loop(supervisor, self.prune.clone())?;

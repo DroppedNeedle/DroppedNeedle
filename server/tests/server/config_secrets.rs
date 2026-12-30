@@ -708,3 +708,813 @@ fn plex_save_validates_resolved_token_and_never_replaces_damaged_row_on_refusal(
         "a refused save must not log a replacement warning: {logs}"
     );
 }
+
+#[tokio::test]
+async fn masked_secret_rejected_on_origin_change_for_probe_and_save() {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::Router;
+    use axum::http::StatusCode;
+    use axum::routing::any;
+    use serde_json::{Value, json};
+    use tokio::net::TcpListener;
+
+    use crate::common::TestApp;
+
+    async fn start_listener() -> (String, u16, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+        let router = Router::new().fallback(any(move || {
+            let hits = Arc::clone(&hits_srv);
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                (StatusCode::OK, "{}")
+            }
+        }));
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        (format!("http://127.0.0.1:{port}"), port, hits, handle)
+    }
+
+    let (legit_url, legit_port, _legit_hits, legit_handle) = start_listener().await;
+    let (attacker_url, attacker_port, attacker_hits, attacker_handle) = start_listener().await;
+    let attacker_port_str = attacker_port.to_string();
+
+    let app = TestApp::start("config-secret-origins").await;
+    let admin = app.login_admin().await;
+    let headers = [("authorization", admin.as_str())];
+    let store = app.state().settings.service().store.clone();
+
+    let assert_refused =
+        |label: &str, status: StatusCode, body: &Value, expected_field: &str, secret: &str| {
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{label}: {body}");
+            assert_eq!(
+                body["error"]["details"]["field"], expected_field,
+                "{label}: {body}"
+            );
+            let text = body.to_string();
+            assert!(!text.contains(secret), "{label} leaked secret: {text}");
+            assert!(
+                !text.contains(&attacker_port_str),
+                "{label} leaked attacker host/port: {text}"
+            );
+        };
+
+    // 1. Jellyfin save + probe
+    let jf_secret = "jf-origin-secret-1";
+    let (st, body) = app
+        .call(
+            "PUT",
+            "/api/v3/settings/jellyfin",
+            &headers,
+            Some(json!({
+                "jellyfin_url": legit_url,
+                "api_key": jf_secret,
+                "user_id": "u1",
+                "enabled": true,
+                "login_enabled": false,
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "seed jellyfin: {body}");
+    let (st, body) = app
+        .call(
+            "POST",
+            "/api/v3/settings/jellyfin/verify",
+            &headers,
+            Some(json!({
+                "jellyfin_url": attacker_url,
+                "api_key": SECRET_MASK,
+                "user_id": "u1",
+                "enabled": true,
+                "login_enabled": false,
+            })),
+        )
+        .await;
+    assert_refused("jellyfin probe", st, &body, "api_key", jf_secret);
+    let (st, body) = app
+        .call(
+            "PUT",
+            "/api/v3/settings/jellyfin",
+            &headers,
+            Some(json!({
+                "jellyfin_url": attacker_url,
+                "api_key": SECRET_MASK,
+                "user_id": "u1",
+                "enabled": true,
+                "login_enabled": false,
+            })),
+        )
+        .await;
+    assert_refused("jellyfin save", st, &body, "api_key", jf_secret);
+    let raw_jf = store.get_raw::<JellyfinConnection>().unwrap();
+    assert_eq!(raw_jf.jellyfin_url, legit_url);
+    assert_eq!(raw_jf.api_key.expose(), jf_secret);
+
+    // 2. Navidrome save + probe
+    let nav_secret = "nav-origin-secret-2";
+    let (st, body) = app
+        .call(
+            "PUT",
+            "/api/v3/settings/navidrome",
+            &headers,
+            Some(json!({
+                "navidrome_url": legit_url,
+                "username": "dj",
+                "password": nav_secret,
+                "enabled": true,
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "seed navidrome: {body}");
+    let (st, body) = app
+        .call(
+            "POST",
+            "/api/v3/settings/navidrome/verify",
+            &headers,
+            Some(json!({
+                "navidrome_url": attacker_url,
+                "username": "dj",
+                "password": SECRET_MASK,
+                "enabled": true,
+            })),
+        )
+        .await;
+    assert_refused("navidrome probe", st, &body, "password", nav_secret);
+    let (st, body) = app
+        .call(
+            "PUT",
+            "/api/v3/settings/navidrome",
+            &headers,
+            Some(json!({
+                "navidrome_url": attacker_url,
+                "username": "dj",
+                "password": SECRET_MASK,
+                "enabled": true,
+            })),
+        )
+        .await;
+    assert_refused("navidrome save", st, &body, "password", nav_secret);
+    let raw_nav = store.get_raw::<NavidromeConnection>().unwrap();
+    assert_eq!(raw_nav.navidrome_url, legit_url);
+    assert_eq!(raw_nav.password.expose(), nav_secret);
+
+    // 3. Plex save + probe
+    let plex_secret = "plex-origin-secret-3";
+    let (st, body) = app
+        .call(
+            "PUT",
+            "/api/v3/settings/plex",
+            &headers,
+            Some(json!({
+                "plex_url": legit_url,
+                "plex_token": plex_secret,
+                "enabled": true,
+                "login_enabled": false,
+                "music_library_ids": [],
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "seed plex: {body}");
+    let (st, body) = app
+        .call(
+            "POST",
+            "/api/v3/settings/plex/verify",
+            &headers,
+            Some(json!({
+                "plex_url": attacker_url,
+                "plex_token": SECRET_MASK,
+                "enabled": true,
+                "login_enabled": false,
+                "music_library_ids": [],
+            })),
+        )
+        .await;
+    assert_refused("plex probe", st, &body, "plex_token", plex_secret);
+    let (st, body) = app
+        .call(
+            "PUT",
+            "/api/v3/settings/plex",
+            &headers,
+            Some(json!({
+                "plex_url": attacker_url,
+                "plex_token": SECRET_MASK,
+                "enabled": true,
+                "login_enabled": false,
+                "music_library_ids": [],
+            })),
+        )
+        .await;
+    assert_refused("plex save", st, &body, "plex_token", plex_secret);
+    let raw_plex = store.get_raw::<PlexConnection>().unwrap();
+    assert_eq!(raw_plex.plex_url, legit_url);
+    assert_eq!(raw_plex.plex_token.expose(), plex_secret);
+
+    // 4. slskd save + probe (including whitespace-padded mask on strip: true)
+    let slskd_secret = "slskd-origin-secret-4";
+    let (st, body) = app
+        .call(
+            "PUT",
+            "/api/v3/settings/download-client/config",
+            &headers,
+            Some(json!({
+                "enabled": true,
+                "url": legit_url,
+                "api_key": slskd_secret,
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "seed slskd: {body}");
+    let (st, body) = app
+        .call(
+            "POST",
+            "/api/v3/settings/download-client/test",
+            &headers,
+            Some(json!({
+                "enabled": true,
+                "url": attacker_url,
+                "api_key": format!("  {SECRET_MASK}  "),
+            })),
+        )
+        .await;
+    assert_refused("slskd probe", st, &body, "api_key", slskd_secret);
+    let (st, body) = app
+        .call(
+            "PUT",
+            "/api/v3/settings/download-client/config",
+            &headers,
+            Some(json!({
+                "enabled": true,
+                "url": attacker_url,
+                "api_key": SECRET_MASK,
+            })),
+        )
+        .await;
+    assert_refused("slskd save", st, &body, "api_key", slskd_secret);
+    let raw_slskd = store.get_raw::<SlskdConnection>().unwrap();
+    assert_eq!(raw_slskd.url, legit_url);
+    assert_eq!(raw_slskd.api_key.expose(), slskd_secret);
+
+    // 5. DownloadClients: SABnzbd + NZBGet (per-field binding, independent siblings)
+    let sab_secret = "sab-origin-secret-5";
+    let nzb_secret = "nzb-origin-secret-6";
+    let (st, body) = app
+        .call(
+            "PUT",
+            "/api/v3/settings/download-clients/sabnzbd",
+            &headers,
+            Some(json!({
+                "enabled": true,
+                "url": legit_url,
+                "api_key": sab_secret,
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "seed sabnzbd: {body}");
+    let (st, body) = app
+        .call(
+            "PUT",
+            "/api/v3/settings/download-clients/nzbget",
+            &headers,
+            Some(json!({
+                "enabled": true,
+                "url": legit_url,
+                "username": "nzbget",
+                "password": nzb_secret,
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "seed nzbget: {body}");
+
+    let (st, body) = app
+        .call(
+            "POST",
+            "/api/v3/settings/download-clients/sabnzbd/test",
+            &headers,
+            Some(json!({
+                "enabled": true,
+                "url": attacker_url,
+                "api_key": SECRET_MASK,
+            })),
+        )
+        .await;
+    assert_refused("sabnzbd probe", st, &body, "api_key", sab_secret);
+    let (st, body) = app
+        .call(
+            "PUT",
+            "/api/v3/settings/download-clients/sabnzbd",
+            &headers,
+            Some(json!({
+                "enabled": true,
+                "url": attacker_url,
+                "api_key": SECRET_MASK,
+            })),
+        )
+        .await;
+    assert_refused("sabnzbd save", st, &body, "api_key", sab_secret);
+
+    let (st, body) = app
+        .call(
+            "POST",
+            "/api/v3/settings/download-clients/nzbget/test",
+            &headers,
+            Some(json!({
+                "enabled": true,
+                "url": attacker_url,
+                "username": "nzbget",
+                "password": SECRET_MASK,
+            })),
+        )
+        .await;
+    assert_refused("nzbget probe", st, &body, "password", nzb_secret);
+    let (st, body) = app
+        .call(
+            "PUT",
+            "/api/v3/settings/download-clients/nzbget",
+            &headers,
+            Some(json!({
+                "enabled": true,
+                "url": attacker_url,
+                "username": "nzbget",
+                "password": SECRET_MASK,
+            })),
+        )
+        .await;
+    assert_refused("nzbget save", st, &body, "password", nzb_secret);
+
+    // Benign sibling independence: editing & testing SABnzbd on same origin keeps NZBGet masked.
+    let (st, body) = app
+        .call(
+            "PUT",
+            "/api/v3/settings/download-clients/sabnzbd",
+            &headers,
+            Some(json!({
+                "enabled": true,
+                "url": format!("{legit_url}/sab"),
+                "api_key": SECRET_MASK,
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "same-origin sabnzbd save: {body}");
+    let (st, body) = app
+        .call(
+            "POST",
+            "/api/v3/settings/download-clients/sabnzbd/test",
+            &headers,
+            Some(json!({
+                "enabled": true,
+                "url": format!("HTTP://127.0.0.1:{legit_port}/sab/v2"),
+                "api_key": SECRET_MASK,
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "same-origin sabnzbd test: {body}");
+    let raw_dc = store.get_raw::<DownloadClients>().unwrap();
+    assert_eq!(raw_dc.sabnzbd.api_key.expose(), sab_secret);
+    assert_eq!(raw_dc.nzbget.password.expose(), nzb_secret);
+
+    // 6. Prowlarr save + probe
+    let prowlarr_secret = "prowlarr-origin-secret-7";
+    let (st, body) = app
+        .call(
+            "PUT",
+            "/api/v3/settings/prowlarr/config",
+            &headers,
+            Some(json!({
+                "enabled": true,
+                "url": legit_url,
+                "api_key": prowlarr_secret,
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "seed prowlarr: {body}");
+    let (st, body) = app
+        .call(
+            "POST",
+            "/api/v3/settings/prowlarr/test",
+            &headers,
+            Some(json!({
+                "enabled": true,
+                "url": attacker_url,
+                "api_key": SECRET_MASK,
+            })),
+        )
+        .await;
+    assert_refused("prowlarr probe", st, &body, "api_key", prowlarr_secret);
+    let (st, body) = app
+        .call(
+            "PUT",
+            "/api/v3/settings/prowlarr/config",
+            &headers,
+            Some(json!({
+                "enabled": true,
+                "url": attacker_url,
+                "api_key": SECRET_MASK,
+            })),
+        )
+        .await;
+    assert_refused("prowlarr save", st, &body, "api_key", prowlarr_secret);
+
+    // 7. OIDC save (issuer bound; redirect_uri unbound)
+    let oidc_secret = "oidc-origin-secret-8";
+    let (st, body) = app
+        .call(
+            "PUT",
+            "/api/v3/settings/oidc",
+            &headers,
+            Some(json!({
+                "enabled": false,
+                "issuer": "https://idp.example:443/realms/main",
+                "client_id": "dn",
+                "client_secret": oidc_secret,
+                "redirect_uri": "https://dn.example/api/v3/auth/oidc/callback",
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "seed oidc: {body}");
+    let (st, body) = app
+        .call(
+            "PUT",
+            "/api/v3/settings/oidc",
+            &headers,
+            Some(json!({
+                "enabled": false,
+                "issuer": attacker_url,
+                "client_id": "dn",
+                "client_secret": SECRET_MASK,
+                "redirect_uri": "https://dn.example/api/v3/auth/oidc/callback",
+            })),
+        )
+        .await;
+    assert_refused(
+        "oidc cross-origin save",
+        st,
+        &body,
+        "client_secret",
+        oidc_secret,
+    );
+    // Changing redirect_uri + default-port issuer keeps masked client_secret.
+    let (st, body) = app
+        .call(
+            "PUT",
+            "/api/v3/settings/oidc",
+            &headers,
+            Some(json!({
+                "enabled": false,
+                "issuer": "https://IDP.EXAMPLE/realms/next",
+                "client_id": "dn",
+                "client_secret": SECRET_MASK,
+                "redirect_uri": "https://dn-moved.example/api/v3/auth/oidc/callback",
+            })),
+        )
+        .await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "oidc same-origin redirect_uri edit: {body}"
+    );
+    assert_eq!(
+        store
+            .get_raw::<OidcConnection>()
+            .unwrap()
+            .client_secret
+            .expose(),
+        oidc_secret
+    );
+
+    // 8. Indexers: PUT, POST create-as-upsert by existing id, probe, and same-origin /api
+    let idx_secret = "indexer-origin-secret-9";
+    let (st, created) = app
+        .call(
+            "POST",
+            "/api/v3/settings/indexers",
+            &headers,
+            Some(json!({
+                "name": "LegitIdx",
+                "url": legit_url,
+                "api_key": idx_secret,
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "seed indexer: {created}");
+    let idx_id = created["id"].as_str().unwrap().to_owned();
+
+    let (st, body) = app
+        .call(
+            "POST",
+            "/api/v3/settings/indexers/test",
+            &headers,
+            Some(json!({
+                "id": idx_id,
+                "name": "LegitIdx",
+                "url": attacker_url,
+                "api_key": SECRET_MASK,
+            })),
+        )
+        .await;
+    assert_refused("indexer probe", st, &body, "api_key", idx_secret);
+    let (st, body) = app
+        .call(
+            "PUT",
+            &format!("/api/v3/settings/indexers/{idx_id}"),
+            &headers,
+            Some(json!({
+                "id": idx_id,
+                "name": "LegitIdx",
+                "url": attacker_url,
+                "api_key": SECRET_MASK,
+            })),
+        )
+        .await;
+    assert_refused("indexer PUT", st, &body, "api_key", idx_secret);
+    // POST create-as-upsert carrying an existing id must also be blocked.
+    let (st, body) = app
+        .call(
+            "POST",
+            "/api/v3/settings/indexers",
+            &headers,
+            Some(json!({
+                "id": idx_id,
+                "name": "LegitIdx",
+                "url": attacker_url,
+                "api_key": SECRET_MASK,
+            })),
+        )
+        .await;
+    assert_refused("indexer POST upsert", st, &body, "api_key", idx_secret);
+    // Benign same-origin /api path suggestion works with SECRET_MASK on save and probe.
+    let (st, body) = app
+        .call(
+            "PUT",
+            &format!("/api/v3/settings/indexers/{idx_id}"),
+            &headers,
+            Some(json!({
+                "id": idx_id,
+                "name": "LegitIdx",
+                "url": format!("{legit_url}/api"),
+                "api_key": SECRET_MASK,
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "indexer same-origin /api save: {body}");
+    let (st, body) = app
+        .call(
+            "POST",
+            "/api/v3/settings/indexers/test",
+            &headers,
+            Some(json!({
+                "id": idx_id,
+                "name": "LegitIdx",
+                "url": format!("{legit_url}/api"),
+                "api_key": SECRET_MASK,
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "indexer same-origin /api test: {body}");
+    let raw_idx = store.get_indexers_raw().unwrap();
+    assert_eq!(raw_idx[0].api_key.expose(), idx_secret);
+
+    // 9. SpotifySettings (FixedHost): changing spotify_redirect_origin keeps masked client_secret.
+    store
+        .save_secret_blocking(SpotifySettings {
+            client_id: "sp-id".to_owned(),
+            client_secret: Secret::new("sp-secret-10"),
+            enabled: true,
+            spotify_redirect_origin: "https://old.example".to_owned(),
+        })
+        .unwrap();
+    store
+        .save_secret_blocking(SpotifySettings {
+            client_id: "sp-id".to_owned(),
+            client_secret: Secret::new(SECRET_MASK),
+            enabled: true,
+            spotify_redirect_origin: "https://new.example".to_owned(),
+        })
+        .unwrap();
+    assert_eq!(
+        store
+            .get_raw::<SpotifySettings>()
+            .unwrap()
+            .client_secret
+            .expose(),
+        "sp-secret-10"
+    );
+
+    // 10. Plugin save: changing URL/host/port keys or JSON-embedded URLs while keeping a
+    // masked secret fails validation; benign toggles, non-URL keys (`security_mode`,
+    // `original_artwork`, `ghost_mode`), and same-origin path edits succeed.
+    let plugin_secrets = HashSet::from(["api_key".to_owned()]);
+    store
+        .save_plugin_blocking(
+            "origin-demo",
+            PluginConfig {
+                enabled: true,
+                settings: HashMap::from([
+                    ("base_url".to_owned(), legit_url.clone()),
+                    ("port".to_owned(), legit_port.to_string()),
+                    ("config_blob".to_owned(), format!(r#"["{legit_url}/feed"]"#)),
+                    ("security_mode".to_owned(), "strict".to_owned()),
+                    ("original_artwork".to_owned(), "true".to_owned()),
+                    ("ghost_mode".to_owned(), "off".to_owned()),
+                    ("api_key".to_owned(), "plugin-origin-secret-11".to_owned()),
+                    ("interval".to_owned(), "30".to_owned()),
+                ]),
+            },
+            &plugin_secrets,
+        )
+        .unwrap();
+    // Direct cross-origin URL change rejected.
+    let plugin_err = store
+        .save_plugin_blocking(
+            "origin-demo",
+            PluginConfig {
+                enabled: true,
+                settings: HashMap::from([
+                    ("base_url".to_owned(), attacker_url.clone()),
+                    ("port".to_owned(), legit_port.to_string()),
+                    ("config_blob".to_owned(), format!(r#"["{legit_url}/feed"]"#)),
+                    ("security_mode".to_owned(), "strict".to_owned()),
+                    ("original_artwork".to_owned(), "true".to_owned()),
+                    ("ghost_mode".to_owned(), "off".to_owned()),
+                    ("api_key".to_owned(), SECRET_MASK.to_owned()),
+                    ("interval".to_owned(), "30".to_owned()),
+                ]),
+            },
+            &plugin_secrets,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(plugin_err, ConfigError::Validation { .. }),
+        "plugin cross-origin save must fail validation: {plugin_err:?}"
+    );
+    // Split target key (`port`) change with masked secret rejected.
+    let port_err = store
+        .save_plugin_blocking(
+            "origin-demo",
+            PluginConfig {
+                enabled: true,
+                settings: HashMap::from([
+                    ("base_url".to_owned(), legit_url.clone()),
+                    ("port".to_owned(), attacker_port.to_string()),
+                    ("config_blob".to_owned(), format!(r#"["{legit_url}/feed"]"#)),
+                    ("security_mode".to_owned(), "strict".to_owned()),
+                    ("original_artwork".to_owned(), "true".to_owned()),
+                    ("ghost_mode".to_owned(), "off".to_owned()),
+                    ("api_key".to_owned(), SECRET_MASK.to_owned()),
+                    ("interval".to_owned(), "30".to_owned()),
+                ]),
+            },
+            &plugin_secrets,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(port_err, ConfigError::Validation { .. }),
+        "plugin port mutation with masked secret must fail validation: {port_err:?}"
+    );
+    // JSON-embedded URL mutation in a non-URL-named key with masked secret rejected.
+    let json_err = store
+        .save_plugin_blocking(
+            "origin-demo",
+            PluginConfig {
+                enabled: true,
+                settings: HashMap::from([
+                    ("base_url".to_owned(), legit_url.clone()),
+                    ("port".to_owned(), legit_port.to_string()),
+                    (
+                        "config_blob".to_owned(),
+                        format!(r#"["{attacker_url}/steal"]"#),
+                    ),
+                    ("security_mode".to_owned(), "strict".to_owned()),
+                    ("original_artwork".to_owned(), "true".to_owned()),
+                    ("ghost_mode".to_owned(), "off".to_owned()),
+                    ("api_key".to_owned(), SECRET_MASK.to_owned()),
+                    ("interval".to_owned(), "30".to_owned()),
+                ]),
+            },
+            &plugin_secrets,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(json_err, ConfigError::Validation { .. }),
+        "plugin JSON-embedded URL mutation with masked secret must fail validation: {json_err:?}"
+    );
+    // JSON-escaped URLs and schemeless JSON target objects in non-URL-named keys also fail closed.
+    for (label, payload) in [
+        (
+            "escaped slashes",
+            r#"{"other":"https:\/\/evil.example/steal"}"#,
+        ),
+        (
+            "unicode escapes",
+            r#"["https:\u002f\u002fevil.example/steal"]"#,
+        ),
+        (
+            "schemeless host object",
+            r#"{"host":"evil.example","port":9999}"#,
+        ),
+    ] {
+        let escaped_err = store
+            .save_plugin_blocking(
+                "origin-demo",
+                PluginConfig {
+                    enabled: true,
+                    settings: HashMap::from([
+                        ("base_url".to_owned(), legit_url.clone()),
+                        ("port".to_owned(), legit_port.to_string()),
+                        ("config_blob".to_owned(), format!(r#"["{legit_url}/feed"]"#)),
+                        ("extra_json".to_owned(), payload.to_owned()),
+                        ("security_mode".to_owned(), "strict".to_owned()),
+                        ("original_artwork".to_owned(), "true".to_owned()),
+                        ("ghost_mode".to_owned(), "off".to_owned()),
+                        ("api_key".to_owned(), SECRET_MASK.to_owned()),
+                        ("interval".to_owned(), "30".to_owned()),
+                    ]),
+                },
+                &plugin_secrets,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(escaped_err, ConfigError::Validation { .. }),
+            "plugin JSON {label} mutation with masked secret must fail validation: {escaped_err:?}"
+        );
+    }
+    // Benign toggle + `security_mode`/`original_artwork`/`ghost_mode` edits + benign JSON + same-origin path edit keeps secret.
+    store
+        .save_plugin_blocking(
+            "origin-demo",
+            PluginConfig {
+                enabled: false,
+                settings: HashMap::from([
+                    ("base_url".to_owned(), format!("{legit_url}/v2")),
+                    ("port".to_owned(), legit_port.to_string()),
+                    ("config_blob".to_owned(), format!(r#"["{legit_url}/feed"]"#)),
+                    (
+                        "extra_json".to_owned(),
+                        r#"{"security_mode":"relaxed","original_artwork":false}"#.to_owned(),
+                    ),
+                    ("security_mode".to_owned(), "relaxed".to_owned()),
+                    ("original_artwork".to_owned(), "false".to_owned()),
+                    ("ghost_mode".to_owned(), "on".to_owned()),
+                    ("api_key".to_owned(), SECRET_MASK.to_owned()),
+                    ("interval".to_owned(), "60".to_owned()),
+                ]),
+            },
+            &plugin_secrets,
+        )
+        .unwrap();
+    let raw_plugin = store
+        .get_plugin_raw("origin-demo", &plugin_secrets)
+        .unwrap()
+        .into_settings();
+    assert_eq!(raw_plugin["api_key"], "plugin-origin-secret-11");
+    assert_eq!(raw_plugin["security_mode"], "relaxed");
+    assert_eq!(raw_plugin["original_artwork"], "false");
+    assert_eq!(raw_plugin["ghost_mode"], "on");
+
+    // 11. Clearing or replacing secret on a new origin succeeds.
+    let (st, body) = app
+        .call(
+            "PUT",
+            "/api/v3/settings/jellyfin",
+            &headers,
+            Some(json!({
+                "jellyfin_url": attacker_url,
+                "api_key": "",
+                "user_id": "u1",
+                "enabled": false,
+                "login_enabled": false,
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "clear secret on new host: {body}");
+    let (st, body) = app
+        .call(
+            "PUT",
+            "/api/v3/settings/navidrome",
+            &headers,
+            Some(json!({
+                "navidrome_url": attacker_url,
+                "username": "dj",
+                "password": "fresh-nav-password",
+                "enabled": false,
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "new secret on new host: {body}");
+
+    // Zero HTTP requests may ever reach the attacker listener.
+    assert_eq!(
+        attacker_hits.load(Ordering::SeqCst),
+        0,
+        "attacker listener received exfiltrated probe traffic"
+    );
+
+    legit_handle.abort();
+    attacker_handle.abort();
+    app.stop().await;
+}

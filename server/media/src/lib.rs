@@ -15,9 +15,6 @@
 //! their link, is kept by the one [`history::HistoryStore`] and read in by
 //! its job kinds.
 
-#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
-
 pub mod history;
 pub mod playback;
 pub mod remotes;
@@ -36,7 +33,7 @@ use crate::history::import::{self as history_import, ImportJobs};
 use crate::history::sync::{self as history_sync, SyncJobs};
 use crate::playback::PlaybackDeps;
 use crate::playback::forwarding::{Courier, NowPlayingSender, NowPlayingWorker, ScrobbleJobs};
-use crate::playback::listening_routes::{ListeningDeps, MixGrants};
+use crate::playback::listening_routes::{ListeningDeps, MixGrants, TimezoneHooks};
 use crate::playback::presence::{self, PresenceRegistry};
 use crate::playback::report::ScrobbleDedup;
 use crate::playback::reports::{ReportQueue, run_report_worker};
@@ -229,6 +226,7 @@ impl MediaSetup {
         ffmpeg: Option<PathBuf>,
         providers: &droppedneedle_providers::Providers,
         mix: Arc<dyn MixGrants>,
+        timezone_hooks: Arc<dyn TimezoneHooks>,
         store: Arc<PlaybackStore>,
         jobs_clock: Arc<dyn Clock>,
         history: Arc<HistoryStore>,
@@ -265,7 +263,7 @@ impl MediaSetup {
             library,
             PluginStreams {
                 host: plugins.clone(),
-                no_redirect: http_factory.direct_no_redirect().clone(),
+                no_redirect: http_factory.public_direct_no_redirect().clone(),
                 spool_dir: app_config.temp_dir.clone(),
             },
             reader,
@@ -309,6 +307,7 @@ impl MediaSetup {
             store: store.listening().clone(),
             verifier: Arc::new(providers.listenbrainz.clone()),
             mix,
+            timezone_hooks,
             presence: presence.clone(),
             history: history.clone(),
             saves: Arc::default(),

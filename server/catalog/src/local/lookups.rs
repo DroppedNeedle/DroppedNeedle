@@ -378,9 +378,8 @@ impl LocalCatalog {
         .await
     }
 
-    /// The release groups among `groups`, as the catalog spells them, that
-    /// a live album with a folder image or an embedded picture is
-    /// identified as.
+    /// The release groups among `groups`, lowercased, that a live album
+    /// with a folder image or an embedded picture is identified as.
     pub async fn release_groups_with_art(
         &self,
         groups: &[String],

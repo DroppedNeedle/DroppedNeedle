@@ -139,17 +139,39 @@ pub async fn run_import(request: ImportRequest) -> ImportReport {
     }
 }
 
+/// Validated, unsealed import ready to run its guarded SQLite transaction.
+pub(crate) struct PreparedImport {
+    request: ImportRequest,
+    doc: ExportDoc,
+    unsealed: HashMap<String, String>,
+    bundle: Option<Bundle>,
+    report: ReportBuilder,
+}
+
 /// The pipeline, on a thread that may wait on files and on SQLite.
 fn import_blocking(request: ImportRequest, provenance: ExportProvenance) -> ImportReport {
+    match prepare_import(request, provenance) {
+        Ok((mut conn, prepared)) => finish_import(&mut conn, prepared),
+        Err(report) => report,
+    }
+}
+
+/// Parse, derive the unlock key, unseal consumed secrets, open the target
+/// database with production pragmas, and validate any attached bundle.
+#[allow(clippy::result_large_err)]
+pub(crate) fn prepare_import(
+    request: ImportRequest,
+    provenance: ExportProvenance,
+) -> Result<(Connection, PreparedImport), ImportReport> {
     let mut report = ReportBuilder::new(request.dry_run, provenance);
 
     let parsed = match ExportFile::parse(&request.export_bytes) {
         Ok(parsed) => parsed,
         Err(error) => {
-            return report.finish(
+            return Err(report.finish(
                 ExitCode::FailedValidation,
                 format!("export file rejected: {error}"),
-            );
+            ));
         }
     };
     // Integrity first: a document that does not match its digest is not
@@ -159,7 +181,7 @@ fn import_blocking(request: ImportRequest, provenance: ExportProvenance) -> Impo
     if let Ok(opener) = &opener
         && opener.verify(&parsed.root).is_err()
     {
-        return digest_failure(report, &parsed.root, opener);
+        return Err(digest_failure(report, &parsed.root, opener));
     }
     let (validation, doc) = read_export(&parsed.root);
     for warning in &validation.warnings {
@@ -179,53 +201,53 @@ fn import_blocking(request: ImportRequest, provenance: ExportProvenance) -> Impo
                 format!("{}: {}", issue.code, issue.message),
             );
         }
-        return report.finish(
+        return Err(report.finish(
             ExitCode::FailedValidation,
             validation_summary(&validation.errors),
-        );
+        ));
     };
 
     let opener = match opener {
         Ok(opener) => opener,
         Err(error) => {
-            return report.finish(
+            return Err(report.finish(
                 ExitCode::FailedValidation,
                 format!("{}: {error}", error.code()),
-            );
+            ));
         }
     };
     let unsealed = match unseal_consumed(&parsed.root, &opener) {
         Ok(map) => map,
         Err(SealFailure::AuthFailed(path)) => {
-            return report.finish(
+            return Err(report.finish(
                 ExitCode::EnvelopeAuthFailed,
                 format!("passphrase did not open sealed value at {path}"),
-            );
+            ));
         }
         Err(SealFailure::Corrupt(reason)) => {
-            return report.finish(ExitCode::FailedInternal, reason);
+            return Err(report.finish(ExitCode::FailedInternal, reason));
         }
     };
     report.set_left_behind(doc.left_behind.clone());
     report.set_notes(doc.notes.clone());
 
-    let mut conn = match open_connection(&request.db_path) {
+    let conn = match open_connection(&request.db_path) {
         Ok(conn) => conn,
         Err(error) => {
-            return report.finish(
+            return Err(report.finish(
                 ExitCode::FailedInternal,
                 format!("cannot open the target database: {error}"),
-            );
+            ));
         }
     };
     // A section insert reads the table it writes, so SQLite holds its new rows
     // in a temporary table first. On disk, memory stays flat however many
     // listens v2 had; in memory, a large one could kill a small host every run.
     if let Err(error) = conn.pragma_update(None, "temp_store", "FILE") {
-        return report.finish(
+        return Err(report.finish(
             ExitCode::FailedInternal,
             format!("cannot open the target database: {error}"),
-        );
+        ));
     }
 
     // The bundle is checked whole before anything is written: a missing,
@@ -234,38 +256,56 @@ fn import_blocking(request: ImportRequest, provenance: ExportProvenance) -> Impo
         Ok(bundle) => bundle,
         Err(BundleRejection::Invalid(reason) | BundleRejection::TooOld(reason)) => {
             report.note("export", "attachments".to_owned(), "error", reason.clone());
-            return report.finish(ExitCode::FailedValidation, reason);
+            return Err(report.finish(ExitCode::FailedValidation, reason));
         }
         Err(BundleRejection::Internal(reason)) => {
-            return report.finish(ExitCode::FailedInternal, reason);
+            return Err(report.finish(ExitCode::FailedInternal, reason));
         }
     };
 
+    Ok((
+        conn,
+        PreparedImport {
+            request,
+            doc,
+            unsealed,
+            bundle,
+            report,
+        },
+    ))
+}
+
+/// Execute the guarded transaction and section carry for a prepared import.
+pub(crate) fn finish_import(conn: &mut Connection, mut prepared: PreparedImport) -> ImportReport {
     let outcome = run_guarded(
-        &mut conn,
-        &request,
-        &doc,
-        &unsealed,
-        bundle.as_ref(),
-        &mut report,
+        conn,
+        &prepared.request,
+        &prepared.doc,
+        &prepared.unsealed,
+        prepared.bundle.as_ref(),
+        &mut prepared.report,
     );
-    if outcome.is_err() && !report.committed() {
-        report.discard_counts();
+    if outcome.is_err() && !prepared.report.committed() {
+        prepared.report.discard_counts();
     }
     match outcome {
-        Ok(()) => report.finish_completed(),
-        Err(ImportError::FaultBeforeCommit) => report.finish(
+        Ok(()) => prepared.report.finish_completed(),
+        Err(ImportError::FaultBeforeCommit) => prepared.report.finish(
             ExitCode::FailedInternal,
             "simulated crash before commit; rolled back".to_owned(),
         ),
-        Err(ImportError::FaultAfterCommit) => report.finish(
+        Err(ImportError::FaultAfterCommit) => prepared.report.finish(
             ExitCode::FailedInternal,
             "simulated crash after commit".to_owned(),
         ),
         Err(ImportError::ScheduleCarry(
             mismatch @ super::schedule_carry::ScheduleCarryError::InstanceMismatch { .. },
-        )) => report.finish(ExitCode::FailedValidation, mismatch.to_string()),
-        Err(error) => report.finish(ExitCode::FailedInternal, error.to_string()),
+        )) => prepared
+            .report
+            .finish(ExitCode::FailedValidation, mismatch.to_string()),
+        Err(error) => prepared
+            .report
+            .finish(ExitCode::FailedInternal, error.to_string()),
     }
 }
 
@@ -309,7 +349,7 @@ pub(crate) fn check_bundle_on_new_schema(
 }
 
 /// Best-effort provenance for reports on unparseable files.
-fn lenient_provenance(bytes: &[u8]) -> ExportProvenance {
+pub(crate) fn lenient_provenance(bytes: &[u8]) -> ExportProvenance {
     let parsed: Value = serde_json::from_slice(bytes).unwrap_or(Value::Null);
     ExportProvenance {
         format_version: parsed

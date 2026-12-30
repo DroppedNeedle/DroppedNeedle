@@ -97,12 +97,12 @@ function changed(): void {
 	void applyEffects(recommendationsChanged(authStore.user?.id));
 }
 
-function failed(): void {
-	toastStore.show({ message: "Couldn't save that.", type: 'error' });
+function failed(error: unknown): void {
+	toastStore.fromError(error, "Couldn't save that.");
 }
 
-function undoFailed(): void {
-	toastStore.show({ message: "Couldn't undo that.", type: 'error' });
+function undoFailed(error: unknown): void {
+	toastStore.fromError(error, "Couldn't undo that.");
 }
 
 /** What a choice did, in the words the slip shows. */
@@ -149,8 +149,8 @@ async function undoPass(item: FeedbackItem, back: () => void): Promise<void> {
 	pickSlip.dismiss();
 	try {
 		await undoDiscoverFeedback('album', item.releaseGroupMbid);
-	} catch {
-		undoFailed();
+	} catch (error) {
+		undoFailed(error);
 		return;
 	}
 	back();
@@ -161,8 +161,8 @@ async function choose(kind: FeedbackKind, item: FeedbackItem, back: () => void) 
 	let told: DiscoverFeedbackEntry;
 	try {
 		told = await tellDiscover(kind, item);
-	} catch {
-		failed();
+	} catch (error) {
+		failed(error);
 		return;
 	}
 	changed();
@@ -189,8 +189,8 @@ async function stepBack(
 		} else {
 			await tellDiscover('no', item);
 		}
-	} catch {
-		undoFailed();
+	} catch (error) {
+		undoFailed(error);
 		return;
 	}
 	changed();
@@ -205,9 +205,9 @@ async function stepBack(
 export async function passOn(item: FeedbackItem, back: () => void): Promise<void> {
 	try {
 		await tellDiscover('no', item);
-	} catch {
+	} catch (error) {
 		back();
-		failed();
+		failed(error);
 		return;
 	}
 	changed();

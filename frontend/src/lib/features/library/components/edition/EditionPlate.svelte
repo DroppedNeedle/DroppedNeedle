@@ -30,11 +30,11 @@
 	} from '$lib/features/library/queries/EditionQueries.svelte';
 	import { albumHref } from '$lib/utils/entityRoutes';
 	import EditionDisc from './EditionDisc.svelte';
-	import EditionSheet from './EditionSheet.svelte';
+	import type EditionSheetType from './EditionSheet.svelte';
 	import {
 		editionFactsLine,
 		editionName,
-		failureSentence,
+		failureRefusal,
 		moreCopies,
 		plateCopy,
 		type PlateCopy
@@ -54,9 +54,19 @@
 		onmerge?: () => void;
 		/** Opens the single-album Organize modal for admins from Next steps on a manual folder. */
 		onorganizefiles?: (albumId: string) => void;
+		/** Optional override for lazy-loading EditionSheet (used by browser tests). */
+		loadSheet?: () => Promise<typeof EditionSheetType>;
 	}
 
-	let { copies, groupMbid = '', request, oncopychange, onmerge, onorganizefiles }: Props = $props();
+	let {
+		copies,
+		groupMbid = '',
+		request,
+		oncopychange,
+		onmerge,
+		onorganizefiles,
+		loadSheet
+	}: Props = $props();
 
 	const userId = () => authStore.user?.id;
 	const copy = $derived(copies[0]);
@@ -80,6 +90,27 @@
 	// Fetch lazily: only when an edition is explicitly pinned or the sheet is open.
 	let sheetOpen = $state(false);
 	let sheetMounted = $state(false);
+	type EditionSheetComponent = typeof EditionSheetType;
+	let EditionSheetComp = $state.raw<EditionSheetComponent | null>(null);
+
+	$effect(() => {
+		if (!sheetOpen || EditionSheetComp) return;
+		let cancelled = false;
+		const loader = loadSheet ?? (() => import('./EditionSheet.svelte').then((mod) => mod.default));
+		void loader()
+			.then((comp) => {
+				if (!cancelled) EditionSheetComp = comp as EditionSheetComponent;
+			})
+			.catch((error: unknown) => {
+				if (cancelled) return;
+				sheetOpen = false;
+				sheetMounted = false;
+				toastStore.fromError(error, 'Could not load the edition sheet. Try again.');
+			});
+		return () => {
+			cancelled = true;
+		};
+	});
 	const wanted = $derived(!copy && request ? request : null);
 	const editionsQuery = getAlbumEditionsQuery(
 		userId,
@@ -126,7 +157,7 @@
 		};
 	});
 
-	let sheetCopies = $state<AlbumView[]>([]);
+	let sheetCopies = $state.raw<AlbumView[]>([]);
 
 	// The sheet keeps the copies it opened with: a choice can move the copy
 	// off this page while the sheet still shows what happened.
@@ -207,9 +238,8 @@
 				type: 'success'
 			});
 		} catch (error) {
-			toastStore.show({
-				message: failureSentence(error, "The mark couldn't be saved."),
-				type: 'error'
+			toastStore.fromError(error, "The mark couldn't be saved.", {
+				message: failureRefusal(error)
 			});
 		}
 	}
@@ -294,7 +324,9 @@
 {:else if statusQuery.isError && !status}
 	<p class="flex items-center gap-2 text-sm text-muted">
 		The album's edition couldn't be loaded.
-		<Button variant="ghost" size="xs" onclick={() => statusQuery.refetch()}>Retry</Button>
+		<Button variant="ghost" size="xs" class="max-sm:min-h-11" onclick={() => statusQuery.refetch()}>
+			Retry
+		</Button>
 	</p>
 {:else if lines}
 	{@render plate(lines)}
@@ -315,6 +347,7 @@
 				<Button
 					variant="ghost"
 					size="xs"
+					class="max-sm:min-h-11"
 					icon={Flag}
 					aria-pressed={status.looks_wrong}
 					loading={markWrong.isPending}
@@ -331,7 +364,7 @@
 	{#if canEdit}
 		<button
 			type="button"
-			class="flex w-full max-w-xl items-center gap-3 rounded-box border border-line bg-base-200 p-3 text-left transition-colors hover:border-edge focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus motion-reduce:transition-none"
+			class="flex w-full max-w-xl cursor-pointer items-center gap-3 rounded-box border border-line bg-base-200 p-3 text-left transition-colors hover:border-edge focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus motion-reduce:transition-none"
 			aria-label={plateLines.label}
 			onclick={openSheet}
 		>
@@ -352,7 +385,7 @@
 	<EditionDisc fill={0} tone="busy" spinning={false} />
 	<span class="min-w-0 flex-1">
 		<span class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-			<span class="font-semibold">{wantedCopy.name}</span>
+			<span class="min-w-0 font-semibold break-words">{wantedCopy.name}</span>
 			{#if wantedCopy.chip}
 				<StatusChip tone="action" size="xs">{wantedCopy.chip}</StatusChip>
 			{/if}
@@ -374,7 +407,7 @@
 	<EditionDisc {...copyLines.disc} />
 	<span class="min-w-0 flex-1">
 		<span class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-			<span class="font-semibold">{copyLines.line1}</span>
+			<span class="min-w-0 font-semibold break-words">{copyLines.line1}</span>
 			{#if copyLines.chip}
 				<span
 					class="inline-flex items-center gap-1 text-xs font-medium {copyLines.chip.kind === 'guess'
@@ -403,16 +436,16 @@
 		{/if}
 	</span>
 	{#if canEdit}
-		<span class="flex shrink-0 items-center gap-0.5 self-end text-sm font-medium text-primary">
+		<span class="flex shrink-0 items-center gap-0.5 self-center text-sm font-medium text-primary">
 			{copyLines.action}<ChevronRight class="h-4 w-4" aria-hidden="true" />
 		</span>
 	{/if}
 {/snippet}
 
-{#if sheetMounted && wanted}
-	<EditionSheet bind:open={sheetOpen} copies={[]} {groupMbid} request={wanted} />
-{:else if sheetMounted && sheetCopies.length}
-	<EditionSheet
+{#if EditionSheetComp && sheetMounted && wanted}
+	<EditionSheetComp bind:open={sheetOpen} copies={[]} {groupMbid} request={wanted} />
+{:else if EditionSheetComp && sheetMounted && sheetCopies.length}
+	<EditionSheetComp
 		bind:open={sheetOpen}
 		copies={sheetCopies}
 		{groupMbid}

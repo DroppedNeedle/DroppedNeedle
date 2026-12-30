@@ -840,12 +840,13 @@ async fn chunked_write_commits_and_cancels() {
 /// dropped.
 #[tokio::test]
 async fn a_play_outlasting_the_request_wait_is_still_recorded() {
-    use droppedneedle_kernel::db::{FOREGROUND_WAIT_LIMIT, WATCH_TICK};
     use droppedneedle_media::playback::ports::PlayRecord;
     use droppedneedle_media::playback::sqlite::PlaybackStore;
 
-    // The production wait for a request write, which the play must outlast;
-    // the holder gets a test's patient budget, so a loaded host only slows it.
+    // Short request-write wait so a foreground contender times out promptly
+    // while the play (which waits patiently on the lane) still lands.
+    let foreground_wait = Duration::from_millis(50);
+    let watch_tick = Duration::from_millis(20);
     let dir = scratch_dir("play-busy");
     let db = dir.join("library.db");
     common::migrated_db(&db);
@@ -862,6 +863,8 @@ async fn a_play_outlasting_the_request_wait_is_still_recorded() {
             std::sync::Arc::new(droppedneedle_kernel::clock::SystemClock),
         )
         .with_lane_limits(LaneLimits {
+            foreground_wait,
+            watch_tick,
             background: LaneLimits::patient().background,
             ..LaneLimits::default()
         }),
@@ -884,37 +887,64 @@ async fn a_play_outlasting_the_request_wait_is_still_recorded() {
         ),
     );
     let (held_tx, held_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let holder_db = runtime.db().clone();
     let holder = std::thread::spawn(move || {
         holder_db.write_blocking(Lane::Background, "brief-hold", |_tx| {
             held_tx.send(()).unwrap();
-            // Past the wait plus one watch tick, so a play written as a
-            // request write would be refused every run.
-            std::thread::sleep(FOREGROUND_WAIT_LIMIT + WATCH_TICK + Duration::from_millis(500));
+            let _ = release_rx.recv_timeout(common::PATIENCE);
             Ok::<_, DbError>(())
         })
     });
     held_rx.recv().unwrap();
-    history.record(
-        "user-1",
-        &PlayRecord {
-            track_id: None,
-            track_name: "Roads".to_owned(),
-            artist_name: "Portishead".to_owned(),
-            album_name: None,
-            recording_mbid: None,
-            release_group_mbid: None,
-            duration_ms: None,
-            source: None,
-            played_at: 1_700_000_000,
-        },
-        Default::default(),
+
+    let recorder = std::thread::spawn(move || {
+        history.record(
+            "user-1",
+            &PlayRecord {
+                track_id: None,
+                track_name: "Roads".to_owned(),
+                artist_name: "Portishead".to_owned(),
+                album_name: None,
+                recording_mbid: None,
+                release_group_mbid: None,
+                duration_ms: None,
+                source: None,
+                played_at: 1_700_000_000,
+            },
+            Default::default(),
+        );
+    });
+    // Wait until the play write is queued behind the held background write.
+    assert!(
+        runtime
+            .db()
+            .wait_queued_writes_async(1, common::PATIENCE)
+            .await,
+        "play write enters the queue"
     );
+    // A foreground request write queued after it hits Busy past foreground_wait,
+    // proving the play has outlasted the request wait.
+    let probe = runtime
+        .db()
+        .write(
+            Lane::Foreground,
+            "probe-refused",
+            |_tx| Ok::<_, DbError>(()),
+        )
+        .await;
+    assert!(
+        matches!(probe, Err(DbError::Busy { .. })),
+        "foreground write must be refused while lane is held past foreground_wait: {probe:?}"
+    );
+    release_tx.send(()).unwrap();
     holder.join().unwrap().unwrap();
+    recorder.join().unwrap();
     let plays: i64 = runtime
         .db()
         .one("SELECT COUNT(*) FROM library_play_history", []);
     assert_eq!(plays, 1);
+    runtime.shutdown().await;
 }
 
 /// A wait for a pooled connection far longer than any brief keeps a reader

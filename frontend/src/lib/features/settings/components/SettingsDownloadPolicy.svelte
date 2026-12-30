@@ -7,6 +7,7 @@
 	import NumberField from '$lib/ui/NumberField.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import AdvancedBehaviorSection from './acquisition/AdvancedBehaviorSection.svelte';
+	import AudioVerificationSection from './acquisition/AudioVerificationSection.svelte';
 	import QualityOrderSection from './acquisition/QualityOrderSection.svelte';
 	import {
 		legacyRangeFromRecipe,
@@ -19,7 +20,7 @@
 
 	interface Props {
 		policy: DownloadPolicy;
-		part: 'quality' | 'upgrades' | 'picking' | 'behaviour';
+		part: 'quality' | 'upgrades' | 'verification' | 'picking' | 'behaviour';
 	}
 
 	let { policy, part }: Props = $props();
@@ -50,6 +51,14 @@
 				bind:qualityCutoff={draft.quality_cutoff}
 				minTier={range?.quality_min ?? 'mp3_320'}
 				maxTier={range?.quality_max ?? 'lossless'}
+				fieldError={policy.fieldError}
+			/>
+		{:else if part === 'verification'}
+			<AudioVerificationSection
+				bind:transcodeCheck={draft.lossless_transcode_check}
+				bind:flacMd5Check={draft.flac_md5_check}
+				bind:protectDynamicRange={draft.protect_dynamic_range}
+				bind:dynamicRangeDropThreshold={draft.dynamic_range_drop_threshold}
 				fieldError={policy.fieldError}
 			/>
 		{:else if part === 'picking'}

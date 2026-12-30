@@ -51,9 +51,8 @@ export const createMarkLaterMutation = () =>
 				body
 			),
 		effects: () => [laterChanged(authStore.user?.id)],
-		onError: (_error, { quiet }) => {
-			if (!quiet)
-				toastStore.show({ message: "Couldn't put that on your Later pile.", type: 'error' });
+		onError: (error, { quiet }) => {
+			if (!quiet) toastStore.fromError(error, "Couldn't put that on your Later pile.");
 		}
 	}));
 
@@ -65,6 +64,5 @@ export const createRemoveLaterMutation = () =>
 				v3('/api/v3/discover/later/{release_group_mbid}', { path: { release_group_mbid: mbid } })
 			),
 		effects: () => [laterChanged(authStore.user?.id)],
-		onError: () =>
-			toastStore.show({ message: "Couldn't take that off your Later pile.", type: 'error' })
+		errorFallback: "Couldn't take that off your Later pile."
 	}));

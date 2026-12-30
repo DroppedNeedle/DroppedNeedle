@@ -45,8 +45,8 @@
 				0,
 				shuffle
 			);
-		} catch {
-			toastStore.show({ message: "Couldn't load that playlist.", type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't load that playlist.");
 		} finally {
 			loading = null;
 		}

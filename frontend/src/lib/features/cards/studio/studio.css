@@ -7,7 +7,7 @@
 .dn-studio-group {
 	margin: 0 0 0.375rem;
 	font-family: var(--font-mono);
-	font-size: 0.6875rem;
+	font-size: 0.75rem;
 	font-weight: 700;
 	letter-spacing: 0.14em;
 	text-transform: uppercase;
@@ -24,7 +24,7 @@
 	min-height: 20rem;
 	border: 1px solid var(--dn-line);
 	border-radius: var(--radius-box, 0.75rem);
-	background: var(--dn-mat);
+	background-color: var(--dn-mat);
 }
 
 .dn-studio-start {

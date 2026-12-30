@@ -2,7 +2,6 @@
 	import { albumHref, artistHref } from '$lib/utils/entityRoutes';
 	import { withBasePath } from '$lib/utils/basePath';
 	import { formatBytes, formatRelativeTime } from '$lib/utils/formatting';
-	import { formatEta } from './requestItems';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import DeleteAlbumModal from '$lib/features/album/components/DeleteAlbumModal.svelte';
 	import type { RequestItem, RequestKind } from '$lib/features/requests/queries/types';
@@ -10,21 +9,22 @@
 	import { createReimportDownloadMutation } from '$lib/features/downloads/queries/DownloadMutations.svelte';
 	import { getAlbumDownloadsQuery } from '$lib/features/downloads/queries/DownloadQueries.svelte';
 	import ManualSearch from '$lib/features/downloads/components/ManualSearch.svelte';
-	import { createFromAlbumMutation } from '$lib/features/requests/queries/RequestMutations.svelte';
+	import {
+		createDispatchScheduledRequestMutation,
+		createFromAlbumMutation
+	} from '$lib/features/requests/queries/RequestMutations.svelte';
+	import { formatScheduledLong } from '$lib/features/following/state/releaseDate';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import Button from '$lib/ui/Button.svelte';
-	import Card from '$lib/ui/Card.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import RequestRow from './RequestRow.svelte';
 	import RequestsAlert from './RequestsAlert.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import {
-		ChevronDown,
-		ChevronUp,
-		Info,
 		X,
 		RotateCcw,
 		Trash2,
+		CalendarClock,
 		Clock,
 		Download,
 		FileDown,
@@ -36,6 +36,7 @@
 		Ban,
 		Music,
 		Radar,
+		Search,
 		Upload,
 		Eye
 	} from 'lucide-svelte';
@@ -50,9 +51,9 @@
 		selectable?: boolean;
 		selected?: boolean;
 		onselect?: (mbid: string, requestKind: RequestKind, selected: boolean) => void;
-		oncancel?: (mbid: string, requestKind: RequestKind) => void;
-		onretry?: (mbid: string, requestKind: RequestKind) => void;
-		onclear?: (mbid: string, requestKind: RequestKind) => void;
+		oncancel?: (mbid: string, requestKind: RequestKind) => void | Promise<void>;
+		onretry?: (mbid: string, requestKind: RequestKind) => void | Promise<void>;
+		onclear?: (mbid: string, requestKind: RequestKind) => void | Promise<void>;
 		onremoved?: () => void;
 		onreimported?: () => void;
 	}
@@ -73,13 +74,42 @@
 
 	const reimport = createReimportDownloadMutation();
 	const fromAlbum = createFromAlbumMutation();
+	const dispatchNow = createDispatchScheduledRequestMutation();
 
 	// Someone who joined another person's request: their cancel takes only
 	// their own ask off it, and the download carries on for the others.
 	const joined = $derived(!authStore.isAdmin && item.user_id !== authStore.user?.id);
 
 	let confirmingCancel = $state(false);
+	let confirmGroupEl = $state<HTMLSpanElement | undefined>(undefined);
+	let actionPending = $state<'cancel' | 'retry' | 'clear' | null>(null);
+	const rowBusy = $derived(actionPending !== null);
 	let showDeleteModal = $state(false);
+
+	$effect(() => {
+		if (!confirmingCancel) return;
+		const onKeydown = (event: KeyboardEvent) => {
+			if (event.key === 'Escape' && !rowBusy) {
+				confirmingCancel = false;
+			}
+		};
+		const onPointerDown = (event: PointerEvent) => {
+			if (rowBusy) return;
+			if (
+				confirmGroupEl &&
+				event.target instanceof Node &&
+				!confirmGroupEl.contains(event.target)
+			) {
+				confirmingCancel = false;
+			}
+		};
+		document.addEventListener('keydown', onKeydown);
+		document.addEventListener('pointerdown', onPointerDown);
+		return () => {
+			document.removeEventListener('keydown', onKeydown);
+			document.removeEventListener('pointerdown', onPointerDown);
+		};
+	});
 
 	function formatDate(epochSeconds: number): string {
 		return new Date(epochSeconds * 1000).toLocaleString(undefined, {
@@ -97,11 +127,30 @@
 		icon: typeof Clock;
 	};
 
+	const isScheduled = $derived(
+		mode === 'active' &&
+			item.waiting_reason === 'scheduled_for_release' &&
+			Boolean(item.scheduled_for)
+	);
+	const isAwaitingScheduledApproval = $derived(
+		mode === 'active' && item.status === 'awaiting_approval' && Boolean(item.scheduled_for)
+	);
+	const canDispatchNow = $derived(
+		isScheduled &&
+			item.status === 'queued' &&
+			(authStore.isAdmin || item.user_id === authStore.user?.id)
+	);
+	const scheduledDateText = $derived(
+		item.scheduled_for ? formatScheduledLong(item.scheduled_for) : ''
+	);
+
 	const waitingNote = $derived.by((): string | null => {
 		if (mode !== 'active') return null;
 		switch (item.waiting_reason) {
 			case 'no_download_source':
 				return 'Waiting: no download source configured';
+			case 'settings_unreadable':
+				return 'Waiting: download settings unreadable';
 			case 'request_quota_full':
 				return 'Waiting: request quota full';
 			case 'storage_full':
@@ -118,18 +167,21 @@
 	const status = $derived(mode === 'active' ? liveRequestStatus(item) : item.status);
 
 	const statusConfig = $derived.by((): StatusConfig => {
+		if (isScheduled) {
+			return { tone: 'info', label: 'Scheduled', icon: CalendarClock };
+		}
 		if (waiting) {
 			return { tone: 'warning', label: 'Waiting', icon: Clock };
 		}
 		switch (status) {
 			case 'pending':
 				return {
-					tone: 'warning',
+					tone: 'neutral',
 					label: 'Searching',
 					icon: Clock
 				};
 			case 'queued':
-				return { tone: 'warning', label: 'Queued', icon: Clock };
+				return { tone: 'neutral', label: 'Queued', icon: Clock };
 			case 'downloading':
 				return {
 					tone: 'info',
@@ -159,7 +211,6 @@
 		}
 	});
 
-	let showStatusDetails = $state(false);
 	const isFailedState = $derived(item.status === 'failed');
 	const requestKind = $derived<RequestKind>(item.request_kind === 'track' ? 'track' : 'album');
 	const isTrackRequest = $derived(requestKind === 'track');
@@ -173,16 +224,19 @@
 		isTrackRequest ? item.track_release_group_mbid : item.musicbrainz_id
 	);
 
-	function handleCancelClick(e: Event) {
+	async function handleCancelClick(e: Event) {
 		e.stopPropagation();
+		if (rowBusy) return;
 		if (confirmingCancel) {
-			oncancel?.(item.musicbrainz_id, requestKind);
-			confirmingCancel = false;
+			actionPending = 'cancel';
+			try {
+				await oncancel?.(item.musicbrainz_id, requestKind);
+			} finally {
+				actionPending = null;
+				confirmingCancel = false;
+			}
 		} else {
 			confirmingCancel = true;
-			setTimeout(() => {
-				confirmingCancel = false;
-			}, 3000);
 		}
 	}
 
@@ -191,14 +245,26 @@
 		confirmingCancel = false;
 	}
 
-	function handleRetry(e: Event) {
+	async function handleRetry(e: Event) {
 		e.stopPropagation();
-		onretry?.(item.musicbrainz_id, requestKind);
+		if (rowBusy) return;
+		actionPending = 'retry';
+		try {
+			await onretry?.(item.musicbrainz_id, requestKind);
+		} finally {
+			actionPending = null;
+		}
 	}
 
-	function handleClear(e: Event) {
+	async function handleClear(e: Event) {
 		e.stopPropagation();
-		onclear?.(item.musicbrainz_id, requestKind);
+		if (rowBusy) return;
+		actionPending = 'clear';
+		try {
+			await onclear?.(item.musicbrainz_id, requestKind);
+		} finally {
+			actionPending = null;
+		}
 	}
 
 	function handleSelect(e: Event) {
@@ -216,6 +282,12 @@
 		onremoved?.();
 	}
 
+	function handleDispatchNow(e: Event) {
+		e.stopPropagation();
+		if (rowBusy || dispatchNow.isPending) return;
+		dispatchNow.mutate(item.musicbrainz_id);
+	}
+
 	const isActive = $derived(mode === 'active');
 	const canReview = $derived(
 		isActive &&
@@ -224,14 +296,33 @@
 			status === 'awaiting_review' &&
 			!!item.task_id
 	);
-	let reviewOpen = $state(false);
-	// A row that moves on closes its review, so a later wait opens closed.
-	$effect(() => {
-		if (!canReview) reviewOpen = false;
+	// Track both the task id and a non-reactive review-window epoch so moving
+	// out of awaiting_review and back (same task id) or switching directly to a
+	// different awaiting_review task id both close the review panel cleanly.
+	let reviewOpenFor = $state<{ taskId: string; epoch: number } | null>(null);
+	let lastCanReview = false;
+	let reviewEpoch = 0;
+	const reviewSession = $derived.by(() => {
+		const active = canReview ? (item.task_id ?? null) : null;
+		if (!active) {
+			if (lastCanReview) {
+				lastCanReview = false;
+				reviewEpoch += 1;
+			}
+			return null;
+		}
+		lastCanReview = true;
+		return { taskId: active, epoch: reviewEpoch };
 	});
+	const reviewOpen = $derived(
+		reviewSession !== null &&
+			reviewOpenFor !== null &&
+			reviewOpenFor.taskId === reviewSession.taskId &&
+			reviewOpenFor.epoch === reviewSession.epoch
+	);
 	const reviewDownloads = getAlbumDownloadsQuery(
 		() => item.musicbrainz_id,
-		() => canReview && reviewOpen
+		() => reviewOpen
 	);
 	// Awaiting review is either a search parked for a pick, reviewed here, or
 	// files held for a decision, which only Downloads can act on.
@@ -247,9 +338,6 @@
 	const hasProgress = $derived(
 		isActive && !waiting && (status === 'downloading' || status === 'importing')
 	);
-	const hasStatusMessages = $derived(
-		isActive && item.status_messages && item.status_messages.length > 0
-	);
 </script>
 
 {#snippet cover()}
@@ -264,7 +352,7 @@
 		/>
 		{#if isActive && status === 'pending' && !waiting}
 			<div class="absolute inset-0 grid place-items-center bg-base-300/60">
-				<Loader class="size-6 text-warning animate-spin motion-keep" aria-hidden="true" />
+				<Loader class="size-6 text-base-content animate-spin motion-keep" aria-hidden="true" />
 			</div>
 		{/if}
 	</div>
@@ -280,50 +368,6 @@
 	/>
 {/snippet}
 
-{#snippet details()}
-	<Card variant="torn" padding="none" class="rq-slip">
-		<div class="rq-details">
-			<section class="rq-details__part">
-				<h3 class="rq-details__head">Request details</h3>
-				<dl class="rq-details__list">
-					<dt>Type</dt>
-					<dd>{isTrackRequest ? 'Track' : 'Album'}</dd>
-					<dt>Requested</dt>
-					<dd>{formatDate(item.requested_at)}</dd>
-					{#if item.quality}
-						<dt>Quality</dt>
-						<dd>{item.quality}</dd>
-					{/if}
-					{#if item.protocol}
-						<dt>Protocol</dt>
-						<dd class="capitalize">{item.protocol}</dd>
-					{/if}
-					<dt>Status</dt>
-					<dd>{statusConfig.label}</dd>
-				</dl>
-			</section>
-			<section class="rq-details__part rq-details__part--messages">
-				<h3 class="rq-details__head">Messages</h3>
-				<ul class="rq-details__messages">
-					{#each item.status_messages ?? [] as msg, i (`${msg.title}-${i}`)}
-						<li class="rq-details__group">
-							<Info class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-							<div class="min-w-0">
-								{#if msg.title}
-									<p class="rq-details__title">{msg.title}</p>
-								{/if}
-								{#each msg.messages as message, j (`${message}-${j}`)}
-									<p class="rq-details__line">{message}</p>
-								{/each}
-							</div>
-						</li>
-					{/each}
-				</ul>
-			</section>
-		</div>
-	</Card>
-{/snippet}
-
 {#snippet review()}
 	<QueryBoundary query={reviewDownloads} what="this download">
 		{#snippet loading()}
@@ -336,7 +380,7 @@
 		{/snippet}
 		{#if reviewJobId}
 			{#key reviewJobId}
-				<ManualSearch jobId={reviewJobId} closable={false} onClose={() => (reviewOpen = false)} />
+				<ManualSearch jobId={reviewJobId} closable={false} onClose={() => (reviewOpenFor = null)} />
 			{/key}
 		{:else}
 			<p class="rq-review-note">
@@ -352,10 +396,7 @@
 {/snippet}
 
 {#snippet below()}
-	{#if showStatusDetails && hasStatusMessages}
-		{@render details()}
-	{/if}
-	{#if canReview && reviewOpen}
+	{#if reviewOpen}
 		{@render review()}
 	{/if}
 {/snippet}
@@ -383,9 +424,6 @@
 				<span class="rq-progress__pct">{item.progress?.toFixed(0) ?? 0}%</span>
 			</div>
 			<div class="rq-progress__meta">
-				{#if item.eta}
-					<span>{formatEta(item.eta - Date.now() / 1000, 'remaining')}</span>
-				{/if}
 				{#if item.size && item.size_remaining != null}
 					<span>
 						{formatBytes(item.size - (item.size_remaining ?? 0))}/{formatBytes(item.size)}
@@ -393,6 +431,10 @@
 				{/if}
 			</div>
 		</div>
+	{:else if isScheduled}
+		<span class="rq-note">Releases {scheduledDateText} - searches on release day</span>
+	{:else if isAwaitingScheduledApproval}
+		<span class="rq-note">Scheduled for {scheduledDateText} once approved</span>
 	{:else if waitingNote}
 		<span class="rq-note">{waitingNote}</span>
 	{:else if isActive && isFailedState && item.error_message}
@@ -404,28 +446,13 @@
 	{/if}
 
 	<div class="rq-actions">
-		{#if isActive && hasStatusMessages}
-			<Button
-				variant="outline"
-				size="display-sm"
-				icon={showStatusDetails ? ChevronUp : ChevronDown}
-				iconPosition="end"
-				aria-expanded={showStatusDetails}
-				onclick={(e: MouseEvent) => {
-					e.stopPropagation();
-					showStatusDetails = !showStatusDetails;
-				}}
-			>
-				{showStatusDetails ? 'Hide details' : 'Show details'}
-			</Button>
-		{/if}
 		{#if canReview}
 			<Button
 				variant="outline"
 				size="display-sm"
 				icon={Eye}
 				aria-expanded={reviewOpen}
-				onclick={() => (reviewOpen = !reviewOpen)}
+				onclick={() => (reviewOpenFor = reviewOpen ? null : reviewSession)}
 			>
 				<!-- both labels take the same cell, so the button keeps its width when it flips -->
 				<span class="rq-flip">
@@ -436,12 +463,42 @@
 		{/if}
 		{#if isActive}
 			{#if confirmingCancel}
-				<span class="rq-confirm" role="alert">Cancel?</span>
-				<Button variant="danger" size="display-sm" onclick={handleCancelClick}>Yes</Button>
-				<Button variant="outline" size="display-sm" onclick={handleCancelNo}>No</Button>
+				<span class="inline-flex flex-wrap items-center gap-2" bind:this={confirmGroupEl}>
+					<span class="rq-confirm" role="alert">Cancel?</span>
+					<Button
+						variant="danger"
+						size="display-sm"
+						loading={actionPending === 'cancel'}
+						disabled={rowBusy}
+						onclick={handleCancelClick}
+					>
+						Yes
+					</Button>
+					<Button variant="outline" size="display-sm" disabled={rowBusy} onclick={handleCancelNo}>
+						No
+					</Button>
+				</span>
 			{:else}
-				<Button variant="outline" size="display-sm" icon={X} onclick={handleCancelClick}>
-					{joined ? 'Cancel my request' : 'Cancel download'}
+				{#if canDispatchNow}
+					<Button
+						variant="outline"
+						size="display-sm"
+						icon={Search}
+						loading={dispatchNow.isPending}
+						disabled={rowBusy || dispatchNow.isPending}
+						onclick={handleDispatchNow}
+					>
+						Search now anyway
+					</Button>
+				{/if}
+				<Button
+					variant="outline"
+					size="display-sm"
+					icon={X}
+					disabled={rowBusy || dispatchNow.isPending}
+					onclick={handleCancelClick}
+				>
+					{joined ? 'Cancel my request' : item.task_id ? 'Cancel download' : 'Cancel request'}
 				</Button>
 			{/if}
 		{:else}
@@ -454,7 +511,7 @@
 						e.stopPropagation();
 						fromAlbum.mutate(item.musicbrainz_id);
 					}}
-					disabled={fromAlbum.isPending}
+					disabled={fromAlbum.isPending || rowBusy}
 				>
 					Get it from the album
 				</Button>
@@ -466,6 +523,7 @@
 					shape="square"
 					icon={RotateCcw}
 					label="Retry request"
+					disabled={rowBusy}
 					onclick={handleRetry}
 				/>
 			{/if}
@@ -486,8 +544,8 @@
 								{ onSuccess: () => onreimported?.() }
 							);
 						}}
-						disabled={reimport.isPending}
-						title="Already fixed this in the download client? Check the downloads mount again without re-searching."
+						disabled={reimport.isPending || rowBusy}
+						title="Already fixed this in the download client? Check the downloads folder again without re-searching."
 						aria-label="Retry import"
 					/>
 				</span>
@@ -499,6 +557,7 @@
 					shape="square"
 					icon={Trash2}
 					label="Remove from library"
+					disabled={rowBusy}
 					onclick={handleRemoveFromLibrary}
 				/>
 			{/if}
@@ -508,6 +567,7 @@
 				shape="square"
 				icon={X}
 				label="Clear from history"
+				disabled={rowBusy}
 				onclick={handleClear}
 			/>
 		{/if}
@@ -523,7 +583,7 @@
 	lead={selectable ? lead : undefined}
 	{cover}
 	{aside}
-	below={(showStatusDetails && hasStatusMessages) || (canReview && reviewOpen) ? below : undefined}
+	below={reviewOpen ? below : undefined}
 >
 	<div class="rq-head">
 		<p class="rq-title">{trackTitle}</p>
@@ -539,7 +599,7 @@
 	{#if isTrackRequest}
 		<p class="rq-album">
 			<span class="rq-pill rq-pill--neutral rq-pill--outline rq-pill--tiny">Track</span>
-			<span class="truncate">Album: {item.album_title}</span>
+			<span class="truncate">{item.album_title}</span>
 		</p>
 	{/if}
 	{#if item.artist_mbid}
@@ -552,7 +612,7 @@
 			Asked {formatRelativeTime(new Date(item.requested_at * 1000), { lowercaseJustNow: true })}
 		</span>
 		{#if item.year}
-			<span>Year {item.year}</span>
+			<span>{item.year}</span>
 		{/if}
 		{#if item.origin === 'follow'}
 			<span>Followed artist</span>
@@ -561,7 +621,7 @@
 			<span class="font-semibold text-title">{item.quality}</span>
 		{/if}
 		{#if isActive && item.protocol}
-			<span>Protocol {item.protocol}</span>
+			<span>{item.protocol}</span>
 		{/if}
 		{#if authStore.isAdmin && item.requested_by_name && item.user_id !== authStore.user?.id}
 			<span>Requested by {item.requested_by_name}</span>
@@ -609,7 +669,7 @@
 	.rq-album .rq-pill {
 		height: 1.375rem;
 		padding-inline: 0.5rem;
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 	}
 
 	.rq-actions {
@@ -719,65 +779,6 @@
 		color: var(--dn-muted);
 	}
 
-	/* the details: a torn paper slip, the facts left and the messages right;
-	   on the light theme's paper-white card the slip takes the page's tone */
-	:global([data-theme='light'] .rq-slip) {
-		background-color: var(--color-base-300);
-	}
-	.rq-details {
-		display: grid;
-		grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
-		padding: 1.75rem 1.75rem 1.5rem;
-	}
-	.rq-details__part--messages {
-		margin-left: 1.75rem;
-		padding-left: 1.75rem;
-		border-left: 1.5px solid color-mix(in oklab, var(--dn-paper-content) 35%, transparent);
-	}
-	.rq-details__head {
-		margin-bottom: 0.75rem;
-		font-family: var(--font-mono);
-		font-size: 0.875rem;
-		font-weight: 700;
-		letter-spacing: 0.16em;
-		text-transform: uppercase;
-	}
-	.rq-details__list {
-		display: grid;
-		grid-template-columns: auto minmax(0, 1fr);
-		gap: 0.3rem 1.5rem;
-		font-family: var(--font-mono);
-		font-size: 0.875rem;
-	}
-	.rq-details__list dt {
-		letter-spacing: 0.1em;
-		text-transform: uppercase;
-		color: var(--dn-muted);
-	}
-	.rq-details__list dd {
-		overflow-wrap: anywhere;
-	}
-	.rq-details__messages {
-		display: flex;
-		flex-direction: column;
-		gap: 0.75rem;
-		max-height: 12rem;
-		overflow-y: auto;
-	}
-	.rq-details__group {
-		display: flex;
-		gap: 0.625rem;
-		font-family: var(--font-mono);
-		font-size: 0.875rem;
-	}
-	.rq-details__title {
-		font-weight: 700;
-	}
-	.rq-details__line {
-		color: var(--dn-muted);
-		overflow-wrap: anywhere;
-	}
-
 	@media (max-width: 767px) {
 		.rq-head {
 			gap: 0.375rem 0.75rem;
@@ -792,21 +793,9 @@
 			text-align: left;
 		}
 		.rq-actions :global(.btn) {
-			--size: 2.25rem;
+			--size: 2.75rem;
 			--fontsize: 0.9375rem;
 			--btn-p: 0.75rem;
-		}
-		.rq-details {
-			grid-template-columns: minmax(0, 1fr);
-			gap: 1.25rem;
-			padding: 1.5rem 1.125rem 1.25rem;
-		}
-		.rq-details__part--messages {
-			margin-left: 0;
-			padding-top: 1.25rem;
-			padding-left: 0;
-			border-top: 1.5px solid color-mix(in oklab, var(--dn-paper-content) 35%, transparent);
-			border-left: 0;
 		}
 	}
 </style>

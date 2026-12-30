@@ -77,6 +77,10 @@ pub mod names {
     pub const PLAYLIST_IMPORTED: &str = "playlist_imported";
     /// A synced playlist took new songs or requested some.
     pub const PLAYLIST_SYNC_CHANGED: &str = "playlist_sync_changed";
+    /// A Spotify saved-albums import finished.
+    pub const SAVED_ALBUMS_IMPORTED: &str = "saved_albums_imported";
+    /// A Spotify followed-artists import finished.
+    pub const FOLLOWED_ARTISTS_IMPORTED: &str = "followed_artists_imported";
     /// The user's drop-import job moved.
     pub const DROP_IMPORT_UPDATED: &str = "drop_import_updated";
     /// The user's weekly mix was rebuilt (or could not be).
@@ -106,9 +110,17 @@ pub mod names {
     pub const LAYOUT_POLICY_CHANGED: &str = "layout.policy_changed";
     /// An admin changed or reset the shared house layout, or reset users to it.
     pub const LAYOUT_SHARED_CHANGED: &str = "layout.shared_changed";
+    /// A user's Discover pool or weekly set finished building.
+    pub const DISCOVER_POOL_READY: &str = "discover.pool_ready";
+    /// An admin approval queue changed (created, withdrawn, or decided).
+    pub const APPROVALS_CHANGED: &str = "approvals.changed";
+    /// One of a user's single requests was decided (approved or rejected).
+    pub const REQUESTS_CHANGED: &str = "requests.changed";
+    /// A user's chosen display name changed.
+    pub const PROFILE_DISPLAY_NAME_CHANGED: &str = "profile.display_name_changed";
 
     /// Every event name the stream sends.
-    pub const ALL: [&str; 24] = [
+    pub const ALL: [&str; 30] = [
         STREAM_HELLO,
         ACTIVITY_CHANGED,
         NOW_PLAYING,
@@ -119,6 +131,8 @@ pub mod names {
         REQUEST_IMPORTED,
         PLAYLIST_IMPORTED,
         PLAYLIST_SYNC_CHANGED,
+        SAVED_ALBUMS_IMPORTED,
+        FOLLOWED_ARTISTS_IMPORTED,
         DROP_IMPORT_UPDATED,
         PERSONAL_MIX_REFRESHED,
         CONCERTS_NEW,
@@ -133,6 +147,10 @@ pub mod names {
         CACHE_SYNC,
         LAYOUT_POLICY_CHANGED,
         LAYOUT_SHARED_CHANGED,
+        DISCOVER_POOL_READY,
+        APPROVALS_CHANGED,
+        REQUESTS_CHANGED,
+        PROFILE_DISPLAY_NAME_CHANGED,
     ];
 }
 
@@ -177,6 +195,18 @@ pub enum StreamEvent {
     /// To everyone: the shared house layout changed or users were reset to it.
     #[serde(rename = "layout.shared_changed")]
     LayoutSharedChanged(LayoutSharedChanged),
+    /// To everyone: a user updated their chosen display name.
+    #[serde(rename = "profile.display_name_changed")]
+    ProfileDisplayNameChanged(ProfileDisplayNameChanged),
+    /// To admins only: an approval queue item was created, withdrawn, or decided.
+    #[serde(rename = "approvals.changed")]
+    ApprovalsChanged(ApprovalsChanged),
+    /// To one user: their Discover pool or weekly set finished building.
+    #[serde(rename = "discover.pool_ready")]
+    DiscoverPoolReady(DiscoverPoolReady),
+    /// To one user: one of their single requests was approved or rejected.
+    #[serde(rename = "requests.changed")]
+    RequestsChanged(RequestsChanged),
     /// To one user: the wanted watcher found new candidates.
     #[serde(rename = "wanted_new_candidates")]
     WantedNewCandidates(WantedNotice),
@@ -198,6 +228,12 @@ pub enum StreamEvent {
     /// To one user: a synced playlist took new songs or requested some.
     #[serde(rename = "playlist_sync_changed")]
     PlaylistSyncChanged(PlaylistSyncChanged),
+    /// To one user: their Spotify saved-albums import finished.
+    #[serde(rename = "saved_albums_imported")]
+    SavedAlbumsImported(SavedAlbumsImported),
+    /// To one user: their Spotify followed-artists import finished.
+    #[serde(rename = "followed_artists_imported")]
+    FollowedArtistsImported(FollowedArtistsImported),
     /// To one user: their drop-import job moved.
     #[serde(rename = "drop_import_updated")]
     DropImportUpdated(DropImportUpdated),
@@ -396,7 +432,49 @@ pub struct PlaylistImported {
     pub event_id: String,
 }
 
-/// `playlist_sync_changed`: a synced playlist took new songs from Spotify
+/// `saved_albums_imported`: a Spotify saved-albums import finished, with
+/// what it did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct SavedAlbumsImported {
+    /// Albums asked for.
+    pub requested: u32,
+    /// Albums the library has that became favorites now.
+    pub favorited: u32,
+    /// Albums already in the user's library (or added now).
+    pub in_library: u32,
+    /// Held albums waiting for an admin to approve adding to a restricted library.
+    pub waiting_approval: u32,
+    /// Albums already asked for, or rejected before.
+    pub skipped: u32,
+    /// Albums left un-asked because the user's request quota is full.
+    pub over_quota: u32,
+    /// Albums left un-asked because storage is full.
+    pub storage_full: u32,
+    /// Up to three `Artist - Album` names of albums MusicBrainz didn't prove.
+    pub not_found: Vec<String>,
+    /// Total albums MusicBrainz didn't prove.
+    pub not_found_count: u32,
+    /// Id for de-duplication.
+    pub event_id: String,
+}
+
+/// `followed_artists_imported`: a Spotify followed-artists import
+/// finished, with what it did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct FollowedArtistsImported {
+    /// Artists followed now.
+    pub followed: u32,
+    /// Artists followed before.
+    pub already_following: u32,
+    /// Up to three names of artists MusicBrainz didn't link.
+    pub not_found: Vec<String>,
+    /// Total artists MusicBrainz didn't link.
+    pub not_found_count: u32,
+    /// Id for de-duplication.
+    pub event_id: String,
+}
+
+/// `playlist_sync_changed`: a synced playlist took new songs from its source
 /// or requested some.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct PlaylistSyncChanged {
@@ -567,6 +645,41 @@ pub struct LayoutSharedChanged {
     pub revision: i64,
 }
 
+/// `discover.pool_ready`: a user's Discover pool or weekly set finished
+/// building. Sent to that user only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DiscoverPoolReady {
+    /// Id for de-duplication.
+    pub event_id: String,
+}
+
+/// `approvals.changed`: an admin approval queue item was created, withdrawn,
+/// or decided. Sent only to admin streams.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ApprovalsChanged {
+    /// Id for de-duplication.
+    pub event_id: String,
+}
+
+/// `requests.changed`: one of a user's single requests was approved or
+/// rejected by an admin. Sent to that user only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RequestsChanged {
+    /// Id for de-duplication.
+    pub event_id: String,
+}
+
+/// `profile.display_name_changed`: a user's chosen display name changed.
+/// Sent to everyone so open tabs refresh live presence and shared playlist
+/// owner labels.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ProfileDisplayNameChanged {
+    /// The account whose display name changed.
+    pub user_id: String,
+    /// The new chosen display name.
+    pub display_name: String,
+}
+
 /// One event for one user.
 #[derive(Debug, Clone, PartialEq)]
 pub enum UserNotice {
@@ -584,6 +697,10 @@ pub enum UserNotice {
     PlaylistImported(PlaylistImported),
     /// `playlist_sync_changed`.
     PlaylistSyncChanged(PlaylistSyncChanged),
+    /// `saved_albums_imported`.
+    SavedAlbumsImported(SavedAlbumsImported),
+    /// `followed_artists_imported`.
+    FollowedArtistsImported(FollowedArtistsImported),
     /// `drop_import_updated`.
     DropImportUpdated(DropImportUpdated),
     /// `personal_mix_refreshed`.
@@ -604,6 +721,10 @@ pub enum UserNotice {
     JamChanged(Box<JamChanged>),
     /// `jam_notice`.
     JamNotice(JamNotice),
+    /// `discover.pool_ready`.
+    DiscoverPoolReady(DiscoverPoolReady),
+    /// `requests.changed`.
+    RequestsChanged(RequestsChanged),
 }
 
 impl UserNotice {
@@ -617,6 +738,8 @@ impl UserNotice {
             Self::RequestImported(_) => names::REQUEST_IMPORTED,
             Self::PlaylistImported(_) => names::PLAYLIST_IMPORTED,
             Self::PlaylistSyncChanged(_) => names::PLAYLIST_SYNC_CHANGED,
+            Self::SavedAlbumsImported(_) => names::SAVED_ALBUMS_IMPORTED,
+            Self::FollowedArtistsImported(_) => names::FOLLOWED_ARTISTS_IMPORTED,
             Self::DropImportUpdated(_) => names::DROP_IMPORT_UPDATED,
             Self::PersonalMixRefreshed(_) => names::PERSONAL_MIX_REFRESHED,
             Self::ConcertsNew(_) => names::CONCERTS_NEW,
@@ -627,6 +750,8 @@ impl UserNotice {
             Self::PlayQueueChanged(_) => names::PLAY_QUEUE_CHANGED,
             Self::JamChanged(_) => names::JAM_CHANGED,
             Self::JamNotice(_) => names::JAM_NOTICE,
+            Self::DiscoverPoolReady(_) => names::DISCOVER_POOL_READY,
+            Self::RequestsChanged(_) => names::REQUESTS_CHANGED,
         }
     }
 
@@ -639,6 +764,8 @@ impl UserNotice {
             Self::RequestImported(payload) => serde_json::to_string(payload),
             Self::PlaylistImported(payload) => serde_json::to_string(payload),
             Self::PlaylistSyncChanged(payload) => serde_json::to_string(payload),
+            Self::SavedAlbumsImported(payload) => serde_json::to_string(payload),
+            Self::FollowedArtistsImported(payload) => serde_json::to_string(payload),
             Self::DropImportUpdated(payload) => serde_json::to_string(payload),
             Self::PersonalMixRefreshed(payload) => serde_json::to_string(payload),
             Self::ConcertsNew(payload) => serde_json::to_string(payload),
@@ -649,6 +776,8 @@ impl UserNotice {
             Self::PlayQueueChanged(payload) => serde_json::to_string(payload),
             Self::JamChanged(payload) => serde_json::to_string(payload),
             Self::JamNotice(payload) => serde_json::to_string(payload),
+            Self::DiscoverPoolReady(payload) => serde_json::to_string(payload),
+            Self::RequestsChanged(payload) => serde_json::to_string(payload),
         }
     }
 }
@@ -669,6 +798,10 @@ pub enum Event {
     LayoutPolicyChanged(LayoutPolicyChanged),
     /// `layout.shared_changed`, for everyone.
     LayoutSharedChanged(LayoutSharedChanged),
+    /// `profile.display_name_changed`, for everyone.
+    ProfileDisplayNameChanged(ProfileDisplayNameChanged),
+    /// `approvals.changed`, for admin streams only.
+    ApprovalsChanged(ApprovalsChanged),
     /// A notice for one user only.
     User {
         /// Who receives it.
@@ -683,6 +816,8 @@ pub enum Event {
 pub(super) enum Audience {
     /// Every signed-in stream.
     Everyone,
+    /// Admin streams only.
+    Admins,
     /// Streams of this user only.
     User(String),
 }
@@ -748,6 +883,18 @@ impl Frame {
                 names::LAYOUT_SHARED_CHANGED,
                 serde_json::to_string(&payload)?,
             ),
+            Event::ProfileDisplayNameChanged(payload) => (
+                Audience::Everyone,
+                Replay::Notice,
+                names::PROFILE_DISPLAY_NAME_CHANGED,
+                serde_json::to_string(&payload)?,
+            ),
+            Event::ApprovalsChanged(payload) => (
+                Audience::Admins,
+                Replay::Notice,
+                names::APPROVALS_CHANGED,
+                serde_json::to_string(&payload)?,
+            ),
             Event::User { user_id, notice } => (
                 Audience::User(user_id),
                 Replay::Notice,
@@ -780,10 +927,11 @@ impl Frame {
         &self.data
     }
 
-    /// True when `user_id`'s streams receive this frame.
-    pub(super) fn visible_to(&self, user_id: &str) -> bool {
+    /// True when `user_id`'s streams (with admin status `is_admin`) receive this frame.
+    pub(super) fn visible_to(&self, user_id: &str, is_admin: bool) -> bool {
         match &self.audience {
             Audience::Everyone => true,
+            Audience::Admins => is_admin,
             Audience::User(owner) => owner == user_id,
         }
     }

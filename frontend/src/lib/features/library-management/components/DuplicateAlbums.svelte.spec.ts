@@ -1,13 +1,10 @@
 import { page } from 'vitest/browser';
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { fakeApi, type RouteData } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
-import { authStore } from '$lib/stores/authStore.svelte';
-import { toAuthUser } from '$lib/features/auth/queries/types';
 
 import DuplicateAlbums from './DuplicateAlbums.svelte';
-
-afterEach(() => authStore.clear());
 
 const GROUP_MBID = '3f3a6d95-326e-4384-80b0-0744f20f24ff';
 const REC_MBID = '4f3a6d95-326e-4384-80b0-0744f20f2401';
@@ -15,19 +12,7 @@ const REC_NO_ARTIST_MBID = '4f3a6d95-326e-4384-80b0-0744f20f2402';
 const RG_A = '5f3a6d95-326e-4384-80b0-0744f20f2401';
 const RG_B = '5f3a6d95-326e-4384-80b0-0744f20f2402';
 
-function signIn(role: 'admin' | 'trusted'): void {
-	authStore.setUser(
-		toAuthUser({
-			id: 'user-1',
-			display_name: 'Someone',
-			role,
-			email: null,
-			avatar_url: null,
-			username: 'someone',
-			username_display: 'Someone'
-		})
-	);
-}
+const signIn = (role: 'admin' | 'trusted') => signInAs(role, { id: 'user-1' });
 
 const duplicatesPage: RouteData<'GET /api/v3/library/duplicates'> = {
 	items: [

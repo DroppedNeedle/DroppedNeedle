@@ -10,7 +10,7 @@ use axum::{Json, extract::State};
 use droppedneedle_auth::Admin;
 use droppedneedle_kernel::jobs::playlist_export::M3uPlaylistExporter;
 use droppedneedle_kernel::jobs::playlist_sync::{
-    DISABLED_MESSAGE, PlaylistExporter, PlaylistSyncResult, sync_config,
+    DISABLED_MESSAGE, PlaylistSyncResult, sync_config,
 };
 use droppedneedle_kernel::mount::{Routes, routes};
 use droppedneedle_kernel::runtime_config::Live;
@@ -18,24 +18,20 @@ use droppedneedle_kernel::runtime_config::secret_sections::NavidromeConnection;
 
 /// Route state: the saved Navidrome connection plus the exporter.
 #[derive(Clone)]
-pub struct PlaylistSyncState<E> {
+pub struct PlaylistSyncState {
     /// The saved Navidrome connection, read on every call.
     pub connection: Live<NavidromeConnection>,
     /// Playlist file writer.
-    pub exporter: E,
+    pub exporter: M3uPlaylistExporter,
 }
-
-/// The production route state.
-pub type ProdPlaylistSync = PlaylistSyncState<M3uPlaylistExporter>;
 
 /// The route, admin only: the export writes files (a settings-wide
 /// admin gate).
-pub fn routes() -> Routes<ProdPlaylistSync> {
+pub fn routes() -> Routes<PlaylistSyncState> {
     Routes::new().admin(routes!(sync_now_route))
 }
 
 /// Run one Navidrome playlist sync now.
-// The mounted form of `sync_now` over the production types.
 #[utoipa::path(
     post,
     path = "/api/v3/settings/navidrome/playlist-sync",
@@ -48,21 +44,9 @@ pub fn routes() -> Routes<ProdPlaylistSync> {
     )
 )]
 pub async fn sync_now_route(
-    state: State<ProdPlaylistSync>,
-    admin: Admin,
-) -> Json<PlaylistSyncResult> {
-    sync_now(state, admin).await
-}
-
-/// Run one sync with the saved settings; disabled settings answer the
-/// disabled report without calling the exporter.
-pub(crate) async fn sync_now<E>(
-    State(state): State<PlaylistSyncState<E>>,
+    State(state): State<PlaylistSyncState>,
     _admin: Admin,
-) -> Json<PlaylistSyncResult>
-where
-    E: PlaylistExporter,
-{
+) -> Json<PlaylistSyncResult> {
     let Some(config) = sync_config(&state.connection) else {
         return Json(PlaylistSyncResult {
             success: false,

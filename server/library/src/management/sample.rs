@@ -229,9 +229,11 @@ impl Management {
         };
 
         let scripts = CompiledScripts::new(&pinned);
-        let sandbox = self.parts.publishing.publish_sandbox().map_err(|error| {
-            ManagementError::Conflict(format!("No library folder can be written: {error}"))
-        })?;
+        let sandbox = self
+            .parts
+            .publishing
+            .publish_sandbox()
+            .map_err(super::reasons::sandbox_conflict)?;
         let registry = self.parts.core.live_registry();
         let ctx = PlanContext {
             parts: &self.parts,

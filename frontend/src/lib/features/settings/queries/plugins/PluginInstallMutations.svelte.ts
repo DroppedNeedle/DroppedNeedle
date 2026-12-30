@@ -37,10 +37,7 @@ export const createPreviewPluginInstallMutation = () =>
 		onError: (error: Error) => {
 			// The install screen shows the wait itself.
 			if (githubWaitMessage(error)) return;
-			toastStore.show({
-				message: error.message || 'Could not read that repository.',
-				type: 'error'
-			});
+			toastStore.fromError(error, 'Could not read that repository.');
 		}
 	}));
 
@@ -63,7 +60,7 @@ export const createInstallPreviewedPluginMutation = () =>
 		effects: () => [pluginsChanged()],
 		onError: (error: Error) => {
 			if (githubWaitMessage(error)) return;
-			toastStore.show({ message: error.message || 'Install failed.', type: 'error' });
+			toastStore.fromError(error, 'Install failed.');
 		}
 	}));
 
@@ -82,9 +79,8 @@ export const createUpdatePluginFromSourceMutation = () =>
 		},
 		effects: () => [pluginsChanged()],
 		onError: (error: Error) => {
-			toastStore.show({
-				message: githubWaitMessage(error) ?? (error.message || 'Update failed.'),
-				type: 'error'
+			toastStore.fromError(error, 'Update failed.', {
+				message: githubWaitMessage(error) ?? undefined
 			});
 		}
 	}));

@@ -37,6 +37,34 @@ enum ParsedTruth {
     ReadOnly,
 }
 
+enum InspectedPictures {
+    Loaded(Result<Vec<PictureSpec>, Refusal>),
+    /// Raw bytes were moved into a `TagDocument` by `take_field_document`;
+    /// only the refusal verdict for `tags_kept` / `check_writable` remains.
+    Released(Result<Option<String>, Refusal>),
+}
+
+impl InspectedPictures {
+    fn refusal_for(&self, format: AudioFormat) -> Result<Option<String>, Refusal> {
+        match self {
+            Self::Loaded(result) => {
+                let held = result.as_ref().map_err(Clone::clone)?;
+                Ok(pictures_refusal(format, held))
+            }
+            Self::Released(result) => result.clone(),
+        }
+    }
+}
+
+fn pictures_refusal(format: AudioFormat, held: &[PictureSpec]) -> Option<String> {
+    match format {
+        AudioFormat::Mp3 => Id3::pictures_refusal(held),
+        AudioFormat::Flac | AudioFormat::Ogg | AudioFormat::Opus => Vorbis::pictures_refusal(held),
+        AudioFormat::M4a => Mp4::pictures_refusal(held),
+        AudioFormat::Aac | AudioFormat::Wav => None,
+    }
+}
+
 /// Read-only inspection of one audio file's tags, pictures, container bounds,
 /// and optional structural-healing status, parsed once without loading audio
 /// payloads into memory.
@@ -44,7 +72,7 @@ pub struct InspectedFile {
     path: PathBuf,
     format: AudioFormat,
     parsed: Result<ParsedTruth, Refusal>,
-    pictures: Result<Vec<PictureSpec>, Refusal>,
+    pictures: InspectedPictures,
     audio_bounds: Result<(), Refusal>,
     needs_healing: bool,
 }
@@ -56,9 +84,41 @@ impl InspectedFile {
         self.needs_healing
     }
 
+    fn list_parsed(
+        parsed: &Result<ParsedTruth, Refusal>,
+        format: AudioFormat,
+        path: &Path,
+        document: &mut FieldDocument,
+    ) -> Result<(), TagsError> {
+        if matches!(format, AudioFormat::Aac | AudioFormat::Wav) {
+            return Ok(());
+        }
+        let unreadable = |refusal: Refusal| TagsError::TagRead {
+            path: path.display().to_string(),
+            reason: refusal.to_string(),
+        };
+        match parsed.as_ref().map_err(|r| unreadable(r.clone()))? {
+            ParsedTruth::Id3(Some(truth)) => {
+                Id3::list(truth.clone(), document).map_err(unreadable)?;
+            }
+            ParsedTruth::Vorbis(Some(truth)) => {
+                Vorbis::list(truth.clone(), document).map_err(unreadable)?;
+            }
+            ParsedTruth::Mp4(Some(truth)) => {
+                Mp4::list(truth.clone(), document).map_err(unreadable)?;
+            }
+            ParsedTruth::Id3(None)
+            | ParsedTruth::Vorbis(None)
+            | ParsedTruth::Mp4(None)
+            | ParsedTruth::ReadOnly => {}
+        }
+        Ok(())
+    }
+
     /// Build the file's [`FieldDocument`] from the cached inspection.
     pub fn field_document(&self) -> Result<FieldDocument, TagsError> {
         let mut document = FieldDocument::default();
+        Self::list_parsed(&self.parsed, self.format, &self.path, &mut document)?;
         if matches!(self.format, AudioFormat::Aac | AudioFormat::Wav) {
             return Ok(document);
         }
@@ -66,26 +126,54 @@ impl InspectedFile {
             path: self.path.display().to_string(),
             reason: refusal.to_string(),
         };
-        match self.parsed.as_ref().map_err(|r| unreadable(r.clone()))? {
-            ParsedTruth::Id3(Some(truth)) => {
-                Id3::list(truth.clone(), &mut document).map_err(unreadable)?;
+        match &self.pictures {
+            InspectedPictures::Loaded(Ok(pics)) => document.pictures = pics.clone(),
+            InspectedPictures::Loaded(Err(refusal)) => return Err(unreadable(refusal.clone())),
+            InspectedPictures::Released(_) => {
+                return Err(unreadable(Refusal::SaveFailed {
+                    reason: "pictures already taken".to_owned(),
+                }));
             }
-            ParsedTruth::Vorbis(Some(truth)) => {
-                Vorbis::list(truth.clone(), &mut document).map_err(unreadable)?;
-            }
-            ParsedTruth::Mp4(Some(truth)) => {
-                Mp4::list(truth.clone(), &mut document).map_err(unreadable)?;
-            }
-            ParsedTruth::Id3(None)
-            | ParsedTruth::Vorbis(None)
-            | ParsedTruth::Mp4(None)
-            | ParsedTruth::ReadOnly => {}
         }
-        document.pictures = self
-            .pictures
-            .as_ref()
-            .map_err(|r| unreadable(r.clone()))?
-            .clone();
+        Ok(document)
+    }
+
+    /// Move the file's pictures into a [`FieldDocument`] without cloning them,
+    /// retaining only the `pictures_refusal` verdict for subsequent
+    /// `tags_kept` and `check_writable` checks.
+    pub(crate) fn take_field_document(&mut self) -> Result<FieldDocument, TagsError> {
+        let mut document = FieldDocument::default();
+        Self::list_parsed(&self.parsed, self.format, &self.path, &mut document)?;
+        if matches!(self.format, AudioFormat::Aac | AudioFormat::Wav) {
+            return Ok(document);
+        }
+        let unreadable = |refusal: Refusal| TagsError::TagRead {
+            path: self.path.display().to_string(),
+            reason: refusal.to_string(),
+        };
+        let previous = std::mem::replace(
+            &mut self.pictures,
+            InspectedPictures::Released(Err(Refusal::SaveFailed {
+                reason: "pictures unavailable".to_owned(),
+            })),
+        );
+        match previous {
+            InspectedPictures::Loaded(Ok(pics)) => {
+                let refusal = pictures_refusal(self.format, &pics);
+                self.pictures = InspectedPictures::Released(Ok(refusal));
+                document.pictures = pics;
+            }
+            InspectedPictures::Loaded(Err(refusal)) => {
+                self.pictures = InspectedPictures::Loaded(Err(refusal.clone()));
+                return Err(unreadable(refusal));
+            }
+            InspectedPictures::Released(result) => {
+                self.pictures = InspectedPictures::Released(result);
+                return Err(unreadable(Refusal::SaveFailed {
+                    reason: "pictures already taken".to_owned(),
+                }));
+            }
+        }
         Ok(document)
     }
 
@@ -152,15 +240,7 @@ impl InspectedFile {
             | ParsedTruth::ReadOnly => TagsKept::default(),
         };
         if kept.refusal.is_none() && pictures == PicturesPlan::Written {
-            let held = self.pictures.as_ref().map_err(|r| unreadable(r.clone()))?;
-            let refusal = match self.format {
-                AudioFormat::Mp3 => Id3::pictures_refusal(held),
-                AudioFormat::Flac | AudioFormat::Ogg | AudioFormat::Opus => {
-                    Vorbis::pictures_refusal(held)
-                }
-                AudioFormat::M4a => Mp4::pictures_refusal(held),
-                AudioFormat::Aac | AudioFormat::Wav => None,
-            };
+            let refusal = self.pictures.refusal_for(self.format).map_err(unreadable)?;
             if let Some(reason) = refusal {
                 return Ok(TagsKept::refused(reason));
             }
@@ -184,19 +264,19 @@ impl InspectedFile {
             .as_ref()
             .map_err(|r| refused(path, r.clone()))?;
         let parsed = self.parsed.as_ref().map_err(|r| refused(path, r.clone()))?;
-        let held_pictures = self
+        let held_refusal = self
             .pictures
-            .as_ref()
-            .map_err(|r| refused(path, r.clone()))?;
+            .refusal_for(self.format)
+            .map_err(|r| refused(path, r))?;
         match parsed {
             ParsedTruth::Id3(truth) => {
-                check_parsed::<Id3>(path, truth.clone(), held_pictures, edits, pictures)
+                check_parsed::<Id3>(path, truth.clone(), held_refusal, edits, pictures)
             }
             ParsedTruth::Vorbis(truth) => {
-                check_parsed::<Vorbis>(path, truth.clone(), held_pictures, edits, pictures)
+                check_parsed::<Vorbis>(path, truth.clone(), held_refusal, edits, pictures)
             }
             ParsedTruth::Mp4(truth) => {
-                check_parsed::<Mp4>(path, truth.clone(), held_pictures, edits, pictures)
+                check_parsed::<Mp4>(path, truth.clone(), held_refusal, edits, pictures)
             }
             ParsedTruth::ReadOnly => Ok(()),
         }
@@ -206,12 +286,12 @@ impl InspectedFile {
 fn check_parsed<F: TagFormat>(
     path: &Path,
     truth: Option<F::Truth>,
-    held_pictures: &[PictureSpec],
+    held_refusal: Option<String>,
     edits: &[TagEdit],
     pictures: Option<&[PictureSpec]>,
 ) -> Result<(), TagsError> {
     if pictures.is_some()
-        && let Some(detail) = F::pictures_refusal(held_pictures)
+        && let Some(detail) = held_refusal
     {
         return Err(refused(path, Refusal::NoByteInventory { detail }));
     }
@@ -234,7 +314,7 @@ fn read_only_inspected(path: &Path, format: AudioFormat) -> InspectedFile {
         path: path.to_path_buf(),
         format,
         parsed: Ok(ParsedTruth::ReadOnly),
-        pictures: Ok(Vec::new()),
+        pictures: InspectedPictures::Loaded(Ok(Vec::new())),
         audio_bounds: Ok(()),
         needs_healing: false,
     }
@@ -340,7 +420,7 @@ fn inspect_flac(
                 path: path.to_path_buf(),
                 format: AudioFormat::Flac,
                 parsed,
-                pictures,
+                pictures: InspectedPictures::Loaded(pictures),
                 audio_bounds: Ok(()),
                 needs_healing,
             })
@@ -356,7 +436,7 @@ fn inspect_flac(
                 path: path.to_path_buf(),
                 format: AudioFormat::Flac,
                 parsed: Err(refusal.clone()),
-                pictures: Err(refusal),
+                pictures: InspectedPictures::Loaded(Err(refusal)),
                 audio_bounds: Err(audio_refusal),
                 needs_healing: false,
             })
@@ -487,7 +567,7 @@ fn inspect_mp3(
                 path: path.to_path_buf(),
                 format: AudioFormat::Mp3,
                 parsed: Err(refusal.clone()),
-                pictures: Err(refusal.clone()),
+                pictures: InspectedPictures::Loaded(Err(refusal.clone())),
                 audio_bounds: Err(refusal),
                 needs_healing: false,
             });
@@ -580,7 +660,7 @@ fn inspect_mp3(
         path: path.to_path_buf(),
         format: AudioFormat::Mp3,
         parsed,
-        pictures,
+        pictures: InspectedPictures::Loaded(pictures),
         audio_bounds,
         needs_healing,
     })
@@ -755,7 +835,7 @@ fn inspect_mp4(path: &Path, file: &mut File, file_len: u64) -> std::io::Result<I
         path: path.to_path_buf(),
         format: AudioFormat::M4a,
         parsed,
-        pictures,
+        pictures: InspectedPictures::Loaded(pictures),
         audio_bounds,
         needs_healing: false,
     })
@@ -877,7 +957,7 @@ fn inspect_ogg(
         path: path.to_path_buf(),
         format,
         parsed,
-        pictures,
+        pictures: InspectedPictures::Loaded(pictures),
         audio_bounds,
         needs_healing,
     })

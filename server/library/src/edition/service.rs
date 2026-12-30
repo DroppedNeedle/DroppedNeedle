@@ -218,7 +218,6 @@ impl Operations {
                 .await
                 .map_err(|error| OperationError::Store(error.to_string()))??
         }
-        .filter(|facts| !facts.tracks.is_empty())
         .ok_or(OperationError::NotFound(reasons::ALBUM_NOT_FOUND))?;
         let recall = self
             .identify
@@ -477,7 +476,7 @@ impl Operations {
         self.db
             .write_blocking(Lane::Foreground, "operations.hand_back", |tx| {
                 choice::guard_revision(tx, album_id, expected_identity_revision)?;
-                choice::hand_back(tx, album_id, actor, self.clock.now_secs())?;
+                choice::hand_back(tx, &self.management, album_id, actor, self.clock.now_secs())?;
                 Ok::<_, OperationError>(looks_wrong::clear(tx, album_id)?)
             })
     }

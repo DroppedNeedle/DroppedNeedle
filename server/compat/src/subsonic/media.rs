@@ -11,9 +11,10 @@ use super::stream::{
     download_filename, placeholder_cover, serve_conditional,
 };
 use super::{AVATAR_FORBIDDEN_MESSAGE, Ctx, Outcome};
+use crate::audio_format::format_spec;
 use crate::library::CompatError;
 use crate::subsonic::store::SubsonicStore;
-use droppedneedle_media::stream::framing::StreamConditions;
+use droppedneedle_media::stream::framing::{DIRECT_CACHE_CONTROL, StreamConditions};
 use droppedneedle_media::stream::leases::RETRY_AFTER_SECONDS;
 use droppedneedle_providers::musicbrainz::is_valid_mbid;
 
@@ -52,6 +53,18 @@ pub fn serve_outcome(served: Result<ServedAudio, ServeError>) -> Result<Outcome,
             audio.headers,
             audio.body,
         )),
+        Err(ServeError::NotModified { etag }) => {
+            let mut headers = vec![("Cache-Control".to_owned(), DIRECT_CACHE_CONTROL.to_owned())];
+            if let Some(etag) = etag {
+                headers.push(("ETag".to_owned(), etag));
+            }
+            Ok(Outcome::Binary {
+                status: 304,
+                content_type: String::new(),
+                headers,
+                body: Vec::new(),
+            })
+        }
         Err(ServeError::PreconditionFailed) => Ok(Outcome::Binary {
             status: 412,
             content_type: "text/plain".to_owned(),
@@ -276,8 +289,35 @@ pub(super) fn playlist_cover_outcome(
 pub async fn stream(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
     let fid = decode_expect(&ctx.p("id")?.unwrap_or_default(), IdKind::Track)?;
     let fid = current_id(ctx, IdKind::Track, fid).await?;
+    let format = match ctx.params.string_max("format", None, 32)? {
+        None => None,
+        Some(raw) => {
+            let lower = raw.to_ascii_lowercase();
+            if matches!(lower.as_str(), "raw" | "mp3" | "opus") {
+                Some(lower)
+            } else {
+                let track = ctx.store.get_track(&fid).await.map_err(Ctx::store_err)?;
+                let matches_source = track.as_ref().is_some_and(|t| {
+                    t.file_format.as_deref().is_some_and(|src| {
+                        src.eq_ignore_ascii_case(&raw)
+                            || format_spec(src, t.bit_depth).is_some_and(|spec| {
+                                spec.matches_container(&raw) || spec.matches_codec(&raw)
+                            })
+                    })
+                });
+                if matches_source {
+                    // Direct-play when uncapped, or transcode to the server's
+                    // lossy default when maxBitRate / timeOffset triggers
+                    // transcoding (never re-encoding e.g. FLAC -> FLAC).
+                    None
+                } else {
+                    return Err(SubsonicError::invalid("format"));
+                }
+            }
+        }
+    };
     let params = StreamParams {
-        format: ctx.params.one_of("format", &["raw", "mp3", "opus"], None)?,
+        format,
         max_bitrate_kbps: ctx.pint("maxBitRate", None, Some(0), Some(1_000_000))?,
         start_seconds: ctx
             .pfloat("timeOffset", Some(0.0), Some(0.0), Some(MAX_OFFSET_SECONDS))?
@@ -292,6 +332,7 @@ pub async fn stream(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
             StreamConditions {
                 range: ctx.range.as_deref(),
                 if_match: ctx.if_match.as_deref().map(std::borrow::Cow::Borrowed),
+                if_none_match: ctx.if_none_match.as_deref().map(std::borrow::Cow::Borrowed),
                 if_range: ctx.if_range.as_deref(),
             },
             ctx.method == "HEAD",
@@ -329,6 +370,7 @@ pub async fn download(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
             StreamConditions {
                 range: ctx.range.as_deref(),
                 if_match: ctx.if_match.as_deref().map(std::borrow::Cow::Borrowed),
+                if_none_match: ctx.if_none_match.as_deref().map(std::borrow::Cow::Borrowed),
                 if_range: ctx.if_range.as_deref(),
             },
             ctx.method == "HEAD",
@@ -585,6 +627,7 @@ pub async fn transcode_stream(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
             StreamConditions {
                 range: ctx.range.as_deref(),
                 if_match: ctx.if_match.as_deref().map(std::borrow::Cow::Borrowed),
+                if_none_match: ctx.if_none_match.as_deref().map(std::borrow::Cow::Borrowed),
                 if_range: ctx.if_range.as_deref(),
             },
             ctx.method == "HEAD",

@@ -368,13 +368,13 @@
 	@container (max-width: 54rem) {
 		/* the sleeve, and room beside it for the record to slide out while it plays */
 		.dn-pick__body {
-			grid-template-columns: 24.25rem minmax(0, 1fr);
+			grid-template-columns: minmax(16rem, 24.25rem) minmax(0, 1fr);
 		}
 		.dn-pick__media :global(.dn-pick__sleeve) {
-			width: 22rem;
+			width: min(100%, 22rem);
 		}
 		.dn-pick__media :global(.dn-pick__sticker) {
-			left: 13.5rem;
+			left: min(calc(100% - 6rem), 13.5rem);
 		}
 		.dn-pick__title {
 			font-size: 2.5rem;
@@ -423,7 +423,7 @@
 		}
 		.dn-pick__facts {
 			margin-top: 0;
-			font-size: 0.71875rem;
+			font-size: 0.75rem;
 			white-space: nowrap;
 		}
 	}
@@ -433,10 +433,19 @@
 			min-height: 0;
 		}
 		.dn-pick__ink {
-			padding: 1.75rem 1rem 1rem;
+			padding: 1.5rem 1rem 1.75rem;
+		}
+		.dn-pick__media :global(.dn-pick__sleeve) {
+			width: min(100%, 11.5rem);
+		}
+		.dn-pick__title {
+			font-size: 2rem;
+		}
+		.dn-pick__title.is-long {
+			font-size: 1.5rem;
 		}
 		.dn-pick__note {
-			margin-top: 0.375rem;
+			margin-top: 0.5rem;
 		}
 		.dn-pick__tapes {
 			top: 0.125rem;

@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { X } from 'lucide-svelte';
+	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
+	import Card from '$lib/ui/Card.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import NumberField from '$lib/ui/NumberField.svelte';
 	import SegmentedChoice from '$lib/ui/SegmentedChoice.svelte';
@@ -8,14 +10,28 @@
 	import LibraryArtistPicker from './LibraryArtistPicker.svelte';
 	import LibraryGenrePicker from './LibraryGenrePicker.svelte';
 	import {
+		AUDIO_HEALTH_RULE_OPTIONS,
+		CURATED_SOUND_TAGS,
 		defaultRuleForField,
+		isAudioHealthRuleValue,
+		isCuratedSoundTag,
+		MAX_DR,
+		MAX_LRA,
 		MAX_PLAY_COUNT,
+		MAX_PLR,
 		MAX_RECENCY_DAYS,
+		MAX_TRUE_PEAK,
 		MAX_YEAR,
+		MIN_DR,
+		MIN_LRA,
+		MIN_PLR,
 		MIN_RECENCY_DAYS,
+		MIN_TRUE_PEAK,
 		MIN_YEAR,
 		type AnyRule,
 		type ArtistOption,
+		type AudioHealthRuleValue,
+		type CuratedSoundTag,
 		type DurationOperator,
 		type MembershipOperator,
 		type NumberRangeOperator,
@@ -56,6 +72,8 @@
 		onremove
 	}: Props = $props();
 
+	const integrations = useIntegrationStatus();
+
 	const fieldLabels: Record<AnyRule['field'], string> = {
 		rating: 'My rating',
 		favorite: 'Favourite',
@@ -67,7 +85,13 @@
 		date_added: 'Date added',
 		album_artist: 'Album artist',
 		duration: 'Duration',
-		lossless: 'Lossless'
+		lossless: 'Lossless',
+		sound_tag: 'Sound tag',
+		dynamic_range: 'Dynamic range (DR)',
+		loudness_range: 'Loudness range (LRA)',
+		true_peak: 'True peak',
+		plr: 'Peak-to-loudness (PLR)',
+		audio_health: 'Audio health'
 	};
 
 	const fieldOptions = $derived.by((): { value: AnyRule['field']; label: string }[] => {
@@ -85,7 +109,13 @@
 		if (entity === 'tracks') {
 			base.push(
 				{ value: 'play_count', label: 'My plays' },
-				{ value: 'last_played', label: 'Last played' }
+				{ value: 'last_played', label: 'Last played' },
+				{ value: 'sound_tag', label: 'Sound tag' },
+				{ value: 'dynamic_range', label: 'Dynamic range (DR)' },
+				{ value: 'loudness_range', label: 'Loudness range (LRA)' },
+				{ value: 'true_peak', label: 'True peak' },
+				{ value: 'plr', label: 'Peak-to-loudness (PLR)' },
+				{ value: 'audio_health', label: 'Audio health' }
 			);
 			if (allowExtendedTrackFields) {
 				base.push(
@@ -155,6 +185,104 @@
 		{ value: 'yes', label: 'Yes' },
 		{ value: 'no', label: 'No' }
 	];
+
+	const soundTagOptions: { value: CuratedSoundTag; label: string }[] = CURATED_SOUND_TAGS.map(
+		(tag) => ({ value: tag.value, label: tag.label })
+	);
+
+	const audioHealthOptions: { value: AudioHealthRuleValue; label: string }[] =
+		AUDIO_HEALTH_RULE_OPTIONS.map((opt) => ({ value: opt.value, label: opt.label }));
+
+	type MasteringNumberField = 'dynamic_range' | 'loudness_range' | 'true_peak' | 'plr';
+	const MASTERING_SPECS: Record<
+		MasteringNumberField,
+		{
+			label: string;
+			unit: string;
+			min: number;
+			max: number;
+			def: number;
+			defMin: number;
+			defMax: number;
+		}
+	> = {
+		dynamic_range: {
+			label: 'dynamic range',
+			unit: 'DR',
+			min: MIN_DR,
+			max: MAX_DR,
+			def: 11,
+			defMin: 9,
+			defMax: 15
+		},
+		loudness_range: {
+			label: 'loudness range',
+			unit: 'LU',
+			min: MIN_LRA,
+			max: MAX_LRA,
+			def: 6,
+			defMin: 4,
+			defMax: 12
+		},
+		true_peak: {
+			label: 'true peak',
+			unit: 'dBTP',
+			min: MIN_TRUE_PEAK,
+			max: MAX_TRUE_PEAK,
+			def: -1,
+			defMin: -6,
+			defMax: -1
+		},
+		plr: { label: 'PLR', unit: 'dB', min: MIN_PLR, max: MAX_PLR, def: 12, defMin: 10, defMax: 18 }
+	};
+
+	function isMasteringNumberField(field: AnyRule['field']): field is MasteringNumberField {
+		return (
+			field === 'dynamic_range' ||
+			field === 'loudness_range' ||
+			field === 'true_peak' ||
+			field === 'plr'
+		);
+	}
+
+	function isMasteringNumberRule(
+		rule: AnyRule
+	): rule is Extract<AnyRule, { field: MasteringNumberField }> {
+		return isMasteringNumberField(rule.field);
+	}
+
+	function handleMasteringOpChange(field: MasteringNumberField, nextOp: NumberRangeOperator) {
+		if (row.rule.field !== field) return;
+		const spec = MASTERING_SPECS[field];
+		if (nextOp === 'between') {
+			const start = row.rule.min ?? row.rule.value ?? spec.defMin;
+			const end = row.rule.max ?? Math.min(spec.max, Math.max(start, spec.defMax));
+			onchange({ field, op: 'between', min: start, max: end });
+		} else {
+			const nextValue = row.rule.value ?? row.rule.min ?? spec.def;
+			onchange({ field, op: nextOp, value: nextValue });
+		}
+	}
+
+	function handleMasteringValueChange(field: MasteringNumberField, value: number | null) {
+		if (row.rule.field !== field || row.rule.op === 'between') return;
+		onchange({ field, op: row.rule.op, value });
+	}
+
+	function handleMasteringMinChange(field: MasteringNumberField, min: number | null) {
+		if (row.rule.field !== field || row.rule.op !== 'between') return;
+		onchange({ field, op: 'between', min, max: row.rule.max ?? null });
+	}
+
+	function handleMasteringMaxChange(field: MasteringNumberField, max: number | null) {
+		if (row.rule.field !== field || row.rule.op !== 'between') return;
+		onchange({ field, op: 'between', min: row.rule.min ?? null, max });
+	}
+
+	function handleAudioHealthChange(raw: string) {
+		if (row.rule.field !== 'audio_health' || !isAudioHealthRuleValue(raw)) return;
+		onchange({ field: 'audio_health', value: raw });
+	}
 
 	function handleFieldChange(nextField: AnyRule['field']) {
 		if (nextField === row.rule.field) return;
@@ -318,6 +446,16 @@
 		onchange({ field: 'lossless', value: raw === 'yes' });
 	}
 
+	function handleSoundTagOpChange(op: MembershipOperator) {
+		if (row.rule.field !== 'sound_tag') return;
+		onchange({ field: 'sound_tag', op, value: row.rule.value });
+	}
+
+	function handleSoundTagValueChange(raw: string) {
+		if (row.rule.field !== 'sound_tag' || !isCuratedSoundTag(raw)) return;
+		onchange({ field: 'sound_tag', op: row.rule.op, value: raw });
+	}
+
 	const ruleLabel = $derived(`${labelPrefix} ${index + 1}`);
 	const hasValueControl = $derived(
 		!(row.rule.field === 'rating' && row.rule.op === 'is_unrated') &&
@@ -459,6 +597,32 @@
 					}
 				/>
 			{:else if row.rule.field === 'lossless'}
+				<div class="flex min-h-8 items-center px-2 text-sm text-muted">is</div>
+			{:else if row.rule.field === 'sound_tag'}
+				<SelectField
+					label="{ruleLabel} sound tag operator"
+					bare
+					size="sm"
+					class="w-full"
+					options={membershipOpOptions}
+					bind:value={
+						() => (row.rule.field === 'sound_tag' ? row.rule.op : 'is'), handleSoundTagOpChange
+					}
+				/>
+			{:else if isMasteringNumberField(row.rule.field)}
+				{@const mField = row.rule.field}
+				<SelectField
+					label="{ruleLabel} {MASTERING_SPECS[mField].label} operator"
+					bare
+					size="sm"
+					class="w-full"
+					options={numberRangeOpOptions}
+					bind:value={
+						() => (row.rule.field === mField ? row.rule.op : 'at_least'),
+						(nextOp) => handleMasteringOpChange(mField, nextOp)
+					}
+				/>
+			{:else if row.rule.field === 'audio_health'}
 				<div class="flex min-h-8 items-center px-2 text-sm text-muted">is</div>
 			{/if}
 		</div>
@@ -710,6 +874,91 @@
 						handleLosslessChange
 					}
 				/>
+			{:else if row.rule.field === 'sound_tag'}
+				<SelectField
+					label="{ruleLabel} sound tag"
+					bare
+					size="sm"
+					class="w-full"
+					options={soundTagOptions}
+					bind:value={
+						() => (row.rule.field === 'sound_tag' ? row.rule.value : 'mellow'),
+						handleSoundTagValueChange
+					}
+				/>
+			{:else if isMasteringNumberRule(row.rule)}
+				{@const mRule = row.rule}
+				{@const mField = mRule.field}
+				{@const spec = MASTERING_SPECS[mField]}
+				{#if mRule.op === 'between'}
+					<div class="flex items-center gap-2">
+						<NumberField
+							label="{ruleLabel} minimum {spec.label}"
+							bare
+							nullable
+							size="sm"
+							min={spec.min}
+							max={spec.max}
+							step={1}
+							unit={spec.unit}
+							placeholder={String(spec.defMin)}
+							{error}
+							class="min-w-0 flex-1"
+							bind:value={
+								() => (row.rule.field === mField ? (row.rule.min ?? null) : null),
+								(v) => handleMasteringMinChange(mField, v)
+							}
+						/>
+						<span class="shrink-0 text-xs text-muted">to</span>
+						<NumberField
+							label="{ruleLabel} maximum {spec.label}"
+							bare
+							nullable
+							size="sm"
+							min={spec.min}
+							max={spec.max}
+							step={1}
+							unit={spec.unit}
+							placeholder={String(spec.defMax)}
+							{error}
+							class="min-w-0 flex-1"
+							bind:value={
+								() => (row.rule.field === mField ? (row.rule.max ?? null) : null),
+								(v) => handleMasteringMaxChange(mField, v)
+							}
+						/>
+					</div>
+				{:else}
+					<NumberField
+						label="{ruleLabel} {spec.label}"
+						bare
+						nullable
+						size="sm"
+						min={spec.min}
+						max={spec.max}
+						step={1}
+						unit={spec.unit}
+						placeholder={String(spec.def)}
+						{error}
+						class="w-full"
+						bind:value={
+							() => (row.rule.field === mField ? (row.rule.value ?? null) : null),
+							(v) => handleMasteringValueChange(mField, v)
+						}
+					/>
+				{/if}
+			{:else if row.rule.field === 'audio_health'}
+				<SelectField
+					label="{ruleLabel} audio health"
+					bare
+					size="sm"
+					class="w-full"
+					options={audioHealthOptions}
+					bind:value={
+						() => (row.rule.field === 'audio_health' ? row.rule.value : 'verified_lossless'),
+						handleAudioHealthChange
+					}
+				/>
 			{/if}
 		</div>
 
@@ -732,6 +981,10 @@
 		</p>
 	{:else if row.rule.field === 'last_played' && row.rule.op === 'not_in_last'}
 		<p class="mt-2 text-xs text-muted">Includes never-played tracks.</p>
+	{:else if row.rule.field === 'sound_tag' && integrations.current.loaded && !integrations.current.sound_analysis}
+		<Card variant="note" padding="sm" class="mt-2 text-xs">
+			Sound analysis is turned off on this server. Sound tag rules match tracks once it is enabled.
+		</Card>
 	{/if}
 
 	{#if error}

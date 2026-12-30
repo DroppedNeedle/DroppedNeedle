@@ -157,7 +157,7 @@
 		<SettingsRow
 			block="hsts"
 			chip={saved && saved.hsts_max_age > 0
-				? { label: 'On', tone: 'warning' }
+				? { label: 'On', tone: 'success' }
 				: !saved && security.isError
 					? NOT_LOADED
 					: null}
@@ -207,11 +207,12 @@
 									class="w-40"
 									bind:value={draft.hsts_max_age}
 								/>
-								<div class="flex flex-wrap gap-1">
+								<div class="flex flex-wrap gap-1.5">
 									{#each HSTS_PRESETS as preset (preset.value)}
 										<Button
 											size="xs"
-											variant={draft.hsts_max_age === preset.value ? 'primary' : 'ghost'}
+											variant="outline"
+											active={draft.hsts_max_age === preset.value}
 											aria-pressed={draft.hsts_max_age === preset.value}
 											onclick={() => (draft.hsts_max_age = preset.value)}
 										>
@@ -222,37 +223,43 @@
 							</div>
 						{/snippet}
 					</Field>
-					<ToggleRow
-						label="Include Subdomains"
-						description="Every subdomain too. Only if they all serve HTTPS."
-						bind:checked={draft.hsts_include_subdomains}
-						disabled={draft.hsts_max_age === 0}
-					/>
-					<div>
-						<ToggleRow
-							label="Preload"
-							description="Very hard to undo. Only after registering your domain at hstspreload.org."
-							bind:checked={draft.hsts_preload}
-							disabled={draft.hsts_max_age === 0}
-						/>
-						<a
-							href={outsideLink('https://hstspreload.org')}
-							target="_blank"
-							rel="noopener noreferrer"
-							class="link link-primary text-sm"
-						>
-							hstspreload.org
-						</a>
-						{#if security.fieldError('hsts_preload', 'Preload')}
-							<p class="text-sm text-error" role="alert">
-								{security.fieldError('hsts_preload', 'Preload')}
-							</p>
-						{:else if draft.hsts_preload && !draft.hsts_include_subdomains}
-							<p class="text-sm text-error" role="alert">
-								Preload requires Include Subdomains to also be enabled.
-							</p>
-						{/if}
-					</div>
+					{#if draft.hsts_max_age > 0}
+						<div class="flex flex-col gap-4 border-t border-line pt-4">
+							<ToggleRow
+								label="Include subdomains"
+								description="Every subdomain too. Only if they all serve HTTPS."
+								bind:checked={draft.hsts_include_subdomains}
+							/>
+							<div>
+								<ToggleRow
+									label="Preload"
+									description="Very hard to undo. Only after registering your domain at hstspreload.org."
+									bind:checked={draft.hsts_preload}
+								/>
+								<a
+									href={outsideLink('https://hstspreload.org')}
+									target="_blank"
+									rel="noopener noreferrer"
+									class="link link-primary text-sm"
+								>
+									hstspreload.org
+								</a>
+								{#if security.fieldError('hsts_preload', 'Preload')}
+									<p class="text-sm text-error" role="alert">
+										{security.fieldError('hsts_preload', 'Preload')}
+									</p>
+								{:else if draft.hsts_preload && !draft.hsts_include_subdomains}
+									<p class="text-sm text-error" role="alert">
+										Preload requires Include subdomains to also be enabled.
+									</p>
+								{/if}
+							</div>
+						</div>
+					{:else if security.fieldError('hsts_preload', 'Preload')}
+						<p class="text-sm text-error" role="alert">
+							{security.fieldError('hsts_preload', 'Preload')}
+						</p>
+					{/if}
 				{/snippet}
 			</QueryBoundary>
 		</SettingsRow>

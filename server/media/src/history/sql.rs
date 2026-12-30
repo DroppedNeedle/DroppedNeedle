@@ -51,8 +51,16 @@ droppedneedle_kernel::sql! {
     pub(super) FAILED = "UPDATE media_history_imports SET \
           state = ?4, import_id = NULL, entries_read = 0, updated_at = ?5 \
          WHERE user_id = ?1 AND state = ?2 AND (?3 IS NULL OR import_id = ?3)";
-    /// Every listen imported for one person.
-    pub(super) FORGET_LISTENS = "DELETE FROM media_imported_listens WHERE user_id = ?1";
+    /// Up to 500 imported listens for one person whose import header is marked
+    /// `forgotten`. Guarding on `state = 'forgotten'` ensures a concurrent
+    /// brand-new upload cannot have its listens wiped by a trailing drain.
+    pub(super) FORGET_LISTENS_CHUNK = "DELETE FROM media_imported_listens \
+         WHERE rowid IN ( \
+           SELECT rowid FROM media_imported_listens WHERE user_id = ?1 LIMIT 500 \
+         ) \
+         AND EXISTS ( \
+           SELECT 1 FROM media_history_imports WHERE user_id = ?1 AND state = 'forgotten' \
+         )";
     /// One person's import, forgotten: only the mark stays, so nothing is
     /// imported again until they ask. A person who had no import yet gets
     /// the mark too, so a first import the tick spread out never starts.
@@ -63,7 +71,7 @@ droppedneedle_kernel::sql! {
          ON CONFLICT (user_id) DO UPDATE SET \
           state = excluded.state, source = NULL, account = NULL, export_id = NULL, \
           import_id = NULL, entries_read = 0, last_synced_at = NULL, \
-          updated_at = excluded.updated_at";
+          updated_at = MAX(excluded.updated_at, media_history_imports.updated_at + 1)";
     /// Where one person's history stands, with their plays here beside it.
     pub(super) STATUS = "SELECT h.state AS state, h.source AS source, h.account AS account, \
           h.last_synced_at AS last_synced_at, \
@@ -126,12 +134,14 @@ droppedneedle_kernel::sql! {
           state = ?2, source = ?3, account = ?4, export_id = NULL, import_id = NULL, \
           entries_read = 0, updated_at = ?5 \
          WHERE user_id = ?1 AND state = ?6";
-    /// Replace one person's import with one from another account: only
-    /// the mark stays, and an export is to be asked for.
+    /// Replace one person's import with one from another account only while
+    /// the row is still in `forgotten` with the exact `updated_at` (`?6`)
+    /// stamped when this replacement started, so a concurrent upload, forget,
+    /// or newer replacement is never overwritten.
     pub(super) REPLACE_ACCOUNT = "UPDATE media_history_imports SET \
           state = ?2, source = ?3, account = ?4, export_id = NULL, import_id = NULL, \
           entries_read = 0, last_synced_at = NULL, updated_at = ?5 \
-         WHERE user_id = ?1";
+         WHERE user_id = ?1 AND state = 'forgotten' AND updated_at = ?6";
     /// Whether one person's import is still at the step a run read: the
     /// same state, account and export.
     pub(super) STILL_AT = "SELECT EXISTS (SELECT 1 FROM media_history_imports \

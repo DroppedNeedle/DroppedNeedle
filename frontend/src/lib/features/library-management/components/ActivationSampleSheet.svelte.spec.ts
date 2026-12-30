@@ -114,6 +114,7 @@ describe('ActivationSampleSheet', () => {
 						path_change_count: 28,
 						tag_change_count: 14,
 						artwork_change_count: 1,
+						lyrics_files_count: 0,
 						sidecar_change_count: 0,
 						warning_count: 0,
 						blocked_count: 0,
@@ -141,6 +142,7 @@ describe('ActivationSampleSheet', () => {
 						path_change_count: 0,
 						tag_change_count: 0,
 						artwork_change_count: 0,
+						lyrics_files_count: 0,
 						sidecar_change_count: 0,
 						warning_count: 0,
 						blocked_count: 6,
@@ -220,6 +222,7 @@ describe('ActivationSampleSheet', () => {
 					artwork_change_count: 2,
 					path_change_count: 180,
 					sidecar_change_count: 5,
+					lyrics_files_count: 0,
 					deferred_sources: {},
 					formats: { flac: 1190 },
 					metadata_snapshot_ids: [],
@@ -376,6 +379,7 @@ describe('ActivationSampleSheet', () => {
 			path_change_count: 10,
 			tag_change_count: 0,
 			artwork_change_count: 0,
+			lyrics_files_count: 0,
 			sidecar_change_count: 0,
 			warning_count: 1,
 			blocked_count: 0,
@@ -443,5 +447,83 @@ describe('ActivationSampleSheet', () => {
 		await page.getByRole('button', { name: 'Turn on automatic management' }).click();
 		expect(confirmBody).not.toBeNull();
 		expect(confirmBody!.organize_existing).toBe(false);
+	});
+
+	it('renders lyrics file counts for a lyrics-only sampled album instead of saying no changes', async () => {
+		fakeApi({
+			'POST /api/v3/settings/library-management/activation/preflight': {
+				root_id: 'root-music',
+				preflight_token: 'pf-token-lyrics',
+				proposed_settings_revision: 'prop-rev-1',
+				profile_revision: 'prof-rev-1',
+				naming_revision: 'nam-rev-1',
+				root_policy_revision: 'rpol-1',
+				expires_at: Date.now() / 1000 + 600,
+				total_root_albums: 1,
+				waiting_unorganized_albums: 1,
+				sampled_albums: [
+					{
+						local_album_id: 'alb-lyrics',
+						album_title: 'Lyrics Only Album',
+						artist_name: 'Cocteau Twins',
+						year: 1990,
+						track_count: 2,
+						stratum: 'standard',
+						bucket: 'ready',
+						risk: 'routine',
+						path_change_count: 0,
+						tag_change_count: 0,
+						artwork_change_count: 0,
+						lyrics_files_count: 2,
+						sidecar_change_count: 0,
+						warning_count: 0,
+						blocked_count: 0,
+						sample_paths: [],
+						sample_tag_changes: [],
+						warnings: [],
+						blockers: [],
+						will_fetch_on_apply: []
+					},
+					{
+						local_album_id: 'alb-lyrics-one',
+						album_title: 'Single Lyric Track',
+						artist_name: 'Slowdive',
+						year: 1993,
+						track_count: 1,
+						stratum: 'standard',
+						bucket: 'ready',
+						risk: 'routine',
+						path_change_count: 0,
+						tag_change_count: 0,
+						artwork_change_count: 0,
+						lyrics_files_count: 1,
+						sidecar_change_count: 0,
+						warning_count: 0,
+						blocked_count: 0,
+						sample_paths: [],
+						sample_tag_changes: [],
+						warnings: [],
+						blockers: [],
+						will_fetch_on_apply: []
+					}
+				]
+			}
+		});
+
+		await renderWithQuery(ActivationSampleSheet, {
+			open: true,
+			proposedSettings,
+			widenedRootIds: ['root-music'],
+			roots: testRoots,
+			expectedSettingsRevision: 'set-rev-1',
+			expectedPolicyRevision: 'pol-1',
+			onconfirmed: vi.fn()
+		});
+
+		await expect.element(page.getByText('Lyrics Only Album', { exact: true })).toBeVisible();
+		await expect.element(page.getByText('2 lyrics files', { exact: true })).toBeVisible();
+		await expect.element(page.getByText('Single Lyric Track', { exact: true })).toBeVisible();
+		await expect.element(page.getByText('1 lyrics file', { exact: true })).toBeVisible();
+		await expect.element(page.getByText('No file changes needed')).not.toBeInTheDocument();
 	});
 });

@@ -1,16 +1,18 @@
 <!--
 	A track's codec as a format chip (lossless in the action colour, lossy
-	plain), plus its bitrate, sample rate, channels and container when not
-	`compact`. In `compact` mode those details move into the codec chip's
-	hover title. `converted` marks a track the server converts for this
+	plain), plus its bit depth, bitrate, sample rate, channels and container
+	when not `compact`. In `compact` mode those details move into the codec
+	chip's hover title. `converted` marks a track the server converts for this
 	browser.
 -->
 <script lang="ts">
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import { formatSampleRate } from '$lib/utils/formatting';
+	import { isLosslessCodec } from '$lib/utils/losslessCodecs';
 
 	interface Props {
 		codec?: string | null;
+		bitDepth?: number | null;
 		bitrate?: number | null;
 		sampleRate?: number | null;
 		audioChannels?: number | null;
@@ -21,6 +23,7 @@
 
 	let {
 		codec = null,
+		bitDepth = null,
 		bitrate = null,
 		sampleRate = null,
 		audioChannels = null,
@@ -29,9 +32,9 @@
 		converted = false
 	}: Props = $props();
 
-	const LOSSLESS_CODECS = ['flac', 'alac', 'wav', 'aiff', 'dsd', 'ape', 'wv', 'pcm'];
+	const isLossless = $derived(isLosslessCodec(codec));
 
-	const isLossless = $derived(codec ? LOSSLESS_CODECS.includes(codec.toLowerCase()) : false);
+	const bitDepthLabel = $derived(bitDepth && bitDepth > 0 ? `${bitDepth}-bit` : '');
 
 	const bitrateLabel = $derived.by(() => {
 		if (!bitrate || bitrate <= 0) return '';
@@ -43,14 +46,16 @@
 		if (!audioChannels || audioChannels <= 0) return '';
 		if (audioChannels === 1) return 'Mono';
 		if (audioChannels === 2) return 'Stereo';
-		return `${audioChannels}.${audioChannels > 6 ? '1' : '0'}`;
+		if (audioChannels === 6) return '5.1';
+		if (audioChannels === 8) return '7.1';
+		return `${audioChannels}ch`;
 	});
 
 	const sampleRateLabel = $derived(formatSampleRate(sampleRate));
 
 	/** The values the compact chip has no room for, as its hover title. */
 	const detailTitle = $derived(
-		[bitrateLabel, sampleRateLabel, channelLabel].filter(Boolean).join(' · ')
+		[bitDepthLabel, bitrateLabel, sampleRateLabel, channelLabel].filter(Boolean).join(' · ')
 	);
 
 	const codecTitle = $derived.by(() => {
@@ -63,6 +68,7 @@
 			? !!codec || converted
 			: !!codec ||
 					converted ||
+					!!bitDepthLabel ||
 					!!bitrateLabel ||
 					!!sampleRateLabel ||
 					!!channelLabel ||
@@ -84,6 +90,9 @@
 		{/if}
 
 		{#if !compact}
+			{#if bitDepthLabel}
+				<StatusChip size="xs">{bitDepthLabel}</StatusChip>
+			{/if}
 			{#if bitrateLabel}
 				<StatusChip size="xs">{bitrateLabel}</StatusChip>
 			{/if}

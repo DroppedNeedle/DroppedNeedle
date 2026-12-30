@@ -1,92 +1,13 @@
 import { page } from 'vitest/browser';
-import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
-import { render } from 'vitest-browser-svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type {
-	MusicBrainzSettingsResponse,
-	MusicBrainzSettingsUpdate
-} from '$lib/features/settings/queries/musicbrainz/types';
-
-const h = vi.hoisted(() => {
-	const data: MusicBrainzSettingsResponse = {
-		source_mode: 'brainzmash',
-		api_url: 'https://api.brainzmash.cc/ws/2',
-		rate_limit: 10,
-		community_acknowledged: null,
-		selected_source_mode: 'brainzmash',
-		source_id: 'brainzmash-default',
-		generation: 1,
-		pending_brainzmash: null,
-		clamped_to_official_limits: false
-	};
-	const mutation = () => ({
-		isPending: false,
-		mutateAsync: vi.fn()
-	});
-	const state = {
-		data,
-		query: {
-			get data() {
-				return state.data;
-			},
-			isLoading: false,
-			isError: false,
-			error: null
-		},
-		save: mutation(),
-		consent: mutation(),
-		stage: mutation(),
-		verify: mutation(),
-		activate: mutation(),
-		invalidate: vi.fn().mockResolvedValue(undefined),
-		lastSettingsUpdate: null as MusicBrainzSettingsUpdate | null
-	};
-	return state;
-});
-
-vi.mock('$lib/features/settings/queries/musicbrainz/MusicBrainzQueries.svelte', () => ({
-	getMusicBrainzSettingsQuery: () => h.query
-}));
-vi.mock('$lib/features/settings/queries/musicbrainz/MusicBrainzMutations.svelte', () => ({
-	createSaveMusicBrainzSettingsMutation: () => h.save,
-	createConsentBrainzMashMutation: () => h.consent,
-	createStageBrainzMashMutation: () => h.stage,
-	createTestMusicBrainzConnectionMutation: () => h.verify,
-	createActivateBrainzMashMutation: () => h.activate
-}));
-
-vi.mock('$lib/queries/QueryClient', async (importOriginal) => ({
-	...(await importOriginal<typeof import('$lib/queries/QueryClient')>()),
-	invalidateMusicBrainzProviderQueries: h.invalidate
-}));
-
+import type { MusicBrainzSettingsResponse } from '$lib/features/settings/queries/musicbrainz/types';
+import { resetMusicBrainzSourceScope } from '$lib/queries/musicbrainz/sourceScope.svelte';
+import { queryClient } from '$lib/queries/QueryClient';
+import { fakeApi, type RouteData } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
+import { renderWithQuery } from '$lib/test/render';
 import SettingsMusicBrainz from './SettingsMusicBrainz.svelte';
-
-function settings(
-	overrides: Partial<MusicBrainzSettingsResponse> = {}
-): MusicBrainzSettingsResponse {
-	return {
-		...h.data,
-		...overrides,
-		pending_brainzmash: overrides.pending_brainzmash
-			? { ...overrides.pending_brainzmash }
-			: overrides.pending_brainzmash === null
-				? null
-				: h.data.pending_brainzmash
-	};
-}
-
-function binding(
-	overrides: Partial<NonNullable<MusicBrainzSettingsResponse['pending_brainzmash']>> = {}
-) {
-	return {
-		access_revision: 'access-1',
-		source_id: 'source-1',
-		generation: 1,
-		disclosure_version: '2026-08-31',
-		...overrides
-	};
-}
 
 function initialSettings(): MusicBrainzSettingsResponse {
 	return {
@@ -102,31 +23,51 @@ function initialSettings(): MusicBrainzSettingsResponse {
 	};
 }
 
-function resetMutation(mutation: { isPending: boolean; mutateAsync: Mock }) {
-	mutation.isPending = false;
-	mutation.mutateAsync.mockReset();
-	mutation.mutateAsync.mockResolvedValue(h.data);
+function settings(
+	overrides: Partial<MusicBrainzSettingsResponse> = {}
+): MusicBrainzSettingsResponse {
+	const base = initialSettings();
+	return {
+		...base,
+		...overrides,
+		pending_brainzmash: overrides.pending_brainzmash
+			? { ...overrides.pending_brainzmash }
+			: overrides.pending_brainzmash === null
+				? null
+				: base.pending_brainzmash
+	};
+}
+
+function binding(
+	overrides: Partial<NonNullable<MusicBrainzSettingsResponse['pending_brainzmash']>> = {}
+) {
+	return {
+		access_revision: 'access-1',
+		source_id: 'source-1',
+		generation: 1,
+		disclosure_version: '2026-08-31',
+		...overrides
+	};
+}
+
+function wire(data: MusicBrainzSettingsResponse): RouteData<'GET /api/v3/settings/musicbrainz'> {
+	return data as unknown as RouteData<'GET /api/v3/settings/musicbrainz'>;
 }
 
 beforeEach(() => {
-	h.data = initialSettings();
-	h.lastSettingsUpdate = null;
-	resetMutation(h.save);
-	resetMutation(h.consent);
-	resetMutation(h.stage);
-	resetMutation(h.verify);
-	resetMutation(h.activate);
-	h.invalidate.mockReset();
-	h.invalidate.mockResolvedValue(undefined);
+	queryClient.clear();
+	resetMusicBrainzSourceScope();
+	signInAs('admin', { id: 'admin-1' });
 });
 
 afterEach(async () => {
+	vi.restoreAllMocks();
 	await page.viewport(1280, 720);
 });
 
 describe('MusicBrainz source row', () => {
 	it('switches back to BrainzMash without consent, verification, or activation', async () => {
-		h.data = settings({
+		const current = settings({
 			source_mode: 'mirror',
 			selected_source_mode: 'mirror',
 			api_url: 'http://mirror.test/ws/2',
@@ -140,16 +81,20 @@ describe('MusicBrainz source row', () => {
 			api_url: 'https://api.brainzmash.cc/ws/2',
 			pending_brainzmash: null
 		});
-		h.stage.mutateAsync.mockResolvedValueOnce(active);
-		await render(SettingsMusicBrainz);
+		const api = fakeApi({
+			'GET /api/v3/settings/musicbrainz': wire(current),
+			'POST /api/v3/settings/musicbrainz/brainzmash/stage': wire(active)
+		});
+		await renderWithQuery(SettingsMusicBrainz, {}, { client: queryClient });
 
 		await page.getByRole('button', { name: 'Reset to BrainzMash' }).click();
-		expect(h.stage.mutateAsync).toHaveBeenCalledWith();
-		expect(h.save.mutateAsync).not.toHaveBeenCalled();
 		await expect.element(page.getByText(/BrainzMash is active\./)).toBeVisible();
-		expect(h.consent.mutateAsync).not.toHaveBeenCalled();
-		expect(h.verify.mutateAsync).not.toHaveBeenCalled();
-		expect(h.activate.mutateAsync).not.toHaveBeenCalled();
+
+		expect(api.calls('POST /api/v3/settings/musicbrainz/brainzmash/stage')).toHaveLength(1);
+		expect(api.calls('PUT /api/v3/settings/musicbrainz')).toHaveLength(0);
+		expect(api.calls('POST /api/v3/settings/musicbrainz/brainzmash/consent')).toHaveLength(0);
+		expect(api.calls('POST /api/v3/settings/musicbrainz/verify')).toHaveLength(0);
+		expect(api.calls('POST /api/v3/settings/musicbrainz/activate')).toHaveLength(0);
 	});
 
 	it('uses the optional disclosure flow only when a pending proposal is supplied', async () => {
@@ -176,46 +121,42 @@ describe('MusicBrainz source row', () => {
 			api_url: 'https://api.brainzmash.cc/ws/2',
 			pending_brainzmash: null
 		});
-		h.data = staged;
-		h.consent.mutateAsync.mockResolvedValueOnce(consented);
-		h.verify.mutateAsync.mockResolvedValueOnce(verified);
-		h.activate.mutateAsync.mockResolvedValueOnce(active);
+		const api = fakeApi({
+			'GET /api/v3/settings/musicbrainz': wire(staged),
+			'POST /api/v3/settings/musicbrainz/brainzmash/consent': wire(consented),
+			'POST /api/v3/settings/musicbrainz/verify': wire(verified),
+			'POST /api/v3/settings/musicbrainz/activate': wire(active)
+		});
 
-		await render(SettingsMusicBrainz);
+		await renderWithQuery(SettingsMusicBrainz, {}, { client: queryClient });
 		// A pending proposal is visible as optional disclosure metadata; runtime
 		// BrainzMash remains selected and active throughout the flow.
 		await expect
 			.element(page.getByRole('checkbox', { name: /Accept BrainzMash privacy/ }))
 			.toBeVisible();
 		await page.getByRole('checkbox', { name: /Accept BrainzMash privacy/ }).click();
-		expect(h.consent.mutateAsync).toHaveBeenCalledWith(
-			binding({
-				access_revision: 'access-2',
-				source_id: 'source-2',
-				generation: 2,
-				disclosure_version: '2026-08-31'
-			})
+		await expect
+			.poll(() => api.calls('POST /api/v3/settings/musicbrainz/brainzmash/consent'))
+			.toHaveLength(1);
+		const expectedBinding = binding({
+			access_revision: 'access-2',
+			source_id: 'source-2',
+			generation: 2,
+			disclosure_version: '2026-08-31'
+		});
+		expect(api.calls('POST /api/v3/settings/musicbrainz/brainzmash/consent')[0]?.body).toEqual(
+			expectedBinding
 		);
 
 		await page.getByRole('button', { name: 'Test connection' }).click();
-		expect(h.verify.mutateAsync).toHaveBeenCalledWith(
-			binding({
-				access_revision: 'access-2',
-				source_id: 'source-2',
-				generation: 2,
-				disclosure_version: '2026-08-31'
-			})
-		);
+		await expect.poll(() => api.calls('POST /api/v3/settings/musicbrainz/verify')).toHaveLength(1);
+		expect(api.calls('POST /api/v3/settings/musicbrainz/verify')[0]?.body).toEqual(expectedBinding);
+
 		await page.getByRole('button', { name: 'Activate BrainzMash' }).click();
-		expect(h.activate.mutateAsync).toHaveBeenCalledWith(
-			binding({
-				access_revision: 'access-2',
-				source_id: 'source-2',
-				generation: 2,
-				disclosure_version: '2026-08-31'
-			})
-		);
 		await expect.element(page.getByText('BrainzMash is active.')).toBeVisible();
+		expect(api.calls('POST /api/v3/settings/musicbrainz/activate')[0]?.body).toEqual(
+			expectedBinding
+		);
 	});
 
 	it('invalidates provider memory and persisted caches only after an active source change', async () => {
@@ -235,21 +176,30 @@ describe('MusicBrainz source row', () => {
 			generation: 5,
 			pending_brainzmash: null
 		});
-		h.data = current;
-		h.save.mutateAsync.mockResolvedValueOnce(next);
-		await render(SettingsMusicBrainz);
+		const api = fakeApi({
+			'GET /api/v3/settings/musicbrainz': wire(current),
+			'POST /api/v3/settings/musicbrainz/verify': wire(current),
+			'PUT /api/v3/settings/musicbrainz': wire(next)
+		});
+		const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+		await renderWithQuery(SettingsMusicBrainz, {}, { client: queryClient });
+
 		await page.getByRole('radio', { name: 'Official' }).click();
 		await page.getByRole('button', { name: 'Test connection' }).click();
 		await expect.element(page.getByText('MusicBrainz connection verified.')).toBeVisible();
+		expect(invalidateSpy).not.toHaveBeenCalled();
+
 		await page.getByRole('button', { name: 'Save', exact: true }).click();
-		expect(h.save.mutateAsync).toHaveBeenCalledWith({
+		await expect.poll(() => api.calls('PUT /api/v3/settings/musicbrainz')).toHaveLength(1);
+		expect(api.calls('PUT /api/v3/settings/musicbrainz')[0]?.body).toEqual({
 			source_mode: 'official',
 			api_url: 'https://musicbrainz.org/ws/2',
 			rate_limit: 1,
 			community_acknowledged: null
 		});
-		expect(h.invalidate).toHaveBeenCalledOnce();
+		await expect.poll(() => invalidateSpy.mock.calls.length).toBe(1);
 	});
+
 	it('sweeps provider caches when source generation changes on the same endpoint', async () => {
 		const current = settings({
 			source_mode: 'mirror',
@@ -260,10 +210,13 @@ describe('MusicBrainz source row', () => {
 			pending_brainzmash: null
 		});
 		const next = { ...current, generation: 11 };
-		h.data = current;
-		h.verify.mutateAsync.mockResolvedValueOnce(current);
-		h.save.mutateAsync.mockResolvedValueOnce(next);
-		await render(SettingsMusicBrainz);
+		fakeApi({
+			'GET /api/v3/settings/musicbrainz': wire(current),
+			'POST /api/v3/settings/musicbrainz/verify': wire(current),
+			'PUT /api/v3/settings/musicbrainz': wire(next)
+		});
+		const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+		await renderWithQuery(SettingsMusicBrainz, {}, { client: queryClient });
 
 		await page.getByRole('spinbutton', { name: 'Requests a second' }).fill('2');
 		await page.getByRole('button', { name: 'Test connection' }).click();
@@ -271,6 +224,6 @@ describe('MusicBrainz source row', () => {
 		await page.getByRole('button', { name: 'Save', exact: true }).click();
 		await expect.element(page.getByText('MusicBrainz settings saved.')).toBeVisible();
 
-		expect(h.invalidate).toHaveBeenCalledOnce();
+		await expect.poll(() => invalidateSpy.mock.calls.length).toBe(1);
 	});
 });

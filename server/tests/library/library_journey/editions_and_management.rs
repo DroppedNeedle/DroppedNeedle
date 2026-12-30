@@ -100,9 +100,7 @@ async fn check_albums_names_the_guess_and_settling_clears_looks_wrong() {
             "POST",
             &format!("{edition}/confirm"),
             &headers,
-            Some(json!({
-                "expected_identity_revision": edition_revision(app, &headers, &album).await,
-            })),
+            Some(edition_revision_body(app, &headers, &album).await),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -220,10 +218,7 @@ async fn library_journey_choose_edition() {
         other.id = OTHER.to_owned();
         other.tracks.truncate(1);
         other.tracks[0].id = "other-track-0".to_owned();
-        RecallResult {
-            releases: vec![fit, other],
-            ..RecallResult::default()
-        }
+        recall_of(vec![fit, other])
     });
     app.add_library_folder("music", &music).await;
     let track_id = {
@@ -289,10 +284,7 @@ async fn library_journey_choose_edition() {
             "PUT",
             &edition,
             &headers,
-            Some(json!({
-                "release_mbid": OTHER,
-                "expected_identity_revision": edition_revision(app, &headers, &album).await,
-            })),
+            Some(edition_choice_body(app, &headers, &album, OTHER).await),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -317,9 +309,7 @@ async fn library_journey_choose_edition() {
             "POST",
             &format!("{edition}/undo"),
             &headers,
-            Some(json!({
-                "expected_identity_revision": edition_revision(app, &headers, &album).await,
-            })),
+            Some(edition_revision_body(app, &headers, &album).await),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -332,10 +322,7 @@ async fn library_journey_choose_edition() {
             "PUT",
             &edition,
             &headers,
-            Some(json!({
-                "release_mbid": OTHER,
-                "expected_identity_revision": edition_revision(app, &headers, &album).await,
-            })),
+            Some(edition_choice_body(app, &headers, &album, OTHER).await),
         )
         .await;
     assert_eq!(status, StatusCode::OK);
@@ -365,10 +352,15 @@ async fn library_journey_choose_edition() {
             "PUT",
             &edition,
             &headers,
-            Some(json!({
-                "release_mbid": "11111111-2222-4333-8444-555555555555",
-                "expected_identity_revision": edition_revision(app, &headers, &album).await,
-            })),
+            Some(
+                edition_choice_body(
+                    app,
+                    &headers,
+                    &album,
+                    "11111111-2222-4333-8444-555555555555",
+                )
+                .await,
+            ),
         )
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
@@ -403,10 +395,7 @@ async fn album_for_group_ignores_a_removed_album_with_no_indexed_files() {
         .unwrap()
         .expect("album");
     let fit = tagged_release(&library.identify_store, &album);
-    _scratch.identify.set_recall(RecallResult {
-        releases: vec![fit],
-        ..RecallResult::default()
-    });
+    _scratch.identify.set_recall(recall_of(vec![fit]));
     assert_eq!(library.identification.identify_tick().await, 1);
     let group = library
         .identify_store
@@ -467,10 +456,7 @@ async fn custom_edition_is_sealed_on_the_album_and_undone() {
     let mut renamed = fit.clone();
     renamed.id = OTHER.to_owned();
     renamed.title = "Nothing Like These Files".to_owned();
-    rig.identify.set_recall(RecallResult {
-        releases: vec![renamed],
-        ..RecallResult::default()
-    });
+    rig.identify.set_recall(recall_of(vec![renamed]));
     let (status, body) = app
         .call(
             "POST",
@@ -481,10 +467,7 @@ async fn custom_edition_is_sealed_on_the_album_and_undone() {
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(body["error"]["code"], json!("CUSTOM_EDITION_NOT_SEALABLE"));
-    rig.identify.set_recall(RecallResult {
-        releases: vec![fit.clone()],
-        ..RecallResult::default()
-    });
+    rig.identify.set_recall(recall_of(vec![fit.clone()]));
     // So is an identity revision the album has moved past.
     let (status, body) = app
         .call(
@@ -524,9 +507,7 @@ async fn custom_edition_is_sealed_on_the_album_and_undone() {
             "POST",
             &format!("{edition}/undo"),
             &headers,
-            Some(json!({
-                "expected_identity_revision": edition_revision(app, &headers, &album).await,
-            })),
+            Some(edition_revision_body(app, &headers, &album).await),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -565,10 +546,7 @@ async fn custom_edition_is_sealed_on_the_album_and_undone() {
             "PUT",
             &edition,
             &headers,
-            Some(json!({
-                "release_mbid": fit.id,
-                "expected_identity_revision": edition_revision(app, &headers, &album).await,
-            })),
+            Some(edition_choice_body(app, &headers, &album, &fit.id).await),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -723,9 +701,7 @@ async fn leave_unmanaged_on_the_album_and_undo() {
             "POST",
             &format!("{edition}/undo"),
             &[("authorization", trusted.authorization.as_str())],
-            Some(json!({
-                "expected_identity_revision": edition_revision(app, &headers, &album).await,
-            })),
+            Some(edition_revision_body(app, &headers, &album).await),
         )
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
@@ -742,9 +718,7 @@ async fn leave_unmanaged_on_the_album_and_undo() {
             "POST",
             &format!("{edition}/undo"),
             &headers,
-            Some(json!({
-                "expected_identity_revision": edition_revision(app, &headers, &album).await,
-            })),
+            Some(edition_revision_body(app, &headers, &album).await),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -771,9 +745,7 @@ async fn leave_unmanaged_on_the_album_and_undo() {
             "POST",
             &format!("{edition}/undo"),
             &[("authorization", trusted.authorization.as_str())],
-            Some(json!({
-                "expected_identity_revision": edition_revision(app, &headers, &album).await,
-            })),
+            Some(edition_revision_body(app, &headers, &album).await),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -892,10 +864,7 @@ async fn edition_status_says_what_happens_next() {
             "PUT",
             &edition,
             &headers,
-            Some(json!({
-                "release_mbid": fit.id,
-                "expected_identity_revision": edition_revision(app, &headers, &album).await,
-            })),
+            Some(edition_choice_body(app, &headers, &album, &fit.id).await),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -1032,19 +1001,14 @@ async fn edition_status_says_what_happens_next() {
     other.tracks[1].id = "other-track-1".to_owned();
     other.tracks[1].recording_id = "c3d4e5f6-0000-4000-8000-000000000002".to_owned();
     other.tracks[1].length_ms = other.tracks[1].length_ms.map(|length| length + 45_000);
-    rig.identify.set_recall(RecallResult {
-        releases: vec![fit.clone(), other.clone()],
-        ..RecallResult::default()
-    });
+    rig.identify
+        .set_recall(recall_of(vec![fit.clone(), other.clone()]));
     let (code, body) = app
         .call(
             "PUT",
             &edition,
             &headers,
-            Some(json!({
-                "release_mbid": other.id,
-                "expected_identity_revision": edition_revision(app, &headers, &album).await,
-            })),
+            Some(edition_choice_body(app, &headers, &album, &other.id).await),
         )
         .await;
     assert_eq!(code, StatusCode::OK, "{body}");
@@ -1274,10 +1238,8 @@ async fn edition_plan_pairs_another_version() {
     other.tracks[1].id = "other-track-1".to_owned();
     other.tracks[1].recording_id = "a1b2c3d4-0000-4000-8000-000000000002".to_owned();
     other.tracks[1].length_ms = other.tracks[1].length_ms.map(|length| length + 45_000);
-    rig.identify.set_recall(RecallResult {
-        releases: vec![fit.clone(), other.clone()],
-        ..RecallResult::default()
-    });
+    rig.identify
+        .set_recall(recall_of(vec![fit.clone(), other.clone()]));
     let plan = format!("/api/v3/library/albums/{album}/edition/plan");
     let (status, body) = app
         .call(
@@ -1329,10 +1291,8 @@ async fn edition_plan_pairs_another_version() {
         join: String::new(),
         disambiguation: None,
     }];
-    rig.identify.set_recall(RecallResult {
-        releases: vec![fit.clone(), other.clone(), stranger],
-        ..RecallResult::default()
-    });
+    rig.identify
+        .set_recall(recall_of(vec![fit.clone(), other.clone(), stranger]));
     let (status, body) = app
         .call(
             "GET",
@@ -1430,10 +1390,7 @@ async fn edition_plan_pairs_another_version() {
     second.id = "other-track-2".to_owned();
     second.recording_id = "b2c3d4e5-0000-4000-8000-000000000002".to_owned();
     second.length_ms = second.length_ms.map(|length| length + 45_000);
-    rig.identify.set_recall(RecallResult {
-        releases: vec![paired],
-        ..RecallResult::default()
-    });
+    rig.identify.set_recall(recall_of(vec![paired]));
     let (status, body) = app
         .call(
             "GET",
@@ -1538,8 +1495,8 @@ async fn library_journey_catalog_corrections() {
     );
     assert_eq!(
         libraries_holding(&db, &album_new),
-        ["h added"],
-        "the song takes its album to whoever added it; an ask stays behind"
+        ["h added", "q asked"],
+        "the song takes its album to whoever added it or waits for it"
     );
     let (status, replay) = app.call("POST", &split, &headers, Some(apply)).await;
     assert_eq!(status, StatusCode::OK, "{replay}");
@@ -1693,16 +1650,10 @@ async fn library_journey_catalog_corrections() {
     assert_eq!(
         libraries_holding(&db, &album_a),
         [
-            "h added",
-            "m added",
-            "p added",
-            "q asked",
-            "q2 asked",
-            "r2 added",
-            "r3 removed"
+            "h added", "m added", "p added", "q asked", "q2 asked", "r2 added", "r3 added"
         ],
-        "the merged album joins its holders' libraries over a removal older than it \
-         and over an ask, never over a newer removal"
+        "the merged album joins its holders' libraries: a song they had stays theirs, \
+         though they took the other album out"
     );
     let pinned: String = db
         .query_row(
@@ -1868,10 +1819,7 @@ async fn a_management_token_confirms_only_for_its_admin_until_the_preview_expire
         .album_for_track(&track)
         .unwrap()
         .expect("album");
-    scratch
-        .identify
-        .set_recall(ambiguous_recall(&library.identify_store, &album));
-    assert_eq!(library.identification.identify_tick().await, 1);
+    identify_ambiguous(&library, &scratch.identify, &album).await;
     library
         .scan_store
         .db()
@@ -2017,7 +1965,6 @@ async fn an_expired_preview_never_applied_loses_its_plan_a_day_later() {
     use droppedneedle_kernel::test_support::ManualClock;
     use droppedneedle_library::jobs::models::{Control, OperationError};
     use droppedneedle_library::management::models::{ManagementError, SelectionKind};
-    use droppedneedle_library::management::service::ApplyRequest;
 
     const DAY: i64 = 86_400_000;
     let clock = Arc::new(ManualClock::at(
@@ -2094,29 +2041,16 @@ async fn an_expired_preview_never_applied_loses_its_plan_a_day_later() {
     // still queued.
     let queued = management
         .create_preview(
-            droppedneedle_library::management::service::PreviewRequest {
-                selection: droppedneedle_library::management::models::Selection {
-                    kind: SelectionKind::Albums,
-                    ids: vec![albums["source"].0.clone()],
-                    catalog_filter: None,
-                },
-                profile_id: Some(
+            preview_request_on(
+                &managed.library,
+                SelectionKind::Albums,
+                vec![albums["source"].0.clone()],
+                Some(
                     droppedneedle_library::management::settings::PICARD_ORGANIZER_PROFILE_ID
                         .to_owned(),
                 ),
-                expected_settings_revision: managed.settings_revision(),
-                expected_policy_revision: managed
-                    .library
-                    .core
-                    .policy_revision()
-                    .expect("policy revision"),
-                idempotency_key: Some("queued".to_owned()),
-                target_root_id: None,
-                overrides: None,
-                include_organized: false,
-                fetch_online: true,
-                stale_rules_only: false,
-            },
+                "queued",
+            ),
             "admin",
         )
         .expect("queued preview");
@@ -2131,13 +2065,11 @@ async fn an_expired_preview_never_applied_loses_its_plan_a_day_later() {
         management
             .apply(
                 &job(name),
-                ApplyRequest {
-                    preview_token: handles[name].preview_token.clone(),
-                    expected_row_revision: revision(&job(name)),
-                    idempotency_key: format!("apply-{name}"),
-                    confirmation: true,
-                    selection: None,
-                },
+                apply_request(
+                    handles[name].preview_token.clone(),
+                    revision(&job(name)),
+                    format!("apply-{name}"),
+                ),
                 "admin",
             )
             .expect("apply queued")
@@ -2295,13 +2227,11 @@ async fn an_expired_preview_never_applied_loses_its_plan_a_day_later() {
     );
     let refused = management.apply(
         &job("ready"),
-        ApplyRequest {
-            preview_token: handles["ready"].preview_token.clone(),
-            expected_row_revision: revision(&job("ready")),
-            idempotency_key: "apply-late".to_owned(),
-            confirmation: true,
-            selection: None,
-        },
+        apply_request(
+            handles["ready"].preview_token.clone(),
+            revision(&job("ready")),
+            "apply-late",
+        ),
         "admin",
     );
     assert!(
@@ -2396,8 +2326,8 @@ fn clear_nothing(management: &droppedneedle_library::management::service::Manage
 #[tokio::test(flavor = "multi_thread")]
 async fn a_busy_database_leaves_a_management_job_runnable() {
     use droppedneedle_kernel::db::{DbConfig, DbError, open_runtime};
-    use droppedneedle_library::management::models::{ManagementError, Selection, SelectionKind};
-    use droppedneedle_library::management::service::{Management, PreviewRequest};
+    use droppedneedle_library::management::models::{ManagementError, SelectionKind};
+    use droppedneedle_library::management::service::Management;
     use droppedneedle_library::management::settings as lm;
 
     let scratch = Scratch {
@@ -2447,7 +2377,7 @@ async fn a_busy_database_leaves_a_management_job_runnable() {
              VALUES ('admin', 'Admin', 'admin', 0)",
         )
         .expect("admin row");
-    let settings = library
+    library
         .settings
         .store()
         .save_blocking(lm::initial_settings())
@@ -2455,22 +2385,13 @@ async fn a_busy_database_leaves_a_management_job_runnable() {
     let management = Management::new(&library);
     let handle = management
         .create_preview(
-            PreviewRequest {
-                selection: Selection {
-                    kind: SelectionKind::Albums,
-                    ids: vec![album],
-                    catalog_filter: None,
-                },
-                profile_id: Some(lm::NAMES_FOLDERS_AND_MISSING_TAGS_PROFILE_ID.to_owned()),
-                expected_settings_revision: lm::settings_revision(&settings),
-                expected_policy_revision: library.core.policy_revision().expect("policy revision"),
-                idempotency_key: Some("preview-busy".to_owned()),
-                target_root_id: None,
-                overrides: None,
-                include_organized: false,
-                fetch_online: true,
-                stale_rules_only: false,
-            },
+            preview_request_on(
+                &library,
+                SelectionKind::Albums,
+                vec![album],
+                Some(lm::NAMES_FOLDERS_AND_MISSING_TAGS_PROFILE_ID.to_owned()),
+                "preview-busy",
+            ),
             "admin",
         )
         .expect("preview queued");
@@ -2518,8 +2439,8 @@ async fn a_busy_database_leaves_a_management_job_runnable() {
 #[tokio::test(flavor = "multi_thread")]
 async fn each_library_worker_recovers_and_wakes() {
     use droppedneedle_library::jobs::{MANAGEMENT_WAKEUP, REPAIRS_WAKEUP};
-    use droppedneedle_library::management::models::{Selection, SelectionKind};
-    use droppedneedle_library::management::service::{Management, PreviewRequest};
+    use droppedneedle_library::management::models::SelectionKind;
+    use droppedneedle_library::management::service::Management;
     use droppedneedle_library::management::settings as lm;
     use droppedneedle_library::repairs::models::Purpose;
 
@@ -2545,7 +2466,7 @@ async fn each_library_worker_recovers_and_wakes() {
              VALUES ('admin', 'Admin', 'admin', 0)",
         )
         .expect("admin row");
-    let settings = library
+    library
         .settings
         .store()
         .save_blocking(lm::initial_settings())
@@ -2553,22 +2474,13 @@ async fn each_library_worker_recovers_and_wakes() {
     let management = Management::new(&library);
     let handle = management
         .create_preview(
-            PreviewRequest {
-                selection: Selection {
-                    kind: SelectionKind::Albums,
-                    ids: vec![album],
-                    catalog_filter: None,
-                },
-                profile_id: Some(lm::NAMES_FOLDERS_AND_MISSING_TAGS_PROFILE_ID.to_owned()),
-                expected_settings_revision: lm::settings_revision(&settings),
-                expected_policy_revision: library.core.policy_revision().expect("policy revision"),
-                idempotency_key: Some("preview-dead-worker".to_owned()),
-                target_root_id: None,
-                overrides: None,
-                include_organized: false,
-                fetch_online: true,
-                stale_rules_only: false,
-            },
+            preview_request_on(
+                &library,
+                SelectionKind::Albums,
+                vec![album],
+                Some(lm::NAMES_FOLDERS_AND_MISSING_TAGS_PROFILE_ID.to_owned()),
+                "preview-dead-worker",
+            ),
             "admin",
         )
         .expect("preview queued");
@@ -2631,7 +2543,7 @@ async fn each_library_worker_recovers_and_wakes() {
          VALUES ('admin', 'Admin', 'admin', 0)",
     )
     .expect("admin row");
-    let settings = library
+    library
         .settings
         .store()
         .save_blocking(lm::initial_settings())
@@ -2640,25 +2552,13 @@ async fn each_library_worker_recovers_and_wakes() {
     let preview = |key: &str| {
         management
             .create_preview(
-                PreviewRequest {
-                    selection: Selection {
-                        kind: SelectionKind::Albums,
-                        ids: vec![album.clone()],
-                        catalog_filter: None,
-                    },
-                    profile_id: Some(lm::NAMES_FOLDERS_AND_MISSING_TAGS_PROFILE_ID.to_owned()),
-                    expected_settings_revision: lm::settings_revision(&settings),
-                    expected_policy_revision: library
-                        .core
-                        .policy_revision()
-                        .expect("policy revision"),
-                    idempotency_key: Some(key.to_owned()),
-                    target_root_id: None,
-                    overrides: None,
-                    include_organized: false,
-                    fetch_online: true,
-                    stale_rules_only: false,
-                },
+                preview_request_on(
+                    &library,
+                    SelectionKind::Albums,
+                    vec![album.clone()],
+                    Some(lm::NAMES_FOLDERS_AND_MISSING_TAGS_PROFILE_ID.to_owned()),
+                    key,
+                ),
                 "admin",
             )
             .expect("preview queued")
@@ -2978,22 +2878,25 @@ async fn the_scan_loop_sweeps_album_art_when_a_publish_asks() {
             .expect("download planted");
         library
             .imports
-            .import_download(&DownloadImport {
-                task_id: "task-picture".to_owned(),
-                origin: ImportOrigin::Download,
-                staging: None,
-                release,
-                files: vec![ImportSource {
-                    path: source,
-                    track: 0,
-                    replaces: Vec::new(),
-                    set_aside: false,
-                }],
-                extras: Vec::new(),
-                actor: None,
-                holders: Vec::new(),
-                require_tag_write: false,
-            })
+            .import_download_joined(
+                &DownloadImport {
+                    task_id: "task-picture".to_owned(),
+                    origin: ImportOrigin::Download,
+                    staging: None,
+                    release,
+                    files: vec![ImportSource {
+                        path: source,
+                        track: 0,
+                        replaces: Vec::new(),
+                        set_aside: false,
+                    }],
+                    extras: Vec::new(),
+                    actor: None,
+                    holders: Vec::new(),
+                    require_tag_write: false,
+                },
+                None,
+            )
             .expect("imported")
             .album_id
     };
@@ -3033,10 +2936,11 @@ async fn the_scan_loop_sweeps_album_art_when_a_publish_asks() {
 async fn library_management_preview_apply_undo() {
     use droppedneedle_kernel::runtime_config::sections::NamingScript;
     use droppedneedle_library::management::models::{ItemFilter, Selection, SelectionKind};
-    use droppedneedle_library::management::service::{ApplyRequest, Management, PreviewRequest};
+    use droppedneedle_library::management::service::{Management, PreviewRequest};
     use droppedneedle_library::management::settings as lm;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
     use droppedneedle_library::tags::{TagField, read_fields};
+    use droppedneedle_library::test_support::save_tags;
 
     let (scratch, library, music) = bare_library("lib-management-jobs").await;
     let first = plant(
@@ -3068,10 +2972,7 @@ async fn library_management_preview_apply_undo() {
         .album_for_track(&track)
         .unwrap()
         .expect("album");
-    scratch
-        .identify
-        .set_recall(ambiguous_recall(&library.identify_store, &album));
-    assert_eq!(library.identification.identify_tick().await, 1);
+    identify_ambiguous(&library, &scratch.identify, &album).await;
     library
         .scan_store
         .db()
@@ -3209,26 +3110,18 @@ async fn library_management_preview_apply_undo() {
     );
     let wrong = management.apply(
         &handle.job_id,
-        ApplyRequest {
-            preview_token: "not-the-token".to_owned(),
-            expected_row_revision: detail.job.row_revision,
-            idempotency_key: "apply-1".to_owned(),
-            confirmation: true,
-            selection: None,
-        },
+        apply_request("not-the-token", detail.job.row_revision, "apply-1"),
         "admin",
     );
     assert!(wrong.is_err());
     management
         .apply(
             &handle.job_id,
-            ApplyRequest {
-                preview_token: handle.preview_token.clone(),
-                expected_row_revision: detail.job.row_revision,
-                idempotency_key: "apply-1".to_owned(),
-                confirmation: true,
-                selection: None,
-            },
+            apply_request(
+                handle.preview_token.clone(),
+                detail.job.row_revision,
+                "apply-1",
+            ),
             "admin",
         )
         .expect("apply queued");
@@ -3261,13 +3154,11 @@ async fn library_management_preview_apply_undo() {
     management
         .apply(
             &undo.job_id,
-            ApplyRequest {
-                preview_token: undo.preview_token.clone(),
-                expected_row_revision: undo_detail.job.row_revision,
-                idempotency_key: "undo-apply-1".to_owned(),
-                confirmation: true,
-                selection: None,
-            },
+            apply_request(
+                undo.preview_token.clone(),
+                undo_detail.job.row_revision,
+                "undo-apply-1",
+            ),
             "admin",
         )
         .expect("undo queued");
@@ -3407,10 +3298,7 @@ async fn library_journey_identity_repair_and_preparation() {
         track.title = format!("Something else {index}");
         track.length_ms = Some(999_000);
     }
-    scripted.set_recall(RecallResult {
-        releases: vec![moved],
-        ..RecallResult::default()
-    });
+    scripted.set_recall(recall_of(vec![moved]));
     let (_, job) = app
         .call(
             "POST",
@@ -3455,9 +3343,7 @@ async fn library_journey_identity_repair_and_preparation() {
             "POST",
             &format!("/api/v3/library/albums/{album}/edition/undo"),
             &headers,
-            Some(json!({
-                "expected_identity_revision": edition_revision(app, &headers, &album).await,
-            })),
+            Some(edition_revision_body(app, &headers, &album).await),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -3468,309 +3354,37 @@ async fn library_journey_identity_repair_and_preparation() {
         .expect("restored");
     assert_eq!(restored.release_mbid.as_deref(), Some(release.id.as_str()));
 
-    // Preparation (service-level): the album has its exact release, so the
-    // report is ready or offers to place the files. Dismissing it changes nothing.
-    scripted.set_recall(RecallResult {
-        releases: vec![release.clone()],
-        ..RecallResult::default()
-    });
+    // Retired `Purpose::ManagementReadiness` refuses new job creation cleanly.
     let repairs = app.state().library_services.repairs.clone();
-    let repair_job_id = job_path.rsplit_once('/').expect("job id").1.to_owned();
-    let (prep_id, finding) = prepare_identities(app, "prep-1").await;
-    let wrong_purpose = tokio::task::spawn_blocking({
-        let repairs = repairs.clone();
-        move || {
-            repairs.findings(
-                &repair_job_id,
-                droppedneedle_library::repairs::models::Purpose::ManagementReadiness,
-                100,
-                None,
-                None,
-            )
-        }
+    let refused = tokio::task::spawn_blocking(move || {
+        repairs.create(
+            droppedneedle_library::repairs::models::Purpose::ManagementReadiness,
+            "admin",
+            "retired-prep",
+            Vec::new(),
+            None,
+            "retired".to_owned(),
+        )
     })
     .await
-    .expect("findings join");
-    assert!(wrong_purpose.is_err(), "a repair is not a preparation");
+    .expect("create join");
     assert!(
-        matches!(
-            finding.finding_code,
-            droppedneedle_library::repairs::models::FindingCode::Ready
-                | droppedneedle_library::repairs::models::FindingCode::MappingReady
-        ),
-        "{finding:?}"
-    );
-    let discarded = discard_preparation(app, &prep_id).await;
-    assert_eq!(
-        discarded.terminal_code.as_deref(),
-        Some("IDENTITY_PREPARATION_DISCARDED")
-    );
-    let (prep_list, _) = tokio::task::spawn_blocking({
-        let repairs = repairs.clone();
-        move || {
-            repairs.history(
-                droppedneedle_library::repairs::models::Purpose::ManagementReadiness,
-                5,
-                None,
-            )
-        }
-    })
-    .await
-    .expect("history join")
-    .expect("history");
-    assert_eq!(prep_list.len(), 1);
-
-    // Automatic edition acceptance: with the profile switch on, an album
-    // without an exact edition gets the one edition that clearly fits,
-    // as an unconfirmed automatic match with its undo.
-    {
-        use droppedneedle_kernel::runtime_config::sections::LibraryManagementProfile;
-        let page = "/api/v3/settings/library-management";
-        let (status, saved) = app.call("GET", page, &headers, None).await;
-        assert_eq!(status, StatusCode::OK, "{saved}");
-        let mut settings = saved.clone();
-        settings
-            .as_object_mut()
-            .expect("settings")
-            .remove("settings_revision");
-        let mut profile = LibraryManagementProfile {
-            id: "7c0f2f52-3a41-4d0e-9c57-2b1f4c6a8e10".to_owned(),
-            name: "Auto".to_owned(),
-            ..LibraryManagementProfile::default()
-        };
-        profile.identity.automatic_edition_acceptance_enabled = true;
-        settings["profiles"]
-            .as_array_mut()
-            .expect("profiles")
-            .push(serde_json::to_value(profile).expect("profile serializes"));
-        settings["default_profile_id"] = json!("7c0f2f52-3a41-4d0e-9c57-2b1f4c6a8e10");
-        let (status, body) = app
-            .call(
-                "PUT",
-                page,
-                &headers,
-                Some(json!({
-                    "settings": settings,
-                    "expected_settings_revision": saved["settings_revision"],
-                })),
-            )
-            .await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        app.seed_with(
-            "DELETE FROM local_track_external_identities WHERE local_track_id IN \
-             (SELECT id FROM local_tracks WHERE local_album_id = ?1)",
-            [&album],
-        )
-        .await;
-        app.seed_with(
-            "DELETE FROM local_album_external_identities WHERE local_album_id = ?1",
-            [&album],
-        )
-        .await;
-        app.seed_with(
-            "INSERT OR REPLACE INTO library_album_match_state (local_album_id, state, \
-             reason_code, candidates_json, updated_at) \
-             VALUES (?1, 'unmatched', 'NO_CANDIDATE', '[]', 1.0)",
-            [&album],
-        )
-        .await;
-    }
-    let match_state = || -> Option<String> {
-        use rusqlite::OptionalExtension as _;
-        droppedneedle_kernel::db::open_connection(&app.config.library_db_path)
-            .expect("db opens")
-            .query_row(
-                "SELECT state || ':' || reason_code FROM library_album_match_state \
-                 WHERE local_album_id = ?1",
-                [&album],
-                |row| row.get(0),
-            )
-            .optional()
-            .expect("match state")
-    };
-    // An album a person took the match off is left alone: the report
-    // still suggests the edition, held by the gate.
-    let held_by_person = |item: &droppedneedle_library::repairs::models::FindingRow, why: &str| {
-        assert_eq!(
-            item.finding_code,
-            droppedneedle_library::repairs::models::FindingCode::ExactReleaseSuggested,
-            "{why}: {item:?}"
-        );
-        assert_eq!(
-            item.payload
-                .summary
-                .as_ref()
-                .and_then(|summary| summary.auto_gate.as_deref()),
-            Some("PERSON_DECLINED"),
-            "{why}"
-        );
-        assert!(
-            rig.identify_store.album_identity(&album).unwrap().is_none(),
-            "{why}: no edition is given"
-        );
-    };
-    app.seed_with(
-        "UPDATE library_album_match_state SET reason_code = 'DETACHED_BY_PERSON' \
-         WHERE local_album_id = ?1",
-        [&album],
-    )
-    .await;
-    let (detached_id, item) = prepare_identities(app, "prep-detached").await;
-    held_by_person(&item, "detached");
-    assert_eq!(
-        match_state().as_deref(),
-        Some("unmatched:DETACHED_BY_PERSON")
-    );
-    discard_preparation(app, &detached_id).await;
-    app.seed_with(
-        "UPDATE library_album_match_state SET reason_code = 'NO_CANDIDATE' \
-         WHERE local_album_id = ?1",
-        [&album],
-    )
-    .await;
-
-    let (auto_id, item) = prepare_identities(app, "prep-auto").await;
-    assert_eq!(
-        item.apply_result,
-        Some(droppedneedle_library::repairs::models::ApplyResult::EditionAutoAccepted),
-        "{item:?}"
-    );
-    assert_eq!(
-        item.payload
-            .summary
-            .as_ref()
-            .and_then(|summary| summary.auto_gate.as_deref()),
-        Some("AUTO_ACCEPT")
-    );
-    let accepted = rig
-        .identify_store
-        .album_identity(&album)
-        .unwrap()
-        .expect("accepted");
-    assert_eq!(accepted.release_mbid.as_deref(), Some(release.id.as_str()));
-    // A confident acceptance is applied as confirmed: no flag remains.
-    assert_eq!(match_state(), None);
-    let (expected_album_revision, expected_identity_revision) =
-        item.automatic_undo.expect("automatic undo revisions");
-    let (status, body) = app
-        .call(
-            "POST",
-            &format!("/api/v3/library/albums/{album}/undo-automatic-edition"),
-            &headers,
-            Some(json!({
-                "expected_album_revision": expected_album_revision,
-                "expected_identity_revision": expected_identity_revision,
-            })),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(rig.identify_store.album_identity(&album).unwrap().is_none());
-    // The undo leaves no match, so the album is marked undone.
-    assert_eq!(
-        match_state().as_deref(),
-        Some("unmatched:AUTOMATIC_EDITION_UNDONE")
-    );
-
-    // The undo stays undone: the next preparation does not accept again.
-    discard_preparation(app, &auto_id).await;
-    let (_, item) = prepare_identities(app, "prep-after-undo").await;
-    held_by_person(&item, "undone");
-    assert_eq!(
-        match_state().as_deref(),
-        Some("unmatched:AUTOMATIC_EDITION_UNDONE")
+        refused.is_err(),
+        "retired readiness purpose must be refused"
     );
     rig.stop().await;
 }
 
-/// Wait for a preparation job to settle via the service.
-async fn settle_preparation(
-    app: &TestApp,
-    job_id: &str,
-) -> droppedneedle_library::jobs::OperationJob {
-    use droppedneedle_library::jobs::OperationState;
-    use droppedneedle_library::repairs::models::Purpose;
-    let repairs = app.state().library_services.repairs.clone();
-    let job_id = job_id.to_owned();
-    app.until("the preparation job settles", || {
-        let repairs = repairs.clone();
-        let job_id = job_id.clone();
-        async move {
-            let (items, _) = tokio::task::spawn_blocking(move || {
-                repairs.history(Purpose::ManagementReadiness, 50, None)
-            })
-            .await
-            .expect("history join")
-            .expect("history");
-            let found = items
-                .into_iter()
-                .find(|item| item.detail.job.id == job_id)?;
-            (!matches!(
-                found.detail.job.state,
-                OperationState::Queued | OperationState::Running
-            ))
-            .then_some(found.detail.job)
-        }
-    })
-    .await
-}
-
-/// Run a Prepare identities report to ready via the service; its job id and
-/// first finding.
-async fn prepare_identities(
-    app: &TestApp,
-    key: &str,
-) -> (String, droppedneedle_library::repairs::models::FindingRow) {
-    use droppedneedle_library::jobs::OperationState;
-    use droppedneedle_library::repairs::models::{MANAGEMENT_MAPPING_VERSION, Purpose};
-    let owner: String = app
-        .db()
-        .query_row(
-            "SELECT id FROM auth_users WHERE role = 'admin'",
-            [],
-            |row| row.get(0),
-        )
-        .expect("owner");
-    let repairs = app.state().library_services.repairs.clone();
-    let key = key.to_owned();
-    let job = tokio::task::spawn_blocking(move || {
-        repairs.create(
-            Purpose::ManagementReadiness,
-            &owner,
-            &key,
-            Vec::new(),
-            None,
-            MANAGEMENT_MAPPING_VERSION.to_owned(),
-        )
-    })
-    .await
-    .expect("create join")
-    .expect("preparation created");
-    let ready = settle_preparation(app, &job.id).await;
-    assert_eq!(ready.state, OperationState::Ready, "{ready:?}");
-    let repairs = app.state().library_services.repairs.clone();
-    let job_id = job.id.clone();
-    let page = tokio::task::spawn_blocking(move || {
-        repairs.findings(&job_id, Purpose::ManagementReadiness, 100, None, None)
-    })
-    .await
-    .expect("findings join")
-    .expect("findings");
-    (job.id, page.items.into_iter().next().expect("finding"))
-}
-
-/// Dismiss a Prepare identities report via the service, so another can start.
-async fn discard_preparation(
-    app: &TestApp,
-    job_id: &str,
-) -> droppedneedle_library::jobs::OperationJob {
-    let job = settle_preparation(app, job_id).await;
-    let repairs = app.state().library_services.repairs.clone();
-    let id = job.id.clone();
-    let rev = job.row_revision;
-    tokio::task::spawn_blocking(move || repairs.discard(&id, rev))
-        .await
-        .expect("discard join")
-        .expect("preparation discarded")
+fn tag_edit_preview(
+    handle: droppedneedle_library::management::tag_edit::TagEditHandle,
+) -> droppedneedle_library::management::models::PreviewHandle {
+    droppedneedle_library::management::models::PreviewHandle {
+        job_id: handle.job_id,
+        preview_token: handle.preview_token,
+        created_at: handle.created_at,
+        expires_at: handle.expires_at,
+        existing: handle.existing,
+    }
 }
 
 /// Library Management tools end to end, every write through the
@@ -3838,10 +3452,7 @@ async fn library_management_tools_journey() {
         .album_for_track(&track)
         .unwrap()
         .expect("album");
-    scratch
-        .identify
-        .set_recall(ambiguous_recall(&library.identify_store, &album));
-    assert_eq!(library.identification.identify_tick().await, 1);
+    identify_ambiguous(&library, &scratch.identify, &album).await;
     library
         .scan_store
         .db()
@@ -3910,7 +3521,7 @@ async fn library_management_tools_journey() {
             droppedneedle_kernel::db::open_connection(&scratch.to_path_buf().join("app.db"))
                 .expect("db")
         };
-        droppedneedle_library::tags::save_tags(
+        droppedneedle_library::test_support::save_tags(
             &file,
             &[droppedneedle_library::tags::TagEdit::native(
                 "vorbis:SCRUB_ME",
@@ -3933,9 +3544,7 @@ async fn library_management_tools_journey() {
             profile.enrichment.replaygain.enabled = true;
             profile.enrichment.replaygain.mode = ReplayGainMode::Replace;
             profile.enrichment.replaygain.album_aware = true;
-            profile.artwork.embedded_enabled = true;
-            profile.artwork.external_enabled = true;
-            profile.metadata.scrub_unmanaged_tags = true;
+            enable_artwork_and_scrub(profile);
         }
         library
             .settings
@@ -3950,22 +3559,14 @@ async fn library_management_tools_journey() {
         normalize();
         let run = management
             .create_preview(
-                droppedneedle_library::management::service::PreviewRequest {
-                    selection: Selection {
-                        kind: SelectionKind::Albums,
-                        ids: vec![album.clone()],
-                        catalog_filter: None,
-                    },
-                    profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
-                    expected_settings_revision: revision(),
-                    expected_policy_revision: policy.clone(),
-                    idempotency_key: Some("parity".to_owned()),
-                    target_root_id: None,
-                    overrides: None,
-                    include_organized: false,
-                    fetch_online: true,
-                    stale_rules_only: false,
-                },
+                preview_request_with(
+                    SelectionKind::Albums,
+                    vec![album.clone()],
+                    Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
+                    revision(),
+                    policy.clone(),
+                    "parity",
+                ),
                 "admin",
             )
             .expect("parity preview");
@@ -3989,10 +3590,18 @@ async fn library_management_tools_journey() {
             .iter()
             .find(|choice| choice.output_kind == "external_art")
             .expect("a cover file is planned");
-        let (shown, mime) = management
-            .preview_artwork(&run.job_id, item.ordinal, &art.blob_sha256)
-            .expect("the preview serves its artwork");
-        assert_eq!((shown, mime.as_str()), (cover.clone(), "image/png"));
+        let blobs = droppedneedle_library::publish::snapshots::BlobStore::new(
+            droppedneedle_kernel::db::undo_dir::UndoDir::new(
+                droppedneedle_kernel::db::undo_dir::beside(&scratch.join("app.db")),
+            ),
+        );
+        let shown = blobs
+            .get(&db(), &art.blob_sha256)
+            .expect("the preview stores its artwork blob");
+        assert_eq!(
+            (shown, art.mime_type.as_str()),
+            (cover.clone(), "image/png")
+        );
         let applied = management_apply(&library, &run).await;
         assert_eq!(applied.job.state.as_str(), "succeeded");
         let rel: String = db()
@@ -4089,12 +3698,15 @@ async fn library_management_tools_journey() {
         fields: vec![("title".to_owned(), serde_json::json!(value))],
         idempotency_key: Some(key.to_owned()),
     };
-    let saved = management
-        .create_tag_edit(
-            edit(TagEditMode::SaveOverride, "Edited Title", "edit-1"),
-            "admin",
-        )
-        .expect("edit preview");
+    let saved = tag_edit_preview(
+        management
+            .submit_tag_edit(
+                edit(TagEditMode::SaveOverride, "Edited Title", "edit-1"),
+                false,
+                "admin",
+            )
+            .expect("edit preview"),
+    );
     assert!(management_step(&library).await, "edit planning runs");
     let applied = management_apply(&library, &saved).await;
     assert_eq!(applied.job.state.as_str(), "succeeded");
@@ -4119,19 +3731,28 @@ async fn library_management_tools_journey() {
     // Keeping the value the file already has writes nothing but keeps it;
     // a reset that changes no tag only drops it again.
     let current = original[&TagField::Title].join("; ");
-    let keep = management
-        .create_tag_edit(
-            edit(TagEditMode::SaveOverride, &current, "edit-keep"),
-            "admin",
-        )
-        .expect("keep preview");
+    let keep = tag_edit_preview(
+        management
+            .submit_tag_edit(
+                edit(TagEditMode::SaveOverride, &current, "edit-keep"),
+                false,
+                "admin",
+            )
+            .expect("keep preview"),
+    );
     assert!(management_step(&library).await, "keep planning runs");
     let kept = management_apply(&library, &keep).await;
     assert_eq!(kept.job.terminal_code.as_deref(), Some("TAG_EDIT_SAVED"));
     assert_eq!(overrides(&library), 1, "the value is kept");
-    let reset = management
-        .create_tag_edit(edit(TagEditMode::ResetCanonical, "", "edit-reset"), "admin")
-        .expect("reset preview");
+    let reset = tag_edit_preview(
+        management
+            .submit_tag_edit(
+                edit(TagEditMode::ResetCanonical, "", "edit-reset"),
+                false,
+                "admin",
+            )
+            .expect("reset preview"),
+    );
     assert!(management_step(&library).await, "reset planning runs");
     let reset = management_apply(&library, &reset).await;
     assert_eq!(reset.job.state.as_str(), "succeeded");
@@ -4165,23 +3786,25 @@ async fn library_management_tools_journey() {
     // library is switched off, writes nothing while it is off and
     // finishes once it is back on.
     let once = management
-        .create_tag_edit(edit(TagEditMode::WriteOnce, "Once", "edit-once"), "admin")
+        .submit_tag_edit(
+            edit(TagEditMode::WriteOnce, "Once", "edit-once"),
+            false,
+            "admin",
+        )
         .expect("write-once preview");
     assert!(management_step(&library).await, "write-once planning runs");
     let queued = management
         .apply(
             &once.job_id,
-            droppedneedle_library::management::service::ApplyRequest {
-                preview_token: once.preview_token.clone(),
-                expected_row_revision: management
+            apply_request(
+                once.preview_token.clone(),
+                management
                     .detail(&once.job_id)
                     .expect("detail")
                     .job
                     .row_revision,
-                idempotency_key: "apply-once".to_owned(),
-                confirmation: true,
-                selection: None,
-            },
+                "apply-once",
+            ),
             "admin",
         )
         .expect("apply queued");
@@ -4248,21 +3871,15 @@ async fn library_management_tools_journey() {
 
     // With the library switched off, a preview, an apply and an undo are
     // refused as a scan is (409 CONFLICT), and nothing is written.
-    let album_preview = |key: &str| droppedneedle_library::management::service::PreviewRequest {
-        selection: Selection {
-            kind: SelectionKind::Albums,
-            ids: vec![album.clone()],
-            catalog_filter: None,
-        },
-        profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
-        expected_settings_revision: revision(),
-        expected_policy_revision: policy.clone(),
-        idempotency_key: Some(key.to_owned()),
-        target_root_id: None,
-        overrides: None,
-        include_organized: false,
-        fetch_online: true,
-        stale_rules_only: false,
+    let album_preview = |key: &str| {
+        preview_request_with(
+            SelectionKind::Albums,
+            vec![album.clone()],
+            Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
+            revision(),
+            policy.clone(),
+            key,
+        )
     };
     let ready = management
         .create_preview(album_preview("before-off"), "admin")
@@ -4277,13 +3894,11 @@ async fn library_management_tools_journey() {
     refused_while_off(management.create_preview(album_preview("while-off"), "admin"));
     refused_while_off(management.apply(
         &ready.job_id,
-        droppedneedle_library::management::service::ApplyRequest {
-            preview_token: ready.preview_token.clone(),
-            expected_row_revision: ready_revision,
-            idempotency_key: "apply-while-off".to_owned(),
-            confirmation: true,
-            selection: None,
-        },
+        apply_request(
+            ready.preview_token.clone(),
+            ready_revision,
+            "apply-while-off",
+        ),
         "admin",
     ));
     let once_revision = management
@@ -4361,17 +3976,15 @@ async fn library_management_tools_journey() {
     assert!(management.reissue(&dry_run.job_id, "admin").is_err());
     let refused = management.apply(
         &dry_run.job_id,
-        droppedneedle_library::management::service::ApplyRequest {
-            preview_token: dry_run.preview_token.clone(),
-            expected_row_revision: management
+        apply_request(
+            dry_run.preview_token.clone(),
+            management
                 .detail(&dry_run.job_id)
                 .expect("detail")
                 .job
                 .row_revision,
-            idempotency_key: "apply-dry-run".to_owned(),
-            confirmation: true,
-            selection: None,
-        },
+            "apply-dry-run",
+        ),
         "admin",
     );
     assert!(refused.is_err(), "an activation preview cannot be applied");
@@ -4483,27 +4096,22 @@ async fn library_management_tools_journey() {
         )
         .expect("second match confirmed");
     let settings_now = revision();
-    let clash = management
-        .create_preview(
-            droppedneedle_library::management::service::PreviewRequest {
-                selection: Selection {
-                    kind: SelectionKind::Albums,
-                    ids: vec![second_album.clone()],
-                    catalog_filter: None,
-                },
-                profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
-                expected_settings_revision: settings_now.clone(),
-                expected_policy_revision: policy.clone(),
-                idempotency_key: Some("clash".to_owned()),
-                target_root_id: None,
-                overrides: None,
-                include_organized: false,
-                fetch_online: true,
-                stale_rules_only: false,
-            },
-            "admin",
-        )
-        .expect("clash preview");
+    let make_clash = |key: &str| {
+        management
+            .create_preview(
+                preview_request_with(
+                    SelectionKind::Albums,
+                    vec![second_album.clone()],
+                    Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
+                    settings_now.clone(),
+                    policy.clone(),
+                    key,
+                ),
+                "admin",
+            )
+            .expect("clash preview")
+    };
+    let clash = make_clash("clash");
     assert!(management_step(&library).await, "clash planning runs");
     let blocked = management
         .items(&clash.job_id, -1, 10, &Default::default())
@@ -4514,37 +4122,17 @@ async fn library_management_tools_journey() {
             item.eligibility == droppedneedle_library::management::models::Eligibility::Blocked
         })
         .expect("the copy is blocked by the clash");
-    let source = management.detail(&clash.job_id).expect("clash detail");
-    let replace_request = |key: &str| {
-        droppedneedle_library::management::duplicates::DuplicateRequest {
-        intent: droppedneedle_library::management::models::DuplicateIntent {
-            source_job_id: clash.job_id.clone(),
-            source_plan_item_ordinal: blocked.ordinal,
-            collision_kind: droppedneedle_library::management::models::CollisionKind::SamePathDifferentContent,
-            existing_root_id: "music".to_owned(),
-            existing_relative_path: managed_rel.clone(),
-            existing_local_track_id: None,
-            action: droppedneedle_library::management::models::DuplicateAction::RecycleExistingKeepIncoming,
-            alternate_relative_path: None,
-        },
-        expected_source_row_revision: source.job.row_revision,
-        expected_settings_revision: settings_now.clone(),
-        expected_policy_revision: policy.clone(),
-        idempotency_key: key.to_owned(),
-    }
-    };
+    assert_eq!(blocked.dest_rel.as_deref(), Some(managed_rel.as_str()));
     let apply_request = |handle: &droppedneedle_library::management::models::PreviewHandle| {
-        droppedneedle_library::management::service::ApplyRequest {
-            preview_token: handle.preview_token.clone(),
-            expected_row_revision: management
+        super::helpers::apply_request(
+            handle.preview_token.clone(),
+            management
                 .detail(&handle.job_id)
                 .expect("detail")
                 .job
                 .row_revision,
-            idempotency_key: format!("apply-{}", handle.job_id),
-            confirmation: true,
-            selection: None,
-        }
+            format!("apply-{}", handle.job_id),
+        )
     };
     let stop = |job_id: &str| {
         crate::common::library::operations(&library)
@@ -4556,17 +4144,33 @@ async fn library_management_tools_journey() {
             )
             .expect("stopped while queued")
     };
-    let resolve = management
-        .create_duplicate_preview(replace_request("resolve-clash"), "admin")
-        .expect("duplicate preview");
-    assert!(management_step(&library).await, "duplicate planning runs");
+    let resolve_inline = |job_id: &str| {
+        let management = management.clone();
+        let job_id = job_id.to_owned();
+        let album_id = second_album.clone();
+        async move {
+            tokio::task::spawn_blocking(move || {
+                let rev = management.detail(&job_id).expect("detail").job.row_revision;
+                management
+                    .replan_preview_album(
+                        &job_id,
+                        &album_id,
+                        rev,
+                        droppedneedle_library::management::models::ReplanAction::CollisionResolution {
+                            action: droppedneedle_library::management::models::DuplicateAction::RecycleExistingKeepIncoming,
+                            alternate_relative_path: None,
+                        },
+                    )
+                    .expect("inline collision replan")
+            })
+            .await
+            .expect("replan join")
+        }
+    };
+    let replanned = resolve_inline(&clash.job_id).await;
     let before_apply = std::fs::read(music.join(&managed_rel)).expect("existing bytes");
-    let planned = management
-        .items(&resolve.job_id, -1, 10, &Default::default())
-        .expect("resolve items")
-        .items;
     assert!(
-        planned.iter().any(|item| item
+        replanned.album.items.iter().any(|item| item
             .facts
             .warnings
             .iter()
@@ -4576,9 +4180,9 @@ async fn library_management_tools_journey() {
 
     // A stop before the worker starts touches nothing.
     management
-        .apply(&resolve.job_id, apply_request(&resolve), "admin")
+        .apply(&clash.job_id, apply_request(&clash), "admin")
         .expect("resolution queued");
-    assert_eq!(stop(&resolve.job_id).state.as_str(), "stopped");
+    assert_eq!(stop(&clash.job_id).state.as_str(), "stopped");
     management_step(&library).await;
     library.publishing.publish_tick().expect("maintenance runs");
     assert_eq!(
@@ -4592,13 +4196,9 @@ async fn library_management_tools_journey() {
     // The process dies right after the file in the way was set aside and
     // the new copy renamed into place, before the catalog commit. The
     // publish journal holds both files; the album waits for recovery.
-    let resolve = management
-        .create_duplicate_preview(replace_request("resolve-clash-again"), "admin")
-        .expect("second duplicate preview");
-    assert!(
-        management_step(&library).await,
-        "duplicate planning runs again"
-    );
+    let resolve = make_clash("clash-again");
+    assert!(management_step(&library).await, "clash planning runs again");
+    resolve_inline(&resolve.job_id).await;
     library.publishing.arm_publish_crash(Some(
         droppedneedle_library::publish::CrashPoint::AfterFirstRename,
     ));
@@ -4695,7 +4295,8 @@ async fn library_management_custom_edition_journey() {
     use droppedneedle_library::management::models::{Selection, SelectionKind};
     use droppedneedle_library::management::service::{Management, PreviewRequest};
     use droppedneedle_library::management::settings as lm;
-    use droppedneedle_library::tags::{TagEdit, TagField, read_fields, save_tags};
+    use droppedneedle_library::tags::{TagEdit, TagField, read_fields};
+    use droppedneedle_library::test_support::save_tags;
 
     let (scratch, library, music) = bare_library("lib-management-custom").await;
     let file = plant(&music, "custom/sealed track.flac", "management_full.flac");
@@ -4727,10 +4328,7 @@ async fn library_management_custom_edition_journey() {
         .album_for_track(&track)
         .unwrap()
         .expect("album");
-    scratch
-        .identify
-        .set_recall(ambiguous_recall(&library.identify_store, &album));
-    assert_eq!(library.identification.identify_tick().await, 1);
+    identify_ambiguous(&library, &scratch.identify, &album).await;
     library
         .scan_store
         .db()
@@ -4872,21 +4470,15 @@ async fn library_management_custom_edition_journey() {
         2,
         "organizer genre filter must fold accented queries like 'Électro' against folded_name"
     );
-    let preview = |key: &str| PreviewRequest {
-        selection: Selection {
-            kind: SelectionKind::Albums,
-            ids: vec![album.clone()],
-            catalog_filter: None,
-        },
-        profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
-        expected_settings_revision: revision.clone(),
-        expected_policy_revision: library.core.policy_revision().expect("policy revision"),
-        idempotency_key: Some(key.to_owned()),
-        target_root_id: None,
-        overrides: None,
-        include_organized: false,
-        fetch_online: true,
-        stale_rules_only: false,
+    let preview = |key: &str| {
+        preview_request_with(
+            SelectionKind::Albums,
+            vec![album.clone()],
+            Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
+            revision.clone(),
+            library.core.policy_revision().expect("policy revision"),
+            key,
+        )
     };
     let handle = management
         .create_preview(preview("custom-1"), "admin")
@@ -4971,7 +4563,7 @@ async fn library_management_artwork_journey() {
     use droppedneedle_kernel::runtime_config::sections::LibraryManagement;
     use droppedneedle_library::management::enrich::Cover;
     use droppedneedle_library::management::models::{Selection, SelectionKind};
-    use droppedneedle_library::management::service::{Management, PreviewRequest};
+    use droppedneedle_library::management::service::Management;
     use droppedneedle_library::management::settings as lm;
     use droppedneedle_library::tags::save::read_document;
     use droppedneedle_library::tags::{TagEdit, TagField};
@@ -5001,7 +4593,7 @@ async fn library_management_artwork_journey() {
     )
     .await;
     let file = plant(&music, "art/cover track.m4a", "management_full.m4a");
-    droppedneedle_library::tags::save_tags(
+    droppedneedle_library::test_support::save_tags(
         &file,
         &[
             TagEdit::native("mp4:\u{a9}wrt", vec!["Ada Composer".to_owned()]),
@@ -5025,10 +4617,7 @@ async fn library_management_artwork_journey() {
         .album_for_track(&track)
         .unwrap()
         .expect("album");
-    scratch
-        .identify
-        .set_recall(ambiguous_recall(&library.identify_store, &album));
-    assert_eq!(library.identification.identify_tick().await, 1);
+    identify_ambiguous(&library, &scratch.identify, &album).await;
     library
         .scan_store
         .db()
@@ -5047,9 +4636,7 @@ async fn library_management_artwork_journey() {
         .iter_mut()
         .filter(|profile| profile.id == lm::PICARD_ORGANIZER_PROFILE_ID)
     {
-        profile.artwork.embedded_enabled = true;
-        profile.artwork.external_enabled = true;
-        profile.metadata.scrub_unmanaged_tags = true;
+        enable_artwork_and_scrub(profile);
     }
     library
         .settings
@@ -5065,27 +4652,21 @@ async fn library_management_artwork_journey() {
             .expect("db")
     };
     let management = Management::new(&library);
-    let preview = |key: &str| PreviewRequest {
-        selection: Selection {
-            kind: SelectionKind::Albums,
-            ids: vec![album.clone()],
-            catalog_filter: None,
-        },
-        profile_id: Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
-        expected_settings_revision: lm::settings_revision(
-            &library
-                .settings
-                .store()
-                .get::<LibraryManagement>()
-                .expect("settings read"),
-        ),
-        expected_policy_revision: library.core.policy_revision().expect("policy revision"),
-        idempotency_key: Some(key.to_owned()),
-        target_root_id: None,
-        overrides: None,
-        include_organized: false,
-        fetch_online: true,
-        stale_rules_only: false,
+    let preview = |key: &str| {
+        preview_request_with(
+            SelectionKind::Albums,
+            vec![album.clone()],
+            Some(lm::PICARD_ORGANIZER_PROFILE_ID.to_owned()),
+            lm::settings_revision(
+                &library
+                    .settings
+                    .store()
+                    .get::<LibraryManagement>()
+                    .expect("settings read"),
+            ),
+            library.core.policy_revision().expect("policy revision"),
+            key,
+        )
     };
     let managed_path = || {
         let rel: String = db()
@@ -5282,10 +4863,7 @@ async fn management_preview_items_include_local_artist_id() {
         })
         .await
         .expect("album artist id");
-    scratch
-        .identify
-        .set_recall(ambiguous_recall(&library.identify_store, &album));
-    assert_eq!(library.identification.identify_tick().await, 1);
+    identify_ambiguous(&library, &scratch.identify, &album).await;
     library
         .scan_store
         .db()
@@ -5452,7 +5030,6 @@ async fn unsettled_bundle_backs_off_without_spinning() {
     use droppedneedle_kernel::test_support::ManualClock;
     use droppedneedle_library::jobs::MANAGEMENT_WAKEUP;
     use droppedneedle_library::management::models::SelectionKind;
-    use droppedneedle_library::management::service::ApplyRequest;
 
     let clock = Arc::new(ManualClock::at(1_700_000_000_000));
     let managed = ManagedLibrary::start_on(
@@ -5475,13 +5052,11 @@ async fn unsettled_bundle_backs_off_without_spinning() {
     management
         .apply(
             &handle.job_id,
-            ApplyRequest {
-                preview_token: handle.preview_token.clone(),
-                expected_row_revision: detail.job.row_revision,
-                idempotency_key: "apply-unsettled".to_owned(),
-                confirmation: true,
-                selection: None,
-            },
+            apply_request(
+                handle.preview_token.clone(),
+                detail.job.row_revision,
+                "apply-unsettled",
+            ),
             "admin",
         )
         .expect("apply queued");
@@ -5767,17 +5342,16 @@ async fn nfd_vs_nfc_sidecar_collision_caught_in_preview_and_apply() {
     );
 }
 
-/// Duplicate recycle (`RecycleIncomingKeepExisting`) blocks cleanly at preview
-/// when no usable recycle bin exists (never falling back to generic text), and
-/// when applied runs asynchronously through `apply_work` and a `publish/`
-/// removal bundle rather than mutating the filesystem synchronously in HTTP.
+/// Inline collision recycle (`RecycleIncomingKeepExisting`) blocks cleanly at
+/// replan when no usable recycle bin exists (never falling back to generic
+/// text), and when applied runs asynchronously through `apply_work` and a
+/// `publish/` removal bundle rather than mutating the filesystem synchronously
+/// in HTTP.
 #[tokio::test(flavor = "multi_thread")]
 async fn duplicate_recycle_runs_through_publisher_job() {
-    use droppedneedle_library::management::duplicates::DuplicateRequest;
     use droppedneedle_library::management::models::{
-        CollisionKind, DuplicateAction, DuplicateIntent, Eligibility, SelectionKind,
+        DuplicateAction, Eligibility, ReplanAction, SelectionKind,
     };
-    use droppedneedle_library::management::service::ApplyRequest;
     use droppedneedle_library::management::settings as lm;
 
     let managed = ManagedLibrary::start("lib-dup-recycle-publisher", |profile| {
@@ -5812,10 +5386,15 @@ async fn duplicate_recycle_runs_through_publisher_job() {
     let blocked = &clash_items[0];
     assert_eq!(blocked.eligibility, Eligibility::Blocked);
     let management = managed.management();
-    let clash_detail = management.detail(&clash.job_id).expect("clash detail");
+    let mut rev = management
+        .detail(&clash.job_id)
+        .expect("clash detail")
+        .job
+        .row_revision;
 
     // Part 1: make the recycle bin unusable (a regular file at `.recycle`)
-    // and verify preview blocks both recycle actions cleanly with no fallback text.
+    // and verify inline collision replan blocks both recycle actions cleanly
+    // with no fallback text.
     let bad_recycle = managed.music.join(".recycle");
     std::fs::write(&bad_recycle, b"not a folder").expect("blocker file at .recycle");
     for (tag, action) in [
@@ -5828,36 +5407,28 @@ async fn duplicate_recycle_runs_through_publisher_job() {
             DuplicateAction::RecycleExistingKeepIncoming,
         ),
     ] {
-        let handle = management
-            .create_duplicate_preview(
-                DuplicateRequest {
-                    intent: DuplicateIntent {
-                        source_job_id: clash.job_id.clone(),
-                        source_plan_item_ordinal: blocked.ordinal,
-                        collision_kind: CollisionKind::SamePathDifferentContent,
-                        existing_root_id: "music".to_owned(),
-                        existing_relative_path: dest_rel.clone(),
-                        existing_local_track_id: None,
-                        action,
-                        alternate_relative_path: None,
-                    },
-                    expected_source_row_revision: clash_detail.job.row_revision,
-                    expected_settings_revision: managed.settings_revision(),
-                    expected_policy_revision: managed
-                        .library
-                        .core
-                        .policy_revision()
-                        .expect("policy"),
-                    idempotency_key: tag.to_owned(),
-                },
-                "admin",
-            )
-            .expect("dup preview queued");
-        assert!(management_step(&managed.library).await, "dup preview plans");
-        let planned = management
-            .items(&handle.job_id, -1, 10, &Default::default())
-            .expect("items")
-            .items;
+        let replanned = tokio::task::spawn_blocking({
+            let management = management.clone();
+            let job_id = clash.job_id.clone();
+            let album = album.clone();
+            move || {
+                management
+                    .replan_preview_album(
+                        &job_id,
+                        &album,
+                        rev,
+                        ReplanAction::CollisionResolution {
+                            action,
+                            alternate_relative_path: None,
+                        },
+                    )
+                    .expect("inline replan runs")
+            }
+        })
+        .await
+        .expect("replan join");
+        rev = replanned.operation_row_revision;
+        let planned = &replanned.album.items;
         assert_eq!(planned.len(), 1);
         assert_eq!(
             planned[0].eligibility,
@@ -5876,44 +5447,42 @@ async fn duplicate_recycle_runs_through_publisher_job() {
         );
     }
 
-    // Part 2: restore a usable recycle bin, plan RecycleIncomingKeepExisting,
+    // Part 2: restore a usable recycle bin, replan RecycleIncomingKeepExisting,
     // and confirm it runs asynchronously via apply_work + publish/ removal bundle.
     std::fs::remove_file(&bad_recycle).expect("remove blocker");
-    let dup_handle = management
-        .create_duplicate_preview(
-            DuplicateRequest {
-                intent: DuplicateIntent {
-                    source_job_id: clash.job_id.clone(),
-                    source_plan_item_ordinal: blocked.ordinal,
-                    collision_kind: CollisionKind::SamePathDifferentContent,
-                    existing_root_id: "music".to_owned(),
-                    existing_relative_path: dest_rel.clone(),
-                    existing_local_track_id: None,
-                    action: DuplicateAction::RecycleIncomingKeepExisting,
-                    alternate_relative_path: None,
-                },
-                expected_source_row_revision: clash_detail.job.row_revision,
-                expected_settings_revision: managed.settings_revision(),
-                expected_policy_revision: managed.library.core.policy_revision().expect("policy"),
-                idempotency_key: "dup-recycle-async".to_owned(),
-            },
-            "admin",
-        )
-        .expect("dup preview queued");
-    assert!(management_step(&managed.library).await, "dup preview plans");
-    let ready = management.detail(&dup_handle.job_id).expect("ready detail");
+    let replanned = tokio::task::spawn_blocking({
+        let management = management.clone();
+        let job_id = clash.job_id.clone();
+        let album = album.clone();
+        move || {
+            management
+                .replan_preview_album(
+                    &job_id,
+                    &album,
+                    rev,
+                    ReplanAction::CollisionResolution {
+                        action: DuplicateAction::RecycleIncomingKeepExisting,
+                        alternate_relative_path: None,
+                    },
+                )
+                .expect("inline recycle incoming replan")
+        }
+    })
+    .await
+    .expect("replan join");
+    assert_eq!(replanned.album.items.len(), 1);
+    assert!(replanned.album.items[0].eligibility.writes());
+    let ready = management.detail(&clash.job_id).expect("ready detail");
     assert!(ready.ready_for_confirmation, "{:?}", ready.stale_reasons);
 
     let applied_job = management
         .apply(
-            &dup_handle.job_id,
-            ApplyRequest {
-                preview_token: dup_handle.preview_token.clone(),
-                expected_row_revision: ready.job.row_revision,
-                idempotency_key: "apply-dup-recycle".to_owned(),
-                confirmation: true,
-                selection: None,
-            },
+            &clash.job_id,
+            apply_request(
+                clash.preview_token.clone(),
+                ready.job.row_revision,
+                "apply-dup-recycle",
+            ),
             "admin",
         )
         .expect("apply queued");
@@ -5928,7 +5497,7 @@ async fn duplicate_recycle_runs_through_publisher_job() {
     );
 
     assert!(management_step(&managed.library).await, "apply worker runs");
-    let finished = management.detail(&dup_handle.job_id).expect("finished");
+    let finished = management.detail(&clash.job_id).expect("finished");
     assert_eq!(finished.job.state.as_str(), "succeeded");
     assert!(!managed.music.join(&incoming_rel).exists());
     assert_eq!(
@@ -5939,7 +5508,7 @@ async fn duplicate_recycle_runs_through_publisher_job() {
         .db()
         .query_row(
             "SELECT bundle_id FROM library_operation_work WHERE job_id = ?1 AND ordinal = 0",
-            [&dup_handle.job_id],
+            [&clash.job_id],
             |row| row.get(0),
         )
         .expect("work bundle_id");
@@ -6316,9 +5885,7 @@ async fn unmatched_local_tags_preview_tag_editor_automatic_and_undo() {
     let managed = ManagedLibrary::start_on(
         "lib-local-tags",
         |profile| {
-            profile.genres.enabled = false;
-            profile.artwork.embedded_enabled = false;
-            profile.artwork.external_enabled = false;
+            disable_artwork_and_genres(profile);
             profile.organization.move_enabled = true;
             profile.organization.rename_enabled = true;
         },
@@ -6344,8 +5911,7 @@ async fn unmatched_local_tags_preview_tag_editor_automatic_and_undo() {
         .unwrap()
         .expect("album");
     // Settle identification as unmatched (empty recall -> no candidates).
-    managed.scratch.identify.set_recall(RecallResult::default());
-    assert_eq!(managed.library.identification.identify_tick().await, 1);
+    managed.identify_unmatched().await;
 
     let orig_fields = read_fields(track_file(&file)).expect("read original tags");
     let orig_title = orig_fields
@@ -6367,19 +5933,22 @@ async fn unmatched_local_tags_preview_tag_editor_automatic_and_undo() {
         .core
         .policy_revision()
         .expect("policy revision");
-    let edit_handle = management
-        .create_tag_edit(
-            TagEditRequest {
-                local_track_id: track.clone(),
-                mode: TagEditMode::WriteOnce,
-                expected_settings_revision: managed.settings_revision(),
-                expected_policy_revision: policy.clone(),
-                fields: vec![("title".to_owned(), json!("Local Edited Title"))],
-                idempotency_key: Some("local-tag-edit".to_owned()),
-            },
-            "admin",
-        )
-        .expect("tag edit preview queued");
+    let edit_handle = tag_edit_preview(
+        management
+            .submit_tag_edit(
+                TagEditRequest {
+                    local_track_id: track.clone(),
+                    mode: TagEditMode::WriteOnce,
+                    expected_settings_revision: managed.settings_revision(),
+                    expected_policy_revision: policy.clone(),
+                    fields: vec![("title".to_owned(), json!("Local Edited Title"))],
+                    idempotency_key: Some("local-tag-edit".to_owned()),
+                },
+                false,
+                "admin",
+            )
+            .expect("tag edit preview queued"),
+    );
     assert!(management_step(&managed.library).await, "tag edit plans");
     let applied_edit = management_apply(&managed.library, &edit_handle).await;
     assert_eq!(
@@ -6520,6 +6089,124 @@ async fn unmatched_local_tags_preview_tag_editor_automatic_and_undo() {
     assert_eq!(runs[0].0, "succeeded");
 }
 
+/// Under `UnmatchedAlbumsPolicy::LocalTags`, automatic management skips albums
+/// carrying `DETACHED_BY_PERSON` or `AUTOMATIC_EDITION_UNDONE` (refusing to
+/// queue them and refusing to run even if a queue row exists) while still
+/// automatically managing a settled `NO_CANDIDATES` album.
+#[tokio::test(flavor = "multi_thread")]
+async fn library_management_local_tags_skips_declined_albums() {
+    use droppedneedle_kernel::runtime_config::sections::UnmatchedAlbumsPolicy;
+    use droppedneedle_kernel::test_support::ManualClock;
+    use droppedneedle_library::management::automatic;
+
+    let clock = Arc::new(ManualClock::at(1_720_000_000_000));
+    let managed = ManagedLibrary::start_on(
+        "lib-local-tags-declined",
+        |profile| {
+            disable_artwork_and_genres(profile);
+            profile.organization.move_enabled = true;
+            profile.organization.rename_enabled = true;
+            profile.identity.unmatched_albums = UnmatchedAlbumsPolicy::LocalTags;
+        },
+        None,
+        clock.clone(),
+    )
+    .await;
+
+    let album_for = |rel: &str| {
+        let track = managed
+            .library
+            .scan_store
+            .track_at("music", rel)
+            .unwrap()
+            .expect("track indexed");
+        managed
+            .library
+            .scan_store
+            .album_for_track(&track)
+            .unwrap()
+            .expect("album")
+    };
+    plant(&managed.music, "unmatched-ok/01.flac", "flac_full_01.flac");
+    plant(&managed.music, "declined-det/01.flac", "flac_full_02.flac");
+    let undo_file = plant(&managed.music, "declined-undo/01.flac", "flac_full_01.flac");
+    droppedneedle_library::test_support::save_tags(
+        &undo_file,
+        &[droppedneedle_library::tags::save::TagEdit::verbatim(
+            droppedneedle_library::tags::TagField::Album,
+            vec!["Undone Local Album".to_owned()],
+        )],
+    )
+    .expect("distinct album tag");
+    rescan(&managed.library).await;
+    managed.identify_and_drain(RecallResult::default()).await;
+
+    let ok_album = album_for("unmatched-ok/01.flac");
+    let det_album = album_for("declined-det/01.flac");
+    let undo_album = album_for("declined-undo/01.flac");
+    assert_ne!(ok_album, det_album);
+    assert_ne!(ok_album, undo_album);
+    assert_ne!(det_album, undo_album);
+
+    // Activate automatic management with LocalTags on this root.
+    managed.activate().await;
+
+    // Mark the two declined albums and clear any pre-existing queue rows.
+    managed
+        .db()
+        .execute_batch(&format!(
+            "UPDATE library_album_match_state SET reason_code = 'DETACHED_BY_PERSON' \
+             WHERE local_album_id = '{det_album}'; \
+             UPDATE library_album_match_state SET reason_code = 'AUTOMATIC_EDITION_UNDONE' \
+             WHERE local_album_id = '{undo_album}'; \
+             DELETE FROM library_management_automatic_queue;"
+        ))
+        .expect("seed declined states");
+
+    // 1. automatic::queue must refuse both declined albums.
+    let conn = managed.db();
+    automatic::queue(&conn, &det_album, 1_720_000_000.0).expect("queue det ok");
+    automatic::queue(&conn, &undo_album, 1_720_000_000.0).expect("queue undo ok");
+    let queued: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM library_management_automatic_queue \
+             WHERE local_album_id IN (?1, ?2)",
+            rusqlite::params![&det_album, &undo_album],
+            |row| row.get(0),
+        )
+        .expect("queue count");
+    assert_eq!(
+        queued, 0,
+        "management::automatic::queue must skip declined albums"
+    );
+
+    // 2. Even if queue rows exist directly in SQLite, automatic_gate must not
+    // organize either declined album under UnmatchedAlbumsPolicy::LocalTags.
+    managed
+        .db()
+        .execute_batch(&format!(
+            "INSERT INTO library_management_automatic_queue \
+             (local_album_id, queued_at, not_before_at) VALUES \
+             ('{det_album}', 0, 0), ('{undo_album}', 0, 0);"
+        ))
+        .expect("seed queue rows directly");
+    managed.worker_looks().await;
+    assert!(
+        managed.automatic_runs().is_empty(),
+        "LocalTags must not auto-manage DETACHED_BY_PERSON or AUTOMATIC_EDITION_UNDONE albums"
+    );
+
+    // 3. The settled NO_CANDIDATES album still runs automatically under LocalTags.
+    managed.look(&ok_album).await;
+    let runs = managed.automatic_runs();
+    assert_eq!(
+        runs.len(),
+        1,
+        "LocalTags must still auto-manage settled NO_CANDIDATES album"
+    );
+    assert_eq!(runs[0].0, "succeeded");
+}
+
 /// Ordered `organization.path_rules` pick the first rule whose condition is
 /// truthy and fall back to the multi-disc or standard naming script when none
 /// match.
@@ -6530,9 +6217,7 @@ async fn conditional_path_rules_pick_first_match_or_fallback() {
     use droppedneedle_library::management::settings as lm;
 
     let managed = ManagedLibrary::start("lib-path-rules", |profile| {
-        profile.genres.enabled = false;
-        profile.artwork.embedded_enabled = false;
-        profile.artwork.external_enabled = false;
+        disable_artwork_and_genres(profile);
         profile.organization.move_enabled = true;
         profile.organization.rename_enabled = true;
         profile.organization.path_rules = vec![
@@ -6614,9 +6299,7 @@ async fn tag_editor_works_on_unconfirmed_unmapped_and_missing_release_albums() {
     use droppedneedle_library::tags::{TagField, read_fields};
 
     let managed = ManagedLibrary::start("lib-tag-editor-edge-identities", |profile| {
-        profile.genres.enabled = false;
-        profile.artwork.embedded_enabled = false;
-        profile.artwork.external_enabled = false;
+        disable_artwork_and_genres(profile);
     })
     .await;
     let policy = managed
@@ -6637,19 +6320,22 @@ async fn tag_editor_works_on_unconfirmed_unmapped_and_missing_release_albums() {
                     .get(&TagField::Title)
                     .cloned()
                     .unwrap_or_default();
-                let handle = management
-                    .create_tag_edit(
-                        TagEditRequest {
-                            local_track_id: track_id,
-                            mode: TagEditMode::WriteOnce,
-                            expected_settings_revision: settings_rev,
-                            expected_policy_revision: policy,
-                            fields: vec![("title".to_owned(), json!(new_title))],
-                            idempotency_key: Some(key.to_owned()),
-                        },
-                        "admin",
-                    )
-                    .expect("tag edit preview queued");
+                let handle = tag_edit_preview(
+                    management
+                        .submit_tag_edit(
+                            TagEditRequest {
+                                local_track_id: track_id,
+                                mode: TagEditMode::WriteOnce,
+                                expected_settings_revision: settings_rev,
+                                expected_policy_revision: policy,
+                                fields: vec![("title".to_owned(), json!(new_title))],
+                                idempotency_key: Some(key.to_owned()),
+                            },
+                            false,
+                            "admin",
+                        )
+                        .expect("tag edit preview queued"),
+                );
                 assert!(management_step(&library).await, "tag edit plans ({key})");
                 let applied = management_apply(&library, &handle).await;
                 assert_eq!(
@@ -6717,8 +6403,7 @@ async fn tag_editor_works_on_unconfirmed_unmapped_and_missing_release_albums() {
         .unwrap()
         .expect("album");
     let recall = ambiguous_recall(&managed.library.identify_store, &unconf_album);
-    managed.scratch.identify.set_recall(recall);
-    assert_eq!(managed.library.identification.identify_tick().await, 1);
+    managed.identify_with(recall).await;
 
     // (a) Unconfirmed match (UNCONFIRMED_MATCH): identified, NOT confirmed.
     run_edit_and_undo(
@@ -6788,9 +6473,7 @@ async fn activation_dry_run_obeys_unmatched_albums_skip_policy() {
     use droppedneedle_library::management::models::Eligibility;
 
     let managed = ManagedLibrary::start("lib-activation-skip-unmatched", |profile| {
-        profile.genres.enabled = false;
-        profile.artwork.embedded_enabled = false;
-        profile.artwork.external_enabled = false;
+        disable_artwork_and_genres(profile);
         profile.identity.unmatched_albums = UnmatchedAlbumsPolicy::Skip;
     })
     .await;
@@ -6798,8 +6481,7 @@ async fn activation_dry_run_obeys_unmatched_albums_skip_policy() {
     let rel = "unmatched-act/01.flac";
     plant(&managed.music, rel, "flac_full_01.flac");
     rescan(&managed.library).await;
-    managed.scratch.identify.set_recall(RecallResult::default());
-    assert_eq!(managed.library.identification.identify_tick().await, 1);
+    managed.identify_unmatched().await;
 
     let (dry_run, _) = managed.dry_run("dry-run-skip-unmatched", |_| {}).await;
     let items = managed
@@ -6824,11 +6506,7 @@ async fn normalize_tags_on_clean_v23_mp3_with_id3v1_trailer_plans_as_v23() {
     use droppedneedle_library::management::models::SelectionKind;
 
     let managed = ManagedLibrary::start("lib-norm-v23-trailer", |profile| {
-        profile.genres.enabled = false;
-        profile.artwork.embedded_enabled = false;
-        profile.artwork.external_enabled = false;
-        profile.organization.move_enabled = false;
-        profile.organization.rename_enabled = false;
+        tags_only_profile(profile);
         profile.metadata.normalize_tags = true;
     })
     .await;
@@ -6918,9 +6596,7 @@ async fn partially_changed_unmatched_local_tags_album_applies_cleanly() {
 
     let managed = ManagedLibrary::start("lib-partial-unmatched-bundle", |profile| {
         profile.metadata.enabled = false;
-        profile.genres.enabled = false;
-        profile.artwork.embedded_enabled = false;
-        profile.artwork.external_enabled = false;
+        disable_artwork_and_genres(profile);
         profile.organization.move_enabled = true;
         profile.organization.rename_enabled = true;
         profile.identity.unmatched_albums = UnmatchedAlbumsPolicy::LocalTags;
@@ -6938,8 +6614,7 @@ async fn partially_changed_unmatched_local_tags_album_applies_cleanly() {
         "flac_full_02.flac",
     );
     rescan(&managed.library).await;
-    managed.scratch.identify.set_recall(RecallResult::default());
-    assert_eq!(managed.library.identification.identify_tick().await, 1);
+    managed.identify_unmatched().await;
 
     let track1 = managed
         .library
@@ -7079,8 +6754,7 @@ async fn tag_edit_apply_immediately_succeeds_on_unmatched_album_and_undoes_clean
         "flac_full_01.flac",
     );
     rescan(&managed.library).await;
-    managed.scratch.identify.set_recall(RecallResult::default());
-    assert_eq!(managed.library.identification.identify_tick().await, 1);
+    managed.identify_unmatched().await;
 
     let track_id = managed
         .library
@@ -7233,7 +6907,8 @@ async fn direct_undo_executes_when_clean_returns_needs_review_when_mixed_and_all
     use droppedneedle_library::management::models::{
         SelectionKind, UndoMode, UndoOutcome, UndoRequest,
     };
-    use droppedneedle_library::tags::{TagEdit, TagField, save_tags};
+    use droppedneedle_library::tags::{TagEdit, TagField};
+    use droppedneedle_library::test_support::save_tags;
 
     let managed = ManagedLibrary::start("lib-direct-undo-mixed-partial", |profile| {
         profile.genres.enabled = false;
@@ -7708,7 +7383,7 @@ async fn activation_preflight_5_album_sample_confirms_and_organize_existing_work
         "UnmatchedSample/01.flac",
         "management_full.flac",
     );
-    droppedneedle_library::tags::save_tags(
+    droppedneedle_library::test_support::save_tags(
         &unmatched_file,
         &[
             droppedneedle_library::tags::TagEdit::verbatim(
@@ -8087,7 +7762,8 @@ async fn activation_confirm_organize_existing_uses_each_roots_assigned_profile()
     };
     use droppedneedle_library::management::settings as lm;
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
 
     let managed = ManagedLibrary::start("lib-multi-root-organize-profiles", |profile| {
         profile.genres.enabled = false;
@@ -8138,8 +7814,7 @@ async fn activation_confirm_organize_existing_uses_each_roots_assigned_profile()
         release.id = format!("22222222-{idx:04x}-4111-8111-111111111111");
         release.release_group_id = format!("rg-extra-{idx}");
     }
-    managed.scratch.identify.set_recall(recall);
-    assert_eq!(managed.library.identification.identify_tick().await, 1);
+    managed.identify_with(recall).await;
     crate::common::library::operations(&managed.library)
         .confirm_match(
             &extra_album_id,
@@ -8319,10 +7994,11 @@ async fn genre_catalog_exact_album_counts_and_local_album_normalization() {
     use droppedneedle_kernel::runtime_config::sections::{
         GenreAlias, GenreCasing, GenreMode, GenreSource, LibraryManagement,
     };
-    use droppedneedle_library::management::models::{ItemFilter, Selection, SelectionKind};
-    use droppedneedle_library::management::service::{ApplyRequest, Management, PreviewRequest};
+    use droppedneedle_library::management::models::{ItemFilter, SelectionKind};
+    use droppedneedle_library::management::service::{Management, PreviewRequest};
     use droppedneedle_library::management::settings as lm;
-    use droppedneedle_library::tags::{TagEdit, TagField, read_fields, save_tags};
+    use droppedneedle_library::tags::{TagEdit, TagField, read_fields};
+    use droppedneedle_library::test_support::save_tags;
 
     let (_scratch, library, music) = bare_library("lib-genre-catalog-local").await;
     let t1 = plant(&music, "BandA/Album1/01 - One.flac", "management_full.flac");
@@ -8455,20 +8131,16 @@ async fn genre_catalog_exact_album_counts_and_local_album_normalization() {
     let preview = management
         .create_preview(
             PreviewRequest {
-                selection: Selection {
-                    kind: SelectionKind::Albums,
-                    ids: vec![album_id.clone()],
-                    catalog_filter: None,
-                },
-                profile_id: Some(default_id),
-                expected_settings_revision: lm::settings_revision(&stored),
-                expected_policy_revision: library.core.policy_revision().expect("policy rev"),
-                idempotency_key: Some("local-genre-norm".to_owned()),
-                target_root_id: None,
-                overrides: None,
                 include_organized: true,
                 fetch_online: false,
-                stale_rules_only: false,
+                ..preview_request_with(
+                    SelectionKind::Albums,
+                    vec![album_id.clone()],
+                    Some(default_id),
+                    lm::settings_revision(&stored),
+                    library.core.policy_revision().expect("policy rev"),
+                    "local-genre-norm",
+                )
             },
             "admin",
         )
@@ -8489,13 +8161,11 @@ async fn genre_catalog_exact_album_counts_and_local_album_normalization() {
     management
         .apply(
             &preview.job_id,
-            ApplyRequest {
-                preview_token: preview.preview_token.clone(),
-                expected_row_revision: detail.job.row_revision,
-                idempotency_key: "apply-local-genre-norm".to_owned(),
-                confirmation: true,
-                selection: None,
-            },
+            apply_request(
+                preview.preview_token.clone(),
+                detail.job.row_revision,
+                "apply-local-genre-norm",
+            ),
             "admin",
         )
         .expect("apply queued");
@@ -8511,4 +8181,98 @@ async fn genre_catalog_exact_album_counts_and_local_album_normalization() {
         tags_t2.get(&TagField::Genre).cloned().unwrap_or_default(),
         vec!["Rock".to_owned(), "Pop Rock".to_owned()]
     );
+}
+
+/// `GET /api/v3/library/albums/{id}/edition` surfaces `automatic_undo`
+/// revisions for admins only while an automatic match is still undoable,
+/// omits it for non-admins, and clears it once undone.
+#[tokio::test]
+async fn edition_status_exposes_automatic_undo_only_for_admins_and_clears_after_undo() {
+    use droppedneedle_library::edition::decisions::live_automatic_edition_undo;
+
+    let rig = Rig::start("lib-auto-undo-status").await;
+    let app = &rig.app;
+    let admin = app.login_admin().await;
+    let admin_headers = [("authorization", admin.as_str())];
+    let plain = app.login_user("plain").await;
+    let plain_headers = [("authorization", plain.authorization.as_str())];
+    let trusted = app.login_user("curator").await;
+    let (status, body) = app
+        .call(
+            "PUT",
+            &format!("/api/v3/admin/users/{}/role", trusted.user_id),
+            &admin_headers,
+            Some(json!({"role": "trusted"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let trusted_headers = [("authorization", trusted.authorization.as_str())];
+
+    let music = app.config.root_app_dir.join("music");
+    plant(&music, "album-auto/01.flac", "flac_full_01.flac");
+    plant(&music, "album-auto/02.flac", "flac_full_02.flac");
+    rig.hold_identification().await;
+    app.add_library_folder("music", &music).await;
+    let track_id = rig
+        .scan_store
+        .track_at("music", "album-auto/01.flac")
+        .unwrap()
+        .expect("track indexed");
+    let album = track_album(app, &admin_headers, &track_id).await;
+    let release = tagged_release(&rig.identify_store, &album);
+    rig.identify.set_recall(RecallResult {
+        releases: vec![release],
+        ..RecallResult::default()
+    });
+    rig.release_identification();
+    rig.identified(&album, 1).await;
+
+    let (expected_album_revision, expected_identity_revision) =
+        live_automatic_edition_undo(&app.db(), &album)
+            .expect("undo reads")
+            .expect("automatic undo live");
+    let edition_url = format!("/api/v3/library/albums/{album}/edition");
+
+    let (status, admin_body) = app.call("GET", &edition_url, &admin_headers, None).await;
+    assert_eq!(status, StatusCode::OK, "{admin_body}");
+    assert_eq!(
+        admin_body["automatic_undo"],
+        json!({
+            "expected_album_revision": expected_album_revision,
+            "expected_identity_revision": expected_identity_revision,
+        }),
+        "{admin_body}"
+    );
+
+    let (status, trusted_body) = app.call("GET", &edition_url, &trusted_headers, None).await;
+    assert_eq!(status, StatusCode::OK, "{trusted_body}");
+    assert!(
+        trusted_body.get("automatic_undo").is_none(),
+        "trusted user must not receive automatic_undo: {trusted_body}"
+    );
+
+    let (status, plain_body) = app.call("GET", &edition_url, &plain_headers, None).await;
+    assert_eq!(status, StatusCode::OK, "{plain_body}");
+    assert!(
+        plain_body.get("automatic_undo").is_none(),
+        "plain user must not receive automatic_undo: {plain_body}"
+    );
+
+    let (status, undone) = app
+        .call(
+            "POST",
+            &format!("/api/v3/library/albums/{album}/undo-automatic-edition"),
+            &admin_headers,
+            Some(admin_body["automatic_undo"].clone()),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{undone}");
+
+    let (status, after_body) = app.call("GET", &edition_url, &admin_headers, None).await;
+    assert_eq!(status, StatusCode::OK, "{after_body}");
+    assert!(
+        after_body.get("automatic_undo").is_none(),
+        "automatic_undo must clear once undone: {after_body}"
+    );
+    rig.stop().await;
 }

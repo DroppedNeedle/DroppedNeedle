@@ -18,7 +18,8 @@ const BENCH = {
 		artist_name: 'Julie Christmas',
 		album_id: 'al-seed',
 		album_title: 'Ridiculous and Full of Blood',
-		duration_seconds: 216
+		duration_seconds: 216,
+		art_missing: false
 	},
 	model: 'Test model 9',
 	analysis_version: 7
@@ -37,8 +38,11 @@ const station = (
 	album_id: `al-${id}`,
 	album_title: null,
 	duration_seconds: 200,
+	art_missing: false,
 	distance,
 	closeness,
+	place: 'yours' as const,
+	playable: true,
 	shared_tags: ['rock']
 });
 
@@ -113,9 +117,9 @@ describe('the sound bench', () => {
 		await expect
 			.element(page.getByRole('img', { name: 'King Park: sounds close to Supernatural' }))
 			.toBeVisible();
-		// The model and version are the server's, as it sent them.
-		await expect.element(page.getByText(/Sound model Test model 9/)).toBeVisible();
-		await expect.element(page.getByText(/analysis version 7/)).toBeVisible();
+		// Internal ML model/version jargon stays out of listener-facing plates.
+		await expect.element(page.getByText(/Sound model Test model 9/)).not.toBeInTheDocument();
+		await expect.element(page.getByText(/analysis version 7/)).not.toBeInTheDocument();
 		const bench = page.getByRole('region', { name: 'By ear' }).element();
 		expect(bench.textContent ?? '').not.toMatch(/0\.\d/);
 	});
@@ -153,6 +157,75 @@ describe('the sound bench', () => {
 		await expect.element(stop).toBeVisible();
 		await stop.click();
 		await expect.element(page.getByRole('button', { name: 'Start radio' })).toBeVisible();
+	});
+
+	it('hydrates a deep-linked seed track from /similar when navigation state is absent', async () => {
+		fakeApi({
+			'GET /api/v3/library/tracks/{id}/similar': {
+				...SIMILAR,
+				seed: {
+					track_id: 'linked-1',
+					title: 'A Forest',
+					artist_name: 'The Cure',
+					album_id: 'al-cure',
+					album_title: 'Seventeen Seconds',
+					duration_seconds: 355,
+					art_missing: true
+				}
+			},
+			'GET /api/v3/library/tracks/{id}/sound': measures(0)
+		});
+		await renderWithQuery(SoundBench, {
+			bench: { seed: null, model: 'MSD MusiCNN', analysis_version: 1 },
+			initialSeedId: 'linked-1'
+		});
+
+		await expect.element(page.getByText('A Forest').first()).toBeVisible();
+		await expect.element(page.getByText('The Cure')).toBeVisible();
+		await expect.element(page.getByText('Sounds very close to A Forest')).toBeVisible();
+		await expect
+			.element(page.getByText('Tuned to linked track from your shelves.'))
+			.not.toBeInTheDocument();
+	});
+
+	it('switches to 3-slot Sound Alchemy when Novelty changes and posts to /api/v3/sound/alchemy', async () => {
+		const api = fakeApi({
+			'GET /api/v3/library/tracks/{id}/similar': SIMILAR,
+			'GET /api/v3/library/tracks/{id}/sound': measures(0),
+			'POST /api/v3/sound/alchemy': {
+				top_tags: ['mellow', 'acoustic'],
+				tracks: [
+					{
+						track_id: 'alch-1',
+						title: 'Deep Blend Cut',
+						artist_name: 'Low',
+						artist_id: 'ar-low',
+						album_id: 'al-low',
+						album_title: 'Things We Lost in the Fire',
+						art_missing: true,
+						disc_number: 1,
+						track_number: 1,
+						duration_seconds: 240,
+						format: 'flac',
+						place: 'yours',
+						playable: true,
+						distance: 0.032,
+						closeness: 'very_close',
+						shared_tags: ['mellow']
+					}
+				]
+			}
+		});
+		await renderWithQuery(SoundBench, { bench: BENCH });
+		await expect.element(page.getByText('Sounds very close to Supernatural')).toBeVisible();
+
+		await page.getByRole('radio', { name: 'Deep cuts' }).click();
+		await expect.poll(() => api.calls('POST /api/v3/sound/alchemy').length).toBeGreaterThan(0);
+		expect(api.calls('POST /api/v3/sound/alchemy')[0].body).toMatchObject({
+			seed_a_track_id: 'seed',
+			novelty: 'deep_cuts'
+		});
+		await expect.element(page.getByText('Deep Blend Cut by Low')).toBeVisible();
 	});
 
 	it('is not drawn while sound analysis is off', async () => {

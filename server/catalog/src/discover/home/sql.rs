@@ -6,19 +6,20 @@
 //! reads for everyone. The person's plays are their own history, read by
 //! id.
 
-// `sql!` joins one token per part, so a part built by a definition macro
-// is written in parentheses.
-#![allow(unused_parens, clippy::double_parens)]
-
 use droppedneedle_kernel::db::statement::ListLen;
 use droppedneedle_kernel::db::time::Millis;
 use droppedneedle_library::{hidden_from_whole, member_rows};
 
 use crate::artwork::local::art_tracks_column;
-use crate::local::sql::{ALBUM_RELEASE_KEY, ALBUM_RELEASE_YEAR, musicbrainz, owned_album};
+use crate::local::sql::{
+    ALBUM_RELEASE_KEY, ALBUM_RELEASE_YEAR, musicbrainz, owned_album, owned_album_indexed,
+};
 use crate::local::view::sql::MineRule;
 
 droppedneedle_kernel::sql! {
+    /// Folded placeholder artist names excluded from Top Artists shelves.
+    fragment NON_PLACEHOLDER_ARTIST_NAMES =
+        "NOT IN ('various artists', 'various', 'va', 'unknown artist', 'unknown artists')";
     /// A library album on a shelf.
     fragment SHELF_SELECT = "SELECT a.id AS id, MIN(ae.release_group_mbid) AS release_group_mbid, \
          a.title AS title, a.album_artist_name AS album_artist_name, \
@@ -60,7 +61,7 @@ droppedneedle_kernel::sql! {
           ORDER BY aie.provider_artist_id LIMIT 1) AS artist_mbid, \
          " + ALBUM_RELEASE_YEAR + " AS year, \
          (SELECT w.version FROM local_album_artwork w WHERE w.local_album_id = a.id \
-          AND w.source IN ('folder','embedded')) AS art_version ";
+          AND w.source IN ('folder','embedded','manual')) AS art_version ";
     /// A live album with its identities and own art.
     fragment HOME_ALBUM_SELECT = HOME_ALBUM_COLUMNS
         + "FROM local_albums a LEFT JOIN local_artists an ON an.id = a.album_artist_id \
@@ -68,13 +69,18 @@ droppedneedle_kernel::sql! {
     /// The newest albums with an indexed track; an own library's by when
     /// each joined it.
     family RECENT_ALBUMS = recent_albums;
+    /// Owned album ids for the daily crate shuffle.
+    family CRATE_ALBUM_IDS = crate_album_ids;
+    /// Hydrate a bounded set of owned album ids (`?1` JSON array) into
+    /// `HomeAlbumColumns`.
+    family HOME_ALBUMS_BY_IDS = home_albums_by_ids;
     /// Library albums with an indexed track, walking
     /// `idx_local_albums_release_sort_newest` in original release date order.
     family LATEST_RELEASE_ALBUMS = latest_release_albums;
     /// Albums with tracks tagged with one genre, recently changed first.
     family GENRE_ALBUMS = genre_albums;
     pub(super) row HomeAlbumColumns for family
-        [recent_albums, latest_release_albums, genre_albums] {
+        [recent_albums, home_albums_by_ids, latest_release_albums, genre_albums] {
         id: String,
         title: String,
         artist_name: Option<String>,
@@ -143,7 +149,7 @@ droppedneedle_kernel::sql! {
           WHERE aie.local_artist_id = ar.id AND aie.provider = 'musicbrainz' \
           ORDER BY aie.provider_artist_id LIMIT 1) AS artist_mbid, \
          (SELECT w.version FROM local_album_artwork w WHERE w.local_album_id = a.id \
-          AND w.source IN ('folder', 'embedded')) AS art_version \
+          AND w.source IN ('folder', 'embedded', 'manual')) AS art_version \
          FROM library_play_history p \
          LEFT JOIN local_tracks t ON t.id = p.local_track_id \
          LEFT JOIN local_albums a0 ON a0.id = COALESCE(t.local_album_id, p.local_album_id) \
@@ -192,15 +198,10 @@ droppedneedle_kernel::sql! {
     }
 }
 
-/// `len` placeholders for an `IN (...)` list.
-fn marks(len: ListLen) -> String {
-    vec!["?"; len.get()].join(",")
-}
-
 /// `RECENT_ALBUMS`: binds the limit. An own library walks its rows by when
 /// each joined it, as its Recently added list does.
 pub(in crate::discover) fn recent_albums(rule: MineRule) -> String {
-    let text = if rule == MineRule::WalkOwn {
+    let text = if rule.is_own() {
         format!(
             "{HOME_ALBUM_COLUMNS}FROM library_user_albums mine \
              INDEXED BY idx_library_user_albums_changed \
@@ -220,8 +221,40 @@ pub(in crate::discover) fn recent_albums(rule: MineRule) -> String {
     rule.text(text)
 }
 
+/// `CRATE_ALBUM_IDS`: owned album ids in `view`'s library for the daily crate
+/// shuffle. Reads only ids off the owned-album index before Rust selects up to
+/// 24 winners to hydrate by primary key.
+pub(super) fn crate_album_ids(rule: MineRule) -> String {
+    let text = if rule == MineRule::WalkOwn {
+        format!(
+            "SELECT mine.local_album_id \
+             FROM library_user_albums mine \
+             CROSS JOIN local_albums a ON a.id = mine.local_album_id \
+             WHERE {} AND {}",
+            member_rows!("mine"),
+            owned_album!("a"),
+        )
+    } else {
+        format!(
+            "SELECT a.id FROM local_albums a \
+             WHERE {} {}",
+            owned_album_indexed!("a"),
+            rule.on("a", "id")
+        )
+    };
+    rule.text(text)
+}
+
+/// `HOME_ALBUMS_BY_IDS`: binds a JSON array of album ids.
+pub(super) fn home_albums_by_ids(rule: MineRule) -> String {
+    rule.text(format!(
+        "{HOME_ALBUM_SELECT}{} AND a.id IN (SELECT value FROM json_each(?1))",
+        rule.on("a", "id")
+    ))
+}
+
 /// `LATEST_RELEASE_ALBUMS`: binds the limit.
-pub(crate) fn latest_release_albums(rule: MineRule) -> String {
+pub fn latest_release_albums(rule: MineRule) -> String {
     rule.text(format!(
         "{HOME_ALBUM_SELECT} AND a.has_indexed_track = 1{} AND {ALBUM_RELEASE_KEY} > '' \
          ORDER BY {ALBUM_RELEASE_KEY} DESC, a.created_at DESC, a.id DESC LIMIT ?1",
@@ -254,12 +287,11 @@ pub(in crate::discover) fn top_artists(rule: MineRule) -> String {
              JOIN local_artists ar ON ar.id = s.local_artist_id \
              WHERE s.album_count_neg < 0 \
                AND ar.kind NOT IN ('various_artists', 'unknown') \
-               AND s.folded_name NOT IN ('various artists', 'various', 'va', \
-                 'unknown artist', 'unknown artists') \
+               AND s.folded_name {NON_PLACEHOLDER_ARTIST_NAMES} \
              ORDER BY s.album_count_neg, s.folded_name, s.local_artist_id LIMIT ?1"
         );
     }
-    if rule == MineRule::WalkWhole {
+    if rule.is_whole() {
         return rule.text(format!(
             "WITH lim(n) AS (SELECT COALESCE(?1, 1000)), \
              removed_albums AS MATERIALIZED ( \
@@ -288,8 +320,7 @@ pub(in crate::discover) fn top_artists(rule: MineRule) -> String {
                CROSS JOIN local_artists ar ON ar.id = s.local_artist_id \
                WHERE s.album_count_neg < 0 \
                  AND ar.kind NOT IN ('various_artists', 'unknown') \
-                 AND s.folded_name NOT IN ('various artists', 'various', 'va', \
-                   'unknown artist', 'unknown artists') \
+                 AND s.folded_name {NON_PLACEHOLDER_ARTIST_NAMES} \
                ORDER BY s.album_count_neg, s.folded_name, s.local_artist_id \
                LIMIT CASE WHEN (SELECT n FROM lim) > 1000000000 THEN (SELECT n FROM lim) \
                  ELSE (SELECT n FROM lim) + (SELECT COUNT(*) FROM removed_credits) END \
@@ -334,8 +365,7 @@ pub(in crate::discover) fn top_artists(rule: MineRule) -> String {
          CROSS JOIN local_artists ar ON ar.id = c.local_artist_id \
          WHERE ar.retired_into_artist_id IS NULL \
            AND ar.kind NOT IN ('various_artists', 'unknown') \
-           AND ar.folded_name NOT IN ('various artists', 'various', 'va', \
-             'unknown artist', 'unknown artists') \
+           AND ar.folded_name {NON_PLACEHOLDER_ARTIST_NAMES} \
          ORDER BY c.album_count DESC, ar.folded_name, ar.id LIMIT ?1",
         member_rows!("mine"),
         owned_album!("oa"),
@@ -363,7 +393,7 @@ pub(super) fn genre_artists(rule: MineRule) -> String {
          FROM genre_credits gc JOIN local_artists ar ON ar.id = gc.local_artist_id \
          WHERE ar.retired_into_artist_id IS NULL \
          GROUP BY ar.id ORDER BY ar.display_name COLLATE NOCASE, ar.id LIMIT ?2",
-        rule.on("track", "local_album_id")
+        rule.on_track("track")
     ))
 }
 
@@ -372,7 +402,7 @@ pub(super) fn anniversary_albums(years: ListLen, rule: MineRule) -> String {
     rule.text(format!(
         "{ANNIVERSARY_ALBUMS_START}{}){} \
          GROUP BY a.id ORDER BY {ALBUM_RELEASE_YEAR} ASC, a.title COLLATE NOCASE, a.id LIMIT ?",
-        marks(years),
+        years.marks(),
         rule.on("a", "id")
     ))
 }
@@ -382,7 +412,7 @@ pub(super) fn genre_revisions(genres: ListLen) -> String {
     format!(
         "SELECT genre_folded, value FROM catalog_genre_artwork_revisions \
          WHERE genre_folded IN ({})",
-        marks(genres)
+        genres.marks()
     )
 }
 
@@ -400,7 +430,7 @@ pub(super) fn art_candidates(genres: ListLen, rule: MineRule) -> String {
          JOIN local_tracks t ON t.id = g.local_track_id AND +t.availability = 'indexed' \
          JOIN local_albums a ON a.id = t.local_album_id AND a.retired_into_album_id IS NULL{rule} \
          JOIN local_album_artwork w ON w.local_album_id = a.id \
-           AND w.source IN ('folder','embedded') \
+           AND w.source IN ('folder','embedded','manual') \
          LEFT JOIN local_tracks emb ON emb.id = w.source_locator AND w.source = 'embedded' \
            AND emb.availability = 'indexed' \
          GROUP BY r.genre_folded, a.id) \

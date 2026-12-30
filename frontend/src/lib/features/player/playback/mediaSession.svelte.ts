@@ -11,6 +11,8 @@ export interface MediaSessionPlayer {
 	readonly progress: number;
 	readonly duration: number;
 	readonly isSeekable: boolean;
+	/** Non-null while waiting for an unreachable or busy server. */
+	readonly serverNote: string | null;
 	play(): void;
 	pause(): void;
 	nextTrack(): void;
@@ -22,6 +24,9 @@ export interface MediaSessionPlayer {
 // this often, and at once when the position jumps further than drift would.
 const REFRESH_MS = 5000;
 const JUMP_S = 2;
+// A brief track load stays 'playing' so OS controls do not flicker; once
+// loading stalls past this window, switch to 'paused' so the scrubber stops drifting.
+const LOADING_GRACE_MS = 2000;
 const COVER_SIZES = [250, 500] as const;
 
 // iOS shows either next and previous or 10 s skips, never both, so there are no skips.
@@ -61,8 +66,9 @@ function parsedUrl(address: string): { href: string; protocol: string; origin: s
 	}
 }
 
-function sessionStateOf(state: PlaybackState): MediaSessionPlaybackState {
+function sessionStateOf(state: PlaybackState, serverWaiting = false): MediaSessionPlaybackState {
 	if (state === 'idle') return 'none';
+	if (serverWaiting) return 'paused';
 	return state === 'playing' || state === 'buffering' || state === 'loading' ? 'playing' : 'paused';
 }
 
@@ -115,6 +121,9 @@ export function startMediaSession(
 	};
 
 	let metadataKey: string | null = null;
+	let loadingTimer: ReturnType<typeof setTimeout> | null = null;
+	let loadingStalled = false;
+	let loadingTrack: NowPlaying | null = null;
 	let told: {
 		at: number;
 		position: number;
@@ -123,7 +132,31 @@ export function startMediaSession(
 		track: NowPlaying | null;
 	} | null = null;
 
+	function clearLoadingTimer(): void {
+		if (loadingTimer !== null) {
+			clearTimeout(loadingTimer);
+			loadingTimer = null;
+		}
+	}
+
+	function snapPausedPosition(track: NowPlaying): void {
+		const length = finite(player.duration);
+		if (length <= 0) return;
+		const pos = Math.min(Math.max(0, finite(player.progress)), length);
+		told = {
+			at: now(),
+			position: pos,
+			duration: length,
+			playing: false,
+			track
+		};
+		position({ duration: length, playbackRate: 1, position: pos });
+	}
+
 	function clear(): void {
+		clearLoadingTimer();
+		loadingStalled = false;
+		loadingTrack = null;
 		metadataKey = null;
 		told = null;
 		media.metadata = null;
@@ -173,8 +206,44 @@ export function startMediaSession(
 		});
 
 		$effect(() => {
+			const track = player.nowPlaying;
 			const state = player.playbackState;
-			if (player.nowPlaying) media.playbackState = sessionStateOf(state);
+			const waiting = Boolean(player.serverNote);
+			untrack(() => {
+				if (!track) {
+					clearLoadingTimer();
+					loadingStalled = false;
+					loadingTrack = null;
+					return;
+				}
+				if (track !== loadingTrack) {
+					clearLoadingTimer();
+					loadingStalled = false;
+					loadingTrack = track;
+				}
+				if (state === 'loading' && !waiting) {
+					if (!loadingStalled && loadingTimer === null) {
+						loadingTimer = setTimeout(() => {
+							loadingTimer = null;
+							loadingStalled = true;
+							if (!player.nowPlaying || player.playbackState !== 'loading') return;
+							media.playbackState = 'paused';
+							snapPausedPosition(player.nowPlaying);
+						}, LOADING_GRACE_MS);
+					}
+					media.playbackState = loadingStalled ? 'paused' : 'playing';
+					return;
+				}
+				clearLoadingTimer();
+				loadingStalled = false;
+				const nextState = sessionStateOf(state, waiting);
+				const snappedByWait =
+					waiting &&
+					(state === 'loading' || state === 'buffering') &&
+					media.playbackState !== 'paused';
+				media.playbackState = nextState;
+				if (snappedByWait) snapPausedPosition(track);
+			});
 		});
 
 		// Where in the song, told on a change and every few seconds, not every frame.

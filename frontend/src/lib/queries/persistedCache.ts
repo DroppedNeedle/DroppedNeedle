@@ -8,6 +8,7 @@ import {
 	type InfiniteData,
 	notifyManager,
 	type Query,
+	type QueryFilters,
 	type QueryFunctionContext,
 	type QueryKey
 } from '@tanstack/svelte-query';
@@ -36,6 +37,17 @@ export const PERSIST_PROVIDER = {
 /** A saved answer. A provider answer names the source it was fetched from. */
 export interface StoredQuery extends PersistedQuery {
 	provider?: string;
+}
+
+/**
+ * Storage contract for the query persister, extending TanStack's AsyncStorage
+ * with an optional monotonic cache epoch so clears fence in-flight or
+ * scheduled reads, saves, and stale-row removals.
+ */
+export interface PersistedStorage extends AsyncStorage<StoredQuery> {
+	getEpoch?: () => number;
+	setItem: (key: string, value: StoredQuery, expectedEpoch?: number) => unknown | Promise<unknown>;
+	removeItem: (key: string, expectedEpoch?: number) => void | Promise<void>;
 }
 
 /**
@@ -70,29 +82,49 @@ function firstPageOnly(query: Query, data: unknown): unknown {
  * awaits, so a cancel rejects unhandled. The refresh here catches it.
  */
 export function createPersistedQueryPersister(
-	storage: AsyncStorage<StoredQuery>,
+	storage: PersistedStorage,
 	sourceStamp: () => string
 ) {
-	// Clean-up and prefix removal come from TanStack's persister over the same rows.
-	const tanstack = experimental_createQueryPersister<StoredQuery>({
-		storage,
-		buster: PERSISTED_CACHE_BUSTER,
-		maxAge: PERSISTED_CACHE_MAX_AGE,
-		serialize: (row) => row,
-		deserialize: (row) => row
-	});
-
 	const stampFor = (meta: CacheMeta | undefined) =>
 		meta?.provider ? `${meta.provider}:${sourceStamp()}` : undefined;
+	const currentEpoch = () => storage.getEpoch?.();
+
+	// Clean-up and prefix removal come from TanStack's persister over an epoch-fenced view
+	// of the same rows, so a session clear while awaiting entries() or iterating never deletes
+	// rows written under the next epoch.
+	function tanstackForEpoch(expectedEpoch: number | undefined) {
+		const stale = () => expectedEpoch !== undefined && currentEpoch() !== expectedEpoch;
+		const fencedStorage: AsyncStorage<StoredQuery> = {
+			getItem: (key) => (stale() ? undefined : storage.getItem(key)),
+			setItem: (key, value) => (stale() ? undefined : storage.setItem(key, value, expectedEpoch)),
+			removeItem: (key) => (stale() ? undefined : storage.removeItem(key, expectedEpoch)),
+			entries: storage.entries
+				? async () => {
+						if (stale()) return [];
+						const rows = await storage.entries!();
+						return stale() ? [] : rows;
+					}
+				: undefined
+		};
+		return experimental_createQueryPersister<StoredQuery>({
+			storage: fencedStorage,
+			buster: PERSISTED_CACHE_BUSTER,
+			maxAge: PERSISTED_CACHE_MAX_AGE,
+			serialize: (row) => row,
+			deserialize: (row) => row
+		});
+	}
 
 	/** The saved row for a query, or undefined; an expired, old or other-source row is removed. */
 	async function read(
 		queryHash: string,
-		stamp: string | undefined
+		stamp: string | undefined,
+		expectedEpoch: number | undefined = currentEpoch()
 	): Promise<StoredQuery | undefined> {
 		const keyName = storageKey(queryHash);
 		try {
 			const row = await storage.getItem(keyName);
+			if (expectedEpoch !== undefined && currentEpoch() !== expectedEpoch) return undefined;
 			if (!row) return undefined;
 			const fresh =
 				row.buster === PERSISTED_CACHE_BUSTER &&
@@ -101,14 +133,21 @@ export function createPersistedQueryPersister(
 				row.provider === stamp;
 			if (fresh) return row;
 		} catch {
+			if (expectedEpoch !== undefined && currentEpoch() !== expectedEpoch) return undefined;
 			// An unreadable row is removed below, as a stale one is.
 		}
-		await storage.removeItem(keyName);
+		if (expectedEpoch !== undefined && currentEpoch() !== expectedEpoch) return undefined;
+		await storage.removeItem(keyName, expectedEpoch);
 		return undefined;
 	}
 
-	async function save(query: Query, stamp = stampFor(query.meta)): Promise<void> {
+	async function save(
+		query: Query,
+		stamp = stampFor(query.meta),
+		expectedEpoch: number | undefined = currentEpoch()
+	): Promise<void> {
 		if (query.meta?.persist !== true) return;
+		if (expectedEpoch !== undefined && currentEpoch() !== expectedEpoch) return;
 		const row: StoredQuery = {
 			buster: PERSISTED_CACHE_BUSTER,
 			queryHash: query.queryHash,
@@ -116,14 +155,15 @@ export function createPersistedQueryPersister(
 			state: { ...query.state, data: firstPageOnly(query, query.state.data) }
 		};
 		if (stamp) row.provider = stamp;
-		await storage.setItem(storageKey(query.queryHash), row);
+		await storage.setItem(storageKey(query.queryHash), row, expectedEpoch);
 	}
 
 	return {
 		read,
 		save,
-		removeQueries: tanstack.removeQueries,
-		persisterGc: tanstack.persisterGc,
+		removeQueries: (filters?: Pick<QueryFilters, 'queryKey' | 'exact'>) =>
+			tanstackForEpoch(currentEpoch()).removeQueries(filters),
+		persisterGc: () => tanstackForEpoch(currentEpoch()).persisterGc(),
 		persisterFn: async <T, TQueryKey extends QueryKey>(
 			queryFn: (context: QueryFunctionContext<TQueryKey>) => T | Promise<T>,
 			context: QueryFunctionContext<TQueryKey>,
@@ -131,11 +171,13 @@ export function createPersistedQueryPersister(
 		): Promise<T> => {
 			const stamp = stampFor(query.meta);
 			if (query.meta?.persist !== true) return queryFn(context);
+			const epoch = currentEpoch();
 			if (query.state.data === undefined) {
-				const row = await read(query.queryHash, stamp);
-				if (row) {
+				const row = await read(query.queryHash, stamp, epoch);
+				if (row && (epoch === undefined || currentEpoch() === epoch)) {
 					// After the restore lands: keep the saved age, then refresh a stale answer.
 					notifyManager.schedule(() => {
+						if (epoch !== undefined && currentEpoch() !== epoch) return;
 						query.setState({
 							dataUpdatedAt: row.state.dataUpdatedAt,
 							errorUpdatedAt: row.state.errorUpdatedAt
@@ -147,8 +189,11 @@ export function createPersistedQueryPersister(
 				}
 			}
 			const data = await queryFn(context);
-			// The stamp from before the fetch: an answer that crossed a source switch is never restored.
-			notifyManager.schedule(() => void save(query, stamp).catch(() => undefined));
+			// The stamp and epoch from before the fetch: an answer that crossed a source
+			// switch or session clear is never restored or persisted into the next session.
+			if (epoch === undefined || currentEpoch() === epoch) {
+				notifyManager.schedule(() => void save(query, stamp, epoch).catch(() => undefined));
+			}
 			return data;
 		}
 	};

@@ -22,6 +22,7 @@ use axum::{
     routing::get,
 };
 use serde_json::{Value, json};
+use tokio::sync::{Notify, oneshot};
 
 use crate::scripted::ScriptedStatuses;
 use crate::usenet::ServerGuard;
@@ -88,8 +89,8 @@ pub const SPOTIFY_REGISTERED_REDIRECT: &str =
     "http://app.test/api/v3/acquire/spotify/auth/callback";
 
 /// The scopes the mock's token answers name: every scope the app asks for.
-pub const SPOTIFY_SCOPES: &str =
-    "playlist-read-private playlist-read-collaborative user-read-private user-library-read";
+pub const SPOTIFY_SCOPES: &str = "playlist-read-private playlist-read-collaborative \
+     user-read-private user-library-read user-follow-read";
 
 /// Liked Songs the mock lists until a test sets its own: more than one
 /// page of 50.
@@ -101,6 +102,9 @@ pub const SPOTIFY_LIKED_DEFAULT: usize = 52;
 struct MockLibrary {
     liked: Option<Vec<Value>>,
     playlists: HashMap<String, (String, Vec<Value>)>,
+    saved_albums: Vec<Value>,
+    tracks: HashMap<String, Value>,
+    followed: Vec<Value>,
 }
 
 /// One Spotify track in the shape the Web API sends, on an album of its
@@ -118,15 +122,19 @@ pub fn spotify_track(id: &str, name: &str, artist: &str, album: (&str, &str), is
     })
 }
 
+type ItemsGate = (Arc<Notify>, oneshot::Receiver<()>);
+
 /// Cloneable recorder handle shared by a mock app and its test.
 #[derive(Debug, Clone, Default)]
 pub struct MockRecorder {
     inner: Arc<Mutex<RecordedCalls>>,
     limit_playlists: Arc<std::sync::atomic::AtomicBool>,
     limit_playlist_items: Arc<Mutex<(usize, u64)>>,
+    playlist_items_gates: Arc<Mutex<HashMap<String, ItemsGate>>>,
     refuse_refresh: Arc<Mutex<Option<(u16, &'static str)>>>,
     library: Arc<Mutex<MockLibrary>>,
     lidarr_statuses: ScriptedStatuses,
+    registered_redirect: Arc<Mutex<Option<String>>>,
 }
 
 impl MockRecorder {
@@ -158,6 +166,54 @@ impl MockRecorder {
         }
     }
 
+    /// List saved albums, each `(id, title, artist, tracks)` with its
+    /// tracks as [`spotify_track`] makes them, in order. The album lists
+    /// its tracks without ISRCs, as Spotify does; `/tracks/{id}` answers
+    /// each in full.
+    pub fn set_saved_albums(&self, albums: Vec<(&str, &str, &str, Vec<Value>)>) {
+        if let Ok(mut library) = self.library.lock() {
+            library.saved_albums = albums
+                .into_iter()
+                .map(|(id, title, artist, tracks)| {
+                    let listed: Vec<Value> = tracks
+                        .iter()
+                        .map(|track| json!({"id": track["id"], "name": track["name"]}))
+                        .collect();
+                    for track in tracks {
+                        if let Some(track_id) = track["id"].as_str() {
+                            library.tracks.insert(track_id.to_owned(), track.clone());
+                        }
+                    }
+                    json!({
+                        "added_at": "2026-12-18T10:00:00Z",
+                        "album": {
+                            "id": id, "name": title, "album_type": "album",
+                            "artists": [{"name": artist}], "total_tracks": listed.len(),
+                            "tracks": {"items": listed},
+                        },
+                    })
+                })
+                .collect();
+        }
+    }
+
+    /// List the followed artists, each `(id, name)`, in order.
+    pub fn set_followed(&self, artists: &[(&str, &str)]) {
+        if let Ok(mut library) = self.library.lock() {
+            library.followed = artists
+                .iter()
+                .map(|(id, name)| json!({"id": id, "name": name, "type": "artist"}))
+                .collect();
+        }
+    }
+
+    fn followed(&self) -> Vec<Value> {
+        self.library
+            .lock()
+            .map(|library| library.followed.clone())
+            .unwrap_or_default()
+    }
+
     /// Serve playlist `id` at version `snapshot` with `tracks`, in order.
     pub fn set_playlist(&self, id: &str, snapshot: &str, tracks: Vec<Value>) {
         if let Ok(mut library) = self.library.lock() {
@@ -185,6 +241,20 @@ impl MockRecorder {
                     })
                     .collect()
             })
+    }
+
+    fn saved_albums(&self) -> Vec<Value> {
+        self.library
+            .lock()
+            .map(|library| library.saved_albums.clone())
+            .unwrap_or_default()
+    }
+
+    fn track(&self, id: &str) -> Option<Value> {
+        self.library
+            .lock()
+            .ok()
+            .and_then(|library| library.tracks.get(id).cloned())
     }
 
     fn playlist(&self, id: &str) -> Option<(String, Vec<Value>)> {
@@ -218,9 +288,40 @@ impl MockRecorder {
         Some(limit.1)
     }
 
+    /// Park the next `/playlists/{id}/items` call: `entered` is notified once
+    /// the handler is reached and it waits on `release` before answering.
+    /// Dropping `release` (including on panic) unparks the handler cleanly.
+    /// One-shot per registration.
+    pub fn gate_playlist_items(&self, id: &str) -> (Arc<Notify>, oneshot::Sender<()>) {
+        let entered = Arc::new(Notify::new());
+        let (release_tx, release_rx) = oneshot::channel();
+        if let Ok(mut gates) = self.playlist_items_gates.lock() {
+            gates.insert(id.to_owned(), (Arc::clone(&entered), release_rx));
+        }
+        (entered, release_tx)
+    }
+
+    fn take_playlist_items_gate(&self, id: &str) -> Option<ItemsGate> {
+        self.playlist_items_gates
+            .lock()
+            .ok()
+            .and_then(|mut gates| gates.remove(id))
+    }
+
+    /// Override the redirect URI the mock Spotify app lists for this test.
+    pub fn set_registered_redirect_uri(&self, uri: &str) {
+        if let Ok(mut slot) = self.registered_redirect.lock() {
+            *slot = Some(uri.to_owned());
+        }
+    }
+
     /// The redirect URI the mock app lists.
     pub fn registered_redirect_uri(&self) -> String {
-        SPOTIFY_REGISTERED_REDIRECT.to_owned()
+        self.registered_redirect
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+            .unwrap_or_else(|| SPOTIFY_REGISTERED_REDIRECT.to_owned())
     }
 
     /// Snapshot the calls recorded so far.
@@ -383,6 +484,9 @@ pub async fn serve_spotify()
         .route("/me", get(spotify_me))
         .route("/me/playlists", get(spotify_playlists))
         .route("/me/tracks", get(spotify_saved_tracks))
+        .route("/me/albums", get(spotify_saved_albums))
+        .route("/me/following", get(spotify_following))
+        .route("/tracks/{id}", get(spotify_track_by_id))
         .route("/playlists/{id}", get(spotify_playlist))
         .route("/playlists/{id}/items", get(spotify_items))
         .route("/playlists/{id}/tracks", get(spotify_tracks_tombstone))
@@ -552,6 +656,96 @@ async fn spotify_saved_tracks(
         .into_response()
 }
 
+async fn spotify_saved_albums(
+    State(state): State<SpotifyState>,
+    headers: HeaderMap,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    state
+        .recorder
+        .record(|calls| calls.spotify_paths.push("/me/albums".to_owned()));
+    if !spotify_authed(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let offset: usize = params
+        .get("offset")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    let limit: usize = params
+        .get("limit")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(20);
+    let all = state.recorder.saved_albums();
+    let total = all.len();
+    let items: Vec<Value> = all.into_iter().skip(offset).take(limit).collect();
+    let next = (offset + limit < total).then(|| {
+        format!(
+            "https://api.spotify.com/v1/me/albums?offset={}&limit={limit}",
+            offset + limit
+        )
+    });
+    Json(json!({"items": items, "next": next, "total": total, "limit": limit, "offset": offset}))
+        .into_response()
+}
+
+async fn spotify_following(
+    State(state): State<SpotifyState>,
+    headers: HeaderMap,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    state
+        .recorder
+        .record(|calls| calls.spotify_paths.push("/me/following".to_owned()));
+    if !spotify_authed(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if params.get("type").map(String::as_str) != Some("artist") {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let limit: usize = params
+        .get("limit")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(20);
+    let all = state.recorder.followed();
+    let total = all.len();
+    let start = params.get("after").map_or(0, |after| {
+        all.iter()
+            .position(|artist| artist["id"] == after.as_str())
+            .map_or(total, |at| at + 1)
+    });
+    let items: Vec<Value> = all.into_iter().skip(start).take(limit).collect();
+    let more = start + items.len() < total;
+    let after = items.last().map(|artist| artist["id"].clone());
+    let next = more.then(|| {
+        format!(
+            "https://api.spotify.com/v1/me/following?type=artist&after={}&limit={limit}",
+            after.as_ref().and_then(Value::as_str).unwrap_or_default()
+        )
+    });
+    Json(json!({"artists": {
+        "items": items, "next": next, "total": total, "limit": limit,
+        "cursors": {"after": if more { after } else { None }},
+    }}))
+    .into_response()
+}
+
+async fn spotify_track_by_id(
+    State(state): State<SpotifyState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    state
+        .recorder
+        .record(|calls| calls.spotify_paths.push(format!("/tracks/{id}")));
+    if !spotify_authed(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match state.recorder.track(&id) {
+        Some(track) => Json(track).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 async fn spotify_playlist(
     State(state): State<SpotifyState>,
     headers: HeaderMap,
@@ -618,6 +812,10 @@ async fn spotify_items(
     }
     if id == SPOTIFY_PLAYLIST_NOT_JOINED {
         return StatusCode::FORBIDDEN.into_response();
+    }
+    if let Some((entered, release)) = state.recorder.take_playlist_items_gate(&id) {
+        entered.notify_one();
+        let _ = release.await;
     }
     if let Some((_, tracks)) = state.recorder.playlist(&id) {
         let items: Vec<Value> = tracks

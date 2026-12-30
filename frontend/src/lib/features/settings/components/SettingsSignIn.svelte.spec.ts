@@ -1,9 +1,8 @@
 import { page } from 'vitest/browser';
 import { describe, expect, it } from 'vitest';
 
-import { toAuthUser } from '$lib/features/auth/queries/types';
-import { authStore } from '$lib/stores/authStore.svelte';
 import { apiError, fakeApi, type RouteData } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
 import { queryClient } from '$lib/queries/QueryClient';
 import { renderWithQuery } from '$lib/test/render';
 
@@ -11,20 +10,6 @@ import SettingsSignIn from './SettingsSignIn.svelte';
 
 type Security = RouteData<'GET /api/v3/settings/security'>;
 type Oidc = RouteData<'GET /api/v3/settings/oidc'>;
-
-function signIn() {
-	authStore.setUser(
-		toAuthUser({
-			id: 'admin-1',
-			display_name: 'admin',
-			role: 'admin',
-			email: null,
-			avatar_url: null,
-			username: 'admin',
-			username_display: 'admin'
-		})
-	);
-}
 
 function defaultSecurity(overrides: Partial<Security> = {}): Security {
 	return {
@@ -62,7 +47,7 @@ const emptyOidc: Oidc = {
 
 describe('Sign-in and access, minimum password length', () => {
 	it('shows the default 8-character minimum, preset toggles, warning below 8, and saves', async () => {
-		signIn();
+		signInAs('admin');
 		let saved = defaultSecurity();
 		const api = fakeApi({
 			'GET /api/v3/settings/security': () => saved,
@@ -122,7 +107,7 @@ describe('Sign-in and access, minimum password length', () => {
 	});
 
 	it('shows an inline error, disables Save, and hides the short-password warning for invalid values', async () => {
-		signIn();
+		signInAs('admin');
 		fakeApi({
 			'GET /api/v3/settings/security': () => defaultSecurity(),
 			'GET /api/v3/settings/oidc': emptyOidc,
@@ -156,7 +141,7 @@ describe('Sign-in and access, minimum password length', () => {
 
 describe('Sign-in and access, single sign-on page text', () => {
 	it('edits and saves custom SSO copy inside details and surfaces inline field errors', async () => {
-		signIn();
+		signInAs('admin');
 		let saved: Oidc = { ...emptyOidc };
 		let failNextSave = false;
 		const api = fakeApi({
@@ -227,7 +212,7 @@ describe('Sign-in and access, single sign-on page text', () => {
 
 describe('Sign-in and access, single sign-on role mapping', () => {
 	it('manages OIDC role mapping in ToggleSection with ListField, draft preservation, disabled inner controls, and collapsed header errors', async () => {
-		signIn();
+		signInAs('admin');
 		let saved: Oidc = {
 			...emptyOidc,
 			enabled: true,
@@ -333,5 +318,71 @@ describe('Sign-in and access, single sign-on role mapping', () => {
 		await expect
 			.element(page.getByText('Claim path: must be at most 128 characters').first())
 			.toBeVisible();
+	});
+});
+
+describe('Sign-in and access, share links and Save to a music service', () => {
+	type ConnectApps = RouteData<'GET /api/v3/settings/connect-apps'>;
+
+	function defaultConnectApps(overrides: Partial<ConnectApps> = {}): ConnectApps {
+		return {
+			subsonic_enabled: false,
+			jellyfin_enabled: false,
+			transcoding_enabled: true,
+			transcode_default_format: 'mp3',
+			transcode_max_bitrate_kbps: 320,
+			advertise_server_name: 'DroppedNeedle',
+			advertise_server_version: '10.10.6',
+			shares_enabled: false,
+			share_max_days: 365,
+			share_saves_enabled: false,
+			...overrides
+		};
+	}
+
+	it('reveals Save to a music service when Share links is on, preserves draft across hide/show, and saves', async () => {
+		signInAs('admin');
+		let saved = defaultConnectApps();
+		const api = fakeApi({
+			'GET /api/v3/settings/security': () => defaultSecurity(),
+			'GET /api/v3/settings/oidc': emptyOidc,
+			'GET /api/v3/settings/connect-apps': () => saved,
+			'PUT /api/v3/settings/connect-apps': (request) => {
+				saved = request.body as ConnectApps;
+				return saved;
+			}
+		});
+		await renderWithQuery(SettingsSignIn, {}, { client: queryClient });
+		await page.getByRole('button', { name: 'Share links', exact: true }).click();
+
+		const sharesToggle = page.getByRole('checkbox', { name: 'Share links' });
+		const savesToggle = page.getByRole('checkbox', { name: 'Save to a music service' });
+		await expect.element(sharesToggle).not.toBeChecked();
+		await expect.element(savesToggle).not.toBeInTheDocument();
+
+		// Turn Share links on: sibling Save to a music service appears, off by default.
+		await sharesToggle.click();
+		await expect.element(sharesToggle).toBeChecked();
+		await expect.element(savesToggle).toBeVisible();
+		await expect.element(savesToggle).not.toBeChecked();
+
+		// Toggle Save to a music service on, then hide and re-show Share links: draft is preserved.
+		await savesToggle.click();
+		await expect.element(savesToggle).toBeChecked();
+
+		await sharesToggle.click();
+		await expect.element(savesToggle).not.toBeInTheDocument();
+
+		await sharesToggle.click();
+		await expect.element(savesToggle).toBeVisible();
+		await expect.element(savesToggle).toBeChecked();
+
+		await page.getByRole('button', { name: 'Save', exact: true }).first().click();
+
+		await expect.poll(() => api.calls('PUT /api/v3/settings/connect-apps').length).toBe(1);
+		expect(api.calls('PUT /api/v3/settings/connect-apps')[0]?.body).toMatchObject({
+			shares_enabled: true,
+			share_saves_enabled: true
+		});
 	});
 });

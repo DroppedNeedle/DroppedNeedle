@@ -166,7 +166,7 @@
 			{#if row.bestGuess}<span class="badge badge-warning badge-xs">Best guess</span>{/if}
 		</span>
 		{#if row.facts}<span class="block text-xs text-muted">{row.facts}</span>{/if}
-		{#if row.fit}<span class="block text-xs text-base-content/75">{row.fit}</span>{/if}
+		{#if row.fit}<span class="block text-xs text-muted">{row.fit}</span>{/if}
 		{#if row.penalties?.length}
 			<span class="mt-1 flex flex-col gap-0.5 text-xs text-muted">
 				{#each row.penalties as penalty, index (`${row.key}-penalty-${index}`)}

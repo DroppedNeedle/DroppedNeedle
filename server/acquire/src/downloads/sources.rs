@@ -6,10 +6,10 @@
 //! [`DownloadSource`]; the watchdog, recovery, and orphan logic below
 //! never touch a client directly.
 
-use std::future::Future;
 use std::path::PathBuf;
 
 use futures_util::future::BoxFuture;
+use unicode_normalization::UnicodeNormalization as _;
 
 use super::source_tag::SourceTag;
 use crate::landing::Landed;
@@ -87,6 +87,98 @@ impl SourceHandle {
             enqueued_at_ms: None,
         }
     }
+}
+
+/// Normalized Soulseek ownership scope for one file of a handle, used to keep
+/// deferred cleanup off a peer folder still held by another active attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SoulseekScope {
+    username: String,
+    target: SoulseekTarget,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SoulseekTarget {
+    Folder {
+        normalized_folder: String,
+        leaf_folder: String,
+    },
+    BareFile(String),
+}
+
+/// Extract normalized `(username, folder | bare_file)` scopes from a Soulseek
+/// handle. Non-Soulseek or empty-username handles yield an empty list.
+pub(crate) fn soulseek_scopes(handle: &SourceHandle) -> Vec<SoulseekScope> {
+    if handle.source != SourceTag::Soulseek {
+        return Vec::new();
+    }
+    let username = handle.username.trim().to_lowercase();
+    if username.is_empty() {
+        return Vec::new();
+    }
+    let mut scopes: Vec<SoulseekScope> = Vec::new();
+    for filename in &handle.filenames {
+        let slashed = filename.replace('\\', "/");
+        let (parent, basename) = match slashed.rsplit_once('/') {
+            Some((parent, base)) => (parent, base),
+            None => ("", slashed.as_str()),
+        };
+        let parent_parts: Vec<&str> = parent
+            .split('/')
+            .filter(|part| !part.is_empty() && *part != ".")
+            .collect();
+        let target = if let Some(&leaf) = parent_parts.last() {
+            let normalized_folder = parent_parts
+                .join("/")
+                .nfc()
+                .collect::<String>()
+                .to_lowercase();
+            let leaf_folder = leaf.nfc().collect::<String>().to_lowercase();
+            SoulseekTarget::Folder {
+                normalized_folder,
+                leaf_folder,
+            }
+        } else {
+            let trimmed = basename.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            SoulseekTarget::BareFile(trimmed.nfc().collect::<String>().to_lowercase())
+        };
+        let scope = SoulseekScope {
+            username: username.clone(),
+            target,
+        };
+        if !scopes.contains(&scope) {
+            scopes.push(scope);
+        }
+    }
+    scopes
+}
+
+/// True when two Soulseek handles share the same peer and either the same
+/// normalized parent folder, matching sanitised leaf folder, or the same bare
+/// filename.
+pub(crate) fn soulseek_scopes_conflict(left: &[SoulseekScope], right: &[SoulseekScope]) -> bool {
+    left.iter().any(|a| {
+        right.iter().any(|b| {
+            a.username == b.username
+                && match (&a.target, &b.target) {
+                    (
+                        SoulseekTarget::Folder {
+                            normalized_folder: af,
+                            leaf_folder: al,
+                        },
+                        SoulseekTarget::Folder {
+                            normalized_folder: bf,
+                            leaf_folder: bl,
+                        },
+                    ) => af == bf || crate::slskd::locate::same_folder_name(al, bl),
+                    (SoulseekTarget::BareFile(ab), SoulseekTarget::BareFile(bb)) => ab == bb,
+                    _ => false,
+                }
+        })
+    })
 }
 
 /// One poll's view of a transfer batch.
@@ -273,32 +365,6 @@ pub enum LeftoverCheck {
     /// folder is read-only, say). Reading them again would not help, so the
     /// caller does not hand it over again until it starts anew.
     Failed,
-}
-
-/// Ownership lookups the orphan reconciler needs. Kept as a trait (rather
-/// than store methods) because publisher-bundle state belongs to the
-/// library module, not downloads.
-pub trait OrphanOwnership: Send + Sync {
-    /// True when any attempt journal still references this job.
-    fn has_cleanup_debt(
-        &self,
-        source: &str,
-        task_id: &str,
-        job_name: &str,
-    ) -> impl Future<Output = Result<bool, SourceError>> + Send;
-
-    /// Owning task status, when the task row still exists.
-    fn task_status(
-        &self,
-        task_id: &str,
-    ) -> impl Future<Output = Result<Option<String>, SourceError>> + Send;
-
-    /// True when every publisher bundle for the task settled (or none
-    /// exist). Any other bundle state keeps the folder.
-    fn bundles_settled(
-        &self,
-        task_id: &str,
-    ) -> impl Future<Output = Result<bool, SourceError>> + Send;
 }
 
 #[cfg(test)]

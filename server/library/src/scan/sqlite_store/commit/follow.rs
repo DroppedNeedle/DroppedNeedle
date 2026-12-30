@@ -188,8 +188,7 @@ pub(super) fn stamp_if_retagged_by_hand(
     if album_has_record(tx, album_id)? {
         return Ok(false);
     }
-    automatic::stamp_retag_followed(tx, album_id, now)?;
-    Ok(true)
+    automatic::stamp_retag_followed(tx, album_id, now)
 }
 
 /// Whether `target` holds only the tracks that left `album_id` in this

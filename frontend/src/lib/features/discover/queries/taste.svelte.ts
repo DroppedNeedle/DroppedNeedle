@@ -56,5 +56,5 @@ export const createTasteStatementMutation = () =>
 					type: 'info'
 				});
 		},
-		onError: () => toastStore.show({ message: "Couldn't save that.", type: 'error' })
+		errorFallback: "Couldn't save that."
 	}));

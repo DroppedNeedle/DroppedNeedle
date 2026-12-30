@@ -4,9 +4,10 @@ use droppedneedle_kernel::db::fold_text;
 
 use super::{
     AlbumRule, ArtistRule, DurationOperator, MAX_ARTIST_ID_BYTES, MAX_CURSOR_CLOCK_AGE_MS,
-    MAX_DURATION_SECONDS, MAX_GENRE_BYTES, MAX_PLAY_COUNT, MAX_RECENCY_DAYS, MAX_TRACK_RULES,
-    MAX_YEAR, MIN_RECENCY_DAYS, MIN_YEAR, NumberRangeOperator, RatingOperator, RecencyOperator,
-    TrackRule, TrackRuleGroup, TrackRuleSubgroup, WindowOperator,
+    MAX_DR_SCORE, MAX_DURATION_SECONDS, MAX_GENRE_BYTES, MAX_LRA_LU, MAX_PLAY_COUNT, MAX_PLR_DB,
+    MAX_RECENCY_DAYS, MAX_TRACK_RULES, MAX_TRUE_PEAK_DBTP, MAX_YEAR, MIN_DR_SCORE, MIN_LRA_LU,
+    MIN_PLR_DB, MIN_RECENCY_DAYS, MIN_TRUE_PEAK_DBTP, MIN_YEAR, NumberRangeOperator,
+    RatingOperator, RecencyOperator, TrackRule, TrackRuleGroup, TrackRuleSubgroup, WindowOperator,
 };
 
 pub(super) fn check_rule_count(len: usize, max: usize) -> Result<(), String> {
@@ -45,56 +46,60 @@ struct YearBounds {
     max: Option<i64>,
 }
 
-fn validate_year(
+fn validate_i64_range(
+    label: &str,
     op: NumberRangeOperator,
     value: Option<i64>,
     min: Option<i64>,
     max: Option<i64>,
+    (min_allowed, max_allowed): (i64, i64),
     slot: usize,
 ) -> Result<YearBounds, String> {
     match op {
         NumberRangeOperator::Is | NumberRangeOperator::AtLeast | NumberRangeOperator::AtMost => {
             if min.is_some() || max.is_some() {
                 return Err(format!(
-                    "rule {slot}: year rule with single value must not include min or max"
+                    "rule {slot}: {label} rule with single value must not include min or max"
                 ));
             }
             match value {
-                Some(year) if (MIN_YEAR..=MAX_YEAR).contains(&year) => Ok(YearBounds {
-                    value: Some(year),
+                Some(v) if (min_allowed..=max_allowed).contains(&v) => Ok(YearBounds {
+                    value: Some(v),
                     min: None,
                     max: None,
                 }),
                 Some(other) => Err(format!(
-                    "rule {slot}: year {other} out of range: want {MIN_YEAR}-{MAX_YEAR}"
+                    "rule {slot}: {label} {other} out of range: want {min_allowed}-{max_allowed}"
                 )),
                 None => Err(format!(
-                    "rule {slot}: year rule requires a year ({MIN_YEAR}-{MAX_YEAR})"
+                    "rule {slot}: {label} rule requires a value ({min_allowed}-{max_allowed})"
                 )),
             }
         }
         NumberRangeOperator::Between => {
             if value.is_some() {
-                return Err(format!("rule {slot}: year between must not include value"));
+                return Err(format!(
+                    "rule {slot}: {label} between must not include value"
+                ));
             }
             let (Some(lo), Some(hi)) = (min, max) else {
                 return Err(format!(
-                    "rule {slot}: year between requires both min and max ({MIN_YEAR}-{MAX_YEAR})"
+                    "rule {slot}: {label} between requires both min and max ({min_allowed}-{max_allowed})"
                 ));
             };
-            if !(MIN_YEAR..=MAX_YEAR).contains(&lo) {
+            if !(min_allowed..=max_allowed).contains(&lo) {
                 return Err(format!(
-                    "rule {slot}: year min {lo} out of range: want {MIN_YEAR}-{MAX_YEAR}"
+                    "rule {slot}: {label} min {lo} out of range: want {min_allowed}-{max_allowed}"
                 ));
             }
-            if !(MIN_YEAR..=MAX_YEAR).contains(&hi) {
+            if !(min_allowed..=max_allowed).contains(&hi) {
                 return Err(format!(
-                    "rule {slot}: year max {hi} out of range: want {MIN_YEAR}-{MAX_YEAR}"
+                    "rule {slot}: {label} max {hi} out of range: want {min_allowed}-{max_allowed}"
                 ));
             }
             if lo > hi {
                 return Err(format!(
-                    "rule {slot}: year min ({lo}) must be less than or equal to max ({hi})"
+                    "rule {slot}: {label} min ({lo}) must be less than or equal to max ({hi})"
                 ));
             }
             Ok(YearBounds {
@@ -104,6 +109,16 @@ fn validate_year(
             })
         }
     }
+}
+
+fn validate_year(
+    op: NumberRangeOperator,
+    value: Option<i64>,
+    min: Option<i64>,
+    max: Option<i64>,
+    slot: usize,
+) -> Result<YearBounds, String> {
+    validate_i64_range("year", op, value, min, max, (MIN_YEAR, MAX_YEAR), slot)
 }
 
 /// Check that a cursor's pinned snapshot clock is not in the future and no
@@ -375,6 +390,88 @@ pub(crate) fn validate_track_rule(rule: TrackRule, index: usize) -> Result<Track
             })
         }
         TrackRule::Lossless { value } => Ok(TrackRule::Lossless { value }),
+        TrackRule::SoundTag { op, value } => Ok(TrackRule::SoundTag { op, value }),
+        TrackRule::DynamicRange {
+            op,
+            value,
+            min,
+            max,
+        } => {
+            let b = validate_i64_range(
+                "dynamic_range",
+                op,
+                value,
+                min,
+                max,
+                (MIN_DR_SCORE, MAX_DR_SCORE),
+                slot,
+            )?;
+            Ok(TrackRule::DynamicRange {
+                op,
+                value: b.value,
+                min: b.min,
+                max: b.max,
+            })
+        }
+        TrackRule::LoudnessRange {
+            op,
+            value,
+            min,
+            max,
+        } => {
+            let b = validate_i64_range(
+                "loudness_range",
+                op,
+                value,
+                min,
+                max,
+                (MIN_LRA_LU, MAX_LRA_LU),
+                slot,
+            )?;
+            Ok(TrackRule::LoudnessRange {
+                op,
+                value: b.value,
+                min: b.min,
+                max: b.max,
+            })
+        }
+        TrackRule::TruePeak {
+            op,
+            value,
+            min,
+            max,
+        } => {
+            let b = validate_i64_range(
+                "true_peak",
+                op,
+                value,
+                min,
+                max,
+                (MIN_TRUE_PEAK_DBTP, MAX_TRUE_PEAK_DBTP),
+                slot,
+            )?;
+            Ok(TrackRule::TruePeak {
+                op,
+                value: b.value,
+                min: b.min,
+                max: b.max,
+            })
+        }
+        TrackRule::Plr {
+            op,
+            value,
+            min,
+            max,
+        } => {
+            let b = validate_i64_range("plr", op, value, min, max, (MIN_PLR_DB, MAX_PLR_DB), slot)?;
+            Ok(TrackRule::Plr {
+                op,
+                value: b.value,
+                min: b.min,
+                max: b.max,
+            })
+        }
+        TrackRule::AudioHealth { value } => Ok(TrackRule::AudioHealth { value }),
     }
 }
 

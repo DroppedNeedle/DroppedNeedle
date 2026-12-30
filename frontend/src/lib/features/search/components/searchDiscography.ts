@@ -15,7 +15,7 @@ export async function openDiscography(artistName: string, artistMbid: string): P
 			return;
 		}
 		discographyDownloadStore.show(artistName, artistMbid, releases, { warming: data.warming });
-	} catch {
-		toastStore.show({ message: 'Failed to load releases', type: 'error' });
+	} catch (error) {
+		toastStore.fromError(error, 'Failed to load releases');
 	}
 }

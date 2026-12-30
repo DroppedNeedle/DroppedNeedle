@@ -80,9 +80,9 @@ pub fn classify_startup(status: TaskStatus, attempts: &[AttemptRow]) -> StartupA
 }
 
 /// Planned successor for a terminal task: the original stays terminal for audit
-/// while a fresh queued task carries `retry_count + 1`. An upgrade's retry
-/// stays an upgrade (keeps the origin-aware gate); everything else becomes
-/// a retry so quota counts ignore it.
+/// while a fresh queued task carries `retry_count + 1`. Upgrades and wanted
+/// redispatches keep their origin (so the origin-aware retry rules still hold);
+/// everything else becomes a retry so quota counts ignore it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetrySpawn {
     /// Successor task id.
@@ -109,6 +109,7 @@ pub fn plan_retry(
         task_id: format!("{task_id}-r{}", retry_count + 1),
         origin: match DispatchOrigin::parse(origin) {
             Some(DispatchOrigin::Upgrade) => DispatchOrigin::Upgrade,
+            Some(DispatchOrigin::Wanted) => DispatchOrigin::Wanted,
             _ => DispatchOrigin::Retry,
         },
         retry_count: retry_count + 1,

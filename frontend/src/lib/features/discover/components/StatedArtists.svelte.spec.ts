@@ -1,9 +1,8 @@
 import { page } from 'vitest/browser';
 import { describe, expect, it } from 'vitest';
-import { toAuthUser } from '$lib/features/auth/queries/types';
 import { queryClient } from '$lib/queries/QueryClient';
-import { authStore } from '$lib/stores/authStore.svelte';
 import { fakeApi, type RouteData } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
 import StatedArtists from './StatedArtists.svelte';
 
@@ -35,20 +34,6 @@ const FOUND: Suggestion[] = [
 	suggestion({ title: 'Saosin', musicbrainz_id: SAOSIN, disambiguation: 'US post-hardcore band' })
 ];
 
-function signIn() {
-	authStore.setUser(
-		toAuthUser({
-			id: 'u1',
-			display_name: 'Ada',
-			role: 'user',
-			email: null,
-			avatar_url: null,
-			username: 'ada',
-			username_display: 'ada'
-		})
-	);
-}
-
 describe('StatedArtists.svelte', () => {
 	it('lists artists as you type, names one with Add, and its tag removes it', async () => {
 		let items: Stated[] = [];
@@ -68,7 +53,7 @@ describe('StatedArtists.svelte', () => {
 				items = items.filter((artist) => artist.artist_mbid !== params.artist_mbid);
 			}
 		});
-		signIn();
+		signInAs('user');
 		// The mutations' effects sweep the app's own client.
 		await renderWithQuery(StatedArtists, { first: true }, { client: queryClient });
 
@@ -101,7 +86,7 @@ describe('StatedArtists.svelte', () => {
 			stated_at: n
 		}));
 		fakeApi({ [STATED]: { items, limit: 30 } });
-		signIn();
+		signInAs('user');
 		await renderWithQuery(StatedArtists, {});
 
 		await expect

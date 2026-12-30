@@ -8,7 +8,7 @@
 <script lang="ts">
 	import { settingsHref } from '$lib/features/settings/state/settingsPages';
 	import { untrack } from 'svelte';
-	import { ArrowLeft, ClipboardPaste, Copy, Play, Sparkles } from 'lucide-svelte';
+	import { ArrowLeft, ClipboardPaste, Copy, Layers, Play } from 'lucide-svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import CodeField from '$lib/ui/CodeField.svelte';
@@ -631,7 +631,7 @@
 										Reads ({totalCardReads.size} / {VISUAL_LIMITS.reads} on card)
 									</p>
 									{#if missingCardSources.length > 0}
-										<Button variant="outline" size="xs" icon={Sparkles} onclick={useCardSources}>
+										<Button variant="outline" size="xs" icon={Layers} onclick={useCardSources}>
 											Use card sources
 										</Button>
 									{/if}
@@ -932,7 +932,7 @@
 	}
 	.dn-bce__size {
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-weight: 600;
 		font-variant-numeric: tabular-nums;
 		letter-spacing: 0.08em;
@@ -948,7 +948,7 @@
 		border: 1px solid var(--dn-line);
 		border-radius: 0.25rem;
 		font-family: var(--font-mono);
-		font-size: 0.625rem;
+		font-size: 0.75rem;
 		font-weight: 400;
 		color: var(--dn-muted);
 	}
@@ -1089,7 +1089,8 @@
 		cursor: pointer;
 	}
 	.dn-bce__check.is-disabled {
-		opacity: 0.55;
+		color: var(--dn-muted);
+		background: var(--color-base-200);
 		cursor: not-allowed;
 	}
 	.dn-bce__check-text {
@@ -1104,12 +1105,12 @@
 	}
 	.dn-bce__check-id {
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		color: var(--dn-muted);
 		overflow-wrap: anywhere;
 	}
 	.dn-bce__check-note {
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		color: var(--dn-muted);
 	}
 </style>

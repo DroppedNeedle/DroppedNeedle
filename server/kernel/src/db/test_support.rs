@@ -89,14 +89,48 @@ impl Db {
         Ok(db)
     }
 
+    /// Block on the lane's condition variable until at least `count` writes
+    /// are queued behind an active write, or return `false` when `timeout`
+    /// elapses first.
+    pub fn wait_queued_writes(&self, count: usize, timeout: Duration) -> bool {
+        let lane = self.lane();
+        let deadline = std::time::Instant::now() + timeout;
+        let mut state = lane
+            .shared
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while lane.shared.idle.queued() < count {
+            let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                return false;
+            };
+            let (next, _) = lane
+                .shared
+                .drained
+                .wait_timeout(state, left)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state = next;
+        }
+        true
+    }
+
+    /// Async counterpart to [`Self::wait_queued_writes`], parking on a
+    /// blocking thread so the Tokio executor is never starved.
+    pub async fn wait_queued_writes_async(&self, count: usize, timeout: Duration) -> bool {
+        let db = self.clone();
+        tokio::task::spawn_blocking(move || db.wait_queued_writes(count, timeout))
+            .await
+            .unwrap_or(false)
+    }
+
     /// A test handle over `lane` and both read pools.
     fn on_test_lane(path: &Path, lane: WriteLane) -> Result<Self, DbError> {
         let reads = ReadPools::open(
             path,
             lane.database(),
             super::MAX_READERS as usize,
-            super::BUSY_TIMEOUT,
-            super::ACQUIRE_TIMEOUT,
+            TEST_PATIENCE,
+            TEST_PATIENCE,
         )?;
         Ok(Self::new(lane, reads))
     }

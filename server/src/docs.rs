@@ -49,6 +49,7 @@ use droppedneedle_kernel::{
         droppedneedle_catalog::local::rules::NumberRangeOperator,
         droppedneedle_catalog::local::rules::RecencyOperator,
         droppedneedle_catalog::local::rules::TrackRule,
+        droppedneedle_catalog::local::rules::AudioHealthRuleValue,
         droppedneedle_catalog::local::rules::TrackRuleGroup,
         droppedneedle_catalog::local::rules::AlbumRule,
         droppedneedle_catalog::local::rules::AlbumRuleGroup,
@@ -57,6 +58,9 @@ use droppedneedle_kernel::{
         // The playlist export's format: a query parameter names it, but
         // the path macro does not collect it.
         droppedneedle_catalog::collections::models::ExportFormat,
+        // The followed-artist releases window: a query parameter names it,
+        // but the path macro does not collect it.
+        droppedneedle_catalog::collections::models::ReleaseWindow,
         // The album preview's mode: a query parameter names it, but the
         // path macro does not collect it.
         droppedneedle_catalog::discover::models::AlbumPreviewMode,
@@ -69,6 +73,13 @@ use droppedneedle_kernel::{
         // Custom card list scope query enum: a query parameter names its
         // schema, but the path macro does not collect it.
         crate::cards::models::CardListScope,
+        // Sound Hub query scope enum: query parameters name its schema,
+        // but the path macro does not collect query-only enums.
+        droppedneedle_library::sound::SoundViewScope,
+        // Audio Health query enums: query parameters name their schemas,
+        // but the path macro does not collect query-only enums.
+        droppedneedle_library::audio_health::AudioHealthGroupBy,
+        droppedneedle_library::audio_health::AudioHealthDismissalCategory,
     )),
     info(
         title = "DroppedNeedle v3",

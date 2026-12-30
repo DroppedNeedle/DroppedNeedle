@@ -20,6 +20,7 @@
 	import Card from '$lib/ui/Card.svelte';
 	import ListPageHeader from '$lib/ui/ListPageHeader.svelte';
 	import { outsideLink } from '$lib/ui/outsideLink';
+	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import SectionHead from '$lib/ui/SectionHead.svelte';
 
 	const concertsQuery = getConcertsQuery();
@@ -28,7 +29,16 @@
 	const cities = $derived(citiesQuery.data?.items ?? []);
 	const concerts = $derived(concertsQuery.data?.items ?? []);
 	const configured = $derived(concertsQuery.data?.configured ?? true);
-	const loading = $derived(concertsQuery.isPending || citiesQuery.isPending);
+	const eventsBoundary = $derived({
+		data:
+			concertsQuery.data !== undefined && citiesQuery.data !== undefined
+				? { concerts: concertsQuery.data, cities: citiesQuery.data }
+				: undefined,
+		isPending: concertsQuery.isPending || citiesQuery.isPending,
+		isError: concertsQuery.isError || citiesQuery.isError,
+		error: concertsQuery.error ?? citiesQuery.error,
+		refetch: () => Promise.all([concertsQuery.refetch(), citiesQuery.refetch()])
+	});
 	// JamBase's terms ask for a credit wherever its listings show.
 	const fromJambase = $derived(concerts.some((concert) => concert.source === 'jambase'));
 
@@ -90,104 +100,112 @@
 />
 
 <div class="dn-gigs">
-	{#if loading}
-		<div class="flex max-w-5xl flex-col gap-3" aria-hidden="true">
-			<div class="mb-5 flex items-center gap-3">
-				<div class="skeleton h-4 w-28"></div>
-				<div class="skeleton h-11 w-40 rounded-full"></div>
-			</div>
-			{#each Array(6) as _, i (i)}
-				<div class="dn-gigs__skeleton">
-					<div class="skeleton h-full w-[6.25rem] rounded-none"></div>
-					<div class="skeleton size-14 rounded-full"></div>
-					<div class="flex flex-1 flex-col gap-2">
-						<div class="skeleton h-4 w-1/3"></div>
-						<div class="skeleton h-3 w-1/2"></div>
+	<QueryBoundary query={eventsBoundary} what="upcoming events">
+		{#snippet loading()}
+			<div
+				class="flex max-w-5xl flex-col gap-3"
+				aria-busy="true"
+				aria-label="Loading upcoming events"
+			>
+				<div class="mb-5 flex items-center gap-3">
+					<div class="skeleton h-4 w-28"></div>
+					<div class="skeleton h-11 w-40 rounded-full"></div>
+				</div>
+				{#each Array(6) as _, i (i)}
+					<div class="dn-gigs__skeleton">
+						<div class="skeleton h-full w-[6.25rem] rounded-none"></div>
+						<div class="skeleton size-14 rounded-full"></div>
+						<div class="flex flex-1 flex-col gap-2">
+							<div class="skeleton h-4 w-1/3"></div>
+							<div class="skeleton h-3 w-1/2"></div>
+						</div>
 					</div>
-				</div>
-			{/each}
-		</div>
-	{:else if !configured}
-		<Card variant="paper" padding="none" class="dn-gigs__notice">
-			<div class="dn-gigs__notice-body">
-				<span class="dn-gigs__notice-icon" aria-hidden="true">
-					<CalendarClock class="size-7" strokeWidth={1.75} />
-				</span>
-				<div class="min-w-0 flex-1">
-					<h2 class="dn-gigs__notice-title">Events aren't set up yet</h2>
-					<p class="dn-gigs__notice-text">
-						Concert listings need an events source (JamBase, Ticketmaster or Skiddle).
-						{#if authStore.isAdmin}
-							Add an API key in Settings to turn this on.
-						{:else}
-							Ask your admin to add one in Settings.
-						{/if}
-					</p>
-				</div>
-				{#if authStore.isAdmin}
-					<Button
-						variant="primary"
-						size="display-sm"
-						icon={Settings}
-						href={settingsHref('live-events')}
-					>
-						Open Settings
-					</Button>
-				{/if}
+				{/each}
 			</div>
-		</Card>
-	{:else if cities.length === 0}
-		<EventsSetup onpick={addFirstCity} />
-	{:else}
-		<EventCityManager {cities} />
-
-		{#if concerts.length === 0}
-			<Card variant="paper" padding="none" class="dn-gigs__notice mt-10">
+		{/snippet}
+		{#if !configured}
+			<Card variant="paper" padding="none" class="dn-gigs__notice">
 				<div class="dn-gigs__notice-body">
 					<span class="dn-gigs__notice-icon" aria-hidden="true">
 						<CalendarClock class="size-7" strokeWidth={1.75} />
 					</span>
 					<div class="min-w-0 flex-1">
-						<h2 class="dn-gigs__notice-title">No gigs found in your cities yet</h2>
+						<h2 class="dn-gigs__notice-title">Events aren't set up yet</h2>
 						<p class="dn-gigs__notice-text">
-							When an artist you follow announces a show near one of your cities, it shows up here.
+							Concert listings need an events source (JamBase, Ticketmaster or Skiddle).
+							{#if authStore.isAdmin}
+								Add an API key in Settings to turn this on.
+							{:else}
+								Ask your admin to add one in Settings.
+							{/if}
 						</p>
 					</div>
-					<Button
-						variant="paper"
-						size="display-sm"
-						icon={Users}
-						href={withBasePath('/following/artists')}
-					>
-						Your Artists
-					</Button>
+					{#if authStore.isAdmin}
+						<Button
+							variant="primary"
+							size="display-sm"
+							icon={Settings}
+							href={settingsHref('live-events')}
+						>
+							Open Settings
+						</Button>
+					{/if}
 				</div>
 			</Card>
+		{:else if cities.length === 0}
+			<EventsSetup onpick={addFirstCity} />
 		{:else}
-			{#each monthGroups as group (group.label)}
-				<section class="dn-gigs__month" aria-label={group.label}>
-					<SectionHead title={group.label} />
-					<ul class="flex flex-col gap-3">
-						{#each group.items as concert (concert.source + concert.source_event_id + concert.artist_mbid)}
-							<li><EventRow {concert} /></li>
-						{/each}
-					</ul>
-				</section>
-			{/each}
-			{#if fromJambase}
-				<p class="dn-gigs__credit">
-					Concert data by
-					<a
-						href={outsideLink('https://www.jambase.com/')}
-						target="_blank"
-						rel="noopener noreferrer"
-					>
-						JamBase
-					</a>
-				</p>
+			<EventCityManager {cities} />
+
+			{#if concerts.length === 0}
+				<Card variant="paper" padding="none" class="dn-gigs__notice mt-10">
+					<div class="dn-gigs__notice-body">
+						<span class="dn-gigs__notice-icon" aria-hidden="true">
+							<CalendarClock class="size-7" strokeWidth={1.75} />
+						</span>
+						<div class="min-w-0 flex-1">
+							<h2 class="dn-gigs__notice-title">No gigs found in your cities yet</h2>
+							<p class="dn-gigs__notice-text">
+								When an artist you follow announces a show near one of your cities, it shows up
+								here.
+							</p>
+						</div>
+						<Button
+							variant="paper"
+							size="display-sm"
+							icon={Users}
+							href={withBasePath('/following/artists')}
+						>
+							Your Artists
+						</Button>
+					</div>
+				</Card>
+			{:else}
+				{#each monthGroups as group (group.label)}
+					<section class="dn-gigs__month" aria-label={group.label}>
+						<SectionHead title={group.label} />
+						<ul class="flex flex-col gap-3">
+							{#each group.items as concert (concert.source + concert.source_event_id + concert.artist_mbid)}
+								<li><EventRow {concert} /></li>
+							{/each}
+						</ul>
+					</section>
+				{/each}
+				{#if fromJambase}
+					<p class="dn-gigs__credit">
+						Concert data by
+						<a
+							href={outsideLink('https://www.jambase.com/')}
+							target="_blank"
+							rel="noopener noreferrer"
+						>
+							JamBase
+						</a>
+					</p>
+				{/if}
 			{/if}
 		{/if}
-	{/if}
+	</QueryBoundary>
 </div>
 
 <style>

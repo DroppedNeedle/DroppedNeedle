@@ -16,9 +16,12 @@
 		GripVertical,
 		Pencil,
 		Plus,
+		Search,
 		Trash2
 	} from 'lucide-svelte';
+	import ProwlarrIcon from '$lib/media/icons/ProwlarrIcon.svelte';
 
+	import { ApiError } from '$lib/api/errors';
 	import {
 		createDeleteIndexerMutation,
 		createReorderIndexersMutation,
@@ -194,10 +197,14 @@
 	async function runTest(entry: IndexerDraft): Promise<void> {
 		try {
 			testResults[entry.key] = await test.mutateAsync(plain(entry));
-		} catch {
+		} catch (error) {
+			const message =
+				error instanceof ApiError && error.status >= 400 && error.status < 500 && error.message
+					? error.message
+					: "Couldn't reach the indexer";
 			testResults[entry.key] = {
 				valid: false,
-				message: "Couldn't reach the indexer",
+				message,
 				supports_audio_search: false,
 				category_count: 0
 			};
@@ -223,12 +230,14 @@
 				{
 					value: 'indexers',
 					label: 'Your own indexers',
-					description: 'Newznab indexers, searched in your order.'
+					description: 'Newznab indexers, searched in your order.',
+					icon: Search
 				},
 				{
 					value: 'prowlarr',
 					label: 'Prowlarr',
-					description: 'One connection that searches all of its indexers.'
+					description: 'One connection that searches all of its indexers.',
+					icon: ProwlarrIcon
 				}
 			]}
 		/>

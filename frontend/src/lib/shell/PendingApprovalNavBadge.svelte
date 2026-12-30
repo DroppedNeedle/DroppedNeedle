@@ -7,7 +7,7 @@
 
 {#if count > 0}
 	<span
-		class="absolute -top-2 -right-2 badge badge-warning badge-xs h-4 w-4 p-0 text-[10px] font-bold"
+		class="pointer-events-none absolute -top-2 -right-2 inline-flex h-[1.125rem] min-w-[1.125rem] items-center justify-center rounded-full bg-info px-1 text-xs leading-none font-bold text-info-content tabular-nums"
 		aria-label="{count} pending approvals"
 	>
 		{count > 9 ? '9+' : count}

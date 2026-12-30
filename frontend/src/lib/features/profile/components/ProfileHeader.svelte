@@ -61,8 +61,6 @@
 				<StatusChip tone="action" icon={ShieldCheck}>Admin</StatusChip>
 			{:else if authStore.user?.role === 'trusted'}
 				<StatusChip tone="info" icon={UserCheck}>Trusted</StatusChip>
-			{:else if authStore.user}
-				<StatusChip>User</StatusChip>
 			{/if}
 		</div>
 		{#if editingName}
@@ -282,7 +280,7 @@
 		}
 	}
 
-	@media (max-width: 379px) {
+	@media (max-width: 479px) {
 		.pf-head__deck :global(.pf-head__ticket) {
 			display: none;
 		}

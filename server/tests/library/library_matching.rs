@@ -1984,3 +1984,193 @@ async fn a_persons_link_follows_the_merge_unless_another_holds_the_id() {
         "nothing moved"
     );
 }
+
+/// Unmeasured headerless-VBR duration estimates do not trigger hard 40 s vetoes
+/// or skew edition tie-breaking, yet never waive a foreign `release_track_mbid`
+/// conflict and never confirm a Live/Compilation release; measured mismatches
+/// still hard-veto as before.
+#[test]
+fn unmeasured_vbr_does_not_veto_but_measured_still_does() {
+    use droppedneedle_library::edition_prefs::Preferences;
+    use droppedneedle_library::matching::decide::{EditionPrefs, Verdict, decide};
+    use droppedneedle_library::matching::model::{LocalAlbum, LocalTrack, ReleaseMedium};
+    use droppedneedle_library::matching::score::{ConflictKind, match_release};
+
+    let release = |id: &str, country: &str, length_ms: u64, secondary: &[&str]| Release {
+        id: id.to_owned(),
+        release_group_id: "rg-vbr".to_owned(),
+        title: "VBR Night".to_owned(),
+        artists: vec![CreditedArtist {
+            id: "art-vbr".to_owned(),
+            name: "Band".to_owned(),
+            sort_name: None,
+            join: String::new(),
+            disambiguation: None,
+        }],
+        status: Some("Official".to_owned()),
+        country: Some(country.to_owned()),
+        secondary_types: secondary.iter().map(|s| (*s).to_owned()).collect(),
+        media: vec![ReleaseMedium {
+            position: 1,
+            format: Some("CD".to_owned()),
+            title: None,
+            track_count: 2,
+        }],
+        tracks: vec![
+            ReleaseTrack {
+                id: format!("{id}-t1"),
+                recording_id: "rec-1".to_owned(),
+                title: "Track One".to_owned(),
+                disc: 1,
+                position: 1,
+                absolute_position: 1,
+                length_ms: Some(length_ms),
+                ..ReleaseTrack::default()
+            },
+            ReleaseTrack {
+                id: format!("{id}-t2"),
+                recording_id: "rec-2".to_owned(),
+                title: "Track Two".to_owned(),
+                disc: 1,
+                position: 2,
+                absolute_position: 2,
+                length_ms: Some(210_000),
+                ..ReleaseTrack::default()
+            },
+        ],
+        ..Release::default()
+    };
+
+    let std_rel = release("rel-us", "US", 200_000, &[]);
+    let album_with = |measured: bool, secs: f64| LocalAlbum {
+        title: "VBR Night".to_owned(),
+        artist: "Band".to_owned(),
+        tracks: vec![
+            LocalTrack {
+                id: "f1".to_owned(),
+                title: "Track One".to_owned(),
+                artist: "Band".to_owned(),
+                disc_number: 1,
+                track_number: 1,
+                duration_secs: Some(secs),
+                duration_measured: measured,
+                ..LocalTrack::default()
+            },
+            LocalTrack {
+                id: "f2".to_owned(),
+                title: "Track Two".to_owned(),
+                artist: "Band".to_owned(),
+                disc_number: 1,
+                track_number: 2,
+                duration_secs: Some(210.0),
+                duration_measured: true,
+                ..LocalTrack::default()
+            },
+        ],
+        ..LocalAlbum::default()
+    };
+
+    // 1. Unmeasured 2x VBR estimate (400s vs 200s) does NOT hard-veto;
+    // measured 400s vs 200s STILL hard-vetoes.
+    let unmeasured = match_release(&album_with(false, 400.0), &std_rel, &HashMap::new());
+    assert!(
+        unmeasured.unmatched.is_empty(),
+        "unmeasured VBR estimate must not trigger 40 s veto: {unmeasured:?}"
+    );
+    assert_eq!(unmeasured.pairs.len(), 2);
+
+    let measured = match_release(&album_with(true, 400.0), &std_rel, &HashMap::new());
+    assert_eq!(
+        measured.unmatched,
+        vec![0],
+        "measured 200 s mismatch must still hard-veto"
+    );
+
+    // 2. Unmeasured VBR estimate must NOT waive a foreign release_track_mbid
+    // conflict via `unique_title_length_match`, while a measured match does.
+    let mut foreign_unmeasured = album_with(false, 200.0);
+    foreign_unmeasured.tracks[0].release_mbid = Some("rel-us".to_owned());
+    foreign_unmeasured.tracks[0].release_track_mbid = Some("other-edition-t1".to_owned());
+    let foreign_res = match_release(&foreign_unmeasured, &std_rel, &HashMap::new());
+    assert!(
+        foreign_res
+            .conflicts
+            .iter()
+            .any(|c| c.local == 0 && c.kind == ConflictKind::ReleaseTrack),
+        "unmeasured estimate must not waive foreign release_track_mbid conflict"
+    );
+
+    let mut foreign_measured = foreign_unmeasured.clone();
+    foreign_measured.tracks[0].duration_measured = true;
+    let foreign_measured_res = match_release(&foreign_measured, &std_rel, &HashMap::new());
+    assert!(
+        foreign_measured_res.conflicts.is_empty(),
+        "measured duration within grace still waives foreign release_track_mbid conflict"
+    );
+
+    // 3. `length_gap_band`: unmeasured 400s estimate must not pull a US pressing
+    // behind a non-preferred XE pressing that happens to be closer to 400s.
+    let xe_long = release("rel-xe", "XE", 390_000, &[]);
+    let vbr_local = LocalAlbum {
+        title: "VBR Night".to_owned(),
+        artist: "Band".to_owned(),
+        tracks: vec![
+            LocalTrack {
+                id: "f1".to_owned(),
+                title: "Track One".to_owned(),
+                artist: "Band".to_owned(),
+                disc_number: 1,
+                track_number: 1,
+                duration_secs: Some(400.0),
+                duration_measured: false,
+                ..LocalTrack::default()
+            },
+            LocalTrack {
+                id: "f2".to_owned(),
+                title: "Track Two".to_owned(),
+                artist: "Band".to_owned(),
+                disc_number: 1,
+                track_number: 2,
+                duration_secs: Some(420.0),
+                duration_measured: false,
+                ..LocalTrack::default()
+            },
+        ],
+        ..LocalAlbum::default()
+    };
+    let releases = [xe_long, std_rel];
+    let matches: Vec<_> = releases
+        .iter()
+        .map(|rel| match_release(&vbr_local, rel, &HashMap::new()))
+        .collect();
+    let prefs = Preferences::default();
+    assert_eq!(
+        decide(
+            &vbr_local,
+            &releases,
+            &matches,
+            EditionPrefs {
+                preferences: Some(&prefs),
+                ..EditionPrefs::default()
+            }
+        ),
+        Verdict::Identified(1),
+        "unmeasured estimates must not override US edition preference via length_gap_band"
+    );
+
+    // 4. `confirm_live_or_compilation` stays strict: unmeasured track within 3s
+    // never confirms a Live release.
+    let live_rel = release("rel-live", "US", 200_000, &["Live"]);
+    let unmeasured_exact = album_with(false, 200.0);
+    let live_matches = [match_release(&unmeasured_exact, &live_rel, &HashMap::new())];
+    assert_eq!(
+        decide(
+            &unmeasured_exact,
+            &[live_rel],
+            &live_matches,
+            EditionPrefs::default()
+        ),
+        Verdict::EditionUncertain(0),
+        "unmeasured VBR must never confirm a Live release"
+    );
+}

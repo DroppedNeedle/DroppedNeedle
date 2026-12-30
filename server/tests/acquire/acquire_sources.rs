@@ -3569,6 +3569,36 @@ async fn slskd_discard_removes_only_the_copy_its_landing_read() {
     assert!(source.discard(&own).await.expect("discard succeeds"));
     assert!(!first.exists(), "the copy this attempt read is removed");
     assert!(second.is_file(), "the other attempt's copy stays");
+
+    // If a live sibling also recorded the same numbered copy in its
+    // materialized_paths_json, discard must still protect it.
+    let shared_sibling = handle("slskd-third");
+    let shared_json = serde_json::to_string(&shared_sibling).expect("handle encodes");
+    journal
+        .run("test.attempt.third", move |store| {
+            store.insert_attempt(
+                "a-third",
+                "t-slskd-copies",
+                "soulseek",
+                0,
+                "slskd-third",
+                &shared_json,
+                AttemptState::InUse,
+                1.0,
+            )
+        })
+        .await
+        .expect("third attempt journals");
+    let landed_other = source.landed(&other).await.expect("other lands");
+    let landed_third = source.landed(&shared_sibling).await.expect("third lands");
+    assert_eq!(landed_other.files[0].path, second);
+    assert_eq!(landed_third.files[0].path, second);
+
+    assert!(source.discard(&other).await.expect("discard succeeds"));
+    assert!(
+        second.is_file(),
+        "numbered copy recorded by an active sibling must stay on disk"
+    );
 }
 
 #[cfg(unix)]

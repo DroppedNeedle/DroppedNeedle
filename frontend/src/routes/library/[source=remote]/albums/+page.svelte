@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/state';
-	import { untrack } from 'svelte';
+	import { untrack, type Component } from 'svelte';
 	import {
 		fetchRemoteAlbumTracks,
 		getRemoteAlbumsInfiniteQuery,
@@ -18,25 +18,29 @@
 	import { queueMenuItems } from '$lib/features/player/state/queueMenu';
 	import { toastStore } from '$lib/stores/toast';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
+	import MediaTileSkeleton from '$lib/media/MediaTileSkeleton.svelte';
 	import ContextMenu from '$lib/ui/ContextMenu.svelte';
 	import type { MenuItem } from '$lib/ui/ContextMenu.svelte';
 	import { openGlobalPlaylistModal } from '$lib/features/playlists/state/playlistModal.svelte';
-	import SourceAlbumModal from '$lib/features/remote-library/components/SourceAlbumModal.svelte';
+	import AlbumCarousel from '$lib/features/remote-library/components/AlbumCarousel.svelte';
 	import LibraryFilterBar from '$lib/features/remote-library/components/LibraryFilterBar.svelte';
+	import ListHeader from '$lib/features/remote-library/components/ListHeader.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import CardTitle from '$lib/ui/CardTitle.svelte';
+	import EmptyState from '$lib/ui/EmptyState.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
+	import SectionHead from '$lib/ui/SectionHead.svelte';
+	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import VirtualRows from '$lib/ui/VirtualRows.svelte';
 	import { getCoverUrl } from '$lib/utils/errorHandling';
-	import { withBasePath } from '$lib/utils/basePath';
-	import { ChevronLeft, ListMusic, Play, Shuffle } from 'lucide-svelte';
+	import { ListMusic, Play, Shuffle } from 'lucide-svelte';
 	import { count } from '$lib/utils/formatting';
 	import type { PageData } from './$types';
 
 	const DECADES = ['2020s', '2010s', '2000s', '1990s', '1980s', '1970s', '1960s'];
-	const LINE_PITCH = 290;
+	const LINE_PITCH = 320;
 
 	let { data }: { data: PageData } = $props();
 	const remote = $derived(data.remote);
@@ -63,10 +67,35 @@
 	let search = $state(initialSearch);
 	let searchTimeout: ReturnType<typeof setTimeout> | undefined;
 
+	type SourceAlbumModalComponent = Component<{
+		open: boolean;
+		sourceType: PageData['remote']['source'];
+		album: RemoteAlbum | null;
+		onclose: () => void;
+	}>;
+	let SourceAlbumModalComp = $state.raw<SourceAlbumModalComponent | null>(null);
 	let selectedAlbum = $state<RemoteAlbum | null>(null);
 	let detailOpen = $state(false);
 	let playingId = $state<string | null>(null);
 	let menuLoadingId = $state<string | null>(null);
+
+	$effect(() => {
+		if (!detailOpen || SourceAlbumModalComp) return;
+		let cancelled = false;
+		void import('$lib/features/remote-library/components/SourceAlbumModal.svelte')
+			.then((mod) => {
+				if (!cancelled) SourceAlbumModalComp = mod.default as SourceAlbumModalComponent;
+			})
+			.catch((error: unknown) => {
+				if (cancelled) return;
+				detailOpen = false;
+				selectedAlbum = null;
+				toastStore.fromError(error, 'Could not open the album dialog. Try again.');
+			});
+		return () => {
+			cancelled = true;
+		};
+	});
 
 	// Plex filters by mood and decade; Jellyfin by studio, year and tag from its facets.
 	const albumParams = $derived({
@@ -104,7 +133,7 @@
 
 	const total = $derived(albumsQuery.data?.pages.at(-1)?.total ?? 0);
 	const albums = $derived(albumsQuery.data?.pages.flatMap((p) => p.items) ?? []);
-	const recentAlbums = $derived(recentQuery.data ?? []);
+	const recentAlbums = $derived(recentQuery.data?.items ?? []);
 	const favoriteAlbums = $derived(caps.favorites ? (favoritesQuery.data?.albums ?? []) : []);
 	const moodChips = $derived(
 		caps.moods ? (moodsQuery.data ?? []) : caps.facets ? filtersQuery.data?.studios : undefined
@@ -151,8 +180,8 @@
 				...meta(album),
 				coverUrl: getCoverUrl(album.image_url ?? null, albumKey(album))
 			});
-		} catch {
-			toastStore.show({ message: 'Playback failed', type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, 'Playback failed');
 		} finally {
 			playingId = null;
 		}
@@ -168,8 +197,8 @@
 				toastStore.show({ message: 'No tracks found for this album', type: 'info' });
 			}
 			return items;
-		} catch {
-			toastStore.show({ message: 'Failed to load album tracks', type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, 'Failed to load album tracks');
 			return [];
 		} finally {
 			menuLoadingId = null;
@@ -195,63 +224,29 @@
 
 <svelte:head><title>{remote.label} Albums - DroppedNeedle</title></svelte:head>
 
-{#snippet shelf(title: string, items: RemoteAlbum[])}
-	<div class="mb-8">
-		<h2 class="text-lg font-semibold mb-3 opacity-80">{title}</h2>
-		<div class="flex gap-3 overflow-x-auto pb-2">
-			{#each items as album (album.id)}
-				<button
-					class="shrink-0 w-36 group cursor-pointer transition-transform hover:scale-105 active:scale-95"
-					onclick={() => openDetail(album)}
-				>
-					<div class="aspect-square rounded-lg overflow-hidden shadow-sm relative">
-						<AlbumImage
-							mbid={mbid(album) ?? album.id}
-							customUrl={album.image_url ?? null}
-							alt={album.title}
-							size="full"
-							requestSize={250}
-							rounded="none"
-							className="w-full h-full"
-						/>
-					</div>
-					<p class="text-sm font-medium mt-1 line-clamp-1">{album.title}</p>
-					<p class="text-xs opacity-60 line-clamp-1">{album.artist_name}</p>
-				</button>
-			{/each}
-		</div>
-	</div>
-{/snippet}
+<ListHeader
+	{remote}
+	kind="Albums"
+	count={statsQuery.data ? count(statsQuery.data.total_albums ?? 0, 'album', 'albums') : null}
+/>
 
-<div class="container mx-auto p-6">
-	<div class="flex items-center gap-3 mb-2">
-		<IconButton
-			size="sm"
-			href={withBasePath(`/library/${remote.source}`)}
-			icon={ChevronLeft}
-			label="Back"
-		/>
-		<span class={remote.tone}>
-			<remote.icon class="h-8 w-8" />
-		</span>
-		<h1 class="text-2xl font-bold">{remote.label} Library</h1>
-		{#if statsQuery.data}
-			<span class="badge badge-neutral">
-				{count(statsQuery.data.total_albums ?? 0, 'album', 'albums')}
-			</span>
-		{/if}
-	</div>
-
+<div class="space-y-8 px-4 pb-10 sm:px-6 lg:px-8">
 	{#if recentAlbums.length > 0}
-		{@render shelf('Recently played', recentAlbums)}
+		<section>
+			<SectionHead title="Recently played" as="h2" />
+			<AlbumCarousel albums={recentAlbums} onopen={openDetail} />
+		</section>
 	{/if}
 
 	{#if favoriteAlbums.length > 0}
-		{@render shelf('Favorites', favoriteAlbums)}
+		<section>
+			<SectionHead title="Favorites" as="h2" />
+			<AlbumCarousel albums={favoriteAlbums} onopen={openDetail} />
+		</section>
 	{/if}
 
-	<div class="mb-6">
-		<h2 class="text-lg font-semibold mb-3 opacity-80">All albums</h2>
+	<section>
+		<SectionHead title="All albums" as="h2" />
 		<LibraryFilterBar
 			bind:searchQuery
 			onSearchInput={handleSearch}
@@ -277,143 +272,191 @@
 			resultCount={albumsQuery.isPending ? null : total}
 			loading={albumsQuery.isPending}
 		/>
-	</div>
 
-	<QueryBoundary
-		query={albumsQuery}
-		what="{remote.label} albums"
-		isEmpty={(d) => !d.pages[0]?.items.length}
-	>
-		{#snippet loading()}
-			<div
-				class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4"
-			>
-				{#each Array(12) as _, i (i)}
-					<Card variant="raised" padding="none" class="animate-pulse">
-						<div class="aspect-square bg-base-300"></div>
-						<div class="p-3">
-							<div class="h-4 bg-base-300 rounded w-3/4"></div>
-							<div class="h-3 bg-base-300 rounded w-1/2 mt-1"></div>
-						</div>
-					</Card>
-				{/each}
-			</div>
-		{/snippet}
-		{#snippet empty()}
-			<Card class="mt-4 text-center">
-				<div class="flex justify-center"><remote.icon class="h-12 w-12 opacity-20" /></div>
-				<p class="text-lg opacity-60">No albums found</p>
-				<p class="text-sm opacity-40">
-					Make sure {remote.label} is set up and has at least one music library.
-				</p>
-			</Card>
-		{/snippet}
-		<VirtualRows
-			count={albums.length}
-			pitch={LINE_PITCH}
-			layout="grid"
-			label="{remote.label} albums"
-			class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4"
+		<QueryBoundary
+			query={albumsQuery}
+			what="{remote.label} albums"
+			isEmpty={(d) => !d.pages[0]?.items.length}
 		>
-			{#snippet item(index)}
-				{@const album = albums[index]}
-				{#if album}
-					<Card
-						variant="raised"
-						padding="none"
-						class="group relative w-full cursor-pointer transition hover:shadow-md focus-visible:outline-2 focus-visible:outline-primary motion-safe:hover:-translate-y-0.5"
-						onclick={() => openDetail(album)}
-						onkeydown={(e) => {
-							if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
-								e.preventDefault();
-								openDetail(album);
-							}
-						}}
-						role="button"
-						tabindex={0}
-						aria-label={`Open ${album.title}`}
-					>
-						<figure class="aspect-square overflow-hidden relative">
-							<AlbumImage
-								mbid={mbid(album) ?? album.id}
-								customUrl={album.image_url ?? null}
-								alt={album.title}
-								size="full"
-								requestSize={250}
-								rounded="none"
-								className="w-full h-full"
-							/>
-							<div class="absolute top-2 left-2 flex items-center gap-1">
-								<div class="badge badge-sm gap-1 {remote.badge}">
-									<remote.icon class="h-3 w-3" />
-								</div>
-								{#if !album.release_group_mbid}
-									<div
-										class="badge badge-sm badge-warning gap-1 opacity-80"
-										title="Not matched in library - search only"
-									>
-										?
-									</div>
-								{/if}
-							</div>
-							<div class="absolute top-2 right-2 flex items-start gap-1">
-								{#if album.year}
-									<div class="badge badge-sm badge-ghost">{album.year}</div>
-								{/if}
-								<div class="rounded-full bg-black/50 backdrop-blur-sm">
-									<ContextMenu items={albumMenu(album)} position="end" size="xs" />
-								</div>
-							</div>
-							<div
-								class="absolute bottom-2 right-2 flex items-center gap-1.5 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 transition-opacity"
-							>
-								<IconButton
-									variant="neutral"
-									size="sm"
-									icon={Shuffle}
-									label="Shuffle {album.title}"
-									onclick={(e) => quickPlay(album, true, e)}
-								/>
-								<IconButton
-									variant="primary"
-									size="sm"
-									icon={Play}
-									label="Play {album.title}"
-									class="[&_svg]:fill-current"
-									loading={playingId === album.id}
-									onclick={(e) => quickPlay(album, false, e)}
-								/>
-							</div>
-						</figure>
-
-						<div class="flex flex-col gap-2 p-3">
-							<CardTitle class="text-sm line-clamp-2 min-h-10">
-								{album.title}
-							</CardTitle>
-							<p class="text-xs opacity-70 line-clamp-1">{album.artist_name}</p>
-						</div>
-					</Card>
-				{/if}
+			{#snippet loading()}
+				<div class="dn-list-grid">
+					{#each Array(12) as _, i (i)}
+						<MediaTileSkeleton kind="album" />
+					{/each}
+				</div>
 			{/snippet}
-		</VirtualRows>
+			{#snippet empty()}
+				<EmptyState
+					icon={remote.icon}
+					title={search ? 'No matching albums' : 'No albums found'}
+					description={search
+						? 'Try a different search term.'
+						: `Make sure ${remote.label} is set up and has at least one music library.`}
+				/>
+			{/snippet}
+			<VirtualRows
+				count={albums.length}
+				pitch={LINE_PITCH}
+				layout="grid"
+				label="{remote.label} albums"
+				class="dn-list-grid"
+			>
+				{#snippet item(index)}
+					{@const album = albums[index]}
+					{#if album}
+						<Card
+							variant="raised"
+							padding="none"
+							as="article"
+							class="rm-album-card group relative isolate h-full w-full transition-colors hover:border-edge hover:bg-neutral"
+						>
+							<div class="rm-card-art relative aspect-square shrink-0 overflow-hidden">
+								<AlbumImage
+									mbid={mbid(album) ?? album.id}
+									customUrl={album.image_url ?? null}
+									alt={album.title}
+									size="full"
+									requestSize={250}
+									rounded="none"
+									className="h-full w-full"
+								/>
+							</div>
 
-		{#if albumsQuery.hasNextPage}
-			<div class="flex justify-center mt-6">
-				<Button
-					variant="ghost"
-					loading={albumsQuery.isFetchingNextPage}
-					onclick={() => void albumsQuery.fetchNextPage()}
-				>
-					Show more
-				</Button>
-			</div>
-		{/if}
-	</QueryBoundary>
+							<div class="flex flex-1 flex-col gap-1.5 p-3">
+								<CardTitle as="h3" class="text-sm leading-snug">
+									<button
+										type="button"
+										class="rm-card-trigger line-clamp-2 min-h-10 w-full cursor-pointer text-left after:absolute after:inset-0 after:z-10 after:content-[''] focus-visible:outline-none"
+										aria-label="Open {album.title}"
+										onclick={() => openDetail(album)}
+									>
+										{album.title}
+									</button>
+								</CardTitle>
+								<p class="min-h-4 truncate text-xs text-muted">{album.artist_name}</p>
+								<div
+									class="rm-card-meta mt-auto flex items-center gap-x-1.5 overflow-hidden pt-1 font-mono text-xs text-muted tabular-nums"
+								>
+									{#if album.year || album.track_count}
+										<span class="min-w-0 truncate">
+											{#if album.year}{album.year}{/if}{#if album.year && album.track_count}<span
+													aria-hidden="true"
+												>
+													&nbsp;·&nbsp;
+												</span>{/if}{#if album.track_count}{count(
+													album.track_count,
+													'track',
+													'tracks'
+												)}{/if}
+										</span>
+									{/if}
+									{#if !album.release_group_mbid}
+										<StatusChip tone="neutral" size="xs" class="ml-auto shrink-0">
+											Unmatched
+										</StatusChip>
+									{/if}
+								</div>
+							</div>
+
+							<div class="rm-card-overlay">
+								<div class="rm-card-menu absolute top-2 right-2">
+									<ContextMenu
+										items={albumMenu(album)}
+										position="end"
+										size="xs"
+										triggerVariant="neutral"
+										label="More actions for {album.title}"
+									/>
+								</div>
+								<div
+									class="rm-card-play absolute right-2 bottom-2 flex items-center gap-1.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
+								>
+									<IconButton
+										variant="neutral"
+										size="sm"
+										icon={Shuffle}
+										label="Shuffle {album.title}"
+										onclick={(e) => quickPlay(album, true, e)}
+									/>
+									<IconButton
+										variant="primary"
+										size="sm"
+										icon={Play}
+										label="Play {album.title}"
+										class="[&_svg]:fill-current"
+										loading={playingId === album.id}
+										onclick={(e) => quickPlay(album, false, e)}
+									/>
+								</div>
+							</div>
+						</Card>
+					{/if}
+				{/snippet}
+			</VirtualRows>
+
+			{#if albumsQuery.hasNextPage}
+				<div class="mt-6 flex justify-center">
+					<Button
+						variant="outline"
+						loading={albumsQuery.isFetchingNextPage}
+						onclick={() => void albumsQuery.fetchNextPage()}
+					>
+						Show more
+					</Button>
+				</div>
+			{/if}
+		</QueryBoundary>
+	</section>
 </div>
 
-<SourceAlbumModal
-	bind:open={detailOpen}
-	sourceType={remote.source}
-	album={selectedAlbum}
-	onclose={() => (selectedAlbum = null)}
-/>
+{#if SourceAlbumModalComp}
+	<SourceAlbumModalComp
+		bind:open={detailOpen}
+		sourceType={remote.source}
+		album={selectedAlbum}
+		onclose={() => (selectedAlbum = null)}
+	/>
+{/if}
+
+<style>
+	.rm-card-art {
+		border-radius: calc(var(--radius-box) - 1px) calc(var(--radius-box) - 1px) 0 0;
+	}
+
+	.rm-card-meta {
+		min-height: 1.5rem;
+	}
+
+	.rm-card-overlay {
+		position: absolute;
+		inset: 0 0 auto 0;
+		z-index: 20;
+		aspect-ratio: 1;
+		pointer-events: none;
+	}
+	.rm-card-overlay > * {
+		pointer-events: auto;
+	}
+
+	:global(.rm-album-card) {
+		isolation: isolate;
+	}
+
+	:global(.rm-album-card:has(.rm-card-trigger:focus-visible)) {
+		outline: 2px solid var(--dn-focus);
+		outline-offset: 2px;
+	}
+
+	@media (pointer: coarse) {
+		.rm-card-menu :global(summary) {
+			--size: 2.75rem;
+			width: 2.75rem;
+			height: 2.75rem;
+		}
+		.rm-card-play :global(.btn) {
+			--size: 2.75rem;
+			min-width: 2.75rem;
+			min-height: 2.75rem;
+		}
+	}
+</style>

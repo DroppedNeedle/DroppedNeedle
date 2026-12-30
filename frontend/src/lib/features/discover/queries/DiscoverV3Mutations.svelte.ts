@@ -30,7 +30,7 @@ export const createUndoDiscoverFeedbackMutation = () =>
 		mutationFn: ({ target, mbid }: { target: FeedbackTarget; mbid: string }) =>
 			undoDiscoverFeedback(target, mbid),
 		effects: () => [recommendationsChanged(authStore.user?.id)],
-		onError: () => toastStore.show({ message: "Couldn't undo that.", type: 'error' })
+		errorFallback: "Couldn't undo that."
 	}));
 
 export type TuningKindV3 = components['schemas']['TuningKind'];
@@ -44,7 +44,7 @@ export const createLessFromSeedMutation = () =>
 				target: artistMbid
 			}),
 		effects: () => [tuningsChanged(authStore.user?.id)],
-		onError: () => toastStore.show({ message: "Couldn't save that.", type: 'error' })
+		errorFallback: "Couldn't save that."
 	}));
 
 /** "Not this source": turns one source off for the caller's picks, or on again. */
@@ -64,7 +64,7 @@ export const createNotThisSourceMutation = () =>
 				});
 		},
 		effects: () => [tuningsChanged(authStore.user?.id)],
-		onError: () => toastStore.show({ message: "Couldn't save that.", type: 'error' })
+		errorFallback: "Couldn't save that."
 	}));
 
 /**
@@ -89,7 +89,7 @@ export const createUndoTuningMutation = () =>
 				})
 			),
 		effects: () => [tuningsChanged(authStore.user?.id)],
-		onError: () => toastStore.show({ message: "Couldn't undo that.", type: 'error' })
+		errorFallback: "Couldn't undo that."
 	}));
 
 export type PickEventV3 = components['schemas']['DiscoverPickEventRequest'];
@@ -155,10 +155,7 @@ export async function createDiscoveryBatchV3(
 		await invalidateAfterBatchChangeV3(created, created.id);
 		return created;
 	} catch (error) {
-		toastStore.show({
-			message: error instanceof Error ? error.message : "Couldn't create the batch",
-			type: 'error'
-		});
+		toastStore.fromError(error, "Couldn't create the batch");
 		return null;
 	}
 }
@@ -196,10 +193,7 @@ export async function removeDiscoveryBatchV3(
 		await invalidateAfterBatchChangeV3(result, batchId);
 		return result;
 	} catch (error) {
-		toastStore.show({
-			message: error instanceof Error ? error.message : "Couldn't remove the batch",
-			type: 'error'
-		});
+		toastStore.fromError(error, "Couldn't remove the batch");
 		return null;
 	}
 }

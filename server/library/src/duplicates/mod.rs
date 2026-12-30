@@ -13,6 +13,7 @@ use droppedneedle_kernel::db::{CancelFlag, Db};
 
 use crate::identity::DecisionSource;
 use crate::jobs::models::OperationError;
+use crate::tags::forensics::AlbumIntegrityStatus;
 
 pub mod sql;
 
@@ -67,7 +68,7 @@ pub enum DuplicateEvidence {
 }
 
 /// One album in a duplicate group.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DuplicateCopy {
     pub album_id: String,
     pub title: String,
@@ -78,6 +79,14 @@ pub struct DuplicateCopy {
     pub total_size_bytes: u64,
     /// The distinct file formats of its indexed tracks, sorted.
     pub formats: Vec<String>,
+    /// Mean DR14 score across v3-measured indexed tracks (or the recording's own DR on `Recordings`).
+    pub dr_score: Option<f64>,
+    /// Minimum track DR14 score across v3-measured indexed tracks (`None` for single-track recordings).
+    pub dr_min: Option<f64>,
+    /// Maximum track DR14 score across v3-measured indexed tracks (`None` for single-track recordings).
+    pub dr_max: Option<f64>,
+    /// Album-level mastering integrity status (`corrupt | suspect | padded | verified`).
+    pub integrity_status: Option<AlbumIntegrityStatus>,
     /// It has cover art of its own (a folder image or an embedded picture).
     pub cover_available: bool,
     /// The release group its match row names, when it matches this group.
@@ -93,7 +102,7 @@ pub struct DuplicateCopy {
 
 /// Albums or verified recordings the library lists more than once, with
 /// their copies.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DuplicateGroup {
     /// The release group the copies share, `local:<album id>` for same-named
     /// albums that own none, or `recording:<recording mbid>` for a repeated
@@ -112,7 +121,7 @@ pub struct DuplicateGroup {
 }
 
 /// One page of duplicate groups.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DuplicatePage {
     pub groups: Vec<DuplicateGroup>,
     /// The cursor the next page starts after.
@@ -194,6 +203,10 @@ fn fold_albums(rows: Vec<sql::DuplicateAlbumRow>, limit: usize) -> DuplicatePage
             track_count: row.track_count,
             total_size_bytes: row.total_size_bytes,
             formats: formats(row.formats),
+            dr_score: row.dr_score.map(|v| (v * 100.0).round() / 100.0),
+            dr_min: row.dr_min.map(|v| (v * 100.0).round() / 100.0),
+            dr_max: row.dr_max.map(|v| (v * 100.0).round() / 100.0),
+            integrity_status: row.integrity_status,
             cover_available: row.cover_available,
             release_group_mbid,
             release_mbid: row.release_mbid,
@@ -245,6 +258,10 @@ fn fold_recordings(rows: Vec<sql::RepeatedRecordingRow>, limit: usize) -> Duplic
             track_count: row.track_count,
             total_size_bytes: row.total_size_bytes,
             formats: formats(row.formats),
+            dr_score: row.dr_score.map(|v| (v * 100.0).round() / 100.0),
+            dr_min: None,
+            dr_max: None,
+            integrity_status: row.integrity_status,
             cover_available: row.cover_available,
             release_group_mbid: row.release_group_mbid,
             release_mbid: row.release_mbid,

@@ -6,34 +6,36 @@
 //! kept facts, read from their rows only and never fetched here; a
 //! recording's album shares the rows Discover keeps.
 //!
-//! Every read runs at background priority: the weekly sweep is scheduled,
-//! and a manual refresh runs in a spawned task whose result reaches the
-//! user as an event, so no request waits on it.
+//! A mix's reads run at background priority: the weekly sweep is
+//! scheduled, and a manual refresh runs in a spawned task whose result
+//! reaches the user as an event, so no request waits on it. The playlist
+//! reads take their caller's priority: a playlist import is a person's
+//! own press.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 
 use super::mix::MixSources;
 use super::sql;
-use droppedneedle_catalog::discover::facts::KeptFacts;
+use droppedneedle_catalog::discover::facts::{KeptFacts, unsent};
 use droppedneedle_catalog::discover::listening::shared::{self, Lender};
 use droppedneedle_kernel::db::{Db, DbError};
 use droppedneedle_kernel::runtime_config::Live;
 use droppedneedle_kernel::runtime_config::sections::{ListenBrainzSettings, listenbrainz_reads_on};
+use droppedneedle_media::history::ReadBudget;
 use droppedneedle_media::playback::listening::ListeningStore;
 use droppedneedle_providers::listenbrainz::playlists::{
-    RecommendationPlaylist, RecommendationTrack, RecommendedRecording,
+    PlaylistPage, RecommendationPlaylist, RecommendationTrack, RecommendedRecording, UserPlaylist,
 };
 use droppedneedle_providers::listenbrainz::{
-    ListenBrainzClient, ListenBrainzCredentials, SimilarArtist, TopRecording,
+    ListenBrainzClient, ListenBrainzCredentials, RECORDING_BATCH, SimilarArtist, TopRecording,
+    artist_top_recordings_key, recording_group_key,
 };
-use droppedneedle_providers::{
-    CacheKey, Fetched, Policy, ProviderCacheStore, ProviderError, RequestPriority, Source,
-};
+use droppedneedle_providers::{ProviderCacheStore, ProviderError, RequestPriority};
 
-/// The priority of every Weekly Mix read.
+/// The priority of the Weekly Mix's other reads.
 const PRIORITY: RequestPriority = RequestPriority::BackgroundSync;
 
 /// Live ListenBrainz reads for the mix builder.
@@ -42,20 +44,20 @@ pub struct LiveMixSources {
     cache: ProviderCacheStore,
     links: ListeningStore,
     db: Db,
-    facts: KeptFacts,
+    facts: Arc<KeptFacts>,
     switch: Live<ListenBrainzSettings>,
 }
 
 impl LiveMixSources {
     /// Sources over the ListenBrainz client and answer cache, the link
-    /// store, the database holding `user_connections` and the kept facts,
-    /// read while `switch` leaves ListenBrainz reads on.
+    /// store, the database holding `user_connections` and the shared kept
+    /// facts, read while `switch` leaves ListenBrainz reads on.
     pub fn new(
         client: ListenBrainzClient,
         cache: ProviderCacheStore,
         links: ListeningStore,
         db: Db,
-        facts: KeptFacts,
+        facts: Arc<KeptFacts>,
         switch: Live<ListenBrainzSettings>,
     ) -> Self {
         Self {
@@ -71,6 +73,14 @@ impl LiveMixSources {
     /// The user's own link, read only when a fetch goes out.
     fn lender(&self, user_id: &str) -> Lender {
         Lender::Person(self.links.clone(), user_id.to_owned())
+    }
+
+    /// Record real background ListenBrainz outbound calls against the shared
+    /// daily read budget without blocking on `room() == 0`.
+    async fn count_background(&self, priority: RequestPriority, calls: u64) {
+        if !priority.is_user_facing() && calls > 0 {
+            <KeptFacts as ReadBudget>::count(&*self.facts, calls).await;
+        }
     }
 }
 
@@ -110,25 +120,44 @@ impl MixSources for LiveMixSources {
     ) -> BoxFuture<'a, Result<Vec<RecommendationPlaylist>, String>> {
         Box::pin(async move {
             let username = creds.username.as_deref().unwrap_or_default();
-            settle(
-                self.client
-                    .recommendation_playlists(username, creds, PRIORITY)
-                    .await,
-            )
+            let result = self
+                .client
+                .recommendation_playlists(username, creds, PRIORITY)
+                .await;
+            if !username.is_empty() && !result.as_ref().is_err_and(unsent) {
+                self.count_background(PRIORITY, 1).await;
+            }
+            settle(result)
         })
     }
 
-    fn playlist_tracks<'a>(
+    fn user_playlists<'a>(
+        &'a self,
+        creds: &'a ListenBrainzCredentials,
+        priority: RequestPriority,
+    ) -> BoxFuture<'a, Result<Vec<UserPlaylist>, ProviderError>> {
+        Box::pin(async move {
+            let username = creds.username.as_deref().unwrap_or_default();
+            let result = self.client.user_playlists(username, creds, priority).await;
+            if !username.is_empty() && !result.as_ref().is_err_and(unsent) {
+                self.count_background(priority, 1).await;
+            }
+            result
+        })
+    }
+
+    fn playlist<'a>(
         &'a self,
         playlist_id: &'a str,
         creds: &'a ListenBrainzCredentials,
-    ) -> BoxFuture<'a, Result<Vec<RecommendationTrack>, String>> {
+        priority: RequestPriority,
+    ) -> BoxFuture<'a, Result<Option<PlaylistPage>, ProviderError>> {
         Box::pin(async move {
-            settle(
-                self.client
-                    .playlist_tracks(playlist_id, creds, PRIORITY)
-                    .await,
-            )
+            let result = self.client.playlist(playlist_id, creds, priority).await;
+            if !playlist_id.is_empty() && !result.as_ref().is_err_and(unsent) {
+                self.count_background(priority, 1).await;
+            }
+            result
         })
     }
 
@@ -145,11 +174,14 @@ impl MixSources for LiveMixSources {
         // at once.
         Box::pin(async move {
             let username = creds.username.as_deref().unwrap_or_default();
-            settle(
-                self.client
-                    .recommended_recordings(username, creds, PRIORITY)
-                    .await,
-            )
+            let result = self
+                .client
+                .recommended_recordings(username, creds, PRIORITY)
+                .await;
+            if !username.is_empty() && !result.as_ref().is_err_and(unsent) {
+                self.count_background(PRIORITY, 1).await;
+            }
+            settle(result)
         })
     }
 
@@ -160,11 +192,21 @@ impl MixSources for LiveMixSources {
     ) -> BoxFuture<'a, Result<HashMap<String, RecommendationTrack>, String>> {
         // Not cached: each build deals other recordings.
         Box::pin(async move {
-            settle(
-                self.client
-                    .recording_tracks(recording_mbids, creds, PRIORITY)
-                    .await,
-            )
+            let unique_count = recording_mbids
+                .iter()
+                .map(|mbid| mbid.trim())
+                .filter(|mbid| !mbid.is_empty())
+                .collect::<HashSet<_>>()
+                .len();
+            let result = self
+                .client
+                .recording_tracks(recording_mbids, creds, PRIORITY)
+                .await;
+            if unique_count > 0 && !result.as_ref().is_err_and(unsent) {
+                self.count_background(PRIORITY, unique_count.div_ceil(RECORDING_BATCH) as u64)
+                    .await;
+            }
+            settle(result)
         })
     }
 
@@ -172,13 +214,32 @@ impl MixSources for LiveMixSources {
         &'a self,
         recording_mbids: &'a [String],
         creds: &'a ListenBrainzCredentials,
-    ) -> BoxFuture<'a, Result<HashMap<String, String>, String>> {
+        priority: RequestPriority,
+    ) -> BoxFuture<'a, Result<HashMap<String, String>, ProviderError>> {
         Box::pin(async move {
-            settle(
-                self.client
-                    .cached_recording_groups(&self.cache, recording_mbids, creds, PRIORITY)
-                    .await,
-            )
+            let background_batches = if priority.is_user_facing() {
+                0
+            } else {
+                let (_, missing) = self
+                    .cache
+                    .held_each::<String>(recording_mbids, recording_group_key)
+                    .await;
+                let unique_missing = missing
+                    .iter()
+                    .map(|mbid| mbid.trim())
+                    .filter(|mbid| !mbid.is_empty())
+                    .collect::<HashSet<_>>()
+                    .len();
+                unique_missing.div_ceil(RECORDING_BATCH) as u64
+            };
+            let result = self
+                .client
+                .cached_recording_groups(&self.cache, recording_mbids, creds, priority)
+                .await;
+            if background_batches > 0 && !result.as_ref().is_err_and(unsent) {
+                self.count_background(priority, background_batches).await;
+            }
+            result
         })
     }
 
@@ -214,32 +275,21 @@ impl MixSources for LiveMixSources {
         artist_mbid: &'a str,
     ) -> BoxFuture<'a, Result<Option<TopRecording>, ProviderError>> {
         Box::pin(async move {
-            let key = CacheKey::new(
-                Source::ListenBrainz,
-                &["top_recording", &artist_mbid.to_lowercase()],
-            );
-            let (client, mbid, lender) = (
-                self.client.clone(),
-                artist_mbid.to_owned(),
-                self.lender(user_id),
-            );
-            self.cache
-                .get_or_fetch(
-                    &key,
-                    Policy::LISTENBRAINZ_ARTIST,
-                    PRIORITY,
-                    move |priority| async move {
-                        let creds = lender.credentials().await;
-                        let recordings = client
-                            .artist_top_recordings(&mbid, 1, &creds, priority)
-                            .await?;
-                        Ok(recordings
-                            .into_iter()
-                            .next()
-                            .map_or(Fetched::Missing, Fetched::Found))
-                    },
-                )
-                .await
+            let key = artist_top_recordings_key(artist_mbid);
+            if let Some(cached) = self.cache.peek_fresh::<Vec<TopRecording>>(&key).await {
+                return Ok(cached.and_then(|rows| rows.into_iter().next()));
+            }
+            let creds = self.lender(user_id).credentials().await;
+            let result = self
+                .client
+                .cached_artist_top_recordings(&self.cache, artist_mbid, &creds, PRIORITY)
+                .await;
+            match &result {
+                Ok((_, true)) => self.count_background(PRIORITY, 1).await,
+                Err(error) if !unsent(error) => self.count_background(PRIORITY, 1).await,
+                _ => {}
+            }
+            Ok(result?.0.into_iter().next())
         })
     }
 }
@@ -252,10 +302,10 @@ pub fn live_builder(
     listening: ListeningStore,
     playlists: droppedneedle_catalog::collections::store::playlists::PlaylistStore,
     events: droppedneedle_kernel::events::EventHub,
+    facts: Arc<KeptFacts>,
     switch: Live<ListenBrainzSettings>,
 ) -> Arc<super::mix::PersonalMixBuilder> {
     let db = requests.library.db().clone();
-    let facts = KeptFacts::new(db.clone(), requests.library.clock().clone());
     let sources = Arc::new(LiveMixSources::new(
         providers.listenbrainz.clone(),
         providers.cache.clone(),

@@ -131,12 +131,8 @@
 					}
 				}
 			);
-		} catch {
-			toastStore.show({
-				message: "Couldn't play the album video",
-				type: 'error',
-				duration: TOAST_DURATION
-			});
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't play the album video", { duration: TOAST_DURATION });
 		}
 	}
 
@@ -218,12 +214,8 @@
 			toastStore.show({ message: 'Link removed', type: 'success', duration: TOAST_DURATION });
 			open = false;
 			ondelete(link.album_id);
-		} catch {
-			toastStore.show({
-				message: 'Failed to delete link',
-				type: 'error',
-				duration: TOAST_DURATION
-			});
+		} catch (error) {
+			toastStore.fromError(error, 'Failed to delete link', { duration: TOAST_DURATION });
 		} finally {
 			deleting = false;
 			confirmingDelete = false;
@@ -302,7 +294,7 @@
 				<div class="flex items-center gap-2 mt-4 flex-wrap">
 					{#if tracks.length > 0}
 						<Button
-							variant="accent"
+							variant="primary"
 							size="sm"
 							icon={Play}
 							class="[&_svg]:fill-current"

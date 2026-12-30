@@ -50,8 +50,14 @@
 	);
 
 	const hasJam = $derived(currentJam() !== null || currentInvites().length > 0);
+	let hasHealth = $state(false);
+	const compactWordmark = $derived(hasJam || hasHealth);
 
 	const saveTheme = createThemeSaver();
+	const shortcutKey =
+		typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
+			? '⌘K'
+			: 'Ctrl K';
 
 	// Saved to the account like the theme cards, so the account's theme does not
 	// undo the choice on the next load.
@@ -98,7 +104,11 @@
 >
 	<div class="navbar-start w-auto sm:grow-0" class:grow={!onSearchPage}>
 		<Button variant="ghost" href={withBasePath('/')} class="px-2 sm:px-3" aria-label="Home">
-			{#if onSearchPage}
+			{#if compactWordmark}
+				<!-- collapse wordmark below 440px when Jam or health pill is active -->
+				<Logo label="" class="h-7 text-base-content max-[439px]:hidden" />
+				<Logo variant="icon" label="" class="h-7 text-base-content min-[440px]:hidden" />
+			{:else if onSearchPage}
 				<!-- a narrow phone keeps the search field's room: the mark alone -->
 				<Logo label="" class="h-7 text-base-content max-[359px]:hidden" />
 				<Logo variant="icon" label="" class="h-7 text-base-content min-[360px]:hidden" />
@@ -112,13 +122,24 @@
 		class:hidden={!onSearchPage}
 		class:flex={onSearchPage}
 	>
-		<div class="w-full max-w-2xl">
-			<SearchSuggestions
-				bind:query
-				onSearch={handleSearch}
-				onSelect={handleSelect}
-				id="navbar-suggest"
-			/>
+		<div class="flex w-full max-w-2xl items-center gap-2">
+			<div class="min-w-0 flex-1">
+				<SearchSuggestions
+					bind:query
+					onSearch={handleSearch}
+					onSelect={handleSelect}
+					id="navbar-suggest"
+				/>
+			</div>
+			<Button
+				variant="neutral"
+				size="md"
+				class="hidden shrink-0 sm:inline-flex"
+				aria-label="Open quick jump (Cmd/Ctrl+K or /)"
+				onclick={onsearch}
+			>
+				<kbd class="font-mono text-xs text-muted">{shortcutKey}</kbd>
+			</Button>
 		</div>
 	</div>
 	<div class="navbar-end w-auto gap-1 pr-1 sm:pr-2">
@@ -126,7 +147,7 @@
 			<IconButton label="Search" icon={Search} class="sm:hidden" onclick={onsearch} />
 		{/if}
 		{#if hasJam}<JamButton />{/if}
-		<ServiceHealthIndicator compact={hasJam} />
+		<ServiceHealthIndicator compact={hasJam} bind:active={hasHealth} />
 		<IconButton label={themeLabel} glyph={themeGlyph} onclick={toggleTheme} />
 		<IconButton
 			href={withBasePath('/profile')}

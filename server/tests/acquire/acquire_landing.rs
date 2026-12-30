@@ -35,20 +35,22 @@ use droppedneedle_kernel::runtime_config::{ConfigStore, Crypto};
 use droppedneedle_library::identify::models::LocalTrackFacts;
 use droppedneedle_library::identify::sources::{
     AcoustIdUnavailable, AudioMatches, Edition, EditionPage, EditionQuery, FingerprintSource,
-    HeardFiles, ReleaseHit, ReleaseSource, SourceError,
+    HeardAudio, HeardFiles, HeardFilesDetailed, ReleaseHit, ReleaseSource, SourceError,
 };
 use droppedneedle_library::matching::{CreditedArtist, Release, ReleaseMedium, ReleaseTrack};
 use droppedneedle_library::scan::EffectivePolicy;
 use droppedneedle_library::tags::TagField;
-use droppedneedle_library::tags::save::{TagEdit, save_tags};
+use droppedneedle_library::tags::save::TagEdit;
+use droppedneedle_library::test_support::save_tags;
 use droppedneedle_library::wiring::LibrarySetup;
 use droppedneedle_providers::RequestPriority;
+use droppedneedle_providers::acoustid::AcoustIdEvidence;
 use droppedneedle_providers::musicbrainz::is_valid_mbid;
 use futures_util::future::BoxFuture;
 
 use crate::common::TestPlatform;
 use crate::common::acquire::{FixedAlbums, FixedPlugin, save_policy, save_slskd, worker_with};
-use crate::common::auth::{AuthRig, test_principal, with_test_principal};
+use crate::common::auth::{test_principal, with_test_principal};
 use crate::common::bundles::acquire_serving;
 use crate::common::library::TestSql as _;
 use crate::common::library::{every_priority, library_at};
@@ -66,6 +68,222 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
+/// Copy `fixture_name` to `dir/name` (creating `dir`) and save `edits`.
+fn plant_tagged_fixture(dir: &Path, name: &str, fixture_name: &str, edits: &[TagEdit]) -> PathBuf {
+    std::fs::create_dir_all(dir).expect("download dir");
+    let path = dir.join(name);
+    std::fs::copy(fixture(fixture_name), &path).expect("copy fixture");
+    save_tags(&path, edits).expect("save tags");
+    path
+}
+
+/// Scratch landing harness: one `AcquireDb` (with `u-ada`), `ConfigStore`,
+/// `TestPlatform`, `LibrarySetup`, optional default library root, and
+/// `downloads` directory.
+struct LandingRig {
+    db: AcquireDb,
+    dir: PathBuf,
+    platform: droppedneedle_kernel::platform::Platform,
+    library: LibrarySetup,
+    music: PathBuf,
+    downloads: PathBuf,
+    root_id: Option<String>,
+}
+
+struct LandingRigBuilder {
+    db: Option<(AcquireDb, PathBuf)>,
+    user_role: Option<&'static str>,
+    clock: Option<Arc<dyn droppedneedle_kernel::clock::Clock>>,
+    root: Option<(&'static str, &'static str, EffectivePolicy)>,
+    key_byte: u8,
+    fingerprints: Option<Arc<dyn FingerprintSource>>,
+}
+
+impl LandingRigBuilder {
+    fn new() -> Self {
+        Self {
+            db: None,
+            user_role: Some("user"),
+            clock: None,
+            root: Some(("music", "music", EffectivePolicy::Automatic)),
+            key_byte: 7,
+            fingerprints: None,
+        }
+    }
+
+    fn on_db(mut self, db: AcquireDb, dir: PathBuf) -> Self {
+        self.db = Some((db, dir));
+        self
+    }
+
+    fn user_role(mut self, role: &'static str) -> Self {
+        self.user_role = Some(role);
+        self
+    }
+
+    fn clock(mut self, clock: Arc<dyn droppedneedle_kernel::clock::Clock>) -> Self {
+        self.clock = Some(clock);
+        self
+    }
+
+    fn root(mut self, name: &'static str, subdir: &'static str, policy: EffectivePolicy) -> Self {
+        self.root = Some((name, subdir, policy));
+        self
+    }
+
+    fn no_root(mut self) -> Self {
+        self.root = None;
+        self
+    }
+
+    fn key_byte(mut self, byte: u8) -> Self {
+        self.key_byte = byte;
+        self
+    }
+
+    fn fingerprints(mut self, fingerprints: Arc<dyn FingerprintSource>) -> Self {
+        self.fingerprints = Some(fingerprints);
+        self
+    }
+
+    async fn build(self) -> LandingRig {
+        let (db, dir) = match self.db {
+            Some(pair) => pair,
+            None => {
+                let db = AcquireDb::scratch().expect("scratch db");
+                let dir = db.path().parent().expect("scratch dir").to_path_buf();
+                (db, dir)
+            }
+        };
+        if let Some(role) = self.user_role {
+            db.add_user("u-ada", "Ada", role).await.expect("user");
+        }
+        let config = Arc::new(
+            ConfigStore::scratch(
+                &dir,
+                Crypto::from_key_bytes(&[self.key_byte; 32]).expect("key"),
+            )
+            .expect("config"),
+        );
+        let mut builder = TestPlatform::on(db.db(), &dir).settings(config);
+        if let Some(clock) = self.clock {
+            builder = builder.clock(clock);
+        }
+        let platform = builder.build().await;
+        let (mut library, _) = library_at(&platform);
+        if let Some(fingerprints) = self.fingerprints {
+            library.imports.fingerprints = fingerprints;
+        }
+        let (music, root_id) = match self.root {
+            Some((name, subdir, policy)) => {
+                let music = dir.join(subdir);
+                std::fs::create_dir_all(&music).expect("music root");
+                let (root, _) = library
+                    .scans
+                    .add_root(
+                        Some(name.to_owned()),
+                        music.to_string_lossy().into_owned(),
+                        policy,
+                    )
+                    .expect("root adds");
+                (music, Some(root.id))
+            }
+            None => (dir.join("music"), None),
+        };
+        let downloads = dir.join("downloads");
+        LandingRig {
+            db,
+            dir,
+            platform,
+            library,
+            music,
+            downloads,
+            root_id,
+        }
+    }
+}
+
+impl LandingRig {
+    async fn new() -> Self {
+        LandingRigBuilder::new().build().await
+    }
+
+    async fn without_root() -> Self {
+        LandingRigBuilder::new().no_root().build().await
+    }
+
+    async fn with_releases(
+        releases: Vec<Release>,
+    ) -> (Self, droppedneedle_acquire::AcquireSetup, FixedPlugin) {
+        let rig = Self::new().await;
+        let (acquire, fixed) = rig.serving_releases(releases);
+        (rig, acquire, fixed)
+    }
+
+    fn builder() -> LandingRigBuilder {
+        LandingRigBuilder::new()
+    }
+
+    fn add_root(&self, name: &str, subdir: &str, policy: EffectivePolicy) -> PathBuf {
+        let folder = self.dir.join(subdir);
+        std::fs::create_dir_all(&folder).expect("root");
+        self.library
+            .scans
+            .add_root(
+                Some(name.to_owned()),
+                folder.to_string_lossy().into_owned(),
+                policy,
+            )
+            .expect("root adds");
+        folder
+    }
+
+    fn set_import_write_tags(&self, enabled: bool) {
+        use droppedneedle_kernel::runtime_config::secret_sections::TypedLibrary;
+        let mut lib_cfg = (**self
+            .platform
+            .settings
+            .live::<TypedLibrary>()
+            .read()
+            .expect("library settings"))
+        .clone();
+        lib_cfg.import_write_tags = enabled;
+        self.platform
+            .settings
+            .save_secret_blocking(lib_cfg)
+            .expect("save import_write_tags");
+    }
+
+    fn serving(
+        &self,
+        releases: Arc<dyn ReleaseSource>,
+    ) -> (droppedneedle_acquire::AcquireSetup, FixedPlugin) {
+        acquire_serving(
+            &self.platform,
+            &self.library,
+            Arc::new(LibraryLanding::new(&self.library, every_priority(releases))),
+        )
+    }
+
+    fn serving_releases(
+        &self,
+        releases: Vec<Release>,
+    ) -> (droppedneedle_acquire::AcquireSetup, FixedPlugin) {
+        self.serving(Arc::new(Releases(releases)))
+    }
+
+    fn acquire_over(
+        &self,
+        releases: Arc<dyn ReleaseSource>,
+    ) -> droppedneedle_acquire::AcquireSetup {
+        acquire_over(
+            &self.platform,
+            &self.library,
+            Arc::new(LibraryLanding::new(&self.library, every_priority(releases))),
+        )
+    }
+}
+
 /// A landed file: a fixture copy tagged as one track, with no
 /// MusicBrainz ids of its own.
 pub(crate) fn land_file(
@@ -75,9 +293,6 @@ pub(crate) fn land_file(
     title: &str,
     track: u32,
 ) -> PathBuf {
-    std::fs::create_dir_all(dir).expect("download dir");
-    let path = dir.join(name);
-    std::fs::copy(fixture(fixture_name), &path).expect("copy fixture");
     let mut edits = vec![
         TagEdit::new(TagField::Title, vec![title.to_owned()]),
         TagEdit::new(TagField::Artist, vec!["Portishead".to_owned()]),
@@ -94,8 +309,7 @@ pub(crate) fn land_file(
     ] {
         edits.push(TagEdit::new(field, Vec::new()));
     }
-    save_tags(&path, &edits).expect("tags save");
-    path
+    plant_tagged_fixture(dir, name, fixture_name, &edits)
 }
 
 /// Put a zlib-compressed `COMM` frame (frame flags compression and data
@@ -201,30 +415,14 @@ fn new_task(id: &str, group: &str) -> NewTask {
 
 #[tokio::test]
 async fn finished_downloads_land_in_the_library_or_wait_for_review() {
-    let db = AcquireDb::scratch().expect("scratch db");
-    db.add_user("u-ada", "Ada", "user").await.expect("user");
-    let dir = db.path().parent().expect("scratch dir").to_path_buf();
-    let config = Arc::new(
-        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-            .expect("config"),
-    );
-    let platform = TestPlatform::on(db.db(), &dir)
-        .settings(config)
-        .build()
-        .await;
-    let (library, _) = library_at(&platform);
-    let music = dir.join("music");
-    std::fs::create_dir_all(&music).expect("music root");
-    library
-        .scans
-        .add_root(
-            Some("music".to_owned()),
-            music.to_string_lossy().into_owned(),
-            EffectivePolicy::Automatic,
-        )
-        .expect("root adds");
-
-    let downloads = dir.join("downloads");
+    let LandingRig {
+        db: _db,
+        platform,
+        library,
+        music,
+        downloads,
+        ..
+    } = LandingRig::new().await;
     let good = vec![
         land_file(
             &downloads.join("good"),
@@ -429,37 +627,23 @@ async fn finished_downloads_land_in_the_library_or_wait_for_review() {
 /// release on offer, not the blocklisted one again.
 #[tokio::test]
 async fn the_retry_of_a_copy_that_landed_short_takes_another_release() {
-    let db = AcquireDb::scratch().expect("scratch db");
-    db.add_user("u-ada", "Ada", "user").await.expect("user");
-    let dir = db.path().parent().expect("scratch dir").to_path_buf();
-    let config = Arc::new(
-        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-            .expect("config"),
-    );
     let clock = Arc::new(droppedneedle_kernel::test_support::ManualClock::at(
         1_700_000_000_000,
     ));
-    let platform = TestPlatform::on(db.db(), &dir)
+    let LandingRig {
+        db: _db,
+        platform,
+        library,
+        downloads,
+        ..
+    } = LandingRig::builder()
         .clock(Arc::clone(&clock) as Arc<dyn droppedneedle_kernel::clock::Clock>)
-        .settings(config)
         .build()
         .await;
     save_policy(&platform.settings, |policy| {
         policy.max_failover_attempts = 1;
         policy.auto_retry_base_interval_minutes = 1;
     });
-    let (library, _) = library_at(&platform);
-    let music = dir.join("music");
-    std::fs::create_dir_all(&music).expect("music root");
-    library
-        .scans
-        .add_root(
-            Some("music".to_owned()),
-            music.to_string_lossy().into_owned(),
-            EffectivePolicy::Automatic,
-        )
-        .expect("root adds");
-    let downloads = dir.join("downloads");
     // Two of the album's three songs: each import takes its files away, so
     // they are laid down again before every pass.
     let lay_files = || {
@@ -526,37 +710,8 @@ async fn the_retry_of_a_copy_that_landed_short_takes_another_release() {
 /// both: the check's sentence, not the general one.
 #[tokio::test]
 async fn a_blocklisted_source_says_which_check_failed() {
-    let db = AcquireDb::scratch().expect("scratch db");
-    db.add_user("u-ada", "Ada", "user").await.expect("user");
-    let dir = db.path().parent().expect("scratch dir").to_path_buf();
-    let config = Arc::new(
-        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-            .expect("config"),
-    );
-    let platform = TestPlatform::on(db.db(), &dir)
-        .settings(config)
-        .build()
-        .await;
-    let (library, _) = library_at(&platform);
-    let music = dir.join("music");
-    std::fs::create_dir_all(&music).expect("music root");
-    library
-        .scans
-        .add_root(
-            Some("music".to_owned()),
-            music.to_string_lossy().into_owned(),
-            EffectivePolicy::Automatic,
-        )
-        .expect("root adds");
-    let (acquire, fixed) = acquire_serving(
-        &platform,
-        &library,
-        Arc::new(LibraryLanding::new(
-            &library,
-            every_priority(Arc::new(Releases(Vec::new()))),
-        )),
-    );
-    let downloads = dir.join("downloads");
+    let (rig, acquire, fixed) = LandingRig::with_releases(Vec::new()).await;
+    let downloads = rig.downloads.clone();
     std::fs::create_dir_all(downloads.join("job")).expect("job folder");
     let notes = downloads.join("job/notes.txt");
     std::fs::write(&notes, "no music here").expect("notes");
@@ -613,38 +768,23 @@ async fn a_blocklisted_source_says_which_check_failed() {
 /// the blocks.
 #[tokio::test]
 async fn the_retry_of_a_copy_outside_the_quality_range_takes_another_release() {
-    let db = AcquireDb::scratch().expect("scratch db");
-    db.add_user("u-ada", "Ada", "user").await.expect("user");
-    let dir = db.path().parent().expect("scratch dir").to_path_buf();
-    let config = Arc::new(
-        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-            .expect("config"),
-    );
     let clock = Arc::new(droppedneedle_kernel::test_support::ManualClock::at(
         1_700_000_000_000,
     ));
-    let platform = TestPlatform::on(db.db(), &dir)
+    let rig = LandingRig::builder()
         .clock(Arc::clone(&clock) as Arc<dyn droppedneedle_kernel::clock::Clock>)
-        .settings(config)
+        .no_root()
         .build()
         .await;
-    save_policy(&platform.settings, |policy| {
+    save_policy(&rig.platform.settings, |policy| {
         policy.max_failover_attempts = 1;
         policy.auto_retry_base_interval_minutes = 1;
     });
-    let (library, _) = library_at(&platform);
-    let (acquire, fixed) = acquire_serving(
-        &platform,
-        &library,
-        Arc::new(LibraryLanding::new(
-            &library,
-            every_priority(Arc::new(Releases(Vec::new()))),
-        )),
-    );
+    let (acquire, fixed) = rig.serving_releases(Vec::new());
     // Every search offers both releases; both are 192 kbps MP3, outside
     // the default range.
     fixed.offer(&["rel-a", "rel-b"]);
-    let downloads = dir.join("downloads");
+    let downloads = rig.downloads.clone();
     let mp3 = land_file(
         &downloads.join("job"),
         "01.mp3",
@@ -783,30 +923,14 @@ async fn land_with_recording(
     task_id: &'static str,
     second: &str,
 ) -> (droppedneedle_acquire::AcquireSetup, PathBuf, Grounds) {
-    let db = AcquireDb::scratch().expect("scratch db");
-    db.add_user("u-ada", "Ada", "user").await.expect("user");
-    let dir = db.path().parent().expect("scratch dir").to_path_buf();
-    let config = Arc::new(
-        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-            .expect("config"),
-    );
-    let platform = TestPlatform::on(db.db(), &dir)
-        .settings(config)
-        .build()
-        .await;
-    let (library, _) = library_at(&platform);
-    let music = dir.join("music");
-    std::fs::create_dir_all(&music).expect("music root");
-    library
-        .scans
-        .add_root(
-            Some("music".to_owned()),
-            music.to_string_lossy().into_owned(),
-            EffectivePolicy::Automatic,
-        )
-        .expect("root adds");
-
-    let downloads = dir.join("downloads");
+    let LandingRig {
+        db,
+        platform,
+        library,
+        music,
+        downloads,
+        ..
+    } = LandingRig::new().await;
     let files = vec![
         land_file(
             &downloads.join("dummy"),
@@ -951,7 +1075,7 @@ async fn landing_name_and_tag_evidence_decides() {
     let ada = &test_principal("u-ada", Role::User, "sess-ada", SessionKind::Standard);
     let (status, body) = held_call(&acquire, "GET", "/api/v3/held", None, ada).await;
     assert_eq!(status, 200, "{case}: {body}");
-    let entry = &body["entries"][0];
+    let entry = &body["items"][0];
     let file = &entry["files"][0];
     assert_eq!(
         file["actions"],
@@ -1010,7 +1134,7 @@ async fn landing_name_and_tag_evidence_decides() {
     assert_eq!(decided[0].0, "held", "{case}: {decided:?}");
     let (status, body) = held_call(&acquire, "GET", "/api/v3/held", None, ada).await;
     assert_eq!(status, 200, "{case}: {body}");
-    let files = body["entries"][0]["files"]
+    let files = body["items"][0]["files"]
         .as_array()
         .cloned()
         .unwrap_or_default();
@@ -1487,40 +1611,22 @@ async fn land_heard(
     source: impl FnOnce(&[Option<u64>]) -> Arc<dyn ReleaseSource>,
     heard: Option<Arc<dyn FingerprintSource>>,
 ) -> (droppedneedle_acquire::AcquireSetup, PathBuf, Grounds) {
-    let db = AcquireDb::scratch().expect("scratch db");
-    db.add_user("u-ada", "Ada", "user").await.expect("user");
-    let dir = db.path().parent().expect("scratch dir").to_path_buf();
-    let config = Arc::new(
-        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-            .expect("config"),
-    );
-    let platform = TestPlatform::on(db.db(), &dir)
-        .settings(config)
-        .build()
-        .await;
-    let (mut library, _) = library_at(&platform);
+    let mut builder = LandingRig::builder();
     if let Some(heard) = heard {
-        library.imports.fingerprints = heard;
+        builder = builder.fingerprints(heard);
     }
-    let music = dir.join("music");
-    std::fs::create_dir_all(&music).expect("music root");
-    library
-        .scans
-        .add_root(
-            Some("music".to_owned()),
-            music.to_string_lossy().into_owned(),
-            EffectivePolicy::Automatic,
-        )
-        .expect("root adds");
-    let downloads_dir = dir.join("downloads");
-    let files = downloads(&downloads_dir);
+    let rig = builder.build().await;
+    let files = downloads(&rig.downloads);
     let lengths: Vec<Option<u64>> = files.iter().map(|path| length_ms(path)).collect();
     let releases = source(&lengths);
-    let (acquire, fixed) = acquire_serving(
-        &platform,
-        &library,
-        Arc::new(LibraryLanding::new(&library, every_priority(releases))),
-    );
+    let (acquire, fixed) = rig.serving(releases);
+    let LandingRig {
+        db,
+        platform,
+        music,
+        downloads: downloads_dir,
+        ..
+    } = rig;
     let task_id = task.id.clone();
     acquire
         .journal
@@ -1731,30 +1837,14 @@ async fn landing_during(
     PathBuf,
     Grounds,
 ) {
-    let db = AcquireDb::scratch().expect("scratch db");
-    db.add_user("u-ada", "Ada", "user").await.expect("user");
-    let dir = db.path().parent().expect("scratch dir").to_path_buf();
-    let config = Arc::new(
-        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-            .expect("config"),
-    );
-    let platform = TestPlatform::on(db.db(), &dir)
-        .settings(config)
-        .build()
-        .await;
-    let (mut library, _) = library_at(&platform);
-    library.imports.fingerprints = outage;
-    let music = dir.join("music");
-    std::fs::create_dir_all(&music).expect("music root");
-    library
-        .scans
-        .add_root(
-            Some("music".to_owned()),
-            music.to_string_lossy().into_owned(),
-            EffectivePolicy::Automatic,
-        )
-        .expect("root adds");
-    let downloads = dir.join("downloads");
+    let LandingRig {
+        db,
+        platform,
+        library,
+        music,
+        downloads,
+        ..
+    } = LandingRig::builder().fingerprints(outage).build().await;
     let files = vec![land_file(
         &downloads.join("job"),
         "01 - Mysterons.flac",
@@ -2067,29 +2157,6 @@ pub(crate) fn files_under(dir: &Path, extension: &str) -> Vec<PathBuf> {
 // answers 404; a discarded file is deleted and leaves the list.
 #[tokio::test]
 async fn held_files_import_as_upgrades_or_discard() {
-    let db = AcquireDb::scratch().expect("scratch db");
-    db.add_user("u-ada", "Ada", "user").await.expect("user");
-    db.add_user("u-bob", "Bob", "user").await.expect("user");
-    let dir = db.path().parent().expect("scratch dir").to_path_buf();
-    let config = Arc::new(
-        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-            .expect("config"),
-    );
-    let platform = TestPlatform::on(db.db(), &dir)
-        .settings(config)
-        .build()
-        .await;
-    let (library, _) = library_at(&platform);
-    let music = dir.join("music");
-    std::fs::create_dir_all(&music).expect("music root");
-    library
-        .scans
-        .add_root(
-            Some("music".to_owned()),
-            music.to_string_lossy().into_owned(),
-            EffectivePolicy::Automatic,
-        )
-        .expect("root adds");
     let release = release(
         GOOD_RELEASE,
         GOOD_GROUP,
@@ -2097,12 +2164,28 @@ async fn held_files_import_as_upgrades_or_discard() {
         &[None, None],
     );
     let first = release.tracks[0].clone();
-    let releases: Arc<dyn ReleaseSource> = Arc::new(Releases(vec![release]));
-    let (acquire, fixed) = acquire_serving(
-        &platform,
-        &library,
-        Arc::new(LibraryLanding::new(&library, every_priority(releases))),
-    );
+    let (rig, acquire, fixed) = LandingRig::with_releases(vec![release]).await;
+    rig.db.add_user("u-bob", "Bob", "user").await.expect("user");
+    // Cid never chose a display name, so their name stays private.
+    rig.db.add_user("u-cid", "Cid", "user").await.expect("user");
+    rig.db
+        .write("test.names", |tx| {
+            tx.execute(
+                "UPDATE auth_users SET display_name_chosen = 1 WHERE id IN ('u-ada', 'u-bob')",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("names");
+    let LandingRig {
+        db: _db,
+        dir,
+        platform: _platform,
+        library: _library,
+        music,
+        ..
+    } = rig;
     let worker = |paths: Vec<PathBuf>| {
         fixed.serve(&dir.join("downloads"), &paths);
         acquire.worker.clone()
@@ -2156,10 +2239,10 @@ async fn held_files_import_as_upgrades_or_discard() {
         .write("test.held", move |tx| {
             let mut ids = Vec::new();
             for (entry, user, path, reason) in [
-                (1, "u-ada", &flac, "fingerprint_mismatch"),
-                (2, "u-bob", &flac, "fingerprint_mismatch"),
+                (1, "u-ada", &flac, "no_better_than_yours"),
+                (2, "u-bob", &flac, "no_better_than_yours"),
                 (1, "u-ada", &spare, "tag_mismatch"),
-                (1, "u-ada", &broken, "fingerprint_mismatch"),
+                (1, "u-ada", &broken, "no_better_than_yours"),
             ] {
                 tx.execute(
                     "INSERT OR IGNORE INTO acquire_held_entries (id, user_id, origin, group_key, \
@@ -2177,11 +2260,61 @@ async fn held_files_import_as_upgrades_or_discard() {
                 )?;
                 ids.push((entry, tx.last_insert_rowid()));
             }
+            // Entries with no files still carry their owner's label.
+            for (id, owner, origin) in [(3, Some("u-cid"), "download"), (4, None, "import_folder")]
+            {
+                tx.execute(
+                    "INSERT INTO acquire_held_entries (id, user_id, origin, group_key, \
+                     release_group_mbid, state, created_at, expires_at) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, 'held', 1, \
+                             CASE WHEN ?3 = 'import_folder' THEN NULL ELSE 2 END)",
+                    rusqlite::params![id, owner, origin, format!("album:{GOOD_GROUP}"), GOOD_GROUP],
+                )?;
+            }
             Ok(ids)
         })
         .await
         .expect("held rows");
     let ada = &test_principal("u-ada", Role::User, "sess-ada", SessionKind::Standard);
+    let admin = &test_principal("u-root", Role::Admin, "sess-root", SessionKind::Standard);
+    let (status, body) = held_call(&acquire, "GET", "/api/v3/held?all=true", None, admin).await;
+    assert_eq!(status, 200, "{body}");
+    let entries = body["items"].as_array().expect("items");
+    let bob = entries
+        .iter()
+        .find(|entry| entry["id"] == 2)
+        .expect("bobs entry");
+    assert_eq!(bob["user_id"], "u-bob", "{body}");
+    assert_eq!(bob["user_name"], "Bob", "{body}");
+    let own = entries
+        .iter()
+        .find(|entry| entry["id"] == 1)
+        .expect("adas entry");
+    assert_eq!(own["user_id"], "u-ada", "{body}");
+    assert_eq!(own["user_name"], "Ada", "{body}");
+    let private = entries
+        .iter()
+        .find(|entry| entry["id"] == 3)
+        .expect("cids entry");
+    assert_eq!(private["user_id"], "u-cid", "{body}");
+    assert_eq!(private["user_name"], "No display name", "{body}");
+    let import_folder = entries
+        .iter()
+        .find(|entry| entry["id"] == 4)
+        .expect("import folder entry");
+    assert!(import_folder["user_id"].is_null(), "{body}");
+    assert!(import_folder["user_name"].is_null(), "{body}");
+    let (status, body) = held_call(&acquire, "GET", "/api/v3/held?all=true", None, ada).await;
+    assert_eq!(status, 200, "{body}");
+    let ada_entries = body["items"].as_array().expect("items");
+    assert_eq!(
+        ada_entries.len(),
+        1,
+        "non-admin ?all=true stays scoped: {body}"
+    );
+    assert_eq!(ada_entries[0]["id"], 1, "{body}");
+    assert_eq!(ada_entries[0]["user_id"], "u-ada", "{body}");
+    assert_eq!(ada_entries[0]["user_name"], "Ada", "{body}");
     let only = |file: i64| Some(serde_json::json!({ "file_ids": [file] }));
 
     let import = |entry: i64| format!("/api/v3/held/{entry}/import");
@@ -2244,7 +2377,7 @@ async fn held_files_import_as_upgrades_or_discard() {
 
     let (status, body) = held_call(&acquire, "GET", "/api/v3/held", None, ada).await;
     assert_eq!(status, 200);
-    let entries = body["entries"].as_array().cloned().unwrap_or_default();
+    let entries = body["items"].as_array().cloned().unwrap_or_default();
     assert_eq!(entries.len(), 1, "one entry for the album: {body}");
     let left: Vec<i64> = entries[0]["files"]
         .as_array()
@@ -2256,57 +2389,174 @@ async fn held_files_import_as_upgrades_or_discard() {
         })
         .unwrap_or_default();
     assert_eq!(left, vec![seeded[3].1], "{body}");
-}
 
-// Bulk import takes only the files an entry offers Import, Retry or "Use
-// this file" for. A single found only on its album and a file paired with
-// no track stay held, and an entry with nothing it can take is left alone
-// with its reason.
-#[tokio::test]
-async fn bulk_import_takes_only_the_files_it_may() {
-    let db = AcquireDb::scratch().expect("scratch db");
-    db.add_user("u-ada", "Ada", "user").await.expect("user");
-    let dir = db.path().parent().expect("scratch dir").to_path_buf();
-    let config = Arc::new(
-        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-            .expect("config"),
-    );
-    let platform = TestPlatform::on(db.db(), &dir)
-        .settings(config)
+    // Re-check asks AcoustID once and forwards the answer into intake: a
+    // length-vouched replacing file is strictly re-held as
+    // fingerprint_unconfirmed, and the response names that reason.
+    let flac_ms = length_ms(&fixture("flac_full_01.flac"));
+    let recheck_release =
+        crate::acquire_landing::release(GOOD_RELEASE, GOOD_GROUP, &["Mysterons"], &[flac_ms]);
+    let recheck_track = recheck_release.tracks[0].clone();
+    let wrong = "fe000616-c72c-43d4-8cba-a4083e99636b".to_owned();
+    let fingerprints = CountingFingerprints::new(HashMap::from([(String::new(), vec![wrong])]));
+    let recheck_rig = LandingRigBuilder::new()
+        .fingerprints(fingerprints.clone())
         .build()
         .await;
-    let (library, _) = library_at(&platform);
-    let music = dir.join("music");
-    std::fs::create_dir_all(&music).expect("music root");
-    library
-        .scans
-        .add_root(
-            Some("music".to_owned()),
-            music.to_string_lossy().into_owned(),
-            EffectivePolicy::Automatic,
-        )
-        .expect("root adds");
+    let (recheck_acquire, recheck_fixed) = recheck_rig.serving_releases(vec![recheck_release]);
+    let recheck_mp3 = land_file(
+        &recheck_rig.dir.join("downloads/mp3"),
+        "01 - Mysterons.mp3",
+        "mp3_full_01.mp3",
+        "Mysterons",
+        1,
+    );
+    recheck_acquire
+        .journal
+        .run("test.seed", |store| {
+            store.insert_task(&new_task("t-recheck-mp3", GOOD_GROUP), 1.0)
+        })
+        .await
+        .expect("task");
+    recheck_fixed.serve(&recheck_rig.dir.join("downloads"), &[recheck_mp3]);
+    for pass in 1..10 {
+        recheck_acquire.worker.run_once(pass).await;
+        recheck_acquire.worker.wait_for_landings().await;
+        let task = recheck_acquire
+            .journal
+            .read_task("t-recheck-mp3")
+            .await
+            .unwrap()
+            .unwrap();
+        if task.status.is_terminal() {
+            break;
+        }
+    }
+    let recheck_old = recheck_rig
+        .music
+        .join("Portishead/Dummy/0101 Mysterons.mp3");
+    assert!(recheck_old.is_file(), "the mp3 is in the library");
+    let recheck_held_dir = recheck_acquire.held.folders().held.clone();
+    let recheck_flac = land_file(
+        &recheck_held_dir,
+        "recheck.flac",
+        "flac_full_01.flac",
+        "Mysterons",
+        1,
+    );
+    let recheck_name = recheck_flac
+        .file_name()
+        .expect("name")
+        .to_string_lossy()
+        .into_owned();
+    let seconds = flac_ms.map(|ms| ms as f64 / 1000.0);
+    let (recheck_entry, recheck_file): (i64, i64) = recheck_acquire
+        .db
+        .write("test.held", move |tx| {
+            tx.execute(
+                "INSERT INTO acquire_held_entries (id, user_id, origin, group_key, \
+                 release_group_mbid, state, created_at, expires_at) \
+                 VALUES (1, 'u-ada', 'download', ?1, ?2, 'held', 1, 2)",
+                rusqlite::params![format!("album:{GOOD_GROUP}"), GOOD_GROUP],
+            )?;
+            tx.execute(
+                "INSERT INTO acquire_held_files (entry_id, root, path, original_name, \
+                 release_mbid, release_track_mbid, recording_mbid, track_number, \
+                 disc_number, reason, source, source_task_id, state, created_at, \
+                 duration_seconds, expected_duration_seconds) \
+                 VALUES (1, 'held', ?1, ?1, ?2, ?3, ?4, 1, 1, 'fingerprint_mismatch', \
+                 'soulseek', 't-recheck-mp3', 'held', 1, ?5, ?6)",
+                rusqlite::params![
+                    recheck_name,
+                    GOOD_RELEASE,
+                    recheck_track.id,
+                    recheck_track.recording_id,
+                    seconds,
+                    seconds
+                ],
+            )?;
+            Ok((1, tx.last_insert_rowid()))
+        })
+        .await
+        .expect("held row");
+    let ada = &test_principal("u-ada", Role::User, "sess-ada", SessionKind::Standard);
+    let before_recheck = fingerprints.calls();
+    let (status, body) = held_call(
+        &recheck_acquire,
+        "POST",
+        &format!("/api/v3/held/{recheck_entry}/recheck"),
+        Some(serde_json::json!({ "file_ids": [recheck_file] })),
+        ada,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["still_held"], 1, "{body}");
+    assert_eq!(
+        body["message"],
+        format!(
+            "{} {}",
+            Reason::FingerprintUnconfirmed.message(),
+            Reason::FingerprintUnconfirmed.action()
+        ),
+        "{body}"
+    );
+    assert_eq!(
+        fingerprints.calls() - before_recheck,
+        1,
+        "Re-check must ask AcoustID once and forward the answer into intake"
+    );
+    assert!(recheck_old.is_file(), "the library copy stays");
+    let stored: String = recheck_acquire.db.db().one(
+        "SELECT reason FROM acquire_held_files WHERE id = ?1",
+        rusqlite::params![recheck_file],
+    );
+    assert_eq!(stored, "fingerprint_unconfirmed");
+}
+
+// Bulk import takes only the files an entry offers Import or Retry for, and
+// those no better than yours. A single found only on its album and a file
+// paired with no track stay held, and an entry with nothing it can take is
+// left alone with its reason. A file AcoustID does not confirm never replaces
+// a library copy in bulk: it waits for its own "Use this file".
+#[tokio::test]
+async fn bulk_import_takes_only_the_files_it_may() {
     let release = release(
         GOOD_RELEASE,
         GOOD_GROUP,
-        &["Mysterons", "Sour Times"],
-        &[None, None],
+        &["Mysterons", "Sour Times", "Strangers", "Roads", "Glory Box"],
+        &[None, None, None, None, None],
     );
-    let (first, second) = (release.tracks[0].clone(), release.tracks[1].clone());
-    let releases: Arc<dyn ReleaseSource> = Arc::new(Releases(vec![release]));
-    let (acquire, fixed) = acquire_serving(
-        &platform,
-        &library,
-        Arc::new(LibraryLanding::new(&library, every_priority(releases))),
+    let (first, second, third, fourth, fifth) = (
+        release.tracks[0].clone(),
+        release.tracks[1].clone(),
+        release.tracks[2].clone(),
+        release.tracks[3].clone(),
+        release.tracks[4].clone(),
     );
+    let (rig, acquire, fixed) = LandingRig::with_releases(vec![release]).await;
+    let LandingRig {
+        db: _db,
+        dir,
+        platform: _platform,
+        library: _library,
+        music,
+        ..
+    } = rig;
 
-    // The library holds an MP3 of the first track.
+    // The library holds MP3s of the first and fourth tracks.
     let mp3 = land_file(
         &dir.join("downloads/mp3"),
         "01 - Mysterons.mp3",
         "mp3_full_01.mp3",
         "Mysterons",
         1,
+    );
+    let roads_mp3 = land_file(
+        &dir.join("downloads/mp3-roads"),
+        "04 - Roads.mp3",
+        "mp3_full_01.mp3",
+        "Roads",
+        4,
     );
     acquire
         .journal
@@ -2315,7 +2565,7 @@ async fn bulk_import_takes_only_the_files_it_may() {
         })
         .await
         .expect("task");
-    fixed.serve(&dir.join("downloads"), &[mp3]);
+    fixed.serve(&dir.join("downloads"), &[mp3, roads_mp3]);
     for pass in 1..10 {
         acquire.worker.run_once(pass).await;
         acquire.worker.wait_for_landings().await;
@@ -2325,12 +2575,18 @@ async fn bulk_import_takes_only_the_files_it_may() {
         }
     }
     assert!(music.join("Portishead/Dummy/0101 Mysterons.mp3").is_file());
+    assert!(music.join("Portishead/Dummy/0104 Roads.mp3").is_file());
 
-    // Entry 1, an upload: a better FLAC of the first track (Import), the
-    // second track found only as its album's (Get it from the album) and a
-    // file paired with no track (Match). Entry 2: only a single found on its
-    // album.
+    // Entry 1, an upload: the third track, which the library lacks (Import),
+    // the second track found only as its album's (Get it from the album) and
+    // a file paired with no track (Match). Entry 2: only a single found on
+    // its album. Entry 3: a better FLAC of the first track, held because
+    // AcoustID heard another recording. Entry 4: two files held for
+    // AcoustID's doubt, one replacing the fourth track and one adding the
+    // second. Entry 5: a replacing file held for AcoustID's doubt plus a
+    // weak-match file adding the fifth track.
     let held_dir = acquire.held.folders().held.clone();
+    land_file(&held_dir, "new.flac", "flac_full_01.flac", "Strangers", 3);
     land_file(&held_dir, "up.flac", "flac_full_01.flac", "Mysterons", 1);
     land_file(
         &held_dir,
@@ -2347,16 +2603,40 @@ async fn bulk_import_takes_only_the_files_it_may() {
         "Sour Times",
         2,
     );
-    let (one, two) = (
-        (first.id.clone(), first.recording_id.clone()),
-        (second.id.clone(), second.recording_id.clone()),
+    land_file(&held_dir, "up-roads.flac", "flac_full_01.flac", "Roads", 4);
+    land_file(
+        &held_dir,
+        "new-sour.flac",
+        "flac_full_02.flac",
+        "Sour Times",
+        2,
     );
+    land_file(
+        &held_dir,
+        "mixed-up.flac",
+        "flac_full_01.flac",
+        "Mysterons",
+        1,
+    );
+    land_file(
+        &held_dir,
+        "mixed-new.flac",
+        "flac_full_02.flac",
+        "Glory Box",
+        5,
+    );
+    let [one, two, three, four, five] =
+        [(first, 1), (second, 2), (third, 3), (fourth, 4), (fifth, 5)]
+            .map(|(track, position)| (track.id, track.recording_id, position));
     let files: Vec<i64> = acquire
         .db
         .write("test.held", move |tx| {
             for (entry, origin, key) in [
                 (1, "upload", format!("album:{GOOD_GROUP}")),
                 (2, "download", "track:2".to_owned()),
+                (3, "download", "track:1".to_owned()),
+                (4, "download", "track:4".to_owned()),
+                (5, "download", "track:5".to_owned()),
             ] {
                 tx.execute(
                     "INSERT INTO acquire_held_entries (id, user_id, origin, group_key, \
@@ -2367,10 +2647,15 @@ async fn bulk_import_takes_only_the_files_it_may() {
             }
             let mut ids = Vec::new();
             for (entry, path, track, reason) in [
-                (1, "up.flac", Some(&one), "fingerprint_mismatch"),
+                (1, "new.flac", Some(&three), "weak_match"),
                 (1, "single.flac", Some(&two), "album_version_only"),
                 (1, "loose.flac", None, "tag_mismatch"),
                 (2, "other.flac", Some(&two), "album_version_only"),
+                (3, "up.flac", Some(&one), "fingerprint_mismatch"),
+                (4, "up-roads.flac", Some(&four), "fingerprint_unconfirmed"),
+                (4, "new-sour.flac", Some(&two), "fingerprint_unconfirmed"),
+                (5, "mixed-up.flac", Some(&one), "fingerprint_unconfirmed"),
+                (5, "mixed-new.flac", Some(&five), "weak_match"),
             ] {
                 tx.execute(
                     "INSERT INTO acquire_held_files (entry_id, root, path, original_name, \
@@ -2384,7 +2669,7 @@ async fn bulk_import_takes_only_the_files_it_may() {
                         GOOD_RELEASE,
                         track.map(|t| t.0.clone()),
                         track.map(|t| t.1.clone()),
-                        track.map(|_| if path == "up.flac" { 1 } else { 2 }),
+                        track.map(|t| t.2),
                         reason
                     ],
                 )?;
@@ -2400,13 +2685,13 @@ async fn bulk_import_takes_only_the_files_it_may() {
         &acquire,
         "POST",
         "/api/v3/held/bulk",
-        Some(serde_json::json!({ "entry_ids": [1, 2], "action": "import" })),
+        Some(serde_json::json!({ "entry_ids": [1, 2, 3], "action": "import" })),
         ada,
     )
     .await;
     assert_eq!(status, 200, "{body}");
     let results = body["results"].as_array().cloned().unwrap_or_default();
-    assert_eq!(results.len(), 2, "{body}");
+    assert_eq!(results.len(), 3, "{body}");
     assert_eq!(results[0]["status"], "done", "{body}");
     assert_eq!(results[0]["done"]["imported"], 1, "{body}");
     assert_eq!(results[1]["status"], "failed", "{body}");
@@ -2414,7 +2699,13 @@ async fn bulk_import_takes_only_the_files_it_may() {
         results[1]["done"].is_null(),
         "nothing taken from entry 2: {body}"
     );
-    assert!(music.join("Portishead/Dummy/0101 Mysterons.flac").is_file());
+    assert_eq!(results[2]["status"], "failed", "{body}");
+    let (yours, better) = (
+        music.join("Portishead/Dummy/0101 Mysterons.mp3"),
+        music.join("Portishead/Dummy/0101 Mysterons.flac"),
+    );
+    assert!(yours.is_file() && !better.exists(), "your copy stays");
+    assert!(music.join("Portishead/Dummy/0103 Strangers.flac").is_file());
     let second_copies: Vec<String> = acquire.db.db().column(
         "SELECT relative_path FROM local_tracks WHERE availability = 'indexed' \
          AND relative_path LIKE '%Sour Times%'",
@@ -2424,11 +2715,18 @@ async fn bulk_import_takes_only_the_files_it_may() {
 
     let (status, body) = held_call(&acquire, "GET", "/api/v3/held", None, ada).await;
     assert_eq!(status, 200);
-    let mut left: Vec<i64> = body["entries"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let entries = body["items"].as_array().cloned().unwrap_or_default();
+    let entry3 = entries
+        .iter()
+        .find(|entry| entry["id"] == 3)
+        .expect("entry 3");
+    assert_eq!(entry3["bulk_importable"], false, "{body}");
+    let still: Vec<serde_json::Value> = entries
+        .iter()
         .flat_map(|entry| entry["files"].as_array().cloned().unwrap_or_default())
+        .collect();
+    let mut left: Vec<i64> = still
+        .iter()
         .filter_map(|file| file["id"].as_i64())
         .collect();
     left.sort_unstable();
@@ -2436,6 +2734,87 @@ async fn bulk_import_takes_only_the_files_it_may() {
     for name in ["single.flac", "loose.flac", "other.flac"] {
         assert!(held_dir.join(name).is_file(), "{name} kept");
     }
+
+    // An empty body names no files: it must not overrule AcoustID.
+    let (status, body) = held_call(
+        &acquire,
+        "POST",
+        "/api/v3/held/3/import",
+        Some(serde_json::json!({})),
+        ada,
+    )
+    .await;
+    assert_eq!(
+        status, 409,
+        "an empty-body import does not overrule AcoustID: {body}"
+    );
+    assert!(yours.is_file() && !better.exists(), "your copy stays");
+
+    // Its own button replaces the copy.
+    let doubted = still.iter().find(|file| file["original_name"] == "up.flac");
+    assert_eq!(
+        doubted.map(|file| file["reason"].clone()),
+        Some(serde_json::json!("fingerprint_unconfirmed")),
+        "{body}"
+    );
+    assert_eq!(
+        doubted.map(|file| file["actions"].clone()),
+        Some(serde_json::json!(["use_this_file", "recheck"])),
+        "{body}"
+    );
+
+    // A mixed selection does not overrule AcoustID for the doubted file.
+    let (status, body) = held_call(
+        &acquire,
+        "POST",
+        "/api/v3/held/5/import",
+        Some(serde_json::json!({ "file_ids": [files[7], files[8]] })),
+        ada,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["imported"], 1, "{body}");
+    assert_eq!(body["still_held"], 1, "{body}");
+    assert!(
+        yours.is_file() && !better.exists(),
+        "mixed file_ids do not overrule AcoustID"
+    );
+    assert!(music.join("Portishead/Dummy/0105 Glory Box.flac").is_file());
+
+    let (status, body) = held_call(
+        &acquire,
+        "POST",
+        "/api/v3/held/3/import",
+        Some(serde_json::json!({ "file_ids": [files[4]] })),
+        ada,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["imported"], 1, "{body}");
+    assert!(better.is_file() && !yours.exists(), "the file replaced it");
+
+    // Multi-file Use anyway replaces the fourth track and adds the second
+    // in one confirmation.
+    let (status, body) = held_call(
+        &acquire,
+        "POST",
+        "/api/v3/held/4/import",
+        Some(serde_json::json!({ "file_ids": [files[5], files[6]] })),
+        ada,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["imported"], 2, "{body}");
+    assert!(music.join("Portishead/Dummy/0104 Roads.flac").is_file());
+    assert!(
+        !music.join("Portishead/Dummy/0104 Roads.mp3").exists(),
+        "the mp3 left the album folder"
+    );
+    assert!(
+        music
+            .join("Portishead/Dummy/0102 Sour Times.flac")
+            .is_file()
+    );
 }
 
 /// An import a restart cut off after the library took the file: once the
@@ -2446,41 +2825,22 @@ async fn bulk_import_takes_only_the_files_it_may() {
 /// approves it.
 #[tokio::test]
 async fn a_held_import_cut_off_by_a_restart_never_places_its_file_twice() {
-    let db = AcquireDb::scratch().expect("scratch db");
-    db.add_user("u-ada", "Ada", "user").await.expect("user");
-    db.add_user("u-admin", "Admin", "admin")
+    let rig = LandingRig::new().await;
+    rig.db
+        .add_user("u-admin", "Admin", "admin")
         .await
         .expect("admin");
-    db.write("test.restricted", |tx| {
-        tx.execute(
-            "UPDATE auth_users SET library_mode = 'own', adds_need_approval = 1 \
-             WHERE id = 'u-ada'",
-            [],
-        )?;
-        Ok(())
-    })
-    .await
-    .expect("restricted");
-    let dir = db.path().parent().expect("scratch dir").to_path_buf();
-    let config = Arc::new(
-        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-            .expect("config"),
-    );
-    let platform = TestPlatform::on(db.db(), &dir)
-        .settings(config)
-        .build()
-        .await;
-    let (library, _) = library_at(&platform);
-    let music = dir.join("music");
-    std::fs::create_dir_all(&music).expect("music root");
-    library
-        .scans
-        .add_root(
-            Some("music".to_owned()),
-            music.to_string_lossy().into_owned(),
-            EffectivePolicy::Automatic,
-        )
-        .expect("root adds");
+    rig.db
+        .write("test.restricted", |tx| {
+            tx.execute(
+                "UPDATE auth_users SET library_mode = 'own', adds_need_approval = 1 \
+                 WHERE id = 'u-ada'",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("restricted");
     let release = release(
         GOOD_RELEASE,
         GOOD_GROUP,
@@ -2488,12 +2848,14 @@ async fn a_held_import_cut_off_by_a_restart_never_places_its_file_twice() {
         &[None, None],
     );
     let tracks = release.tracks.clone();
-    let releases: Arc<dyn ReleaseSource> = Arc::new(Releases(vec![release]));
-    let acquire = acquire_over(
-        &platform,
-        &library,
-        Arc::new(LibraryLanding::new(&library, every_priority(releases))),
-    );
+    let acquire = rig.acquire_over(Arc::new(Releases(vec![release])));
+    let LandingRig {
+        db: _db,
+        platform: _platform,
+        library: _library,
+        music,
+        ..
+    } = rig;
     let held_dir = acquire.held.folders().held.clone();
     let first = land_file(&held_dir, "first.flac", "flac_full_01.flac", "Mysterons", 1);
     land_file(
@@ -2663,28 +3025,15 @@ impl FingerprintSource for HeldUp {
 /// back, so its buttons are not refused as already being handled.
 #[tokio::test]
 async fn a_held_action_its_request_dropped_still_gives_the_entry_back() {
-    let db = AcquireDb::scratch().expect("scratch db");
-    db.add_user("u-ada", "Ada", "user").await.expect("user");
-    let dir = db.path().parent().expect("scratch dir").to_path_buf();
-    let config = Arc::new(
-        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-            .expect("config"),
-    );
-    let platform = TestPlatform::on(db.db(), &dir)
-        .settings(config)
+    let acoustid = Arc::new(HeldUp::default());
+    let rig = LandingRig::builder()
+        .no_root()
+        .fingerprints(acoustid.clone())
         .build()
         .await;
-    let (mut library, _) = library_at(&platform);
-    let acoustid = Arc::new(HeldUp::default());
-    library.imports.fingerprints = acoustid.clone();
     let release = release(GOOD_RELEASE, GOOD_GROUP, &["Mysterons"], &[None]);
     let track = release.tracks[0].clone();
-    let releases: Arc<dyn ReleaseSource> = Arc::new(Releases(vec![release]));
-    let acquire = acquire_over(
-        &platform,
-        &library,
-        Arc::new(LibraryLanding::new(&library, every_priority(releases))),
-    );
+    let acquire = rig.acquire_over(Arc::new(Releases(vec![release])));
     let held_dir = acquire.held.folders().held.clone();
     land_file(&held_dir, "heard.flac", "flac_full_01.flac", "Mysterons", 1);
     let file: i64 = acquire
@@ -2896,32 +3245,16 @@ fn acquire_over(
     crate::common::bundles::acquire_on(platform, library, landing)
 }
 
-/// A scratch database with the test user, its folder, and the auth rig its
-/// users live on.
-async fn bare_db() -> (AcquireDb, PathBuf, AuthRig) {
-    let auth = AuthRig::new("landing-bare").await;
-    let db = AcquireDb::scratch().expect("scratch db");
-    db.add_user("u-ada", "Ada", "user").await.expect("user");
-    let dir = db.path().parent().expect("scratch dir").to_path_buf();
-    (db, dir, auth)
-}
-
 /// An acquire bundle over a library with no folder, its scratch folder,
-/// and what must live as long as the bundle: the auth rig and the scratch
-/// database.
-async fn bare_acquire() -> (
-    droppedneedle_acquire::AcquireSetup,
-    PathBuf,
-    (AuthRig, AcquireDb),
-) {
-    let (db, dir, auth) = bare_db().await;
-    let platform = TestPlatform::on(db.db(), &dir).build().await;
-    let (library, _) = library_at(&platform);
+/// and the scratch database that must live as long as the bundle.
+async fn bare_acquire() -> (droppedneedle_acquire::AcquireSetup, PathBuf, AcquireDb) {
+    let rig = LandingRig::without_root().await;
     let landing = Arc::new(LibraryLanding::new(
-        &library,
-        library.imports.releases.clone(),
+        &rig.library,
+        rig.library.imports.releases.clone(),
     ));
-    (acquire_over(&platform, &library, landing), dir, (auth, db))
+    let acquire = acquire_over(&rig.platform, &rig.library, landing);
+    (acquire, rig.dir, rig.db)
 }
 
 /// Land `landed` for a fresh task and return the rejection code, if any.
@@ -3195,27 +3528,13 @@ async fn a_landing_waits_while_what_it_reads_does_not_read() {
     // The chosen edition decides what a landing is matched against; while
     // it does not read (a busy database), it is never taken as none.
     let case = "chosen edition";
-    let (db, dir, _auth) = bare_db().await;
-    let config = Arc::new(
-        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-            .expect("config"),
-    );
-    let platform = TestPlatform::on(db.db(), &dir)
-        .settings(config)
-        .build()
-        .await;
-    let (library, _) = library_at(&platform);
-    let music = dir.join("music");
-    std::fs::create_dir_all(&music).expect("music root");
-    library
-        .scans
-        .add_root(
-            Some("music".to_owned()),
-            music.to_string_lossy().into_owned(),
-            EffectivePolicy::Automatic,
-        )
-        .expect("root adds");
-    let mount = dir.join("downloads");
+    let LandingRig {
+        db: _db,
+        platform,
+        library,
+        downloads: mount,
+        ..
+    } = LandingRig::new().await;
     let file = land_file(
         &mount.join("job"),
         "01 - Mysterons.flac",
@@ -3283,27 +3602,17 @@ async fn a_landing_whose_import_finds_the_database_busy_waits_and_lands_next() {
         runtime.db().clone(),
         Arc::new(droppedneedle_kernel::clock::SystemClock),
     );
-    db.add_user("u-ada", "Ada", "user").await.expect("user");
-    let config = Arc::new(
-        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-            .expect("config"),
-    );
-    let platform = TestPlatform::on(runtime.db(), &dir)
-        .settings(config)
+    let LandingRig {
+        db,
+        platform,
+        library,
+        music,
+        downloads: mount,
+        ..
+    } = LandingRig::builder()
+        .on_db(db, dir.to_path_buf())
         .build()
         .await;
-    let (library, _) = library_at(&platform);
-    let music = dir.join("music");
-    std::fs::create_dir_all(&music).expect("music root");
-    library
-        .scans
-        .add_root(
-            Some("music".to_owned()),
-            music.to_string_lossy().into_owned(),
-            EffectivePolicy::Automatic,
-        )
-        .expect("root adds");
-    let mount = dir.join("downloads");
     let file = land_file(
         &mount.join("job"),
         "01 - Mysterons.flac",
@@ -3461,27 +3770,14 @@ async fn a_download_whose_tags_cannot_be_kept_says_so_and_keeps_its_files() {
 /// imports; only a bundle that needs a person stops the landing.
 #[tokio::test]
 async fn a_landing_waits_out_its_own_stopped_publish() {
-    let (db, dir, _auth) = bare_db().await;
-    let config = Arc::new(
-        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-            .expect("config"),
-    );
-    let platform = TestPlatform::on(db.db(), &dir)
-        .settings(config)
-        .build()
-        .await;
-    let (library, _) = library_at(&platform);
-    let music = dir.join("music");
-    std::fs::create_dir_all(&music).expect("music root");
-    library
-        .scans
-        .add_root(
-            Some("music".to_owned()),
-            music.to_string_lossy().into_owned(),
-            EffectivePolicy::Automatic,
-        )
-        .expect("root adds");
-    let mount = dir.join("downloads");
+    let LandingRig {
+        db,
+        platform,
+        library,
+        music,
+        downloads: mount,
+        ..
+    } = LandingRig::new().await;
     let file = land_file(
         &mount.join("job"),
         "01 - Mysterons.flac",
@@ -3564,28 +3860,14 @@ async fn a_landing_waits_out_its_own_stopped_publish() {
 /// without that file, which pairs with no track.
 #[tokio::test]
 async fn a_bonus_file_the_recipe_does_not_list_is_left_out() {
-    let db = AcquireDb::scratch().expect("scratch db");
-    db.add_user("u-ada", "Ada", "user").await.expect("user");
-    let dir = db.path().parent().expect("scratch dir").to_path_buf();
-    let config = Arc::new(
-        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-            .expect("config"),
-    );
-    let platform = TestPlatform::on(db.db(), &dir)
-        .settings(config)
-        .build()
-        .await;
-    let (library, _) = library_at(&platform);
-    let music = dir.join("music");
-    std::fs::create_dir_all(&music).expect("music root");
-    library
-        .scans
-        .add_root(
-            Some("music".to_owned()),
-            music.to_string_lossy().into_owned(),
-            EffectivePolicy::Automatic,
-        )
-        .expect("root adds");
+    let LandingRig {
+        db: _db,
+        dir,
+        platform,
+        library,
+        music,
+        ..
+    } = LandingRig::new().await;
     let job = dir.join("downloads").join("job");
     let titles = &TITLES[..];
     let tracks: Vec<PathBuf> = TITLES
@@ -3673,29 +3955,15 @@ async fn a_bonus_file_the_recipe_does_not_list_is_left_out() {
 #[tokio::test]
 async fn a_quality_waiver_keeps_only_the_pinned_attempts_files() {
     for (pinned, kept) in [(true, true), (false, false)] {
-        let db = AcquireDb::scratch().expect("scratch db");
-        db.add_user("u-ada", "Ada", "user").await.expect("user");
-        let dir = db.path().parent().expect("scratch dir").to_path_buf();
-        let config = Arc::new(
-            ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-                .expect("config"),
-        );
-        let platform = TestPlatform::on(db.db(), &dir)
-            .settings(config)
-            .build()
-            .await;
-        let (library, _) = library_at(&platform);
-        let music = dir.join("music");
-        std::fs::create_dir_all(&music).expect("music root");
-        library
-            .scans
-            .add_root(
-                Some("music".to_owned()),
-                music.to_string_lossy().into_owned(),
-                EffectivePolicy::Automatic,
-            )
-            .expect("root adds");
-        let downloads = dir.join("downloads");
+        let LandingRig {
+            db: _db,
+            dir,
+            platform,
+            library,
+            music,
+            downloads,
+            ..
+        } = LandingRig::new().await;
         let file = land_file(
             &downloads.join("job"),
             "01 - Mysterons.flac",
@@ -3886,13 +4154,7 @@ async fn a_plugin_download_is_confined_to_the_plugins_folders() {
          label = \"Downloads directory\"\n",
     )
     .expect("manifest");
-    let config = Arc::new(
-        ConfigStore::scratch(
-            &dir.join("plugin-config"),
-            Crypto::from_key_bytes(&[7u8; 32]).expect("key"),
-        )
-        .expect("config"),
-    );
+    let config = crate::common::config_store(&dir.join("plugin-config"));
     let launcher = Arc::new(FakeLauncher::new());
     crate::common::migrated_db(&dir.join("library.db"));
     let db = droppedneedle_kernel::db::Db::open_for_tests(&dir.join("library.db")).expect("db");
@@ -4035,27 +4297,14 @@ async fn the_orphan_sweep_keeps_folders_still_needed() {
         let case = "publish";
         const PUBLISHED: &str = "0123456789abcdef0123456789abcdef";
 
-        let db = AcquireDb::scratch().expect("scratch db");
-        let dir = db.path().parent().expect("scratch dir").to_path_buf();
-        let config = Arc::new(
-            ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-                .expect("config"),
-        );
-        let platform = TestPlatform::on(db.db(), &dir)
-            .settings(config)
-            .build()
-            .await;
-        let (library, _) = library_at(&platform);
-        let music = dir.join("music");
-        std::fs::create_dir_all(&music).expect("music root");
-        library
-            .scans
-            .add_root(
-                Some("music".to_owned()),
-                music.to_string_lossy().into_owned(),
-                EffectivePolicy::Automatic,
-            )
-            .expect("root adds");
+        let LandingRig {
+            db: _db,
+            dir,
+            platform,
+            library,
+            music,
+            ..
+        } = LandingRig::new().await;
 
         // A finished job's folder, old enough to be cleaned up.
         let complete = dir.join("complete");
@@ -4137,26 +4386,11 @@ async fn the_orphan_sweep_keeps_folders_still_needed() {
     let case = "kept for a retry";
     const TASK: &str = "0123456789abcdef0123456789abcdee";
 
-    let db = AcquireDb::scratch().expect("scratch db");
-    db.add_user("u-ada", "Ada", "user").await.expect("user");
-    let dir = db.path().parent().expect("scratch dir").to_path_buf();
-    let config = Arc::new(
-        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-            .expect("config"),
-    );
-    let platform = TestPlatform::on(db.db(), &dir)
-        .settings(config)
-        .build()
-        .await;
-    let (library, _) = library_at(&platform);
-    let acquire = acquire_over(
-        &platform,
-        &library,
-        Arc::new(LibraryLanding::new(
-            &library,
-            every_priority(Arc::new(Releases(Vec::new()))),
-        )),
-    );
+    let rig = LandingRig::without_root().await;
+    let acquire = rig.acquire_over(Arc::new(Releases(Vec::new())));
+    let LandingRig {
+        db, dir, platform, ..
+    } = rig;
     let complete = dir.join("complete");
     let job = format!("droppedneedle-{TASK}-0");
     let folder = complete.join(&job);
@@ -4256,33 +4490,18 @@ struct WaitRig {
 async fn wait_rig(unmounted: bool) -> WaitRig {
     use droppedneedle_acquire::downloads::queue::DownloadQueue;
 
-    let db = AcquireDb::scratch().expect("scratch db");
-    db.add_user("u-ada", "Ada", "user").await.expect("user");
-    let dir = db.path().parent().expect("scratch dir").to_path_buf();
-    let config = Arc::new(
-        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-            .expect("config"),
-    );
-    let platform = TestPlatform::on(db.db(), &dir)
-        .settings(config)
-        .build()
-        .await;
-    let (library, _) = library_at(&platform);
-    let music = dir.join("music");
-    std::fs::create_dir_all(&music).expect("music root");
-    library
-        .scans
-        .add_root(
-            Some("music".to_owned()),
-            music.to_string_lossy().into_owned(),
-            EffectivePolicy::Automatic,
-        )
-        .expect("root adds");
+    let LandingRig {
+        db,
+        dir: _dir,
+        platform,
+        library,
+        music,
+        downloads,
+        ..
+    } = LandingRig::new().await;
     if unmounted {
         std::fs::remove_dir(&music).expect("music root unmounted");
     }
-
-    let downloads = dir.join("downloads");
     let files = vec![
         land_file(
             &downloads.join("job"),
@@ -4590,42 +4809,23 @@ async fn downloads_wait_while_the_library_cannot_take_them() {
 async fn a_read_only_archive_folder_does_not_hold_downloads() {
     use std::os::unix::fs::PermissionsExt as _;
 
-    let db = AcquireDb::scratch().expect("scratch db");
-    db.add_user("u-ada", "Ada", "user").await.expect("user");
-    let dir = db.path().parent().expect("scratch dir").to_path_buf();
-    let config = Arc::new(
-        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-            .expect("config"),
-    );
-    let platform = TestPlatform::on(db.db(), &dir)
-        .settings(config)
-        .build()
-        .await;
-    let (library, _) = library_at(&platform);
-    let archive = dir.join("archive");
-    let music = dir.join("music");
-    for (name, folder, policy) in [
-        ("archive", &archive, EffectivePolicy::LocalMetadata),
-        ("music", &music, EffectivePolicy::Automatic),
-    ] {
-        std::fs::create_dir_all(folder).expect("root");
-        library
-            .scans
-            .add_root(
-                Some(name.to_owned()),
-                folder.to_string_lossy().into_owned(),
-                policy,
-            )
-            .expect("root adds");
-    }
+    let rig = LandingRig::without_root().await;
+    let archive = rig.add_root("archive", "archive", EffectivePolicy::LocalMetadata);
+    let music = rig.add_root("music", "music", EffectivePolicy::Automatic);
     std::fs::set_permissions(&archive, std::fs::Permissions::from_mode(0o555))
         .expect("archive read-only");
     let port: Arc<dyn LandingLibrary> = Arc::new(LibraryLanding::new(
-        &library,
+        &rig.library,
         every_priority(Arc::new(Releases(Vec::new()))),
     ));
     assert_eq!(port.import_folder(), Some(music.clone()));
-    let (acquire, fixed) = acquire_serving(&platform, &library, port);
+    let (acquire, fixed) = acquire_serving(&rig.platform, &rig.library, port);
+    let LandingRig {
+        db: _db,
+        dir,
+        platform: _platform,
+        ..
+    } = rig;
     fixed.serve(&dir.join("downloads"), &[]);
     let worker = acquire.worker.clone();
     acquire
@@ -4818,7 +5018,6 @@ struct JoinRig {
     downloads: PathBuf,
     /// Searches and group listings the landing asked MusicBrainz for.
     listed: Arc<std::sync::atomic::AtomicUsize>,
-    _auth: AuthRig,
     _grounds: Grounds,
 }
 
@@ -4861,38 +5060,12 @@ impl ReleaseSource for CountedReleases {
 }
 
 async fn join_rig(releases: Vec<Release>) -> JoinRig {
-    let (db, dir, auth) = bare_db().await;
-    let config = Arc::new(
-        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-            .expect("config"),
-    );
-    let platform = TestPlatform::on(db.db(), &dir)
-        .settings(config)
-        .build()
-        .await;
-    let (library, _) = library_at(&platform);
-    let music = dir.join("music");
-    std::fs::create_dir_all(&music).expect("music root");
-    library
-        .scans
-        .add_root(
-            Some("music".to_owned()),
-            music.to_string_lossy().into_owned(),
-            EffectivePolicy::Automatic,
-        )
-        .expect("root adds");
+    let rig = LandingRig::new().await;
     let listed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let (acquire, fixed) = acquire_serving(
-        &platform,
-        &library,
-        Arc::new(LibraryLanding::new(
-            &library,
-            every_priority(Arc::new(CountedReleases {
-                inner: Releases(releases.clone()),
-                listed: listed.clone(),
-            })),
-        )),
-    );
+    let (acquire, fixed) = rig.serving(Arc::new(CountedReleases {
+        inner: Releases(releases.clone()),
+        listed: listed.clone(),
+    }));
     let targets = Arc::new(droppedneedle_acquire::target::Targets::new(
         acquire.journal.clone(),
         Arc::new(Lookup(releases)),
@@ -4901,13 +5074,12 @@ async fn join_rig(releases: Vec<Release>) -> JoinRig {
     JoinRig {
         acquire,
         fixed,
-        library,
+        library: rig.library,
         targets,
-        music,
-        downloads: dir.join("downloads"),
+        music: rig.music,
+        downloads: rig.downloads,
         listed,
-        _auth: auth,
-        _grounds: (platform, db),
+        _grounds: (rig.platform, rig.db),
     }
 }
 
@@ -5928,22 +6100,25 @@ fn import_alone(
     let path = rig.landed(task_id, release, 1, FIXTURES[1]);
     rig.library
         .imports
-        .import_download(&DownloadImport {
-            task_id: task_id.to_owned(),
-            origin: ImportOrigin::Download,
-            staging: None,
-            release: release.clone(),
-            files: vec![ImportSource {
-                path,
-                track,
-                replaces: Vec::new(),
-                set_aside: false,
-            }],
-            extras: Vec::new(),
-            actor: None,
-            holders: Vec::new(),
-            require_tag_write: false,
-        })
+        .import_download_joined(
+            &DownloadImport {
+                task_id: task_id.to_owned(),
+                origin: ImportOrigin::Download,
+                staging: None,
+                release: release.clone(),
+                files: vec![ImportSource {
+                    path,
+                    track,
+                    replaces: Vec::new(),
+                    set_aside: false,
+                }],
+                extras: Vec::new(),
+                actor: None,
+                holders: Vec::new(),
+                require_tag_write: false,
+            },
+            None,
+        )
         .expect("imported")
 }
 
@@ -6818,7 +6993,7 @@ async fn an_upgrade_adds_no_track_the_library_lacks() {
                 "INSERT INTO acquire_held_files (entry_id, root, path, original_name, \
                  release_mbid, release_track_mbid, recording_mbid, track_number, disc_number, \
                  reason, source, source_task_id, state, created_at) \
-                 VALUES (?1, 'held', ?2, ?2, ?3, ?4, ?5, 1, 1, 'fingerprint_mismatch', \
+                 VALUES (?1, 'held', ?2, ?2, ?3, ?4, ?5, 1, 1, 'no_better_than_yours', \
                  'soulseek', 't-held-settle', 'held', 1)",
                 rusqlite::params![entry, settle_held_name, e5_release, e5_track, e5_recording],
             )?;
@@ -7003,6 +7178,8 @@ async fn a_held_release_track_is_not_given_away() {
                     user_id: "u-ada".to_owned(),
                     approval: false,
                     asked_at: 1,
+                    wants: droppedneedle_library::holdings::Wants::Album,
+                    pressed_at: None,
                 }],
                 sidecars: Vec::new(),
                 require_tag_write: false,
@@ -7776,29 +7953,13 @@ async fn the_album_target_keeps_the_planned_copy_only_for_its_release() {
 // successor, and it is announced once, however often it settles again.
 #[tokio::test]
 async fn a_failed_request_follows_its_retry_to_imported() {
-    let db = AcquireDb::scratch().expect("scratch db");
-    db.add_user("u-ada", "Ada", "user").await.expect("user");
-    let dir = db.path().parent().expect("scratch dir").to_path_buf();
-    let config = Arc::new(
-        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-            .expect("config"),
-    );
-    let platform = TestPlatform::on(db.db(), &dir)
-        .settings(config)
-        .build()
-        .await;
-    let (library, _) = library_at(&platform);
-    let music = dir.join("music");
-    std::fs::create_dir_all(&music).expect("music root");
-    library
-        .scans
-        .add_root(
-            Some("music".to_owned()),
-            music.to_string_lossy().into_owned(),
-            EffectivePolicy::Automatic,
-        )
-        .expect("root adds");
-    let downloads = dir.join("downloads");
+    let LandingRig {
+        db: _db,
+        platform,
+        library,
+        downloads,
+        ..
+    } = LandingRig::new().await;
     let good = vec![
         land_file(
             &downloads.join("good"),
@@ -7987,50 +8148,23 @@ impl SingleRig {
     /// `single_off_ms` is how far the single's length is off the file's;
     /// AcoustID hears `heard` in every file when given.
     async fn new(single_off_ms: u64, heard: Option<&'static str>) -> Self {
-        let db = AcquireDb::scratch().expect("scratch db");
-        db.add_user("u-ada", "Ada", "user").await.expect("user");
-        let dir = db.path().parent().expect("scratch dir").to_path_buf();
-        let config = Arc::new(
-            ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-                .expect("config"),
-        );
-        let platform = TestPlatform::on(db.db(), &dir)
-            .settings(config)
-            .build()
-            .await;
-        let (mut library, _) = library_at(&platform);
+        let mut builder = LandingRig::builder();
         if let Some(heard) = heard {
-            library.imports.fingerprints = Arc::new(HearsEverywhere(heard));
+            builder = builder.fingerprints(Arc::new(HearsEverywhere(heard)));
         }
-        let music = dir.join("music");
-        std::fs::create_dir_all(&music).expect("music root");
-        library
-            .scans
-            .add_root(
-                Some("music".to_owned()),
-                music.to_string_lossy().into_owned(),
-                EffectivePolicy::Automatic,
-            )
-            .expect("root adds");
+        let rig = builder.build().await;
         let length = length_ms(&fixture("flac_full_01.flac")).map(|ms| ms + single_off_ms);
         let mut single = release(SINGLE_RELEASE, SINGLE_GROUP, &["Love Me"], &[length]);
         single.title = "Love Me".to_owned();
         assert_eq!(single.tracks[0].recording_id, SINGLE_RECORDING);
         let album = release(DUMMY_RELEASE, DUMMY_GROUP, &DUMMY_TITLES, &[None; 12]);
         assert_eq!(album.tracks[3].recording_id, DUMMY_LOVE_ME);
-        let acquire = acquire_over(
-            &platform,
-            &library,
-            Arc::new(LibraryLanding::new(
-                &library,
-                every_priority(Arc::new(Releases(vec![single, album]))),
-            )),
-        );
+        let acquire = rig.acquire_over(Arc::new(Releases(vec![single, album])));
         Self {
             acquire,
-            music,
-            downloads: dir.join("downloads"),
-            _grounds: (platform, db),
+            music: rig.music,
+            downloads: rig.downloads,
+            _grounds: (rig.platform, rig.db),
         }
     }
 
@@ -8351,28 +8485,14 @@ async fn a_single_found_only_on_its_album_is_held_then_taken_from_the_album() {
     const RECORDING: &str = "6d0b7a1e-0000-4000-8000-000000000028";
     const REMOTE: &str = "@@music\\Portishead\\Dummy\\04 - Glory Box.flac";
 
-    let db = AcquireDb::scratch().expect("scratch db");
-    db.add_user("u-ada", "Ada", "trusted").await.expect("user");
-    let dir = db.path().parent().expect("scratch dir").to_path_buf();
-    let config = Arc::new(
-        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-            .expect("config"),
-    );
-    let platform = TestPlatform::on(db.db(), &dir)
-        .settings(config)
-        .build()
-        .await;
-    let (library, _) = library_at(&platform);
-    let music = dir.join("music");
-    std::fs::create_dir_all(&music).expect("music root");
-    library
-        .scans
-        .add_root(
-            Some("music".to_owned()),
-            music.to_string_lossy().into_owned(),
-            EffectivePolicy::Automatic,
-        )
-        .expect("root adds");
+    let LandingRig {
+        db: _db,
+        dir,
+        platform,
+        library,
+        music,
+        ..
+    } = LandingRig::builder().user_role("trusted").build().await;
 
     // The album's track, as the peer's folder holds it.
     let downloads = dir.join("slskd");
@@ -8653,29 +8773,15 @@ async fn land_swapped(
     PathBuf,
     Grounds,
 ) {
-    let db = AcquireDb::scratch().expect("scratch db");
-    db.add_user("u-ada", "Ada", "user").await.expect("user");
-    let dir = db.path().parent().expect("scratch dir").to_path_buf();
-    let config = Arc::new(
-        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-            .expect("config"),
-    );
-    let platform = TestPlatform::on(db.db(), &dir)
-        .settings(config)
-        .build()
-        .await;
-    let (library, _) = library_at(&platform);
-    let music = dir.join("music");
-    std::fs::create_dir_all(&music).expect("music root");
-    library
-        .scans
-        .add_root(
-            Some("music".to_owned()),
-            music.to_string_lossy().into_owned(),
-            EffectivePolicy::Automatic,
-        )
-        .expect("root adds");
-    let downloads = dir.join("downloads");
+    let LandingRig {
+        db,
+        dir,
+        platform,
+        library,
+        music,
+        downloads,
+        ..
+    } = LandingRig::new().await;
     let job = downloads.join("job");
     let name = "01 - Mysterons.flac";
     let file = land_file(&job, name, "flac_full_01.flac", "Mysterons", 1);
@@ -8862,6 +8968,38 @@ impl FingerprintSource for Hears {
             })
         })
     }
+
+    fn identify_files_detailed<'a>(
+        &'a self,
+        files: &'a [(String, PathBuf)],
+        _priority: RequestPriority,
+    ) -> BoxFuture<'a, HeardFilesDetailed> {
+        Box::pin(async move {
+            Ok(match &self.0 {
+                Some(recording) => {
+                    let evidence = AcoustIdEvidence {
+                        recording_id: recording.clone(),
+                        title: Some("Heard Song".to_owned()),
+                        artist: Some("Heard Artist".to_owned()),
+                        score: 0.91,
+                    };
+                    files
+                        .iter()
+                        .map(|(id, _)| {
+                            (
+                                id.clone(),
+                                HeardAudio {
+                                    recording_ids: vec![recording.clone()],
+                                    top_evidence: Some(evidence.clone()),
+                                },
+                            )
+                        })
+                        .collect()
+                }
+                None => HashMap::new(),
+            })
+        })
+    }
 }
 
 /// The real library port, whose first `changes` imports find the library
@@ -8960,6 +9098,18 @@ impl LandingLibrary for Shaky {
         self.inner.fingerprints(files, priority)
     }
 
+    fn fingerprints_detailed(
+        &self,
+        files: Vec<(String, PathBuf)>,
+        priority: RequestPriority,
+    ) -> BoxFuture<'_, HeardFilesDetailed> {
+        self.inner.fingerprints_detailed(files, priority)
+    }
+
+    fn acoustid_configured(&self) -> bool {
+        self.inner.acoustid_configured()
+    }
+
     fn group_releases<'a>(
         &'a self,
         group: &'a str,
@@ -8983,7 +9133,13 @@ impl LandingLibrary for Shaky {
     fn placed_sources<'a>(
         &'a self,
         staging: &'a str,
-    ) -> BoxFuture<'a, Result<Option<std::collections::HashSet<String>>, String>> {
+    ) -> BoxFuture<
+        'a,
+        Result<
+            Option<std::collections::HashSet<String>>,
+            droppedneedle_acquire::landing::ports::JournalReadError,
+        >,
+    > {
         self.inner.placed_sources(staging)
     }
 
@@ -9144,18 +9300,8 @@ impl IntakeCase {
             lengths = lengths.iter().map(|ms| ms.map(|ms| ms + 5_000)).collect();
         }
         let e = editions(s, &lengths);
-        let (db, dir, auth) = bare_db().await;
-        let config = Arc::new(
-            ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-                .expect("config"),
-        );
-        let platform = TestPlatform::on(db.db(), &dir)
-            .settings(config)
-            .build()
-            .await;
-        let (mut library, _) = library_at(&platform);
         let recording = e.new.tracks[0].recording_id.clone();
-        library.imports.fingerprints = if row.down {
+        let fingerprints: Arc<dyn FingerprintSource> = if row.down {
             Outage::new(AcoustIdUnavailable::Unreachable)
         } else {
             Arc::new(Hears(
@@ -9163,16 +9309,10 @@ impl IntakeCase {
                     .map(|right| if right { recording } else { mb(s, 3, 9) }),
             ))
         };
-        let music = dir.join("music");
-        std::fs::create_dir_all(&music).expect("music root");
-        library
-            .scans
-            .add_root(
-                Some("music".to_owned()),
-                music.to_string_lossy().into_owned(),
-                EffectivePolicy::Automatic,
-            )
-            .expect("root adds");
+        let rig = LandingRig::builder()
+            .fingerprints(fingerprints)
+            .build()
+            .await;
         let releases = if row.have == Have::Version {
             vec![e.old.clone(), e.new.clone()]
         } else {
@@ -9180,7 +9320,7 @@ impl IntakeCase {
         };
         let port: Arc<dyn LandingLibrary> = Arc::new(Shaky {
             inner: Arc::new(LibraryLanding::new(
-                &library,
+                &rig.library,
                 every_priority(Arc::new(GroupListing(releases.clone()))),
             )),
             changes: row.changes.into(),
@@ -9189,7 +9329,7 @@ impl IntakeCase {
             edition_busy: false,
             busy_once: Default::default(),
         });
-        let (acquire, fixed) = acquire_serving(&platform, &library, port);
+        let (acquire, fixed) = acquire_serving(&rig.platform, &rig.library, port);
         let targets = Arc::new(droppedneedle_acquire::target::Targets::new(
             acquire.journal.clone(),
             Arc::new(Lookup(releases)),
@@ -9198,13 +9338,12 @@ impl IntakeCase {
         let rig = JoinRig {
             acquire,
             fixed,
-            library,
+            library: rig.library,
             targets,
-            music,
-            downloads: dir.join("downloads"),
+            music: rig.music,
+            downloads: rig.downloads,
             listed: Arc::default(),
-            _auth: auth,
-            _grounds: (platform, db),
+            _grounds: (rig.platform, rig.db),
         };
         let sour = copy_rel(s, SOUR_TIMES);
         let source = if row.flagged { "automatic" } else { "manual" };
@@ -9357,6 +9496,14 @@ impl IntakeCase {
             .any(|path| path.to_string_lossy().contains("Mysterons"))
     }
 
+    fn held_evidence(&self) -> (Option<String>, Option<String>, Option<f64>) {
+        self.rig.acquire.db.db().row(
+            "SELECT evidence_title, evidence_artist, evidence_score \
+             FROM acquire_held_files WHERE state = 'held' ORDER BY id DESC LIMIT 1",
+            [],
+        )
+    }
+
     /// Run `row` through `door` and say what became of the file.
     async fn run(&self, row: &Row, door: Door) -> Seen {
         let before = self.mysterons();
@@ -9423,14 +9570,17 @@ impl IntakeCase {
                 intake::Origin::Download {
                     task_id: "t-intake".to_owned(),
                     upgrade: row.upgrade,
+                    picked_by_person: false,
                     staging: None,
                     downloads_folders: None,
+                    held_dir: None,
                 }
             },
             gate: row.gate,
             owner: Some("u-ada".to_owned()),
             holders: Vec::new(),
             sidecars: Vec::new(),
+            forensics: intake::ForensicsPolicy::default(),
         };
         let library = self.rig.acquire.landing.library().clone();
         match intake::place(library.as_ref(), &batch, pairing, None).await {
@@ -9586,7 +9736,7 @@ impl IntakeCase {
             length_ms(&copy).map(|ms| ms as f64 / 1000.0),
             track.length_ms.map(|ms| ms as f64 / 1000.0),
         );
-        let entry: i64 = self
+        let (entry, file_id): (i64, i64) = self
             .rig
             .acquire
             .db
@@ -9616,7 +9766,7 @@ impl IntakeCase {
                         lengths.1
                     ],
                 )?;
-                Ok(entry)
+                Ok((entry, tx.last_insert_rowid()))
             })
             .await
             .expect("held row");
@@ -9626,9 +9776,11 @@ impl IntakeCase {
         };
         let held = &self.rig.acquire.held;
         let acted = if door == Door::HeldRecheck {
-            held.recheck(&viewer, entry, None, "u-ada").await
+            held.recheck(&viewer, entry, Some(vec![file_id]), "u-ada")
+                .await
         } else {
-            held.import(&viewer, entry, None, "u-ada").await
+            held.import(&viewer, entry, Some(vec![file_id]), "u-ada")
+                .await
         };
         if acted.is_ok_and(|acted| acted.held.is_empty()) {
             assert!(!copy.exists(), "an imported held copy is removed");
@@ -9660,7 +9812,8 @@ fn ext(name: &str) -> String {
 // door that produces its gate: a landing for the app's own choice, Match
 // on an upload for a person's album, Import on a held file for a person's
 // file. A file a person imported is never dropped: one no better than
-// theirs stays held and is kept, and importing it again replaces theirs.
+// theirs, or that AcoustID does not confirm, stays held and is kept, and
+// importing it again replaces theirs.
 #[tokio::test]
 async fn one_plan_and_gate_give_one_outcome_through_every_door() {
     use Gate::{Automatic as Auto, PersonChoseAlbum as Album, PersonChoseFile as File};
@@ -9773,7 +9926,11 @@ async fn one_plan_and_gate_give_one_outcome_through_every_door() {
             held_for: Reason::FingerprintMismatch,
             ..owned(MP3, None)
         },
-        [joined, Seen::Held(Reason::FingerprintUnconfirmed), joined],
+        [
+            joined,
+            Seen::Held(Reason::FingerprintUnconfirmed),
+            Seen::Held(Reason::FingerprintUnconfirmed),
+        ],
     ));
     // A person's Match keeps your copy and holds the file saying why.
     rows.extend(by_gate(
@@ -9786,7 +9943,7 @@ async fn one_plan_and_gate_give_one_outcome_through_every_door() {
         [
             Seen::Deferred(Reason::AcoustidUnavailable),
             Seen::Held(Reason::AcoustidUnavailable),
-            joined,
+            Seen::Held(Reason::FingerprintUnconfirmed),
         ],
     ));
     rows.extend(by_gate(
@@ -9798,7 +9955,7 @@ async fn one_plan_and_gate_give_one_outcome_through_every_door() {
         [
             Seen::Held(Reason::FingerprintMismatch),
             Seen::Held(Reason::FingerprintMismatch),
-            joined,
+            Seen::Held(Reason::FingerprintUnconfirmed),
         ],
     ));
     rows.extend(by_gate(
@@ -9808,8 +9965,86 @@ async fn one_plan_and_gate_give_one_outcome_through_every_door() {
             length_agrees: true,
             ..owned(MP3, Some(false))
         },
-        [joined, Seen::AlreadyOwned, joined],
+        [
+            joined,
+            Seen::AlreadyOwned,
+            Seen::Held(Reason::FingerprintUnconfirmed),
+        ],
     ));
+    for (name, reason) in [
+        (
+            "fingerprint unconfirmed, use this file",
+            Reason::FingerprintUnconfirmed,
+        ),
+        (
+            "library unavailable, retry replaces",
+            Reason::LibraryUnavailable,
+        ),
+        ("target occupied, retry replaces", Reason::TargetOccupied),
+    ] {
+        rows.push((
+            name,
+            Row {
+                gate: File,
+                held_for: reason,
+                expect: joined,
+                ..owned(MP3, None)
+            },
+        ));
+    }
+    rows.push((
+        "fingerprint unconfirmed, use this file, version",
+        Row {
+            gate: File,
+            held_for: Reason::FingerprintUnconfirmed,
+            have: Have::Version,
+            heard: Some(false),
+            expect: joined,
+            ..base
+        },
+    ));
+    // A person importing a file held for anything but AcoustID's answer has
+    // not chosen it over their copy: without AcoustID naming the recording
+    // the copy stays, and the file waits for "Use this file".
+    for (name, row) in [
+        ("weak match, no answer", owned(MP3, None)),
+        (
+            "weak match, AcoustID cannot be reached",
+            Row {
+                down: true,
+                ..owned(MP3, None)
+            },
+        ),
+        (
+            "weak match, AcoustID hears another recording",
+            owned(MP3, Some(false)),
+        ),
+        (
+            "weak match, another recording of the same length",
+            Row {
+                length_agrees: true,
+                ..owned(MP3, Some(false))
+            },
+        ),
+        (
+            "weak match, would replace a version",
+            Row {
+                have: Have::Version,
+                heard: Some(false),
+                ..base
+            },
+        ),
+    ] {
+        rows.push((
+            name,
+            Row {
+                gate: File,
+                held_for: Reason::WeakMatch,
+                expect: Seen::Held(Reason::FingerprintUnconfirmed),
+                ..row
+            },
+        ));
+    }
     rows.push((
         "use this file",
         Row {
@@ -9834,6 +10069,7 @@ async fn one_plan_and_gate_give_one_outcome_through_every_door() {
             Row {
                 gate,
                 have: Have::Version,
+                heard: (gate == File).then_some(true),
                 expect: joined,
                 ..base
             },
@@ -9883,6 +10119,20 @@ async fn one_plan_and_gate_give_one_outcome_through_every_door() {
                 let (played, _, starred) = case.rig.history(old);
                 assert_ne!(&played, old, "{name}, through {door:?}: the play moved");
                 assert!(!starred, "{name}, through {door:?}: the star moved");
+            }
+            if *door == Door::HeldImport
+                && row.gate == Gate::PersonChoseFile
+                && row.held_for == Reason::FingerprintMismatch
+                && row.heard == Some(false)
+                && matches!(row.expect, Seen::Held(Reason::FingerprintUnconfirmed))
+            {
+                let (title, artist, score) = case.held_evidence();
+                assert_eq!(title.as_deref(), Some("Heard Song"), "{name}: {door:?}");
+                assert_eq!(artist.as_deref(), Some("Heard Artist"), "{name}: {door:?}");
+                assert!(
+                    (score.unwrap_or(0.0) - 0.91).abs() < 1e-6,
+                    "{name}: {door:?}: {score:?}"
+                );
             }
         }
     }
@@ -10518,25 +10768,14 @@ async fn usenet_cleanup_orphan_pass_sweeps_category_subfolders_safely() {
     const TASK3: &str = "33333333333333333333333333333333";
     const TASK4: &str = "44444444444444444444444444444444";
 
-    let db = AcquireDb::scratch().expect("scratch db");
-    let dir = db.path().parent().expect("scratch dir").to_path_buf();
-    let config = Arc::new(
-        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-            .expect("config"),
-    );
-    let platform = TestPlatform::on(db.db(), &dir)
-        .settings(config)
-        .build()
-        .await;
-    let (library, _) = library_at(&platform);
-    let acquire = acquire_over(
-        &platform,
-        &library,
-        Arc::new(LibraryLanding::new(
-            &library,
-            every_priority(Arc::new(Releases(Vec::new()))),
-        )),
-    );
+    let rig = LandingRig::without_root().await;
+    let acquire = rig.acquire_over(Arc::new(Releases(Vec::new())));
+    let LandingRig {
+        db: _db,
+        dir,
+        platform,
+        ..
+    } = rig;
 
     let complete = dir.join("complete");
     let outside = dir.join("outside");
@@ -10618,28 +10857,13 @@ async fn usenet_cleanup_defers_while_publish_bundle_is_unsettled() {
 
     const TASK: &str = "55555555555555555555555555555555";
 
-    let db = AcquireDb::scratch().expect("scratch db");
-    db.add_user("u-ada", "Ada", "user").await.expect("user");
-    let dir = db.path().parent().expect("scratch dir").to_path_buf();
-    let config = Arc::new(
-        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-            .expect("config"),
-    );
-    let platform = TestPlatform::on(db.db(), &dir)
-        .settings(config)
-        .build()
-        .await;
-    let (library, _) = library_at(&platform);
-    let music = dir.join("music");
-    std::fs::create_dir_all(&music).expect("music root");
-    library
-        .scans
-        .add_root(
-            Some("music".to_owned()),
-            music.to_string_lossy().into_owned(),
-            EffectivePolicy::Automatic,
-        )
-        .expect("root adds");
+    let LandingRig {
+        db,
+        dir,
+        platform,
+        library,
+        ..
+    } = LandingRig::new().await;
 
     let complete = dir.join("complete");
     let job_name = format!("droppedneedle-{TASK}-0");
@@ -10804,28 +11028,13 @@ async fn usenet_cleanup_unheld_copy_failure_preserves_attempt() {
 
     const TASK: &str = "66666666666666666666666666666666";
 
-    let db = AcquireDb::scratch().expect("scratch db");
-    db.add_user("u-ada", "Ada", "user").await.expect("user");
-    let dir = db.path().parent().expect("scratch dir").to_path_buf();
-    let config = Arc::new(
-        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-            .expect("config"),
-    );
-    let platform = TestPlatform::on(db.db(), &dir)
-        .settings(config)
-        .build()
-        .await;
-    let (library, _) = library_at(&platform);
-    let music = dir.join("music");
-    std::fs::create_dir_all(&music).expect("music root");
-    library
-        .scans
-        .add_root(
-            Some("music".to_owned()),
-            music.to_string_lossy().into_owned(),
-            EffectivePolicy::Automatic,
-        )
-        .expect("root adds");
+    let LandingRig {
+        db,
+        dir,
+        platform,
+        library,
+        ..
+    } = LandingRig::new().await;
 
     // Lossy-only policy so the FLAC file triggers `Reason::FormatNotListed`.
     platform
@@ -11105,18 +11314,12 @@ async fn land_credit_case(
     source_fn: impl FnOnce(&[Option<u64>]) -> Arc<dyn ReleaseSource>,
     fingerprints: Option<Arc<dyn FingerprintSource>>,
 ) -> (droppedneedle_acquire::AcquireSetup, PathBuf, Grounds) {
-    let db = AcquireDb::scratch().expect("scratch db");
-    db.add_user("u-ada", "Ada", "user").await.expect("user");
-    let dir = db.path().parent().expect("scratch dir").to_path_buf();
-    let config = Arc::new(
-        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-            .expect("config"),
-    );
-    let platform = TestPlatform::on(db.db(), &dir)
-        .settings(config)
-        .build()
-        .await;
-    save_policy(&platform.settings, |policy| {
+    let mut builder = LandingRig::builder();
+    if let Some(fingerprints) = fingerprints {
+        builder = builder.fingerprints(fingerprints);
+    }
+    let rig = builder.build().await;
+    save_policy(&rig.platform.settings, |policy| {
         policy.quality_min = "low".to_owned();
         policy.quality_max = "lossless".to_owned();
         policy.quality_recipe = droppedneedle_kernel::runtime_config::sections::recipe_for_range(
@@ -11125,29 +11328,17 @@ async fn land_credit_case(
             &[],
         );
     });
-    let (mut library, _) = library_at(&platform);
-    if let Some(fingerprints) = fingerprints {
-        library.imports.fingerprints = fingerprints;
-    }
-    let music = dir.join("music");
-    std::fs::create_dir_all(&music).expect("music root");
-    library
-        .scans
-        .add_root(
-            Some("music".to_owned()),
-            music.to_string_lossy().into_owned(),
-            EffectivePolicy::Automatic,
-        )
-        .expect("root adds");
-    let downloads_dir = dir.join("downloads");
-    let files = files_fn(&downloads_dir);
+    let files = files_fn(&rig.downloads);
     let lengths: Vec<Option<u64>> = files.iter().map(|path| length_ms(path)).collect();
     let releases = source_fn(&lengths);
-    let (acquire, _fixed) = acquire_serving(
-        &platform,
-        &library,
-        Arc::new(LibraryLanding::new(&library, every_priority(releases))),
-    );
+    let (acquire, _fixed) = rig.serving(releases);
+    let LandingRig {
+        db,
+        platform,
+        music,
+        downloads: downloads_dir,
+        ..
+    } = rig;
     let task = NewTask {
         artist_name: artist_name.to_owned(),
         album_title: album_title.to_owned(),
@@ -11738,31 +11929,19 @@ async fn processing_task_never_repolls_slskd_and_scopes_landing_waits_by_attempt
     use droppedneedle_testkit::slskd::{MOCK_API_KEY, MockSlskd};
 
     let mock = MockSlskd::start().await.expect("mock starts");
-    let db = AcquireDb::scratch().expect("scratch db");
-    db.add_user("u-ada", "Ada", "user").await.expect("user");
-    let dir = db.path().parent().expect("scratch dir").to_path_buf();
-    let config = Arc::new(
-        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-            .expect("config"),
-    );
-    let platform = TestPlatform::on(db.db(), &dir)
-        .settings(config.clone())
-        .build()
-        .await;
-    let (mut library, _) = library_at(&platform);
     // Outage::Refused spends landing waits on every pass.
     let outage = Outage::new(AcoustIdUnavailable::Refused);
-    library.imports.fingerprints = outage.clone();
-    let music = dir.join("music");
-    std::fs::create_dir_all(&music).expect("music root");
-    library
-        .scans
-        .add_root(
-            Some("music".to_owned()),
-            music.to_string_lossy().into_owned(),
-            EffectivePolicy::Automatic,
-        )
-        .expect("root adds");
+    let LandingRig {
+        db,
+        dir,
+        platform,
+        library,
+        ..
+    } = LandingRig::builder()
+        .fingerprints(outage.clone())
+        .build()
+        .await;
+    let config = platform.settings.clone();
 
     let slskd_downloads = dir.join("slskd");
     let album_dir = slskd_downloads.join("Dummy");
@@ -11981,28 +12160,15 @@ async fn partial_audio_soulseek_batch_lands_completed_tracks_and_refills_missing
     use droppedneedle_testkit::slskd::{MOCK_API_KEY, MockSlskd};
 
     let mock = MockSlskd::start().await.expect("mock starts");
-    let db = AcquireDb::scratch().expect("scratch db");
-    db.add_user("u-ada", "Ada", "user").await.expect("user");
-    let dir = db.path().parent().expect("scratch dir").to_path_buf();
-    let config = Arc::new(
-        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-            .expect("config"),
-    );
-    let platform = TestPlatform::on(db.db(), &dir)
-        .settings(config.clone())
-        .build()
-        .await;
-    let (library, _) = library_at(&platform);
-    let music = dir.join("music");
-    std::fs::create_dir_all(&music).expect("music root");
-    library
-        .scans
-        .add_root(
-            Some("music".to_owned()),
-            music.to_string_lossy().into_owned(),
-            EffectivePolicy::Automatic,
-        )
-        .expect("root adds");
+    let LandingRig {
+        db,
+        dir,
+        platform,
+        library,
+        music,
+        ..
+    } = LandingRig::new().await;
+    let config = platform.settings.clone();
 
     let slskd_downloads = dir.join("slskd");
     let album_dir = slskd_downloads.join("Dummy");
@@ -12687,7 +12853,13 @@ async fn pinned_equivalent_sibling_defers_on_unreadable_settings_and_holds_on_re
         fn placed_sources<'a>(
             &'a self,
             staging: &'a str,
-        ) -> BoxFuture<'a, Result<Option<std::collections::HashSet<String>>, String>> {
+        ) -> BoxFuture<
+            'a,
+            Result<
+                Option<std::collections::HashSet<String>>,
+                droppedneedle_acquire::landing::ports::JournalReadError,
+            >,
+        > {
             self.0.placed_sources(staging)
         }
     }
@@ -12865,47 +13037,15 @@ async fn pinned_equivalent_sibling_defers_on_unreadable_settings_and_holds_on_re
     // import refuses with ImportError::ReadOnlyTags -> intake holds both files as
     // `not_chosen_edition`, 0 disk imports, 0 failover, 0 quarantine!
     {
-        let (db, dir, _auth) = bare_db().await;
-        let config = Arc::new(
-            ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-                .expect("config"),
-        );
-        let platform = TestPlatform::on(db.db(), &dir)
-            .settings(config)
+        let rig = LandingRig::builder()
+            .root("local-meta", "music-local", EffectivePolicy::LocalMetadata)
             .build()
             .await;
-        crate::common::acquire::review_off(&platform);
-        let mut lib_cfg = (**platform
-            .settings
-            .live::<TypedLibrary>()
-            .read()
-            .expect("library settings"))
-        .clone();
-        lib_cfg.import_write_tags = true;
-        platform
-            .settings
-            .save_secret_blocking(lib_cfg)
-            .expect("save import_write_tags=true");
-        let (library, _) = library_at(&platform);
-        let music = dir.join("music-local");
-        std::fs::create_dir_all(&music).expect("music root");
-        library
-            .scans
-            .add_root(
-                Some("local-meta".to_owned()),
-                music.to_string_lossy().into_owned(),
-                EffectivePolicy::LocalMetadata,
-            )
-            .expect("local metadata root adds");
-        let (acquire, fixed) = acquire_serving(
-            &platform,
-            &library,
-            Arc::new(LibraryLanding::new(
-                &library,
-                every_priority(Arc::new(Releases(vec![digital.clone(), us_cd.clone()]))),
-            )),
-        );
-        let downloads = dir.join("downloads");
+        crate::common::acquire::review_off(&rig.platform);
+        rig.set_import_write_tags(true);
+        let (acquire, fixed) = rig.serving_releases(vec![digital.clone(), us_cd.clone()]);
+        let downloads = rig.downloads.clone();
+        let music = rig.music.clone();
         let files = write_files(&downloads.join("case-c"));
         fixed.serve(&downloads, &files);
         let task = NewTask {
@@ -12975,103 +13115,106 @@ async fn pinned_tracklist_mismatch_holds_only_on_person_pinned_attempt_and_fails
     use droppedneedle_acquire::downloads::store::TaskDetails;
     use droppedneedle_acquire::edition::EditionMode;
 
+    // DB failover/quarantine boundary: pure `PinnedEdition` decision matrix
+    // (person-picked vs automatic) lives in `landing::specs::tests`. Here we
+    // prove that `download_attempts` `SourceHandle { pinned }` persists a
+    // person-pinned hold in `acquire_held_files` while an unpinned failover
+    // attempt rejects without writing `download_quarantine`.
     let lengths = fixture_lengths();
     // Pinned 2-track Deluxe vs landed 1-track Standard (track count differs).
     let deluxe = edition(94, 0, 1, &[&[0, 1]], &lengths);
     let standard = edition(94, 0, 2, &[&[0]], &lengths);
     let rig = join_rig(vec![deluxe.clone(), standard.clone()]).await;
     let tag = |field, value: &str| TagEdit::new(field, vec![value.to_owned()]);
-    let write_standard = |dir: &Path| -> Vec<PathBuf> {
-        std::fs::create_dir_all(dir).expect("dir");
-        let track = &standard.tracks[0];
-        let path = dir.join(format!("01 - {}.flac", track.title));
-        std::fs::copy(fixture(FIXTURES[0]), &path).expect("copy");
-        save_tags(
-            &path,
-            &[
-                tag(TagField::Title, &track.title),
-                tag(TagField::Artist, "Portishead"),
-                tag(TagField::AlbumArtist, "Portishead"),
-                tag(TagField::Album, &standard.title),
-                tag(TagField::TrackNumber, "1"),
-                tag(TagField::DiscNumber, "1"),
-                tag(TagField::MusicBrainzReleaseId, &standard.id),
-                tag(
-                    TagField::MusicBrainzReleaseGroupId,
-                    &standard.release_group_id,
-                ),
-                tag(TagField::MusicBrainzRecordingId, &track.recording_id),
-                tag(TagField::MusicBrainzReleaseTrackId, &track.id),
-            ],
-        )
-        .expect("save standard tags");
-        vec![path]
-    };
-
-    let seed_task = |id: &str, picked: bool, pinned_handle: bool| {
-        let task = NewTask {
-            album_title: deluxe.title.clone(),
-            origin: "user".to_owned(),
-            ..new_task(id, &deluxe.release_group_id)
-        };
-        let details = TaskDetails {
-            release_mbid: Some(deluxe.id.clone()),
-            ..Default::default()
-        };
-        let plan = TaskPlan {
-            release_mbid: Some(deluxe.id.clone()),
-            edition_mode: Some(EditionMode::Pinned),
-            ..TaskPlan::default()
-        };
-        let handle = SourceHandle {
-            pinned: pinned_handle,
-            ..SourceHandle::new(SourceTag::Soulseek)
-        };
-        let handle_json = serde_json::to_string(&handle).expect("handle json");
-        let id = id.to_owned();
-        let journal = rig.acquire.journal.clone();
+    let land_mismatch = |id: &'static str, subdir: &'static str, pinned_handle: bool| {
+        let deluxe = deluxe.clone();
+        let standard = standard.clone();
+        let rig_ref = &rig;
         async move {
-            journal
-                .run("test.seed_mismatch", move |store| {
-                    store.insert_task(&task, 1.0)?;
-                    store.set_task_details(&id, &details, 1.0)?;
-                    store.set_task_plan(&id, &plan, 1.0)?;
-                    if picked {
-                        store.link_candidate(&id, "soulseek", Some("peer"), "j1", 0, true, 1.0)?;
+            let track = &standard.tracks[0];
+            let path = plant_tagged_fixture(
+                &rig_ref.downloads.join(subdir),
+                &format!("01 - {}.flac", track.title),
+                FIXTURES[0],
+                &[
+                    tag(TagField::Title, &track.title),
+                    tag(TagField::Artist, "Portishead"),
+                    tag(TagField::AlbumArtist, "Portishead"),
+                    tag(TagField::Album, &standard.title),
+                    tag(TagField::TrackNumber, "1"),
+                    tag(TagField::DiscNumber, "1"),
+                    tag(TagField::MusicBrainzReleaseId, &standard.id),
+                    tag(
+                        TagField::MusicBrainzReleaseGroupId,
+                        &standard.release_group_id,
+                    ),
+                    tag(TagField::MusicBrainzRecordingId, &track.recording_id),
+                    tag(TagField::MusicBrainzReleaseTrackId, &track.id),
+                ],
+            );
+            let task = NewTask {
+                album_title: deluxe.title.clone(),
+                origin: "user".to_owned(),
+                ..new_task(id, &deluxe.release_group_id)
+            };
+            let details = TaskDetails {
+                release_mbid: Some(deluxe.id.clone()),
+                ..Default::default()
+            };
+            let plan = TaskPlan {
+                release_mbid: Some(deluxe.id.clone()),
+                edition_mode: Some(EditionMode::Pinned),
+                ..TaskPlan::default()
+            };
+            let handle_json = serde_json::to_string(&SourceHandle {
+                pinned: pinned_handle,
+                ..SourceHandle::new(SourceTag::Soulseek)
+            })
+            .expect("handle json");
+            let attempt_id = format!("{id}-a0");
+            rig_ref
+                .acquire
+                .journal
+                .run("test.seed_mismatch", {
+                    let attempt_id = attempt_id.clone();
+                    move |store| {
+                        store.insert_task(&task, 1.0)?;
+                        store.set_task_details(id, &details, 1.0)?;
+                        store.set_task_plan(id, &plan, 1.0)?;
+                        store.link_candidate(id, "soulseek", Some("peer"), "j1", 0, true, 1.0)?;
+                        store.insert_attempt(
+                            &attempt_id,
+                            id,
+                            "soulseek",
+                            0,
+                            "job",
+                            &handle_json,
+                            AttemptState::Acquiring,
+                            1.0,
+                        )
                     }
-                    store.insert_attempt(
-                        &format!("{id}-a0"),
-                        &id,
-                        "soulseek",
-                        0,
-                        "job",
-                        &handle_json,
-                        AttemptState::Acquiring,
-                        1.0,
-                    )
                 })
                 .await
                 .expect("seed mismatch");
+            let row = rig_ref.task(id).await;
+            rig_ref
+                .acquire
+                .landing
+                .land(
+                    &row,
+                    Some(&attempt_id),
+                    Landed {
+                        mounts: vec![rig_ref.downloads.clone().into()],
+                        files: vec![Reported::path(path)],
+                    },
+                    false,
+                )
+                .await
         }
     };
 
-    // Case 1: Person-picked AND attempt_pinned -> holds as NotChosenEdition with local_only = true!
-    seed_task("t-picked-pinned", true, true).await;
-    let files1 = write_standard(&rig.downloads.join("m1"));
-    let row1 = rig.task("t-picked-pinned").await;
-    let rep1 = rig
-        .acquire
-        .landing
-        .land(
-            &row1,
-            Some("t-picked-pinned-a0"),
-            Landed {
-                mounts: vec![rig.downloads.clone().into()],
-                files: files1.into_iter().map(Reported::path).collect(),
-            },
-            false,
-        )
-        .await;
+    // Person-picked AND attempt_pinned -> holds as NotChosenEdition with local_only = true.
+    let rep1 = land_mismatch("t-picked-pinned", "m1", true).await;
     assert!(
         matches!(
             rep1.result,
@@ -13092,24 +13235,9 @@ async fn pinned_tracklist_mismatch_holds_only_on_person_pinned_attempt_and_fails
     );
     assert_eq!(held1, vec!["not_chosen_edition"]);
 
-    // Case 2: Automatic failover after a manual pick (`task.picked_by_person == true`,
-    // `handle.pinned == false`) -> must reject as NotPinnedEdition with quarantine: None.
-    seed_task("t-failover-after-pick", true, false).await;
-    let files2 = write_standard(&rig.downloads.join("m2"));
-    let row2 = rig.task("t-failover-after-pick").await;
-    let rep2 = rig
-        .acquire
-        .landing
-        .land(
-            &row2,
-            Some("t-failover-after-pick-a0"),
-            Landed {
-                mounts: vec![rig.downloads.clone().into()],
-                files: files2.into_iter().map(Reported::path).collect(),
-            },
-            false,
-        )
-        .await;
+    // Automatic failover after a manual pick (`task.picked_by_person == true`,
+    // `handle.pinned == false`) -> rejects as NotPinnedEdition with quarantine: None.
+    let rep2 = land_mismatch("t-failover-after-pick", "m2", false).await;
     assert!(
         matches!(
             rep2.result,
@@ -13122,35 +13250,10 @@ async fn pinned_tracklist_mismatch_holds_only_on_person_pinned_attempt_and_fails
         ),
         "failover attempt after manual pick must reject without quarantine: {rep2:?}"
     );
-
-    // Case 3: Plain automatic download (`picked_by_person == false`) -> rejects without quarantine!
-    seed_task("t-auto-mismatch", false, false).await;
-    let files3 = write_standard(&rig.downloads.join("m3"));
-    let row3 = rig.task("t-auto-mismatch").await;
-    let rep3 = rig
-        .acquire
-        .landing
-        .land(
-            &row3,
-            Some("t-auto-mismatch-a0"),
-            Landed {
-                mounts: vec![rig.downloads.clone().into()],
-                files: files3.into_iter().map(Reported::path).collect(),
-            },
-            false,
-        )
-        .await;
-    assert!(
-        matches!(
-            rep3.result,
-            LandingResult::Rejected(Rejection {
-                code: Reason::NotPinnedEdition,
-                disposition: Disposition::Permanent,
-                quarantine: None,
-                ..
-            })
-        ),
-        "automatic tracklist mismatch must reject without quarantine: {rep3:?}"
+    let quarantine_count: i64 = rig.scalar("SELECT COUNT(*) FROM download_quarantine");
+    assert_eq!(
+        quarantine_count, 0,
+        "pinned mismatch must write zero download_quarantine rows"
     );
 }
 
@@ -13312,22 +13415,25 @@ async fn pinned_sibling_retags_under_fill_missing_management_profile() {
         std::fs::copy(fixture(FIXTURES[0]), &ctrl_file).expect("copy ctrl");
         let imports = rig.library.imports.clone();
         let ctrl_done = tokio::task::spawn_blocking(move || {
-            imports.import_download(&DownloadImport {
-                task_id: "t-ctrl-sp".to_owned(),
-                origin: ImportOrigin::Download,
-                staging: None,
-                release: ctrl_rel,
-                files: vec![ImportSource {
-                    path: ctrl_file,
-                    track: 0,
-                    replaces: Vec::new(),
-                    set_aside: false,
-                }],
-                extras: Vec::new(),
-                actor: None,
-                holders: Vec::new(),
-                require_tag_write: false,
-            })
+            imports.import_download_joined(
+                &DownloadImport {
+                    task_id: "t-ctrl-sp".to_owned(),
+                    origin: ImportOrigin::Download,
+                    staging: None,
+                    release: ctrl_rel,
+                    files: vec![ImportSource {
+                        path: ctrl_file,
+                        track: 0,
+                        replaces: Vec::new(),
+                        set_aside: false,
+                    }],
+                    extras: Vec::new(),
+                    actor: None,
+                    holders: Vec::new(),
+                    require_tag_write: false,
+                },
+                None,
+            )
         })
         .await
         .expect("spawn_blocking")
@@ -13341,17 +13447,16 @@ async fn pinned_sibling_retags_under_fill_missing_management_profile() {
 
     // Prepare landed FLACs tagged as the US CD sibling pressing.
     let dl_dir = rig.downloads.join("fill-missing-retag");
-    std::fs::create_dir_all(&dl_dir).expect("dl dir");
     let tag = |field, value: &str| TagEdit::new(field, vec![value.to_owned()]);
     let files: Vec<PathBuf> = us_cd
         .tracks
         .iter()
         .enumerate()
         .map(|(idx, track)| {
-            let path = dl_dir.join(format!("0{} - {}.flac", idx + 1, track.title));
-            std::fs::copy(fixture(FIXTURES[idx]), &path).expect("copy fixture");
-            save_tags(
-                &path,
+            plant_tagged_fixture(
+                &dl_dir,
+                &format!("0{} - {}.flac", idx + 1, track.title),
+                FIXTURES[idx],
                 &[
                     tag(TagField::Title, &track.title),
                     tag(TagField::Artist, "Portishead"),
@@ -13370,8 +13475,6 @@ async fn pinned_sibling_retags_under_fill_missing_management_profile() {
                     tag(TagField::Media, "CD"),
                 ],
             )
-            .expect("write cd tags");
-            path
         })
         .collect();
 
@@ -13634,35 +13737,13 @@ async fn single_landing_accepts_parent_album_track_across_all_4_proofs_and_retag
     let build_env = |releases: Vec<Release>,
                      merges: HashMap<String, String>,
                      heard: Option<String>| async move {
-        let (db, dir, _auth) = bare_db().await;
-        let config = Arc::new(
-            ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-                .expect("config"),
-        );
-        let platform = TestPlatform::on(db.db(), &dir)
-            .settings(config)
+        let rig = LandingRig::builder()
+            .fingerprints(Arc::new(Hears(heard)))
             .build()
             .await;
-        let (mut library, _) = library_at(&platform);
-        library.imports.fingerprints = Arc::new(Hears(heard));
-        let music = dir.join("music");
-        std::fs::create_dir_all(&music).expect("music root");
-        library
-            .scans
-            .add_root(
-                Some("music".to_owned()),
-                music.to_string_lossy().into_owned(),
-                EffectivePolicy::Automatic,
-            )
-            .expect("root adds");
         let source: Arc<dyn ReleaseSource> = Arc::new(SingleReleases { releases, merges });
-        let (acquire, _) = acquire_serving(
-            &platform,
-            &library,
-            Arc::new(LibraryLanding::new(&library, every_priority(source))),
-        );
-        let downloads = dir.join("downloads");
-        (acquire, music, downloads, platform, db, _auth)
+        let (acquire, _) = rig.serving(source);
+        (acquire, rig.music, rig.downloads, rig.platform, rig.db)
     };
 
     let seed_single_task = |acquire: &AcquireSetup, id: &str, single: &Release| {
@@ -13760,14 +13841,12 @@ async fn single_landing_accepts_parent_album_track_across_all_4_proofs_and_retag
     // Proof 1: Matching recording MBID on Picard-tagged parent album track.
     {
         let (single, parent) = make_pair(101, fixture_ms, true);
-        let (acquire, music, downloads, _platform, _db, _auth) =
+        let (acquire, music, downloads, _platform, _db) =
             build_env(vec![single.clone(), parent.clone()], HashMap::new(), None).await;
-        let dl_dir = downloads.join("Bleeding Heart (2026)");
-        std::fs::create_dir_all(&dl_dir).expect("dl dir");
-        let path = dl_dir.join("03 - Pray.flac");
-        std::fs::copy(fixture(FIXTURES[0]), &path).expect("copy");
-        save_tags(
-            &path,
+        let path = plant_tagged_fixture(
+            &downloads.join("Bleeding Heart (2026)"),
+            "03 - Pray.flac",
+            FIXTURES[0],
             &[
                 tag(TagField::Title, "Pray"),
                 tag(TagField::Artist, "Vana"),
@@ -13787,8 +13866,7 @@ async fn single_landing_accepts_parent_album_track_across_all_4_proofs_and_retag
                 tag(TagField::MusicBrainzReleaseTrackId, &parent.tracks[2].id),
                 tag(TagField::Barcode, "9999999999999"),
             ],
-        )
-        .expect("save tags");
+        );
 
         // Direct matching::find verification: MatchState::Matched, other_album cleared, Retag set.
         let probed = probe_landed(std::slice::from_ref(&path), &[]);
@@ -13847,18 +13925,16 @@ async fn single_landing_accepts_parent_album_track_across_all_4_proofs_and_retag
     {
         let (single, parent) = make_pair(102, fixture_ms + 5_000, false);
         let parent_rec = parent.tracks[2].recording_id.clone();
-        let (acquire, music, downloads, _platform, _db, _auth) = build_env(
+        let (acquire, music, downloads, _platform, _db) = build_env(
             vec![single.clone(), parent.clone()],
             HashMap::new(),
             Some(parent_rec.clone()),
         )
         .await;
-        let dl_dir = downloads.join("Bleeding Heart (2026)");
-        std::fs::create_dir_all(&dl_dir).expect("dl dir");
-        let path = dl_dir.join("03 - Pray.flac");
-        std::fs::copy(fixture(FIXTURES[0]), &path).expect("copy");
-        save_tags(
-            &path,
+        let path = plant_tagged_fixture(
+            &downloads.join("Bleeding Heart (2026)"),
+            "03 - Pray.flac",
+            FIXTURES[0],
             &[
                 tag(TagField::Title, "Pray"),
                 tag(TagField::Artist, "Vana"),
@@ -13876,8 +13952,7 @@ async fn single_landing_accepts_parent_album_track_across_all_4_proofs_and_retag
                 tag(TagField::MusicBrainzReleaseTrackId, &parent.tracks[2].id),
                 tag(TagField::Barcode, "9999999999999"),
             ],
-        )
-        .expect("save tags");
+        );
 
         let row = seed_single_task(&acquire, "t-proof2", &single).await;
         let report = acquire
@@ -13911,18 +13986,16 @@ async fn single_landing_accepts_parent_album_track_across_all_4_proofs_and_retag
             retired_single_rec.clone(),
             single.tracks[0].recording_id.clone(),
         )]);
-        let (acquire, music, downloads, _platform, _db, _auth) = build_env(
+        let (acquire, music, downloads, _platform, _db) = build_env(
             vec![single.clone(), parent.clone()],
             merges,
             Some(retired_single_rec),
         )
         .await;
-        let dl_dir = downloads.join("Bleeding Heart (2026)");
-        std::fs::create_dir_all(&dl_dir).expect("dl dir");
-        let path = dl_dir.join("03 - Pray.flac");
-        std::fs::copy(fixture(FIXTURES[0]), &path).expect("copy");
-        save_tags(
-            &path,
+        let path = plant_tagged_fixture(
+            &downloads.join("Bleeding Heart (2026)"),
+            "03 - Pray.flac",
+            FIXTURES[0],
             &[
                 tag(TagField::Title, "Pray"),
                 tag(TagField::Artist, "Vana"),
@@ -13940,8 +14013,7 @@ async fn single_landing_accepts_parent_album_track_across_all_4_proofs_and_retag
                 tag(TagField::MusicBrainzReleaseTrackId, &parent.tracks[2].id),
                 tag(TagField::Barcode, "9999999999999"),
             ],
-        )
-        .expect("save tags");
+        );
 
         let probed = probe_landed(std::slice::from_ref(&path), &[]);
         let target = Target {
@@ -13992,18 +14064,16 @@ async fn single_landing_accepts_parent_album_track_across_all_4_proofs_and_retag
         single.tracks[0].isrcs.clear();
         let parent_rec = parent.tracks[2].recording_id.clone();
         let unrelated_rec = mb(106, 9, 8);
-        let (acquire, music, downloads, _platform, _db, _auth) = build_env(
+        let (acquire, music, downloads, _platform, _db) = build_env(
             vec![single.clone(), parent.clone()],
             HashMap::new(),
             Some(unrelated_rec),
         )
         .await;
-        let dl_dir = downloads.join("Bleeding Heart (2026)");
-        std::fs::create_dir_all(&dl_dir).expect("dl dir");
-        let path = dl_dir.join("03 - Pray.flac");
-        std::fs::copy(fixture(FIXTURES[0]), &path).expect("copy");
-        save_tags(
-            &path,
+        let path = plant_tagged_fixture(
+            &downloads.join("Bleeding Heart (2026)"),
+            "03 - Pray.flac",
+            FIXTURES[0],
             &[
                 tag(TagField::Title, "Pray"),
                 tag(TagField::Artist, "Vana"),
@@ -14020,8 +14090,7 @@ async fn single_landing_accepts_parent_album_track_across_all_4_proofs_and_retag
                 tag(TagField::MusicBrainzRecordingId, &parent_rec),
                 tag(TagField::MusicBrainzReleaseTrackId, &parent.tracks[2].id),
             ],
-        )
-        .expect("save tags");
+        );
         let row = seed_single_task(&acquire, "t-proof3-neg", &single).await;
         let report = acquire
             .landing
@@ -14051,14 +14120,12 @@ async fn single_landing_accepts_parent_album_track_across_all_4_proofs_and_retag
     // Proof 4: Clean untagged / no-recording-MBID metadata match (title + artist + length within 10s).
     {
         let (single, parent) = make_pair(104, fixture_ms + 2_000, false);
-        let (acquire, music, downloads, _platform, _db, _auth) =
+        let (acquire, music, downloads, _platform, _db) =
             build_env(vec![single.clone(), parent], HashMap::new(), None).await;
-        let dl_dir = downloads.join("Bleeding Heart (2026)");
-        std::fs::create_dir_all(&dl_dir).expect("dl dir");
-        let path = dl_dir.join("03 - Pray.flac");
-        std::fs::copy(fixture(FIXTURES[0]), &path).expect("copy");
-        save_tags(
-            &path,
+        let path = plant_tagged_fixture(
+            &downloads.join("Bleeding Heart (2026)"),
+            "03 - Pray.flac",
+            FIXTURES[0],
             &[
                 tag(TagField::Title, "Pray"),
                 tag(TagField::Artist, "Vana"),
@@ -14073,8 +14140,7 @@ async fn single_landing_accepts_parent_album_track_across_all_4_proofs_and_retag
                 clear(TagField::MusicBrainzReleaseTrackId),
                 tag(TagField::Barcode, "9999999999999"),
             ],
-        )
-        .expect("save tags");
+        );
 
         let row = seed_single_task(&acquire, "t-proof4", &single).await;
         let report = acquire
@@ -14103,7 +14169,6 @@ async fn single_landing_rejects_compilation_and_wrong_song_and_holds_on_readonly
 {
     use droppedneedle_acquire::downloads::store::TaskDetails;
     use droppedneedle_acquire::edition::EditionMode;
-    use droppedneedle_kernel::runtime_config::secret_sections::TypedLibrary;
 
     let lengths = fixture_lengths();
     let fixture_ms = lengths[0].expect("fixture 0 duration");
@@ -14371,11 +14436,12 @@ async fn single_landing_rejects_compilation_and_wrong_song_and_holds_on_readonly
 
         for (task_id, dir_name, edits) in cases {
             seed(task_id).await;
-            let dl_dir = rig.downloads.join(dir_name);
-            std::fs::create_dir_all(&dl_dir).expect("dl dir");
-            let path = dl_dir.join("01 - Track.flac");
-            std::fs::copy(fixture(FIXTURES[0]), &path).expect("copy");
-            save_tags(&path, &edits).expect("save tags");
+            let path = plant_tagged_fixture(
+                &rig.downloads.join(dir_name),
+                "01 - Track.flac",
+                FIXTURES[0],
+                &edits,
+            );
             let row = rig.task(task_id).await;
             let report = rig
                 .acquire
@@ -14410,53 +14476,16 @@ async fn single_landing_rejects_compilation_and_wrong_song_and_holds_on_readonly
     // Case 5: `import_write_tags == false` -> holds as Reason::AlbumVersionOnly with
     // zero failover and zero 7-day quarantine.
     {
-        let (db, dir, _auth) = bare_db().await;
-        let config = Arc::new(
-            ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-                .expect("config"),
-        );
-        let platform = TestPlatform::on(db.db(), &dir)
-            .settings(config)
-            .build()
-            .await;
-        crate::common::acquire::review_off(&platform);
-        let mut lib_cfg = (**platform
-            .settings
-            .live::<TypedLibrary>()
-            .read()
-            .expect("library settings"))
-        .clone();
-        lib_cfg.import_write_tags = false;
-        platform
-            .settings
-            .save_secret_blocking(lib_cfg)
-            .expect("disable import_write_tags");
-        let (library, _) = library_at(&platform);
-        let music = dir.join("music");
-        std::fs::create_dir_all(&music).expect("music");
-        library
-            .scans
-            .add_root(
-                Some("music".to_owned()),
-                music.to_string_lossy().into_owned(),
-                EffectivePolicy::Automatic,
-            )
-            .expect("root");
-        let (acquire, fixed) = acquire_serving(
-            &platform,
-            &library,
-            Arc::new(LibraryLanding::new(
-                &library,
-                every_priority(Arc::new(Releases(all_releases.clone()))),
-            )),
-        );
-        let downloads = dir.join("downloads");
-        let dl_dir = downloads.join("ro-tags");
-        std::fs::create_dir_all(&dl_dir).expect("dl dir");
-        let path = dl_dir.join("02 - Pray.flac");
-        std::fs::copy(fixture(FIXTURES[0]), &path).expect("copy");
-        save_tags(
-            &path,
+        let rig = LandingRig::new().await;
+        crate::common::acquire::review_off(&rig.platform);
+        rig.set_import_write_tags(false);
+        let (acquire, fixed) = rig.serving_releases(all_releases.clone());
+        let downloads = rig.downloads.clone();
+        let music = rig.music.clone();
+        let path = plant_tagged_fixture(
+            &downloads.join("ro-tags"),
+            "02 - Pray.flac",
+            FIXTURES[0],
             &[
                 tag(TagField::Title, "Pray"),
                 tag(TagField::Artist, "Vana"),
@@ -14472,8 +14501,7 @@ async fn single_landing_rejects_compilation_and_wrong_song_and_holds_on_readonly
                 tag(TagField::MusicBrainzRecordingId, &single_rec_id),
                 tag(TagField::MusicBrainzReleaseTrackId, &parent.tracks[1].id),
             ],
-        )
-        .expect("save tags");
+        );
         fixed.serve(&downloads, &[path]);
 
         let task = NewTask {
@@ -14534,53 +14562,19 @@ async fn single_landing_rejects_compilation_and_wrong_song_and_holds_on_readonly
     // -> ImportError::ReadOnlyTags holds as Reason::AlbumVersionOnly, zero imports, zero failover,
     // zero quarantine.
     {
-        let (db, dir, _auth) = bare_db().await;
-        let config = Arc::new(
-            ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-                .expect("config"),
-        );
-        let platform = TestPlatform::on(db.db(), &dir)
-            .settings(config)
+        let rig = LandingRig::builder()
+            .root("music", "music", EffectivePolicy::LocalMetadata)
             .build()
             .await;
-        crate::common::acquire::review_off(&platform);
-        let mut lib_cfg = (**platform
-            .settings
-            .live::<TypedLibrary>()
-            .read()
-            .expect("library settings"))
-        .clone();
-        lib_cfg.import_write_tags = true;
-        platform
-            .settings
-            .save_secret_blocking(lib_cfg)
-            .expect("enable import_write_tags");
-        let (library, _) = library_at(&platform);
-        let music = dir.join("music");
-        std::fs::create_dir_all(&music).expect("music");
-        library
-            .scans
-            .add_root(
-                Some("music".to_owned()),
-                music.to_string_lossy().into_owned(),
-                EffectivePolicy::LocalMetadata,
-            )
-            .expect("root");
-        let (acquire, fixed) = acquire_serving(
-            &platform,
-            &library,
-            Arc::new(LibraryLanding::new(
-                &library,
-                every_priority(Arc::new(Releases(all_releases))),
-            )),
-        );
-        let downloads = dir.join("downloads");
-        let dl_dir = downloads.join("localmeta");
-        std::fs::create_dir_all(&dl_dir).expect("dl dir");
-        let path = dl_dir.join("02 - Pray.flac");
-        std::fs::copy(fixture(FIXTURES[0]), &path).expect("copy");
-        save_tags(
-            &path,
+        crate::common::acquire::review_off(&rig.platform);
+        rig.set_import_write_tags(true);
+        let (acquire, fixed) = rig.serving_releases(all_releases);
+        let downloads = rig.downloads.clone();
+        let music = rig.music.clone();
+        let path = plant_tagged_fixture(
+            &downloads.join("localmeta"),
+            "02 - Pray.flac",
+            FIXTURES[0],
             &[
                 tag(TagField::Title, "Pray"),
                 tag(TagField::Artist, "Vana"),
@@ -14596,8 +14590,7 @@ async fn single_landing_rejects_compilation_and_wrong_song_and_holds_on_readonly
                 tag(TagField::MusicBrainzRecordingId, &single_rec_id),
                 tag(TagField::MusicBrainzReleaseTrackId, &parent.tracks[1].id),
             ],
-        )
-        .expect("save tags");
+        );
         fixed.serve(&downloads, &[path]);
 
         let task = NewTask {
@@ -14665,7 +14658,6 @@ async fn single_landing_pinned_no_duplicate_lookup_and_same_group_safe() {
     use droppedneedle_acquire::landing::matching::{MatchState, find};
     use droppedneedle_acquire::landing::probe::probe_landed;
     use droppedneedle_acquire::landing::specs::Target;
-    use droppedneedle_kernel::runtime_config::secret_sections::TypedLibrary;
     use droppedneedle_library::tags::save::read_document;
     use std::sync::Mutex;
 
@@ -14832,43 +14824,19 @@ async fn single_landing_pinned_no_duplicate_lookup_and_same_group_safe() {
     // (a) EditionMode::Pinned 1-track single lands from parent album, retags as
     // single, seals album_identity, and calls `library.release(parent.id)` only once.
     {
-        let (db, dir, _auth) = bare_db().await;
-        let config = Arc::new(
-            ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-                .expect("config"),
-        );
-        let platform = TestPlatform::on(db.db(), &dir)
-            .settings(config)
-            .build()
-            .await;
-        let (library, _) = library_at(&platform);
-        let music = dir.join("music");
-        std::fs::create_dir_all(&music).expect("music");
-        library
-            .scans
-            .add_root(
-                Some("music".to_owned()),
-                music.to_string_lossy().into_owned(),
-                EffectivePolicy::Automatic,
-            )
-            .expect("root");
+        let rig = LandingRig::new().await;
         let counts = Arc::new(Mutex::new(HashMap::new()));
         let source: Arc<dyn ReleaseSource> = Arc::new(ReleaseCountSource {
             inner: Releases(all_releases.clone()),
             counts: counts.clone(),
         });
-        let (acquire, _) = acquire_serving(
-            &platform,
-            &library,
-            Arc::new(LibraryLanding::new(&library, every_priority(source))),
-        );
-        let downloads = dir.join("downloads");
-        let dl_dir = downloads.join("Bleeding Heart (2026)");
-        std::fs::create_dir_all(&dl_dir).expect("dl dir");
-        let path = dl_dir.join("02 - Pray.flac");
-        std::fs::copy(fixture(FIXTURES[0]), &path).expect("copy");
-        save_tags(
-            &path,
+        let (acquire, _) = rig.serving(source);
+        let downloads = rig.downloads.clone();
+        let music = rig.music.clone();
+        let path = plant_tagged_fixture(
+            &downloads.join("Bleeding Heart (2026)"),
+            "02 - Pray.flac",
+            FIXTURES[0],
             &[
                 tag(TagField::Title, "Pray"),
                 tag(TagField::Artist, "Vana"),
@@ -14885,8 +14853,7 @@ async fn single_landing_pinned_no_duplicate_lookup_and_same_group_safe() {
                 tag(TagField::MusicBrainzReleaseTrackId, &parent.tracks[1].id),
                 tag(TagField::Barcode, "9999999999999"),
             ],
-        )
-        .expect("save tags");
+        );
 
         let task = NewTask {
             id: "t-single-pinned".to_owned(),
@@ -14965,34 +14932,20 @@ async fn single_landing_pinned_no_duplicate_lookup_and_same_group_safe() {
     // be fetched twice and must NOT trigger SingleFromParent.
     // Plus track-artist disagreement check (ALBUMARTIST = Vana, ARTIST = Unrelated Guest).
     {
-        let (db, dir, _auth) = bare_db().await;
-        let config = Arc::new(
-            ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-                .expect("config"),
-        );
-        let platform = TestPlatform::on(db.db(), &dir)
-            .settings(config)
-            .build()
-            .await;
-        let (library, _) = library_at(&platform);
+        let rig = LandingRig::without_root().await;
         let counts = Arc::new(Mutex::new(HashMap::new()));
         let source: Arc<dyn ReleaseSource> = Arc::new(ReleaseCountSource {
             inner: Releases(all_releases.clone()),
             counts: counts.clone(),
         });
-        let (acquire, _) = acquire_serving(
-            &platform,
-            &library,
-            Arc::new(LibraryLanding::new(&library, every_priority(source))),
-        );
-        let downloads = dir.join("downloads");
-        std::fs::create_dir_all(&downloads).expect("dl dir");
+        let (acquire, _) = rig.serving(source);
+        let downloads = rig.downloads.clone();
 
         let unknown_id = mb(107, 9, 99);
-        let unknown_path = downloads.join("unknown-release.flac");
-        std::fs::copy(fixture(FIXTURES[0]), &unknown_path).expect("copy");
-        save_tags(
-            &unknown_path,
+        let unknown_path = plant_tagged_fixture(
+            &downloads,
+            "unknown-release.flac",
+            FIXTURES[0],
             &[
                 tag(TagField::Title, "Pray"),
                 tag(TagField::Artist, "Vana"),
@@ -15003,8 +14956,7 @@ async fn single_landing_pinned_no_duplicate_lookup_and_same_group_safe() {
                 tag(TagField::MusicBrainzReleaseId, &unknown_id),
                 tag(TagField::MusicBrainzRecordingId, &single_rec_id),
             ],
-        )
-        .expect("save unknown tags");
+        );
         let unknown_probed = probe_landed(std::slice::from_ref(&unknown_path), &[]);
         for mode in [EditionMode::AnyOfGroup, EditionMode::Pinned] {
             counts.lock().expect("counts").clear();
@@ -15028,10 +14980,10 @@ async fn single_landing_pinned_no_duplicate_lookup_and_same_group_safe() {
         // Same-group 2-track CD sibling: fetched once by recall(), never re-fetched,
         // and must NOT trigger SingleFromParent even with a qualified ALBUM tag.
         counts.lock().expect("counts").clear();
-        let sibling_path = downloads.join("same-group-2track.flac");
-        std::fs::copy(fixture(FIXTURES[0]), &sibling_path).expect("copy");
-        save_tags(
-            &sibling_path,
+        let sibling_path = plant_tagged_fixture(
+            &downloads,
+            "same-group-2track.flac",
+            FIXTURES[0],
             &[
                 tag(TagField::Title, "Pray"),
                 tag(TagField::Artist, "Vana"),
@@ -15050,8 +15002,7 @@ async fn single_landing_pinned_no_duplicate_lookup_and_same_group_safe() {
                     &single_2track_cd.tracks[0].id,
                 ),
             ],
-        )
-        .expect("save sibling tags");
+        );
         let sibling_probed = probe_landed(std::slice::from_ref(&sibling_path), &[]);
         let target = Target {
             artist_name: "Vana".to_owned(),
@@ -15079,10 +15030,10 @@ async fn single_landing_pinned_no_duplicate_lookup_and_same_group_safe() {
 
         // Split/producer album track: ALBUMARTIST matches Vana, but track ARTIST is
         // an unrelated artist -> must NOT activate SingleFromParent.
-        let split_path = downloads.join("split-artist.flac");
-        std::fs::copy(fixture(FIXTURES[0]), &split_path).expect("copy");
-        save_tags(
-            &split_path,
+        let split_path = plant_tagged_fixture(
+            &downloads,
+            "split-artist.flac",
+            FIXTURES[0],
             &[
                 tag(TagField::Title, "Pray"),
                 tag(TagField::Artist, "Unrelated Guest"),
@@ -15097,8 +15048,7 @@ async fn single_landing_pinned_no_duplicate_lookup_and_same_group_safe() {
                 ),
                 tag(TagField::MusicBrainzRecordingId, &single_rec_id),
             ],
-        )
-        .expect("save split tags");
+        );
         let split_probed = probe_landed(std::slice::from_ref(&split_path), &[]);
         let split_target = Target {
             artist_name: "Vana".to_owned(),
@@ -15125,52 +15075,14 @@ async fn single_landing_pinned_no_duplicate_lookup_and_same_group_safe() {
     // ALBUM tag ("Pray (From the Soundtrack)") under import_write_tags == false
     // must NOT activate SingleFromParent and must NOT hold as AlbumVersionOnly.
     {
-        let (db, dir, _auth) = bare_db().await;
-        let config = Arc::new(
-            ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
-                .expect("config"),
-        );
-        let platform = TestPlatform::on(db.db(), &dir)
-            .settings(config)
-            .build()
-            .await;
-        let mut lib_cfg = (**platform
-            .settings
-            .live::<TypedLibrary>()
-            .read()
-            .expect("library settings"))
-        .clone();
-        lib_cfg.import_write_tags = false;
-        platform
-            .settings
-            .save_secret_blocking(lib_cfg)
-            .expect("disable import_write_tags");
-        let (library, _) = library_at(&platform);
-        let music = dir.join("music");
-        std::fs::create_dir_all(&music).expect("music");
-        library
-            .scans
-            .add_root(
-                Some("music".to_owned()),
-                music.to_string_lossy().into_owned(),
-                EffectivePolicy::Automatic,
-            )
-            .expect("root");
-        let (acquire, _) = acquire_serving(
-            &platform,
-            &library,
-            Arc::new(LibraryLanding::new(
-                &library,
-                every_priority(Arc::new(Releases(all_releases))),
-            )),
-        );
-        let downloads = dir.join("downloads");
-        let dl_dir = downloads.join("Pray (From the Soundtrack)");
-        std::fs::create_dir_all(&dl_dir).expect("dl dir");
-        let path = dl_dir.join("01 - Pray.flac");
-        std::fs::copy(fixture(FIXTURES[0]), &path).expect("copy");
-        save_tags(
-            &path,
+        let rig = LandingRig::new().await;
+        rig.set_import_write_tags(false);
+        let (acquire, _) = rig.serving_releases(all_releases);
+        let downloads = rig.downloads.clone();
+        let path = plant_tagged_fixture(
+            &downloads.join("Pray (From the Soundtrack)"),
+            "01 - Pray.flac",
+            FIXTURES[0],
             &[
                 tag(TagField::Title, "Pray"),
                 tag(TagField::Artist, "Vana"),
@@ -15189,8 +15101,7 @@ async fn single_landing_pinned_no_duplicate_lookup_and_same_group_safe() {
                     &single_1track.tracks[0].id,
                 ),
             ],
-        )
-        .expect("save single tags");
+        );
 
         let probed = probe_landed(std::slice::from_ref(&path), &[]);
         let target = Target {
@@ -15347,14 +15258,16 @@ async fn partial_album_song_lands_without_wrong_track_when_library_edition_lacks
                     pin_task_release: bool,
                     fail_lib_fetch: bool,
                     land_wrong_track: bool| async move {
-        let db = AcquireDb::scratch().expect("scratch db");
-        db.add_user("u-ada", "Ada", "user").await.expect("user");
-        let dir = db.path().parent().expect("scratch dir").to_path_buf();
-        let config = Arc::new(
-            ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[13u8; 32]).expect("key"))
-                .expect("config"),
-        );
-        save_policy(&config, |policy| {
+        let LandingRig {
+            db,
+            platform,
+            library,
+            music,
+            downloads,
+            root_id,
+            ..
+        } = LandingRig::builder().key_byte(13).build().await;
+        save_policy(&platform.settings, |policy| {
             policy.quality_recipe =
                 droppedneedle_kernel::runtime_config::sections::recipe_for_range(
                     "low",
@@ -15362,21 +15275,7 @@ async fn partial_album_song_lands_without_wrong_track_when_library_edition_lacks
                     &[],
                 );
         });
-        let platform = TestPlatform::on(db.db(), &dir)
-            .settings(config)
-            .build()
-            .await;
-        let (library, _) = library_at(&platform);
-        let music = dir.join("music");
-        std::fs::create_dir_all(&music).expect("music");
-        let (root, _) = library
-            .scans
-            .add_root(
-                Some("music".to_owned()),
-                music.to_string_lossy().into_owned(),
-                EffectivePolicy::Automatic,
-            )
-            .expect("root");
+        let root_id = root_id.expect("root id");
 
         // Seed a partially owned library album pinned on LIB_RELEASE (which only has REC_A).
         let lib_file = music
@@ -15387,7 +15286,6 @@ async fn partial_album_song_lands_without_wrong_track_when_library_edition_lacks
         std::fs::copy(fixture("flac_full_01.flac"), &lib_file).unwrap();
         let len_a = length_ms(&lib_file);
 
-        let downloads = dir.join("downloads");
         let dl_file = if land_wrong_track {
             land_file(
                 &downloads,
@@ -15461,7 +15359,6 @@ async fn partial_album_song_lands_without_wrong_track_when_library_edition_lacks
             .expect("tag wrong file");
         }
 
-        let root_id = root.id.clone();
         let lib_path = lib_file.to_string_lossy().into_owned();
         db.write("test.seed_partial_library", move |tx| {
             tx.execute_batch(&format!(
@@ -15590,4 +15487,1254 @@ async fn partial_album_song_lands_without_wrong_track_when_library_edition_lacks
         ),
         "wrong track must still reject strictly as WrongTrack: {wrong:?}"
     );
+}
+
+/// Unmeasured headerless-VBR MP3 duration estimates must not trigger permanent
+/// `Reason::WrongTrack` rejections, false duration-based artist conflicts, or
+/// ISRC/single-from-parent duration vetoes, while genuine measured mismatches
+/// continue to reject strictly.
+#[tokio::test]
+async fn unmeasured_vbr_not_wrong_track_measured_still_rejects() {
+    use droppedneedle_acquire::edition::EditionMode;
+    use droppedneedle_acquire::landing::matching::{
+        FoundRelease, MatchState, MatchSummary, SiblingCheck, SingleFromParent, find,
+    };
+    use droppedneedle_acquire::landing::probe::{LandedFile, Landing};
+    use droppedneedle_acquire::landing::specs::{
+        QualityPolicy, Subject, Target, Verdict, artist_conflict, artist_mismatch_proof,
+        match_specs, run, worst,
+    };
+    use droppedneedle_library::matching::score::match_release;
+    use droppedneedle_library::tags::read::{EditionTags, HeaderInfo};
+    use droppedneedle_library::tags::{AudioFormat, AudioTag};
+
+    let track_rec = mb(98, 3, 1);
+    let track_rt = mb(98, 4, 1);
+    let rel_id = mb(98, 2, 1);
+    let rg_id = mb(98, 1, 1);
+    let artist_id = mb(98, 0, 1);
+
+    let make_release = |artist: &str, title: &str, track_title: &str, length_ms: u64| Release {
+        id: rel_id.clone(),
+        release_group_id: rg_id.clone(),
+        title: title.to_owned(),
+        artists: vec![CreditedArtist {
+            id: artist_id.clone(),
+            name: artist.to_owned(),
+            sort_name: None,
+            join: String::new(),
+            disambiguation: None,
+        }],
+        status: Some("Official".to_owned()),
+        primary_type: Some("Single".to_owned()),
+        media: vec![ReleaseMedium {
+            position: 1,
+            format: Some("Digital Media".to_owned()),
+            title: None,
+            track_count: 1,
+        }],
+        tracks: vec![ReleaseTrack {
+            id: track_rt.clone(),
+            recording_id: track_rec.clone(),
+            title: track_title.to_owned(),
+            artists: vec![CreditedArtist {
+                id: artist_id.clone(),
+                name: artist.to_owned(),
+                sort_name: None,
+                join: String::new(),
+                disambiguation: None,
+            }],
+            disc: 1,
+            position: 1,
+            absolute_position: 1,
+            length_ms: Some(length_ms),
+            isrcs: vec!["USVBR2400001".to_owned()],
+            ..ReleaseTrack::default()
+        }],
+        ..Release::default()
+    };
+
+    let make_file = |artist: &str,
+                     title: &str,
+                     album: &str,
+                     duration_seconds: f64,
+                     duration_measured: bool,
+                     rec: Option<&str>,
+                     isrcs: &[&str]| LandedFile {
+        path: PathBuf::from("01.mp3"),
+        format: AudioFormat::Mp3,
+        tag: AudioTag {
+            title: title.to_owned(),
+            artist: artist.to_owned(),
+            album: album.to_owned(),
+            album_artist: Some(artist.to_owned()),
+            track_number: 1,
+            disc_number: 1,
+            musicbrainz_recording_id: rec.map(str::to_owned),
+            edition: EditionTags {
+                isrcs: isrcs.iter().map(|s| (*s).to_owned()).collect(),
+                ..EditionTags::default()
+            },
+            ..AudioTag::default()
+        },
+        header: HeaderInfo {
+            duration_seconds: Some(duration_seconds),
+            bitrate_kbps: Some(192),
+            duration_measured,
+            ..HeaderInfo::default()
+        },
+        size_bytes: 5_000_000,
+    };
+
+    // 1. `RightTrack` / `wrong_track` (`specs.rs:2085`):
+    //    Unmeasured VBR MP3 with 2x estimated duration (400s vs 200s) is ACCEPTED;
+    //    measured 400s vs 200s is permanently REJECTED as `Reason::WrongTrack`.
+    let release = make_release("Portishead", "Roads", "Roads", 200_000);
+    let track_target = Target {
+        artist_name: "Portishead".to_owned(),
+        album_title: "Roads".to_owned(),
+        release_group_mbid: rg_id.clone(),
+        release_mbid: Some(rel_id.clone()),
+        edition_mode: EditionMode::AnyOfGroup,
+        is_track: true,
+        recording_mbid: Some(track_rec.clone()),
+        track_title: Some("Roads".to_owned()),
+        ..Target::default()
+    };
+
+    let eval_right_track = |duration_measured: bool| {
+        let file = make_file(
+            "Portishead",
+            "Roads",
+            "Roads",
+            400.0,
+            duration_measured,
+            Some(&track_rec),
+            &["USVBR2400001"],
+        );
+        let landing = Landing {
+            audio: vec![file],
+            ..Landing::default()
+        };
+        let local =
+            droppedneedle_acquire::landing::matching::local_album(&landing.audio, &track_target);
+        let scored = match_release(&local, &release, &HashMap::new());
+        let summary = MatchSummary {
+            state: MatchState::Matched,
+            found: Some(FoundRelease {
+                release: release.clone(),
+                scored,
+            }),
+            considered: Vec::new(),
+            owned: OwnedTracks::default(),
+            album_copies: HashMap::new(),
+            set_aside: HashMap::new(),
+            other_album: None,
+            preferred_group: None,
+            sibling_check: SiblingCheck::None,
+            single_from_parent: None,
+        };
+        let policy = QualityPolicy::default();
+        let subject = Subject {
+            target: &track_target,
+            landing: &landing,
+            policy: &policy,
+            matched: Some(&summary),
+            heard: None,
+        };
+        let checks = run(&match_specs(), &subject);
+        worst(&checks).cloned()
+    };
+
+    assert!(
+        eval_right_track(false).is_none(),
+        "unmeasured VBR estimate must not reject as WrongTrack: {:?}",
+        eval_right_track(false)
+    );
+    assert!(
+        matches!(
+            eval_right_track(true),
+            Some(Verdict::Reject(Rejection {
+                code: Reason::WrongTrack,
+                disposition: Disposition::Permanent,
+                ..
+            }))
+        ),
+        "measured 200s mismatch must permanently reject as WrongTrack: {:?}",
+        eval_right_track(true)
+    );
+
+    // 2. `artist_conflict` (`specs.rs:1969`):
+    //    Same track title with different artist tag and 2x duration estimate:
+    //    unmeasured does NOT trigger duration-based conflict; measured DOES.
+    let conflict_for = |measured: bool| {
+        let file = make_file(
+            "Different Artist",
+            "Roads",
+            "Roads",
+            400.0,
+            measured,
+            None,
+            &["USVBR2400001"],
+        );
+        let landing = Landing {
+            audio: vec![file],
+            ..Landing::default()
+        };
+        let album_target = Target {
+            artist_name: "Portishead".to_owned(),
+            album_title: "Roads".to_owned(),
+            release_group_mbid: rg_id.clone(),
+            release_mbid: Some(rel_id.clone()),
+            edition_mode: EditionMode::AnyOfGroup,
+            ..Target::default()
+        };
+        let local =
+            droppedneedle_acquire::landing::matching::local_album(&landing.audio, &album_target);
+        let scored = match_release(&local, &release, &HashMap::new());
+        let pair = scored.pairs.first().cloned().unwrap_or(
+            droppedneedle_library::matching::score::TrackPair {
+                local: 0,
+                track: 0,
+                distance: 0.0,
+                support: droppedneedle_library::matching::score::Support::Description,
+            },
+        );
+        let found = FoundRelease {
+            release: release.clone(),
+            scored,
+        };
+        artist_conflict(&album_target, &landing, &found, &pair)
+    };
+    assert!(
+        conflict_for(false).is_none(),
+        "unmeasured VBR duration must not trigger duration-based artist conflict"
+    );
+    assert!(
+        conflict_for(true).is_some(),
+        "measured duration mismatch must still trigger artist conflict"
+    );
+
+    // 3. `isrc_confirms` via `artist_mismatch_proof` (`specs.rs:1488`):
+    //    Matching ISRC confirms artist mismatch for unmeasured VBR (220s vs 200s,
+    //    >10s LENGTH_GRACE_SECS), while measured 220s vs 200s still fails ISRC
+    //    confirmation even though artist_only_mismatch holds for both.
+    let isrc_release = make_release("The Portishead Experience", "Roads", "Roads", 200_000);
+    let isrc_confirms_for = |measured: bool| {
+        let file = make_file(
+            "Portishead",
+            "Roads",
+            "Roads",
+            220.0,
+            measured,
+            None,
+            &["USVBR2400001"],
+        );
+        let landing = Landing {
+            audio: vec![file],
+            ..Landing::default()
+        };
+        let album_target = Target {
+            artist_name: "The Portishead Experience".to_owned(),
+            album_title: "Roads".to_owned(),
+            release_group_mbid: rg_id.clone(),
+            release_mbid: Some(rel_id.clone()),
+            edition_mode: EditionMode::AnyOfGroup,
+            ..Target::default()
+        };
+        let local =
+            droppedneedle_acquire::landing::matching::local_album(&landing.audio, &album_target);
+        let scored = match_release(&local, &isrc_release, &HashMap::new());
+        let found = FoundRelease {
+            release: isrc_release.clone(),
+            scored,
+        };
+        assert!(
+            droppedneedle_acquire::landing::specs::artist_only_mismatch(
+                &album_target,
+                &landing,
+                &found,
+            ),
+            "artist_only_mismatch must hold for measured={measured} so isrc_confirms is tested"
+        );
+        artist_mismatch_proof(&album_target, &landing, &found, None)
+    };
+    assert!(
+        isrc_confirms_for(false).is_some(),
+        "unmeasured VBR estimate must not veto ISRC artist-mismatch proof"
+    );
+    assert!(
+        isrc_confirms_for(true).is_none(),
+        "measured >10s mismatch must still veto ISRC confirmation"
+    );
+
+    // 4. `single_from_parent` (`landing/matching.rs:631`):
+    //    ISRC proof2 succeeds on unmeasured VBR (400s vs 200s) and fails on measured 400s;
+    //    untagged proof4 stays strict when unmeasured (does NOT accept without measured length).
+    let parent_rg = mb(98, 1, 2);
+    let parent_rel_id = mb(98, 2, 2);
+    let parent_rec = mb(98, 3, 2);
+    let parent_release = Release {
+        id: parent_rel_id.clone(),
+        release_group_id: parent_rg.clone(),
+        title: "Dummy".to_owned(),
+        artists: release.artists.clone(),
+        status: Some("Official".to_owned()),
+        primary_type: Some("Album".to_owned()),
+        media: vec![ReleaseMedium {
+            position: 1,
+            format: Some("CD".to_owned()),
+            title: None,
+            track_count: 2,
+        }],
+        tracks: vec![
+            ReleaseTrack {
+                id: mb(98, 4, 2),
+                recording_id: parent_rec.clone(),
+                title: "Roads".to_owned(),
+                artists: release.artists.clone(),
+                disc: 1,
+                position: 1,
+                absolute_position: 1,
+                length_ms: Some(200_000),
+                isrcs: vec!["USVBR2400001".to_owned()],
+                ..ReleaseTrack::default()
+            },
+            ReleaseTrack {
+                id: mb(98, 4, 3),
+                recording_id: mb(98, 3, 3),
+                title: "Mysterons".to_owned(),
+                artists: release.artists.clone(),
+                disc: 1,
+                position: 2,
+                absolute_position: 2,
+                length_ms: Some(300_000),
+                ..ReleaseTrack::default()
+            },
+        ],
+        ..Release::default()
+    };
+    let rig = LandingRig::new().await;
+    let sources: Arc<dyn ReleaseSource> =
+        Arc::new(Releases(vec![release.clone(), parent_release.clone()]));
+    let library = LibraryLanding::new(&rig.library, every_priority(sources));
+    let single_target = Target {
+        artist_name: "Portishead".to_owned(),
+        album_title: "Roads".to_owned(),
+        release_group_mbid: rg_id.clone(),
+        release_mbid: Some(rel_id.clone()),
+        edition_mode: EditionMode::AnyOfGroup,
+        is_track: false,
+        writes_tags: true,
+        ..Target::default()
+    };
+
+    let run_single_parent = |measured: bool, isrcs: &[&str]| {
+        let mut f = make_file("Portishead", "Roads", "Dummy", 400.0, measured, None, isrcs);
+        f.tag.musicbrainz_release_id = Some(parent_rel_id.clone());
+        let landing = Landing {
+            audio: vec![f],
+            ..Landing::default()
+        };
+        let lib = &library;
+        let tgt = &single_target;
+        async move { find(lib, tgt, &landing).await }
+    };
+
+    let isrc_unmeasured = run_single_parent(false, &["USVBR2400001"]).await;
+    assert!(
+        matches!(
+            isrc_unmeasured.single_from_parent,
+            Some(SingleFromParent::Retag { .. })
+        ),
+        "unmeasured VBR with matching ISRC must pass single_from_parent proof2: {isrc_unmeasured:?}"
+    );
+    let isrc_measured_bad = run_single_parent(true, &["USVBR2400001"]).await;
+    assert!(
+        isrc_measured_bad.single_from_parent.is_none(),
+        "measured 400s vs 200s must still fail single_from_parent proof2: {isrc_measured_bad:?}"
+    );
+    let untagged_unmeasured = run_single_parent(false, &[]).await;
+    assert!(
+        untagged_unmeasured.single_from_parent.is_none(),
+        "untagged unmeasured VBR must NOT pass proof4 without measured length: {untagged_unmeasured:?}"
+    );
+}
+
+/// Holding files re-checks `already_held_files` inside the write transaction:
+/// an entry currently in `placing` (being expired or discarded) is never trusted
+/// as durable, and a row deleted between the read-pool pre-check and the write
+/// transaction is copied and re-committed instead of returning `held == 1` with
+/// nothing on disk.
+#[tokio::test]
+async fn hold_rechecks_already_held_inside_write_tx() {
+    use droppedneedle_acquire::held::store::{
+        EntryOrigin, GroupKey, HeldRoot, HeldRows, NewEntry, NewFile,
+    };
+    use droppedneedle_acquire::landing::hold::{HoldItem, hold};
+    use droppedneedle_acquire::test_support::hold_before_write;
+
+    let (acquire, dir, _auth) = bare_acquire().await;
+    let downloads = dir.join("downloads").canonicalize().unwrap_or_else(|_| {
+        std::fs::create_dir_all(dir.join("downloads")).expect("downloads dir");
+        dir.join("downloads").canonicalize().expect("canonical")
+    });
+    let held_dir = dir.join("held-toctou");
+    std::fs::create_dir_all(&held_dir).expect("held dir");
+    let src = downloads.join("01.flac");
+    std::fs::write(&src, b"track-one-audio").expect("source file");
+
+    let entry = NewEntry {
+        user_id: Some("u-ada".to_owned()),
+        origin: EntryOrigin::Download,
+        key: GroupKey::Album(GOOD_GROUP.to_owned()),
+        release_group_mbid: Some(GOOD_GROUP.to_owned()),
+        recording_mbid: None,
+        drop_item_id: None,
+        artist_name: Some("Portishead".to_owned()),
+        album_title: Some("Dummy".to_owned()),
+    };
+    let make_file =
+        |name: &str| NewFile::new(HeldRoot::Held, name, Reason::TagMismatch, "soulseek");
+
+    // 1. Existing held row in a `placing` entry (mid-discard / mid-expire) must
+    //    never be counted as durable: `hold()` must return 0 so sources stay safe.
+    let seeded_entry = entry.clone();
+    let seeded_file = make_file("existing_01.flac");
+    let entry_id = acquire
+        .db
+        .write("test.seed_placing", move |tx| {
+            let rows = HeldRows::new(tx);
+            let (entry_id, _) = rows.hold(&seeded_entry, &[seeded_file], 1_000)?;
+            tx.execute(
+                "UPDATE acquire_held_entries SET state = 'placing' WHERE id = ?1",
+                [entry_id],
+            )?;
+            Ok(entry_id)
+        })
+        .await
+        .expect("seed placing entry");
+
+    let mut item_for_placing = make_file("01.flac");
+    item_for_placing.original_name = "existing_01.flac".to_owned();
+    let held_during_placing = hold(
+        &acquire.db,
+        &held_dir,
+        std::slice::from_ref(&downloads),
+        &entry,
+        vec![HoldItem {
+            source: src.clone(),
+            file: item_for_placing.clone(),
+        }],
+    )
+    .await;
+    assert_eq!(
+        held_during_placing, 0,
+        "an entry in state='placing' must never count existing SAME_FILE hits as durable"
+    );
+
+    // 2. Deterministic vanish between read-pool pre-check and Pass 0 write tx:
+    //    return entry to `held`, delete the held row inside `before_write` right
+    //    after `downloads.held_known` reads `[true]`, and verify Pass 0 detects
+    //    the vanish and completes the bounded 1-retry copy & commit.
+    acquire
+        .db
+        .write("test.reopen_entry", move |tx| {
+            tx.execute(
+                "UPDATE acquire_held_entries SET state = 'held' WHERE id = ?1",
+                [entry_id],
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("reopen entry");
+
+    let db_delete = acquire.db.clone();
+    let held_after_vanish = hold_before_write(
+        &acquire.db,
+        &held_dir,
+        std::slice::from_ref(&downloads),
+        &entry,
+        vec![HoldItem {
+            source: src.clone(),
+            file: item_for_placing.clone(),
+        }],
+        move || async move {
+            db_delete
+                .write("test.vanish_before_write", move |tx| {
+                    tx.execute(
+                        "UPDATE acquire_held_files SET state = 'discarded', resolved_at = 2000 \
+                         WHERE entry_id = ?1",
+                        [entry_id],
+                    )?;
+                    tx.execute(
+                        "UPDATE acquire_held_entries SET state = 'resolved', resolved_at = 2000 \
+                         WHERE id = ?1",
+                        [entry_id],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .expect("discard commits between read and write");
+        },
+    )
+    .await;
+
+    assert_eq!(
+        held_after_vanish, 1,
+        "hold must recover via bounded 1-retry"
+    );
+    let live_paths: Vec<String> = acquire.db.db().column(
+        "SELECT f.path FROM acquire_held_files f \
+         JOIN acquire_held_entries e ON e.id = f.entry_id \
+         WHERE f.state = 'held' AND e.state IN ('held', 'placing')",
+        [],
+    );
+    assert_eq!(
+        live_paths.len(),
+        1,
+        "a durable held file row must exist after the bounded retry: {live_paths:?}"
+    );
+    assert!(
+        held_dir.join(&live_paths[0]).is_file(),
+        "the re-copied held file must exist on disk at {}",
+        live_paths[0]
+    );
+
+    // 2b. Expiry boundary when `copied_files` is empty: a non-expired entry's
+    //     expiry is left untouched (zero extra WAL writes), while an entry that
+    //     has reached `expires_at <= now` is extended inside Pass 0 so
+    //     `expire_due` cannot prune it immediately after `hold` returns `1`.
+    let live_entry_id: i64 = acquire.db.db().one(
+        "SELECT id FROM acquire_held_entries WHERE state = 'held'",
+        [],
+    );
+    let initial_expiry: i64 = acquire.db.db().one(
+        "SELECT expires_at FROM acquire_held_entries WHERE id = ?1",
+        [live_entry_id],
+    );
+    let confirmed_non_expired = hold(
+        &acquire.db,
+        &held_dir,
+        std::slice::from_ref(&downloads),
+        &entry,
+        vec![HoldItem {
+            source: src.clone(),
+            file: item_for_placing.clone(),
+        }],
+    )
+    .await;
+    assert_eq!(confirmed_non_expired, 1);
+    let after_non_expired: i64 = acquire.db.db().one(
+        "SELECT expires_at FROM acquire_held_entries WHERE id = ?1",
+        [live_entry_id],
+    );
+    assert_eq!(
+        after_non_expired, initial_expiry,
+        "non-expired confirmation must not rewrite expires_at"
+    );
+
+    let now_ms = acquire.db.clock().now_ms();
+    acquire
+        .db
+        .write("test.at_expiry_boundary", move |tx| {
+            tx.execute(
+                "UPDATE acquire_held_entries SET expires_at = ?2 WHERE id = ?1",
+                rusqlite::params![live_entry_id, now_ms],
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("set entry at expiry boundary");
+    let confirmed_at_expiry = hold(
+        &acquire.db,
+        &held_dir,
+        std::slice::from_ref(&downloads),
+        &entry,
+        vec![HoldItem {
+            source: src.clone(),
+            file: item_for_placing.clone(),
+        }],
+    )
+    .await;
+    assert_eq!(confirmed_at_expiry, 1);
+    let extended_expiry: i64 = acquire.db.db().one(
+        "SELECT expires_at FROM acquire_held_entries WHERE id = ?1",
+        [live_entry_id],
+    );
+    assert!(
+        extended_expiry > now_ms,
+        "confirmation at expires_at <= now must extend expiry ({extended_expiry} vs {now_ms})"
+    );
+
+    // 3. Vanish between read & write when the source is also gone on retry:
+    //    bounded retry fails to copy and returns 0 (`unheld == 1`) so callers
+    //    preserve source files rather than deleting them.
+    let db_delete2 = acquire.db.clone();
+    let src_to_remove = src.clone();
+    let held_when_retry_cannot_copy = hold_before_write(
+        &acquire.db,
+        &held_dir,
+        std::slice::from_ref(&downloads),
+        &entry,
+        vec![HoldItem {
+            source: src,
+            file: item_for_placing,
+        }],
+        move || async move {
+            db_delete2
+                .write("test.vanish_and_lose_source", |tx| {
+                    tx.execute(
+                        "UPDATE acquire_held_files SET state = 'discarded', resolved_at = 3000 \
+                         WHERE state = 'held'",
+                        [],
+                    )?;
+                    tx.execute(
+                        "UPDATE acquire_held_entries SET state = 'resolved', resolved_at = 3000 \
+                         WHERE state IN ('held', 'placing')",
+                        [],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .expect("discard second entry");
+            std::fs::remove_file(&src_to_remove).expect("remove source before retry copy");
+        },
+    )
+    .await;
+    assert_eq!(
+        held_when_retry_cannot_copy, 0,
+        "failed retry copy must be excluded from returned held count"
+    );
+}
+
+/// An import folder overlapping a download client's folder in either direction
+/// (nested inside OR holding it) is refused by its own guard and must never be
+/// placed in `skipped` where it would drop every download there.
+#[tokio::test]
+async fn nested_refused_import_folder_never_skips_downloads() {
+    use droppedneedle_kernel::runtime_config::sections::ImportFolder;
+
+    let (acquire, dir, _auth) = bare_acquire().await;
+    let mount = dir.join("downloads");
+    let file = land_file(
+        &mount.join("music").join("job"),
+        "01.flac",
+        "flac_full_01.flac",
+        "Mysterons",
+        1,
+    );
+    for (case, import_dir) in [("inside", mount.join("music")), ("holding", dir.clone())] {
+        let settings = dir.join(format!("settings-import-{case}"));
+        std::fs::create_dir_all(&settings).expect("settings dir");
+        let store =
+            droppedneedle_acquire::test_support::scratch_settings(&settings).expect("settings");
+        store
+            .save_blocking(ImportFolder {
+                path: import_dir.to_string_lossy().into_owned(),
+            })
+            .expect("import folder saves");
+        let landing = droppedneedle_acquire::landing::LandingService::new(
+            acquire.journal.clone(),
+            acquire.landing.library().clone(),
+            store.live(),
+            dir.join("held"),
+            store.live(),
+            store.live(),
+        );
+        let task_id = format!("t-import-overlap-{case}");
+        let task = new_task(&task_id, GOOD_GROUP);
+        acquire
+            .journal
+            .run("test.seed", move |store| store.insert_task(&task, 1.0))
+            .await
+            .expect("task");
+        let task = acquire.journal.read_task(&task_id).await.unwrap().unwrap();
+        let landed = Landed {
+            mounts: vec![mount.clone().into()],
+            files: vec![Reported::path(file.clone())],
+        };
+        let LandingResult::Rejected(rejection) =
+            landing.land(&task, None, landed, false).await.result
+        else {
+            panic!("{case}: this rig's MusicBrainz is closed, so the landing stops");
+        };
+        assert_eq!(
+            rejection.code,
+            Reason::MusicbrainzUnavailable,
+            "{case}: overlapping import folder must never skip downloads (got {:?})",
+            rejection.code
+        );
+        assert!(file.exists(), "{case}");
+    }
+}
+
+/// `LibraryLanding::placed_sources` escapes non-alphanumeric staging names
+/// through `import_staging::staging_rel` (`safe_name`), matching committed rows
+/// and returning `Ok(None)` while an unsettled publish exists under that folder.
+#[tokio::test]
+async fn placed_sources_uses_safe_name_staging_rel() {
+    let rig = LandingRig::new().await;
+    let landing = LibraryLanding::new(&rig.library, every_priority(Arc::new(Releases(vec![]))));
+
+    let source_rel = format!(
+        "{}import/task_abc_1/00_01.flac",
+        droppedneedle_library::publish::HIDDEN_PREFIX
+    );
+    let sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    rig.db
+        .write("test.seed_publish_journal", move |tx| {
+            tx.execute(
+                "INSERT INTO library_publish_journal (id, bundle_id, kind, source_root, \
+                 source_rel, dest_root, dest_rel, staged, source_sha256, staged_sha256, \
+                 state, seq, commit_as) \
+                 VALUES ('j-1', 'b-1', 'audio', 'r1', ?1, 'r1', 'Artist/Album/01.flac', \
+                 'staged/01', ?2, ?2, 'cleaned', 0, 'imported')",
+                rusqlite::params![source_rel, sha],
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("seed committed journal row");
+
+    let placed = landing
+        .placed_sources("task:abc/1")
+        .await
+        .expect("placed_sources succeeds");
+    assert_eq!(
+        placed.as_ref().map(|hashes| hashes.contains(sha)),
+        Some(true),
+        "placed_sources must escape 'task:abc/1' via safe_name() to match task_abc_1: {placed:?}"
+    );
+
+    let open_rel = format!(
+        "{}import/task_abc_1/01_02.flac",
+        droppedneedle_library::publish::HIDDEN_PREFIX
+    );
+    rig.db
+        .write("test.seed_open_journal", move |tx| {
+            tx.execute(
+                "INSERT INTO library_publish_journal (id, bundle_id, kind, source_root, \
+                 source_rel, dest_root, dest_rel, staged, source_sha256, staged_sha256, \
+                 state, seq, commit_as) \
+                 VALUES ('j-2', 'b-2', 'audio', 'r1', ?1, 'r1', 'Artist/Album/02.flac', \
+                 'staged/02', ?2, ?2, 'staged', 0, 'imported')",
+                rusqlite::params![open_rel, sha],
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("seed unsettled journal row");
+
+    let unsettled = landing
+        .placed_sources("task:abc/1")
+        .await
+        .expect("placed_sources succeeds while unsettled");
+    assert_eq!(
+        unsettled, None,
+        "unsettled publish under safe_name folder must return Ok(None)"
+    );
+}
+
+#[tokio::test]
+async fn held_list_paginates_by_cursor_with_total_and_rejects_bad_cursor() {
+    use axum::http::StatusCode;
+
+    let rig = LandingRig::new().await;
+    let acquire = rig.acquire_over(Arc::new(Releases(vec![])));
+    let ada = &test_principal("u-ada", Role::User, "sess-ada", SessionKind::Standard);
+
+    // Seed 3 open held entries with distinct timestamps.
+    acquire
+        .db
+        .write("test.seed_held_page", |tx| {
+            tx.execute(
+                "INSERT OR IGNORE INTO auth_users (id, display_name, role, created_at) \
+                 VALUES ('u-ada', 'Ada', 'user', 0)",
+                [],
+            )?;
+            for (idx, ts) in [(1_i64, 1_000_i64), (2, 2_000), (3, 3_000)] {
+                tx.execute(
+                    "INSERT INTO acquire_held_entries (id, user_id, origin, group_key,
+                     artist_name, album_title, state, created_at, expires_at)
+                     VALUES (?1, 'u-ada', 'download', ?2, 'Artist', ?3, 'held', ?4, ?5)",
+                    rusqlite::params![
+                        idx,
+                        format!("task:t-{idx}"),
+                        format!("Album {idx}"),
+                        ts,
+                        ts + 86_400_000,
+                    ],
+                )?;
+                tx.execute(
+                    "INSERT INTO acquire_held_files (id, entry_id, root, path, original_name,
+                     source, reason, state, created_at)
+                     VALUES (?1, ?1, 'held', ?2, ?3, 'soulseek', 'tag_mismatch', 'held', ?4)",
+                    rusqlite::params![
+                        idx,
+                        format!("t-{idx}/01.flac"),
+                        format!("01-{idx}.flac"),
+                        ts
+                    ],
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .expect("seed held entries");
+
+    let (status, p1) = held_call(&acquire, "GET", "/api/v3/held?limit=2", None, ada).await;
+    assert_eq!(status, StatusCode::OK, "{p1}");
+    assert_eq!(p1["total"], 3, "{p1}");
+    let p1_ids: Vec<i64> = p1["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(p1_ids, vec![3, 2], "newest first: {p1}");
+    let cursor = p1["next_cursor"].as_str().expect("next_cursor present");
+
+    let (status, p2) = held_call(
+        &acquire,
+        "GET",
+        &format!("/api/v3/held?limit=2&cursor={cursor}"),
+        None,
+        ada,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{p2}");
+    assert_eq!(p2["total"], 3, "{p2}");
+    let p2_ids: Vec<i64> = p2["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(p2_ids, vec![1], "second page has remaining entry: {p2}");
+    assert!(p2["next_cursor"].is_null(), "last page ends cursor: {p2}");
+
+    let (bad_status, bad_body) =
+        held_call(&acquire, "GET", "/api/v3/held?cursor=!!!bad!!!", None, ada).await;
+    assert_eq!(bad_status, StatusCode::BAD_REQUEST, "{bad_body}");
+}
+
+struct HearsDetailed {
+    recording_id: &'static str,
+    title: Option<&'static str>,
+    artist: Option<&'static str>,
+    score: f64,
+}
+
+impl FingerprintSource for HearsDetailed {
+    fn identify<'a>(
+        &'a self,
+        _tracks: &'a [droppedneedle_library::identify::models::LocalTrackFacts],
+        _priority: droppedneedle_providers::RequestPriority,
+    ) -> BoxFuture<
+        'a,
+        Result<
+            droppedneedle_library::identify::sources::AudioMatches,
+            droppedneedle_library::identify::sources::AcoustIdUnavailable,
+        >,
+    > {
+        Box::pin(async { Ok(Default::default()) })
+    }
+
+    fn identify_files<'a>(
+        &'a self,
+        files: &'a [(String, PathBuf)],
+        _priority: droppedneedle_providers::RequestPriority,
+    ) -> BoxFuture<'a, droppedneedle_library::identify::sources::HeardFiles> {
+        let recording = self.recording_id.to_owned();
+        Box::pin(async move {
+            Ok(files
+                .iter()
+                .map(|(id, _)| (id.clone(), vec![recording.clone()]))
+                .collect())
+        })
+    }
+
+    fn identify_files_detailed<'a>(
+        &'a self,
+        files: &'a [(String, PathBuf)],
+        _priority: droppedneedle_providers::RequestPriority,
+    ) -> BoxFuture<'a, droppedneedle_library::identify::sources::HeardFilesDetailed> {
+        let recording = self.recording_id.to_owned();
+        let evidence = droppedneedle_providers::acoustid::AcoustIdEvidence {
+            recording_id: recording.clone(),
+            title: self.title.map(str::to_owned),
+            artist: self.artist.map(str::to_owned),
+            score: self.score,
+        };
+        Box::pin(async move {
+            Ok(files
+                .iter()
+                .map(|(id, _)| {
+                    (
+                        id.clone(),
+                        droppedneedle_library::identify::sources::HeardAudio {
+                            recording_ids: vec![recording.clone()],
+                            top_evidence: Some(evidence.clone()),
+                        },
+                    )
+                })
+                .collect())
+        })
+    }
+}
+
+#[tokio::test]
+async fn acoustid_heard_evidence_recorded_on_fingerprint_mismatch_without_tag_fallback() {
+    // 1. Rich AcoustID evidence writes AcoustID's heard title/artist/score (never file tags).
+    let (acquire, _music, _platform) = land_heard(
+        new_task("t-heard-rich", GOOD_GROUP),
+        &[],
+        |downloads| {
+            let folder = downloads.join("dummy");
+            vec![land_file(
+                &folder,
+                "01 - Mysterons.flac",
+                "flac_full_01.flac",
+                "Mysterons",
+                1,
+            )]
+        },
+        |lengths| {
+            let lengths = [lengths[0].map(|ms| ms + 6_000)];
+            Arc::new(Releases(vec![release(
+                GOOD_RELEASE,
+                GOOD_GROUP,
+                &["Mysterons"],
+                &lengths,
+            )]))
+        },
+        Some(Arc::new(HearsDetailed {
+            recording_id: "fe000616-c72c-43d4-8cba-a4083e99636b",
+            title: Some("Voodoo Child (Slight Return)"),
+            artist: Some("Jimi Hendrix"),
+            score: 0.94,
+        })),
+    )
+    .await;
+    let ada = &test_principal("u-ada", Role::User, "sess-ada", SessionKind::Standard);
+    let (status, body) = held_call(&acquire, "GET", "/api/v3/held", None, ada).await;
+    assert_eq!(status, 200, "{body}");
+    let file = &body["items"][0]["files"][0];
+    assert_eq!(file["reason"], "fingerprint_mismatch", "{body}");
+    assert_eq!(
+        file["evidence_title"], "Voodoo Child (Slight Return)",
+        "{body}"
+    );
+    assert_eq!(file["evidence_artist"], "Jimi Hendrix", "{body}");
+    assert!(
+        (file["evidence_score"].as_f64().unwrap_or(0.0) - 0.94).abs() < 1e-6,
+        "{body}"
+    );
+
+    // 2. When AcoustID has no evidence summary, fingerprint_mismatch leaves evidence_* null
+    //    rather than leaking file tags pretending to be AcoustID output.
+    let (acquire_plain, _music2, _platform2) = land_heard(
+        new_task("t-heard-plain", GOOD_GROUP),
+        &[],
+        |downloads| {
+            let folder = downloads.join("dummy");
+            vec![land_file(
+                &folder,
+                "01 - Mysterons.flac",
+                "flac_full_01.flac",
+                "Mysterons",
+                1,
+            )]
+        },
+        |lengths| {
+            let lengths = [lengths[0].map(|ms| ms + 6_000)];
+            Arc::new(Releases(vec![release(
+                GOOD_RELEASE,
+                GOOD_GROUP,
+                &["Mysterons"],
+                &lengths,
+            )]))
+        },
+        Some(Arc::new(HearsEverywhere(
+            "fe000616-c72c-43d4-8cba-a4083e99636b",
+        ))),
+    )
+    .await;
+    let (status, body) = held_call(&acquire_plain, "GET", "/api/v3/held", None, ada).await;
+    assert_eq!(status, 200, "{body}");
+    let file = &body["items"][0]["files"][0];
+    assert_eq!(file["reason"], "fingerprint_mismatch", "{body}");
+    assert!(
+        file["evidence_title"].is_null(),
+        "must not fall back to tags: {body}"
+    );
+    assert!(
+        file["evidence_artist"].is_null(),
+        "must not fall back to tags: {body}"
+    );
+    assert!(file["evidence_score"].is_null(), "{body}");
+}
+
+#[tokio::test]
+async fn held_list_exposes_drop_only_display_name_and_is_loose_unit() {
+    let rig = LandingRig::new().await;
+    let acquire = rig.acquire_over(Arc::new(Releases(vec![])));
+    let ada = &test_principal("u-ada", Role::User, "sess-ada", SessionKind::Standard);
+
+    acquire
+        .db
+        .write("test.seed_display_and_loose", |tx| {
+            tx.execute(
+                "INSERT INTO drop_import_jobs (id, user_id, user_name, status, created_at, upload_name, staging_dir, source) \
+                 VALUES ('job-loose', 'u-ada', 'ada', 'completed', 1.0, 'loose.zip', '/tmp/job-loose', 'upload')",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO drop_import_items (id, job_id, folder_name, status, files_total, staging_paths, updated_at) \
+                 VALUES (101, 'job-loose', ?1, 'needs_review', 1, '[]', 1.0)",
+                rusqlite::params![droppedneedle_acquire::drop_import::extract::LOOSE_UNIT_NAME],
+            )?;
+            tx.execute(
+                "INSERT INTO acquire_held_entries (id, user_id, origin, group_key, drop_item_id, state, created_at, expires_at) \
+                 VALUES (10, 'u-ada', 'upload', 'upload:101', 101, 'held', 2000, 999999)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO acquire_held_files (entry_id, root, path, original_name, source, reason, state, created_at) \
+                 VALUES (10, 'drop', 'job-loose/000_01 - Lantern Light.flac', '000_01 - Lantern Light.flac', 'upload', 'no_album_match', 'held', 2000)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO acquire_held_entries (id, user_id, origin, group_key, state, created_at, expires_at) \
+                 VALUES (11, 'u-ada', 'download', 'task:t-dl', 'held', 1000, 999999)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO acquire_held_files (entry_id, root, path, original_name, source, reason, state, created_at) \
+                 VALUES (11, 'held', 't-dl/001_Intro.flac', '001_Intro.flac', 'soulseek', 'tag_mismatch', 'held', 1000)",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("seed held entries");
+
+    let (status, body) = held_call(&acquire, "GET", "/api/v3/held", None, ada).await;
+    assert_eq!(status, 200, "{body}");
+    let items = body["items"].as_array().expect("items array");
+    assert_eq!(items.len(), 2, "{body}");
+    assert_eq!(items[0]["id"], 10);
+    assert_eq!(items[0]["is_loose_unit"], true, "{body}");
+    assert_eq!(
+        items[0]["files"][0]["original_name"],
+        "000_01 - Lantern Light.flac"
+    );
+    assert_eq!(
+        items[0]["files"][0]["display_name"],
+        "01 - Lantern Light.flac"
+    );
+
+    assert_eq!(items[1]["id"], 11);
+    assert_eq!(items[1]["is_loose_unit"], false, "{body}");
+    assert_eq!(items[1]["files"][0]["original_name"], "001_Intro.flac");
+    assert_eq!(items[1]["files"][0]["display_name"], "001_Intro.flac");
+}
+
+#[tokio::test]
+async fn bulk_import_queues_durable_job_over_5_with_isolation_and_progress() {
+    use droppedneedle_kernel::jobs::queue::{Handlers, JobQueue, start_runners};
+
+    let release = release(GOOD_RELEASE, GOOD_GROUP, &["Mysterons"], &[None]);
+    let track = release.tracks[0].clone();
+    let (rig, acquire, _fixed) = LandingRig::with_releases(vec![release]).await;
+    let queue = JobQueue::new(rig.platform.db.clone(), rig.platform.clock.clone());
+    start_runners(
+        &queue,
+        &rig.platform.supervisor,
+        Handlers::default().with(
+            droppedneedle_acquire::held::bulk_job::SPEC,
+            acquire.held_bulk_jobs.clone(),
+        ),
+    )
+    .expect("held bulk runner starts");
+
+    // Seed 6 entries for Ada: 5 importable (entry 1..=5) + 1 un-importable (entry 6, album_version_only).
+    let held_dir = acquire.held.folders().held.clone();
+    for idx in 1..=6_i64 {
+        land_file(
+            &held_dir,
+            &format!("bulk-{idx}.flac"),
+            "flac_full_01.flac",
+            "Mysterons",
+            1,
+        );
+    }
+    let (rt_id, rec_id) = (track.id.clone(), track.recording_id.clone());
+    acquire
+        .db
+        .write("test.seed_bulk_6", move |tx| {
+            for idx in 1..=6_i64 {
+                tx.execute(
+                    "INSERT INTO acquire_held_entries (id, user_id, origin, group_key, release_group_mbid, state, created_at, expires_at) \
+                     VALUES (?1, 'u-ada', 'download', ?2, ?3, 'held', ?1, 9999999999999)",
+                    rusqlite::params![idx, format!("task:bulk-{idx}"), GOOD_GROUP],
+                )?;
+                let reason = if idx == 6 {
+                    "album_version_only"
+                } else {
+                    "fingerprint_mismatch"
+                };
+                tx.execute(
+                    "INSERT INTO acquire_held_files (entry_id, root, path, original_name, release_mbid, release_track_mbid, recording_mbid, track_number, disc_number, reason, source, state, created_at) \
+                     VALUES (?1, 'held', ?2, ?2, ?3, ?4, ?5, 1, 1, ?6, 'soulseek', 'held', ?1)",
+                    rusqlite::params![
+                        idx,
+                        format!("bulk-{idx}.flac"),
+                        GOOD_RELEASE,
+                        rt_id,
+                        rec_id,
+                        reason
+                    ],
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .expect("seed 6 held entries");
+
+    let ada = &test_principal("u-ada", Role::User, "sess-ada", SessionKind::Standard);
+    let bob = &test_principal("u-bob", Role::User, "sess-bob", SessionKind::Standard);
+    let admin = &test_principal("u-admin", Role::Admin, "sess-admin", SessionKind::Standard);
+
+    // Foreign user cannot enqueue a bulk job over Ada's 6 entries (404).
+    let (status, body) = held_call(
+        &acquire,
+        "POST",
+        "/api/v3/held/bulk",
+        Some(serde_json::json!({ "entry_ids": [1, 2, 3, 4, 5, 6], "action": "import" })),
+        bob,
+    )
+    .await;
+    assert_eq!(status, 404, "foreign enqueue must 404: {body}");
+
+    // Ada queues 6 entries -> 202 Accepted with job_id and queued = 6.
+    let (status, body) = held_call(
+        &acquire,
+        "POST",
+        "/api/v3/held/bulk",
+        Some(serde_json::json!({ "entry_ids": [1, 2, 3, 4, 5, 6], "action": "import" })),
+        ada,
+    )
+    .await;
+    assert_eq!(status, 202, "6 entries must return 202: {body}");
+    assert_eq!(body["queued"], 6, "{body}");
+    assert_eq!(body["results"], serde_json::json!([]), "{body}");
+    let job_id = body["job_id"].as_str().expect("job_id present").to_owned();
+
+    // Foreign user gets 404 on GET /api/v3/held/bulk/{job_id}.
+    let status_url = format!("/api/v3/held/bulk/{job_id}");
+    let (status, body) = held_call(&acquire, "GET", &status_url, None, bob).await;
+    assert_eq!(status, 404, "foreign status read must 404: {body}");
+
+    // Wait for durable job runner to complete all 6 entries.
+    let mut final_body = serde_json::Value::Null;
+    for _ in 0..100 {
+        let (status, body) = held_call(&acquire, "GET", &status_url, None, ada).await;
+        assert_eq!(status, 200, "{body}");
+        if body["state"] == "done" {
+            final_body = body;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(final_body["state"], "done", "{final_body}");
+    assert_eq!(final_body["processed"], 6, "{final_body}");
+    assert_eq!(final_body["total"], 6, "{final_body}");
+    let results = final_body["results"].as_array().expect("results");
+    assert_eq!(results.len(), 6, "{final_body}");
+    assert_eq!(results[5]["entry_id"], 6);
+    assert_eq!(results[5]["status"], "failed");
+    assert!(
+        results[5]["message"]
+            .as_str()
+            .is_some_and(|msg| msg.contains("Nothing here can be imported in bulk")),
+        "{final_body}"
+    );
+
+    // Admin can also inspect the job status.
+    let (status, _) = held_call(&acquire, "GET", &status_url, None, admin).await;
+    assert_eq!(status, 200);
+
+    rig.platform
+        .supervisor
+        .shutdown(std::time::Duration::from_secs(5))
+        .await;
+}
+
+#[tokio::test]
+async fn resolve_mbid_resolves_release_and_bare_uuid_and_enforces_curator_and_validation() {
+    let mut rel = release(
+        GOOD_RELEASE,
+        GOOD_GROUP,
+        &["Mysterons", "Sour Times"],
+        &[None, None],
+    );
+    rel.date = Some("1994-08-22".to_owned());
+    rel.primary_type = Some("Album".to_owned());
+    let (_rig, acquire, _fixed) = LandingRig::with_releases(vec![rel]).await;
+
+    let user = &test_principal("u-ada", Role::User, "sess-ada", SessionKind::Standard);
+    let curator = &test_principal("u-tia", Role::Trusted, "sess-tia", SessionKind::Standard);
+
+    // Plain user is forbidden (403).
+    let (status, body) = held_call(
+        &acquire,
+        "GET",
+        &format!("/api/v3/held/resolve-mbid?input={GOOD_RELEASE}"),
+        None,
+        user,
+    )
+    .await;
+    assert_eq!(status, 403, "{body}");
+
+    // Non-MBID / non-MB host / artist URL rejected with 400.
+    for (label, encoded) in [
+        ("non-mbid", "not-an-mbid".to_owned()),
+        (
+            "non-mb-host",
+            format!("https%3A%2F%2Fevil.example%2Frelease%2F{GOOD_RELEASE}"),
+        ),
+        (
+            "artist-url",
+            format!("https%3A%2F%2Fmusicbrainz.org%2Fartist%2F{GOOD_RELEASE}"),
+        ),
+    ] {
+        let (status, body) = held_call(
+            &acquire,
+            "GET",
+            &format!("/api/v3/held/resolve-mbid?input={encoded}"),
+            None,
+            curator,
+        )
+        .await;
+        assert_eq!(status, 400, "bad input {label}: {body}");
+    }
+
+    // MusicBrainz release URL resolves cleanly to canonical release_group_mbid + track count.
+    let rel_url = format!("https%3A%2F%2Fmusicbrainz.org%2Frelease%2F{GOOD_RELEASE}");
+    let (status, body) = held_call(
+        &acquire,
+        "GET",
+        &format!("/api/v3/held/resolve-mbid?input={rel_url}"),
+        None,
+        curator,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["release_group_mbid"], GOOD_GROUP, "{body}");
+    assert_eq!(body["release_mbid"], GOOD_RELEASE, "{body}");
+    assert_eq!(body["matched_release_track_count"], 2, "{body}");
+    assert_eq!(body["track_counts"], serde_json::json!([2]), "{body}");
+    assert_eq!(body["year"], 1994, "{body}");
 }

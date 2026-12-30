@@ -18,6 +18,10 @@ use image::{DynamicImage, ImageFormat, ImageReader, RgbImage, imageops::FilterTy
 
 /// Largest picture decoded for resizing.
 const MAX_PIXELS: u64 = 40_000_000;
+/// Cap per-decode output buffer allocation at 160 MiB: allows full 40 MP 8-bit
+/// RGB8 (120 MB) and RGBA8 (160 MB) covers while hard-blocking 240-320 MB
+/// 16-bit PNG decompression bombs.
+const MAX_DECODE_ALLOC_BYTES: u64 = 160 * 1024 * 1024;
 /// JPEG quality for renditions.
 const JPEG_QUALITY: u8 = 85;
 
@@ -63,10 +67,12 @@ fn probe(bytes: &[u8]) -> Result<(ImageFormat, &'static str, u32, u32), Undecoda
     Ok((format, content_type, width, height))
 }
 
-fn decode(bytes: &[u8], format: ImageFormat) -> Result<DynamicImage, Undecodable> {
-    ImageReader::with_format(Cursor::new(bytes), format)
-        .decode()
-        .map_err(Undecodable::Broken)
+fn decode_bounded(bytes: &[u8], format: ImageFormat) -> Result<DynamicImage, Undecodable> {
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
+    reader.limits(limits);
+    reader.decode().map_err(Undecodable::Broken)
 }
 
 /// Whether any pixel is less than fully opaque. A format with no alpha
@@ -85,7 +91,11 @@ fn has_transparency(image: &DynamicImage) -> bool {
 fn encode_jpeg(image: &DynamicImage) -> Result<Vec<u8>, image::ImageError> {
     let mut out = Vec::new();
     let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, JPEG_QUALITY);
-    image.to_rgb8().write_with_encoder(encoder)?;
+    if let Some(rgb) = image.as_rgb8() {
+        rgb.write_with_encoder(encoder)?;
+    } else {
+        image.to_rgb8().write_with_encoder(encoder)?;
+    }
     Ok(out)
 }
 
@@ -100,7 +110,7 @@ pub fn shrink_to_fit(bytes: &[u8], max: u32) -> Option<(Vec<u8>, &'static str)> 
     if width.max(height) <= max {
         return None;
     }
-    let decoded = match decode(bytes, format) {
+    let decoded = match decode_bounded(bytes, format) {
         Ok(decoded) => decoded,
         Err(error) => {
             tracing::debug!(%error, "local art did not decode; serving it unresized");
@@ -132,7 +142,7 @@ pub fn shrink_to_fit(bytes: &[u8], max: u32) -> Option<(Vec<u8>, &'static str)> 
 /// a picture never grows into a huge intermediate.
 pub fn tile(bytes: &[u8], side: u32) -> Result<RgbImage, Undecodable> {
     let (format, ..) = probe(bytes)?;
-    let decoded = decode(bytes, format)?;
+    let decoded = decode_bounded(bytes, format)?;
     let (width, height) = (decoded.width(), decoded.height());
     let edge = width.min(height);
     if edge == 0 {
@@ -201,5 +211,58 @@ mod tests {
             shrunk.to_rgba8().pixels().any(|pixel| pixel.0[3] < u8::MAX),
             "the see-through pixel survives"
         );
+    }
+
+    fn png_chunk(kind: &[u8; 4], data: &[u8], out: &mut Vec<u8>) {
+        fn crc32(parts: &[&[u8]]) -> u32 {
+            let mut crc = 0xffff_ffff_u32;
+            for part in parts {
+                for &byte in *part {
+                    crc ^= u32::from(byte);
+                    for _ in 0..8 {
+                        let mask = (crc & 1).wrapping_neg();
+                        crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+                    }
+                }
+            }
+            !crc
+        }
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        out.extend_from_slice(&crc32(&[kind, data]).to_be_bytes());
+    }
+
+    #[test]
+    fn decode_bounded_rejects_16bit_rgba_bomb_while_allowing_valid_jpeg() {
+        // 5000 x 5000 = 25 MP (< 40 MP MAX_PIXELS), 16-bit RGBA = 200 MB (> 160 MiB cap).
+        let mut bomb = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut ihdr = Vec::with_capacity(13);
+        ihdr.extend_from_slice(&5_000u32.to_be_bytes());
+        ihdr.extend_from_slice(&5_000u32.to_be_bytes());
+        ihdr.extend_from_slice(&[16, 6, 0, 0, 0]); // bit depth 16, RGBA (6)
+        png_chunk(b"IHDR", &ihdr, &mut bomb);
+        png_chunk(
+            b"IDAT",
+            &[
+                0x78, 0x01, 0x01, 0x00, 0x00, 0xff, 0xff, 0x00, 0x00, 0x00, 0x01,
+            ],
+            &mut bomb,
+        );
+        png_chunk(b"IEND", &[], &mut bomb);
+
+        assert!(
+            matches!(
+                decode_bounded(&bomb, ImageFormat::Png),
+                Err(Undecodable::Broken(image::ImageError::Limits(_)))
+            ),
+            "200 MB 16-bit RGBA16 PNG must be rejected by MAX_DECODE_ALLOC_BYTES"
+        );
+
+        let valid_rgb =
+            DynamicImage::ImageRgb8(RgbImage::from_pixel(64, 64, image::Rgb([12, 34, 56])));
+        let jpeg = encode_jpeg(&valid_rgb).unwrap();
+        let decoded = decode_bounded(&jpeg, ImageFormat::Jpeg).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (64, 64));
     }
 }

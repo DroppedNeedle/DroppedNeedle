@@ -42,6 +42,11 @@ pub const SHARED_PROVIDER_IDENTITY: Reason = reason(
     "A link set by hand names the MusicBrainz artist another record already is.",
     "Merge them if it is one artist, or mark them as distinct.",
 );
+pub const NAMESAKE_LINK_CONFLICT: Reason = reason(
+    "NAMESAKE_LINK_CONFLICT",
+    "Setting this MusicBrainz link would join records that share a name.",
+    "Merge them if it is one artist, or mark them as distinct.",
+);
 pub const RESOLVED_BY_NAME: Reason = reason(
     crate::corrections::artist_convergence::MERGED_BY_NAME,
     "A tag edit changed only how this artist's name is written or sorted, so the records were merged.",
@@ -100,6 +105,7 @@ pub fn for_code(code: &str) -> Reason {
         "NAME_MATCH_WITHOUT_PROVIDER_PROOF" => NAME_MATCH_WITHOUT_PROVIDER_PROOF,
         "CREDITS_MOVED_WITHOUT_PROOF" => CREDITS_MOVED,
         "SHARED_PROVIDER_IDENTITY" => SHARED_PROVIDER_IDENTITY,
+        "NAMESAKE_LINK_CONFLICT" => NAMESAKE_LINK_CONFLICT,
         code if code == RESOLVED_BY_NAME.code => RESOLVED_BY_NAME,
         code if code == RESOLVED_SAME_NAME.code => RESOLVED_SAME_NAME,
         code if code == RESOLVED_V2_PLACEHOLDER.code => RESOLVED_V2_PLACEHOLDER,

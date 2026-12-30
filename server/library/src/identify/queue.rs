@@ -125,13 +125,22 @@ pub fn album_input_revision(conn: &Connection, local_album_id: &str) -> rusqlite
         .collect())
 }
 
+fn is_declined(conn: &Connection, local_album_id: &str) -> rusqlite::Result<bool> {
+    conn.prepare_cached(crate::identify::sql::ALBUM_DECLINED.text())?
+        .query_row(params![local_album_id], |row| row.get(0))
+}
+
 /// Offer one album to identification after the scan changed it. A job
 /// already waiting for the album takes the new revision (its attempt reads
 /// facts fresh from the catalog anyway); otherwise a job is queued unless
-/// one is running on, or already finished, this exact revision. Returns
-/// true when a new job was queued. Runs inside the caller's transaction so
-/// the offer lands with the catalog rows that caused it.
+/// the album carries a person's decline, or a job is running on or already
+/// finished this exact revision. Returns true when a new job was queued.
+/// Runs inside the caller's transaction so the offer lands with the catalog
+/// rows that caused it.
 pub fn offer_album(conn: &Connection, local_album_id: &str, now_ms: i64) -> rusqlite::Result<bool> {
+    if is_declined(conn, local_album_id)? {
+        return Ok(false);
+    }
     let revision = album_input_revision(conn, local_album_id)?;
     let key = idempotency_key(local_album_id, &revision);
     let waiting: Option<String> = conn
@@ -177,11 +186,10 @@ pub fn offer_album(conn: &Connection, local_album_id: &str, now_ms: i64) -> rusq
 /// catalog rows it reads changed while its files did not. A live job on
 /// the album's files does the work instead. Runs inside the caller's
 /// transaction.
-pub(crate) fn offer_again(
-    conn: &Connection,
-    local_album_id: &str,
-    now_ms: i64,
-) -> rusqlite::Result<bool> {
+pub fn offer_again(conn: &Connection, local_album_id: &str, now_ms: i64) -> rusqlite::Result<bool> {
+    if is_declined(conn, local_album_id)? {
+        return Ok(false);
+    }
     let revision = album_input_revision(conn, local_album_id)?;
     let inserted = conn.execute(
         INSERT_JOB.text(),

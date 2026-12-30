@@ -3,6 +3,7 @@
 	import { SvelteURLSearchParams } from 'svelte/reactivity';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
+	import { getAlbumBasicQuery } from '$lib/features/album/queries/AlbumQueries.svelte';
 	import { editionSheet } from '$lib/features/library/components/edition/editionSheetState.svelte';
 	import {
 		cacheCanonicalLibraryAlbumDetail,
@@ -10,7 +11,9 @@
 		getLibraryAlbumDetailQuery,
 		getLibraryAlbumStatusQuery
 	} from '$lib/features/library/queries/LibraryQueries.svelte';
-	import { albumHref } from '$lib/utils/entityRoutes';
+	import { authStore } from '$lib/stores/authStore.svelte';
+	import { albumHref, isKnownLocalAlbumId, markKnownLocalAlbumId } from '$lib/utils/entityRoutes';
+	import { isValidMbid } from '$lib/utils/formatting';
 	import LocalAlbumPage from '$lib/features/album/components/LocalAlbumPage.svelte';
 	import ProviderAlbumPage from '$lib/features/album/components/ProviderAlbumPage.svelte';
 	import AlbumHeroSkeleton from '$lib/features/album/components/AlbumHeroSkeleton.svelte';
@@ -28,6 +31,20 @@
 		statusQuery.data ? statusQuery.data.album_id === data.albumId : statusQuery.isError
 	);
 	const statusSettled = $derived(statusQuery.data !== undefined || statusQuery.isError);
+	$effect(() => {
+		if (statusQuery.data?.album_id === data.albumId) {
+			markKnownLocalAlbumId(data.albumId);
+		}
+	});
+	// Warm the MusicBrainz basic read in parallel with library status for UUID ids
+	// so ProviderAlbumPage hydrates straight from the shared TanStack cache.
+	getAlbumBasicQuery(
+		() => authStore.user?.id,
+		() =>
+			isValidMbid(data.albumId) && !localById && !isKnownLocalAlbumId(data.albumId)
+				? data.albumId
+				: ''
+	);
 	const localQuery = getLibraryAlbumDetailQuery(() => (localById ? data.albumId : ''));
 	const localAlbum = $derived(localQuery.data);
 	// A guess its files contradict owns no group: the album is its own page.

@@ -12,6 +12,11 @@
 //! cover address is built only from the stated `https` public address,
 //! never the request's host, and left out without one. The fonts answer,
 //! as every other `/share/` address does, only while share links are on.
+//!
+//! With the admin's "Save to a music service" on, an album or playlist
+//! share has a "Save to" row: plain form buttons that post back to the
+//! page, which answers with a Soundiiz import link ([`super::share::save`]),
+//! so the policy lets a form go to the page and on to Soundiiz.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -26,6 +31,7 @@ use super::stream::placeholder_pick;
 use super::value::Rendered;
 use super::views::ViewTrack;
 use crate::shares::{ShareKind, ShareRow};
+use droppedneedle_providers::soundiiz::{self, Destination, MAX_SONGS};
 
 /// The page's whole stylesheet (shared tokens/fonts/header plus share rules).
 const STYLE: &str = concat!(
@@ -103,11 +109,31 @@ pub fn font(name: &str) -> Option<&'static [u8]> {
         .map(|(_, bytes)| *bytes)
 }
 
-/// The page's content-security policy. Its one stylesheet and one script
-/// are allowed by their hashes; nothing may be fetched, and the script
-/// writes no HTML, so Trusted Types stay required.
-static POLICY: LazyLock<String> =
-    LazyLock::new(|| policy(STYLE, SCRIPT, "img-src 'self'; media-src 'self'"));
+/// The page's content-security policy when no Save form is rendered. Its
+/// one stylesheet and one script are allowed by their hashes; nothing may
+/// be fetched or submitted, and the script writes no HTML, so Trusted Types
+/// stay required.
+static POLICY: LazyLock<String> = LazyLock::new(|| {
+    policy(
+        STYLE,
+        SCRIPT,
+        "img-src 'self'; media-src 'self'; form-action 'none'",
+    )
+});
+
+/// The page's content-security policy when the "Save to" form is rendered:
+/// allows posting back to the share page and following the 303 redirect to
+/// Soundiiz.
+static POLICY_WITH_SAVE: LazyLock<String> = LazyLock::new(|| {
+    let soundiiz = droppedneedle_providers::executor::Url::parse(soundiiz::IMPORT_URL)
+        .map(|url| url.origin().ascii_serialization())
+        .unwrap_or_default();
+    policy(
+        STYLE,
+        SCRIPT,
+        &format!("img-src 'self'; media-src 'self'; form-action 'self' {soundiiz}"),
+    )
+});
 
 /// The fixed Jam guest page (CSP header and UTF-8 HTML body), built once.
 /// Its font paths step up one folder (`../fonts/`), and its script may ask
@@ -119,7 +145,7 @@ static JAM_PAGE: LazyLock<(String, Vec<u8>)> = LazyLock::new(|| {
         include_str!("share_base.css").replace("url(fonts/", "url(../fonts/"),
         JAM_STYLE,
     );
-    let csp = policy(&style, JAM_SCRIPT, "connect-src 'self'");
+    let csp = policy(&style, JAM_SCRIPT, "connect-src 'self'; form-action 'none'");
     let html = format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
@@ -167,7 +193,7 @@ pub(crate) fn jam_page() -> (&'static str, &'static [u8]) {
 fn policy(style: &str, script: &str, allow: &str) -> String {
     format!(
         "default-src 'none'; style-src {}; script-src {}; {allow}; \
-         font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; \
+         font-src 'self'; base-uri 'none'; frame-ancestors 'none'; \
          require-trusted-types-for 'script'",
         hash(style),
         hash(script),
@@ -288,6 +314,29 @@ fn album_artist(track: &ViewTrack) -> &str {
         .unwrap_or(&track.artist_name)
 }
 
+/// The genre most of the songs are tagged with first, folding case and
+/// skipping blank tags while keeping the first-seen display casing; the
+/// earlier song's wins a tie, and empty when none has a genre.
+fn genre<'a>(tracks: &[(usize, &'a ViewTrack)]) -> &'a str {
+    let mut counts: Vec<(String, &'a str, usize)> = Vec::new();
+    for raw in tracks.iter().filter_map(|(_, track)| track.genres.first()) {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let key = trimmed.to_lowercase();
+        match counts.iter_mut().find(|(seen, _, _)| *seen == key) {
+            Some((_, _, count)) => *count += 1,
+            None => counts.push((key, trimmed, 1)),
+        }
+    }
+    counts
+        .iter()
+        .rev()
+        .max_by_key(|(_, _, count)| *count)
+        .map_or("", |(_, name, _)| name)
+}
+
 /// The non-empty parts joined with a middle dot.
 fn joined(parts: &[&str]) -> String {
     parts
@@ -320,6 +369,7 @@ fn preview_tags(
             joined(&[
                 "Song",
                 first.map_or("", |track| track.artist_name.as_str()),
+                genre(tracks),
                 &first
                     .and_then(|track| clock(track.duration_seconds))
                     .unwrap_or_default(),
@@ -327,7 +377,12 @@ fn preview_tags(
         ),
         Some(ShareKind::Album) => (
             "music.album",
-            joined(&["Album", first.map_or("", album_artist), &year]),
+            joined(&[
+                "Album",
+                first.map_or("", album_artist),
+                &year,
+                genre(tracks),
+            ]),
         ),
         Some(ShareKind::Playlist) => ("music.playlist", joined(&["Playlist", &count, &length])),
         None => ("website", joined(&[&count, &length])),
@@ -360,9 +415,14 @@ fn preview_tags(
     )
 }
 
-fn headers() -> Vec<(String, String)> {
+fn headers(with_save: bool) -> Vec<(String, String)> {
+    let csp = if with_save {
+        &*POLICY_WITH_SAVE
+    } else {
+        &*POLICY
+    };
     vec![
-        ("Content-Security-Policy".to_owned(), POLICY.clone()),
+        ("Content-Security-Policy".to_owned(), csp.clone()),
         ("X-Content-Type-Options".to_owned(), "nosniff".to_owned()),
         ("Referrer-Policy".to_owned(), "no-referrer".to_owned()),
         ("Cache-Control".to_owned(), "no-store".to_owned()),
@@ -370,33 +430,49 @@ fn headers() -> Vec<(String, String)> {
     ]
 }
 
+/// The share's name: its description, given when it is made, else its
+/// first song.
+pub(super) fn title(row: &ShareRow, first: Option<&ViewTrack>) -> String {
+    if !row.description.trim().is_empty() {
+        return row.description.clone();
+    }
+    first
+        .filter(|track| !track.title.trim().is_empty())
+        .map(|track| {
+            if track.artist_name.trim().is_empty() {
+                track.title.clone()
+            } else {
+                format!("{} - {}", track.artist_name, track.title)
+            }
+        })
+        .unwrap_or_else(|| "Shared music".to_owned())
+}
+
+/// The services a "Save to" button opens on, as (form value, name); the
+/// last lets the visitor pick on Soundiiz's page.
+const SAVE_TO: [(&str, &str); 4] = [
+    (Destination::Spotify.corename(), "Spotify"),
+    (Destination::AppleMusic.corename(), "Apple Music"),
+    (Destination::YouTubeMusic.corename(), "YouTube Music"),
+    ("other", "Other services"),
+];
+
 /// The share's page for its songs still in the library, each at its
-/// position in the share.
+/// position in the share. `saves` shows an album or playlist share's "Save
+/// to" row, with `notice` above its buttons.
 pub(super) fn render(
     row: &ShareRow,
     tracks: &[(usize, &ViewTrack)],
     base: Option<&str>,
     sig: &str,
+    saves: bool,
+    notice: Option<&str>,
 ) -> Rendered {
     let first = tracks.first().map(|(_, track)| *track);
     let album = first
         .and_then(|track| track.album_title.as_deref())
         .filter(|album| !album.trim().is_empty());
-    // A share is named when it is made; the description is that name.
-    let title = if !row.description.trim().is_empty() {
-        row.description.clone()
-    } else {
-        first
-            .filter(|track| !track.title.trim().is_empty())
-            .map(|track| {
-                if track.artist_name.trim().is_empty() {
-                    track.title.clone()
-                } else {
-                    format!("{} - {}", track.artist_name, track.title)
-                }
-            })
-            .unwrap_or_else(|| "Shared music".to_owned())
-    };
+    let title = title(row, first);
     let preview = preview_tags(row, tracks, &title, base, sig);
     let sig = escape(sig);
     let cover = |index: usize| format!("{}/{index}/cover?sig={sig}", row.id);
@@ -429,12 +505,16 @@ pub(super) fn render(
             "song",
             joined(&[
                 "Song",
+                genre(tracks),
                 &first
                     .and_then(|track| clock(track.duration_seconds))
                     .unwrap_or_default(),
             ]),
         ),
-        Some(ShareKind::Album) => ("album", joined(&["Album", &year, &count, &length])),
+        Some(ShareKind::Album) => (
+            "album",
+            joined(&["Album", &year, genre(tracks), &count, &length]),
+        ),
         Some(ShareKind::Playlist) => ("playlist", joined(&["Playlist", &count, &length])),
         None => ("songs", joined(&[&count, &length])),
     };
@@ -500,6 +580,37 @@ pub(super) fn render(
         }
         _ => String::new(),
     };
+    let show_save = saves
+        && !tracks.is_empty()
+        && matches!(row.kind, Some(ShareKind::Album | ShareKind::Playlist));
+    let save = if show_save {
+        let mut row_html = format!(
+            "<form class=\"o save\" method=post action=\"{id}?sig={sig}\"><span>Save to</span>",
+            id = row.id
+        );
+        if let Some(notice) = notice {
+            let _ = write!(row_html, "<p class=oops role=alert>{}</p>", escape(notice));
+        }
+        for (value, name) in SAVE_TO {
+            let _ = write!(
+                row_html,
+                "<button type=submit name=to value={value}>{name}</button>"
+            );
+        }
+        let first_only = if tracks.len() > MAX_SONGS {
+            format!(" Only the first {MAX_SONGS} songs go.")
+        } else {
+            String::new()
+        };
+        let _ = write!(
+            row_html,
+            "<p>Opens Soundiiz, a separate service, with these songs.{first_only} \
+             If signing in there doesn't open, open this page in your browser.</p></form>"
+        );
+        row_html
+    } else {
+        String::new()
+    };
     let find = if tracks.len() >= FIND_FROM {
         "<input class=find type=search data-js hidden placeholder=\"Find a song\" \
          aria-label=\"Find a song\">"
@@ -517,7 +628,7 @@ pub(super) fn render(
          <header class=top><span class=brand>{LOGO}DroppedNeedle</span></header>\
          <main><section class=hero>{art}<div><p class=cap>{cap}</p><h1>{title}</h1>{by}{on}\
          <div class=go data-js hidden><button type=button class=play data-act=play-all>\
-         {PLAY}Play</button>{beside_play}</div></div></section>{find}<ol class=songs>",
+         {PLAY}Play</button>{beside_play}</div>{save}</div></section>{find}<ol class=songs>",
         title = escape(&title),
         cap = escape(&cap),
     );
@@ -626,7 +737,7 @@ pub(super) fn render(
     Rendered {
         status: 200,
         content_type: "text/html; charset=utf-8".to_owned(),
-        headers: headers(),
+        headers: headers(show_save),
         body: html.into_bytes(),
         stream: None,
     }
@@ -672,5 +783,66 @@ mod tests {
             escape("<script>\"a\" & 'b'</script>"),
             "&lt;script&gt;&quot;a&quot; &amp; &#39;b&#39;&lt;/script&gt;"
         );
+    }
+
+    #[test]
+    fn genre_folds_case_skips_blanks_and_keeps_first_seen_casing() {
+        let make = |genres: &[&str]| ViewTrack {
+            genres: genres.iter().map(|g| (*g).to_owned()).collect(),
+            ..ViewTrack::default()
+        };
+        let t0 = make(&["   "]);
+        let t1 = make(&[""]);
+        let t2 = make(&[" Post-Punk "]);
+        let t3 = make(&["Rock"]);
+        let t4 = make(&["post-punk"]);
+        let tracks = [(0, &t0), (1, &t1), (2, &t2), (3, &t3), (4, &t4)];
+        assert_eq!(genre(&tracks), "Post-Punk");
+
+        let tie_a = make(&["Jazz"]);
+        let tie_b = make(&["Dub"]);
+        assert_eq!(genre(&[(0, &tie_a), (1, &tie_b)]), "Jazz");
+        assert_eq!(genre(&[(0, &t0), (1, &t1)]), "");
+    }
+
+    #[test]
+    fn genre_is_html_escaped_in_album_preview_and_caption() {
+        let raw_genre = "Alt <Rock> & \"Roll\"";
+        let track = ViewTrack {
+            title: "Song".to_owned(),
+            artist_name: "Artist".to_owned(),
+            album_title: Some("Album".to_owned()),
+            year: Some(2025),
+            genres: vec![raw_genre.to_owned()],
+            duration_seconds: 180.0,
+            ..ViewTrack::default()
+        };
+        let row = ShareRow {
+            id: 1,
+            user_id: "u1".to_owned(),
+            description: String::new(),
+            created_at: 1,
+            expires_at: 2,
+            last_visited_at: None,
+            visit_count: 0,
+            owner_role: "trusted".to_owned(),
+            kind: Some(ShareKind::Album),
+        };
+        let rendered = render(&row, &[(0, &track)], None, "sig", false, None);
+        let html = String::from_utf8(rendered.body).expect("utf-8 html");
+        let escaped = "Alt &lt;Rock&gt; &amp; &quot;Roll&quot;";
+        assert!(
+            html.contains(&format!(
+                "<meta property=\"og:description\" content=\"Album \u{b7} Artist \u{b7} 2025 \u{b7} {escaped}\">"
+            )),
+            "{html}"
+        );
+        assert!(
+            html.contains(&format!(
+                "<p class=cap>Album \u{b7} 2025 \u{b7} {escaped} \u{b7} 1 song \u{b7} 3 min</p>"
+            )),
+            "{html}"
+        );
+        assert!(!html.contains(raw_genre), "{html}");
     }
 }

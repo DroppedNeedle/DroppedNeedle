@@ -38,11 +38,7 @@ export function createDeleteQuarantineEntryMutation() {
 			toastStore.show({ message: 'Quarantine entry removed', type: 'success' });
 		},
 		effects: () => [quarantineChanged()],
-		onError: (err: unknown) =>
-			toastStore.show({
-				message: err instanceof Error && err.message ? err.message : 'Failed to remove entry',
-				type: 'error'
-			})
+		errorFallback: 'Failed to remove entry'
 	}));
 }
 

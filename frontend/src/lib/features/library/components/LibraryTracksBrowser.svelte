@@ -3,6 +3,7 @@
 	import { MediaQuery } from 'svelte/reactivity';
 	import { untrack, type Snippet } from 'svelte';
 	import { withBasePath } from '$lib/utils/basePath';
+	import { shouldFollowRowClick } from '$lib/utils/rowClick';
 	import {
 		getLibraryArtistDetailsQuery,
 		getLibraryStatsQuery,
@@ -21,7 +22,8 @@
 	} from '$lib/features/player/playback/queueHelpers';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
 	import { queueMenuItems, songNamed } from '$lib/features/player/state/queueMenu';
-	import { toastStore } from '$lib/stores/toast';
+	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
+	import { soundTrackMenuItems } from '$lib/features/sound/state/soundMenu';
 	import NowPlayingIndicator from '$lib/features/player/components/NowPlayingIndicator.svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import ContextMenu from '$lib/ui/ContextMenu.svelte';
@@ -29,17 +31,24 @@
 	import { formatDurationSec } from '$lib/utils/formatting';
 	import Button from '$lib/ui/Button.svelte';
 	import EmptyState from '$lib/ui/EmptyState.svelte';
+	import SelectField from '$lib/ui/SelectField.svelte';
 	import PlaceMark from '$lib/features/album/components/PlaceMark.svelte';
 	import { mayPlay } from '$lib/features/library/state/place';
 	import LibraryViewSwitch, { readView } from './LibraryViewSwitch.svelte';
 	import NobodyEmpty from './NobodyEmpty.svelte';
+	import SongPlaceActions from './SongPlaceActions.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import ListPageHeader from '$lib/ui/ListPageHeader.svelte';
 	import LibraryFormatBadge from '$lib/features/library/components/LibraryFormatBadge.svelte';
+	import FavoriteHeart from './FavoriteHeart.svelte';
 	import LibraryColumns, { readColumns } from './LibraryColumns.svelte';
+	import { formatDrBadge, trackHealthChip } from './audioHealthBadges';
 	import ColumnHeading from '$lib/ui/ColumnHeading.svelte';
+	import RatingStars from '$lib/ui/RatingStars.svelte';
+	import { createSetFavoriteMutation } from '$lib/features/library/queries/FavoriteMutations.svelte';
 	import {
 		cachedTrackRatings,
+		createSetRatingMutation,
 		warmTrackRatings
 	} from '$lib/features/library/queries/ratings.svelte';
 	import Input from '$lib/ui/Input.svelte';
@@ -128,6 +137,8 @@
 		artist: 'Artist',
 		album: 'Album',
 		format: 'Format',
+		dr: 'DR',
+		health: 'Audio health',
 		duration: 'Duration',
 		position: 'Disc / track',
 		rating: 'My rating',
@@ -144,9 +155,9 @@
 	});
 	const WIDE_COLUMNS = new Set<Column>(['artist', 'album']);
 	const MONO_COLUMNS = new Set<Column>([
+		'dr',
 		'duration',
 		'position',
-		'rating',
 		'plays',
 		'serverPlays',
 		'lastPlayed',
@@ -169,21 +180,27 @@
 	);
 	const wide = new MediaQuery('min-width: 1024px');
 	const compactColumns = $derived(
-		columns.filter((column) => column !== 'artist' && column !== 'album')
+		columns.filter((column) => column !== 'artist' && column !== 'album' && column !== 'rating')
 	);
-	const hasCompactDetails = $derived(!wide.current && compactColumns.length > 0);
+	const hasCompactDetails = $derived(
+		!wide.current && (compactColumns.length > 0 || columns.includes('rating'))
+	);
 	const tableColumns = $derived(
 		[
 			'minmax(12rem, 2fr)',
 			...columns.map((column) =>
-				WIDE_COLUMNS.has(column) ? 'minmax(8rem, 1fr)' : 'minmax(5.5rem, 8rem)'
+				column === 'rating'
+					? '10.5rem'
+					: WIDE_COLUMNS.has(column)
+						? 'minmax(8rem, 1fr)'
+						: 'minmax(5.5rem, 8rem)'
 			),
 			'2rem'
 		].join(' ')
 	);
 	// Below this the table scrolls sideways in its box rather than crush a column.
 	const tableMinimum = $derived(
-		`${16 + columns.reduce((sum, column) => sum + (WIDE_COLUMNS.has(column) ? 8.75 : 6.25), 0)}rem`
+		`${16 + columns.reduce((sum, column) => sum + (column === 'rating' ? 10.5 : WIDE_COLUMNS.has(column) ? 8.75 : 6.25), 0)}rem`
 	);
 	const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 
@@ -341,6 +358,8 @@
 	$effect(() => {
 		if (ratingTrackIds.length > 0) warmTrackRatings(ratingTrackIds);
 	});
+	const rate = createSetRatingMutation();
+	const heart = createSetFavoriteMutation();
 	const firstBlock = $derived(blocks[0]);
 	const lettersQuery = getLibraryTrackLettersQuery(
 		() => blockParams,
@@ -373,7 +392,7 @@
 	// A column's text in the table, or with its own words on a narrow row,
 	// where an unknown or empty value is left out.
 	function cellText(
-		column: Exclude<Column, 'format'>,
+		column: Exclude<Column, 'format' | 'rating'>,
 		track: TrackView,
 		plays: PlayStatView | undefined,
 		serverPlays: number | undefined
@@ -393,12 +412,6 @@
 				return track.disc_number != null && track.disc_number > 1
 					? `Disc ${track.disc_number}, track ${track.track_number}`
 					: `Track ${track.track_number}`;
-			case 'rating': {
-				const rating = ratings.get(track.id);
-				if (rating === undefined) return '';
-				if (rating === 0) return table ? 'Unrated' : '';
-				return table ? `${rating} / 5` : `Rated ${rating}/5`;
-			}
 			case 'plays':
 				if (!plays) return '';
 				return table
@@ -420,6 +433,10 @@
 				const added = date.format(track.date_added * 1000);
 				return table ? added : `Added ${added}`;
 			}
+			case 'dr':
+				return formatDrBadge(track.dr_score) ?? (table ? '-' : '');
+			case 'health':
+				return trackHealthChip(track)?.label ?? (table ? '-' : '');
 		}
 	}
 
@@ -468,8 +485,7 @@
 		buildQueue: fromLibrary,
 		playQueue: playerStore.playQueue,
 		appendQueue: playerStore.appendQueueSilent,
-		reshuffle: playerStore.regenerateShuffleOrder,
-		toast: (message, type) => toastStore.show({ message, type })
+		reshuffle: playerStore.regenerateShuffleOrder
 	});
 	$effect(() => () => queue.abort());
 
@@ -545,6 +561,25 @@
 		setParams({ rules: null });
 	}
 
+	function clearAllFilters() {
+		searchQuery = '';
+		clearTimeout(searchTimeout);
+		setParams({
+			q: null,
+			rules: null,
+			formats: null,
+			format_mode: null,
+			rating: null,
+			rating_mode: null,
+			...(mode === 'all' ? { favorites: null } : {}),
+			...(mode === 'all' && browse.favorites ? { sort: null } : {})
+		});
+	}
+
+	function handleTrackRowClick(event: MouseEvent, index: number, playable: boolean) {
+		if (playable && shouldFollowRowClick(event)) playTrack(index);
+	}
+
 	const hasUnsavedToolbarFilters = $derived(
 		Boolean(browse.q.trim()) || browse.formats.length > 0 || browse.rating > 0
 	);
@@ -573,7 +608,12 @@
 		void queue.shuffleAll(browse.q, browse.favorites, filters);
 	}
 
+	const integrations = useIntegrationStatus();
+	let songPlace = $state<SongPlaceActions>();
+
 	function getTrackMenuItems(track: TrackView): MenuItem[] {
+		const place = songPlace?.items(track) ?? [];
+		if (!mayPlay(track.place)) return place;
 		return [
 			...queueMenuItems(() => fromLibrary([track]), {
 				library: true,
@@ -583,7 +623,16 @@
 				label: 'Start radio',
 				icon: Radio,
 				onclick: () => void startRadio({ seed_type: 'track', seed_id: track.id })
-			}
+			},
+			...soundTrackMenuItems(track.id, integrations.current.sound_analysis, {
+				title: track.title,
+				artist_name: track.artist_name,
+				album_id: track.album_id,
+				album_title: track.album_title,
+				art_missing: track.art_missing,
+				duration_seconds: track.duration_seconds ?? null
+			}),
+			...place
 		];
 	}
 
@@ -639,7 +688,26 @@
 			format={track.format}
 			bitrate={track.bit_rate}
 			size="badge-xs"
-		/>{:else}{cellText(column, track, plays, serverPlays)}{/if}
+		/>{:else if column === 'health'}{@const chip = trackHealthChip(track)}{#if chip}<StatusChip
+				size="xs"
+				tone={chip.tone}
+			>
+				{chip.label}
+			</StatusChip>{:else}-{/if}{:else if column === 'rating'}<span
+			class="inline-flex items-center"
+		>
+			<RatingStars
+				quiet
+				value={ratings.get(track.id) ?? 0}
+				label={track.title}
+				onchange={(rating) => rate.mutate({ kind: 'track', itemId: track.id, rating })}
+			/>
+			<FavoriteHeart
+				quiet
+				favorite={track.favorite ?? false}
+				onchange={(favorited) => heart.mutate({ kind: 'track', itemId: track.id, favorited })}
+			/>
+		</span>{:else}{cellText(column, track, plays, serverPlays)}{/if}
 {/snippet}
 
 {#snippet row(track: TrackView, index: number)}
@@ -648,12 +716,14 @@
 	{@const serverPlays = serverPlaysAt(index, track)}
 	{@const compactItems = hasCompactDetails ? compactEntries(track, plays, serverPlays) : []}
 	{@const playable = mayPlay(track.place)}
+	{@const menuItems = getTrackMenuItems(track)}
 	<div
 		role="presentation"
-		class="group grid items-center gap-3 px-3 transition-colors {hasCompactDetails
-			? 'h-20'
-			: 'h-16'} {playing ? 'bg-selected' : 'hover:bg-neutral'}"
+		class="group grid items-center gap-3 px-3 transition-colors hover:[--dn-quiet-ink:currentColor] focus-within:[--dn-quiet-ink:currentColor] {hasCompactDetails
+			? 'lt-row--compact'
+			: 'h-16'} {playable ? 'cursor-pointer' : ''} {playing ? 'bg-selected' : 'hover:bg-neutral'}"
 		style:grid-template-columns={wide.current ? tableColumns : 'minmax(0, 1fr) auto'}
+		onclick={(event) => handleTrackRowClick(event, index, playable)}
 	>
 		<div role="cell" class="min-w-0">
 			<button
@@ -685,7 +755,10 @@
 						{#if playing}
 							<NowPlayingIndicator />
 						{:else}
-							<Play class="h-5 w-5 fill-current text-white" />
+							<Play
+								class="h-5 w-5 fill-current text-[var(--dn-paper-tile-content)]"
+								aria-hidden="true"
+							/>
 						{/if}
 					</span>
 				</span>
@@ -701,13 +774,6 @@
 						>
 							{track.title}
 						</span>
-						{#if playing}
-							<span
-								class="shrink-0 font-mono text-[0.6875rem] font-semibold tracking-widest text-title uppercase"
-							>
-								Playing
-							</span>
-						{/if}
 					</span>
 					{#if !wide.current || !columns.includes('artist') || !columns.includes('album')}
 						<span class="block truncate font-mono text-xs text-muted">
@@ -739,14 +805,24 @@
 					{/if}
 				</span>
 			</button>
+			{#if !wide.current && columns.includes('rating')}
+				<div class="pb-1 pl-14">
+					<RatingStars
+						quiet
+						value={ratings.get(track.id) ?? 0}
+						label={track.title}
+						onchange={(rating) => rate.mutate({ kind: 'track', itemId: track.id, rating })}
+					/>
+				</div>
+			{/if}
 		</div>
 		{#if wide.current}
 			{#each columns as column (column)}
 				<div
 					role="cell"
-					class="truncate text-xs text-muted {MONO_COLUMNS.has(column)
-						? 'font-mono tabular-nums'
-						: ''}"
+					class={column === 'rating'
+						? 'flex items-center'
+						: `truncate text-xs text-muted ${MONO_COLUMNS.has(column) ? 'font-mono tabular-nums' : ''}`}
 				>
 					{@render trackCell(column, track, plays, serverPlays)}
 				</div>
@@ -754,10 +830,27 @@
 		{/if}
 		<div
 			role="cell"
-			class="shrink-0 transition-opacity [@media(hover:hover)]:lg:opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"
+			class="lt-row__actions flex shrink-0 items-center justify-end gap-1 transition-opacity {wide.current
+				? '[@media(hover:hover)]:lg:opacity-0 group-focus-within:opacity-100 group-hover:opacity-100'
+				: ''}"
 		>
-			{#if playable}
-				<ContextMenu items={getTrackMenuItems(track)} position="end" size="xs" />
+			{#if !wide.current && playable}
+				<FavoriteHeart
+					quiet
+					favorite={track.favorite ?? false}
+					class="lt-coarse-btn"
+					onchange={(favorited) => heart.mutate({ kind: 'track', itemId: track.id, favorited })}
+				/>
+			{/if}
+			{#if menuItems.length > 0}
+				<div class="lt-coarse-menu">
+					<ContextMenu
+						items={menuItems}
+						position="end"
+						size="xs"
+						label="More actions for {track.title}"
+					/>
+				</div>
 			{/if}
 		</div>
 	</div>
@@ -801,17 +894,16 @@
 			{/if}
 		</div>
 		<div class="ml-auto flex min-w-0 items-center gap-2 max-sm:gap-1.5">
-			<select
-				class="select dn-toolbar__select min-w-0 max-sm:flex-1 max-sm:pe-7 max-sm:text-sm"
-				value={browse.sort}
-				onchange={(e) => setSort(e.currentTarget.value as LibraryTrackSort)}
-				aria-label="Sort tracks"
-			>
-				{#if browse.favorites}<option value="hearted">Recently favourited</option>{/if}
-				{#each validSorts as sort (sort)}
-					<option value={sort}>{sortLabels[sort]}</option>
-				{/each}
-			</select>
+			<SelectField
+				bare
+				label="Sort tracks"
+				class="dn-toolbar__select min-w-0 max-sm:flex-1 max-sm:pe-7 max-sm:text-sm"
+				options={[
+					...(browse.favorites ? [{ value: 'hearted', label: 'Recently favourited' }] : []),
+					...validSorts.map((sort) => ({ value: sort, label: sortLabels[sort] }))
+				]}
+				bind:value={() => browse.sort, (next) => setSort(next as LibraryTrackSort)}
+			/>
 			<LibraryColumns
 				title="Track columns"
 				{labels}
@@ -908,8 +1000,16 @@
 						? 'Try another search term or filter.'
 						: browse.favorites
 							? 'Tap the heart on a track to add it here.'
-							: 'Scan your library to see tracks here.'}
-				/>
+							: authStore.isAdmin
+								? 'Scan your library to see tracks here.'
+								: 'Tracks from albums you add show up here.'}
+				>
+					{#snippet actions()}
+						{#if browse.q || filtered}
+							<Button variant="outline" size="sm" onclick={clearAllFilters}>Clear filters</Button>
+						{/if}
+					{/snippet}
+				</EmptyState>
 			{/if}
 		{/snippet}
 		<div class="flex items-start gap-2">
@@ -992,6 +1092,8 @@
 	</QueryBoundary>
 </div>
 
+<SongPlaceActions bind:this={songPlace} />
+
 <RuleFilterSheet
 	bind:open={rulesOpen}
 	entity="tracks"
@@ -1001,3 +1103,17 @@
 	onapply={applyRules}
 	onSaveSmartPlaylist={onSaveSmartPlaylist ? handleSaveSmartPlaylist : undefined}
 />
+
+<style>
+	.lt-row--compact {
+		min-height: 5rem;
+		padding-block: 0.25rem;
+	}
+	@media (pointer: coarse) {
+		.lt-coarse-menu :global(summary),
+		.lt-row__actions :global(.lt-coarse-btn) {
+			width: 2.75rem;
+			height: 2.75rem;
+		}
+	}
+</style>

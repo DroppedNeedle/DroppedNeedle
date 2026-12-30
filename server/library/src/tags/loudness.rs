@@ -11,6 +11,8 @@
 
 use std::time::{Duration, Instant};
 
+use symphonia::core::audio::{ChannelLabel, Channels, Position};
+
 use super::{TrackFile, format_for_path};
 
 /// ReplayGain 2.0 reference loudness.
@@ -340,19 +342,60 @@ fn k_weighting(rate: f64) -> (Biquad, Biquad) {
     (shelf, high_pass)
 }
 
-/// BS.1770 channel weights: surrounds count 1.41, the LFE nothing.
-fn channel_weight(channels: usize, index: usize) -> f64 {
+/// BS.1770-4 channel weight for one explicit speaker position: LFE counts 0,
+/// rear/side surrounds count 1.41, all others count 1.0.
+fn position_weight(pos: Position) -> f64 {
+    if pos.intersects(Position::LFE1 | Position::LFE2) {
+        0.0
+    } else if pos.intersects(
+        Position::REAR_LEFT | Position::REAR_RIGHT | Position::SIDE_LEFT | Position::SIDE_RIGHT,
+    ) {
+        1.41
+    } else {
+        1.0
+    }
+}
+
+/// Fallback BS.1770-4 channel weights when speaker positions are not tagged
+/// (handles 5.1 and 7.1 standard SMPTE/WAVE order: L, R, C, LFE, Ls/Bl, Rs/Br, [Sl, Sr]).
+fn fallback_channel_weight(channels: usize, index: usize) -> f64 {
     match (channels, index) {
-        (6, 3) => 0.0,
-        (6, 4 | 5) => 1.41,
+        (6 | 8, 3) => 0.0,
+        (6, 4 | 5) | (8, 4..=7) => 1.41,
         _ => 1.0,
     }
+}
+
+/// Derive BS.1770-4 channel weights from Symphonia's decoded `Channels` layout.
+fn channel_weights_for(layout: &Channels, channels: usize) -> Vec<f64> {
+    match layout {
+        Channels::Positioned(mask) => {
+            let weights: Vec<f64> = mask.iter().map(position_weight).collect();
+            if weights.len() == channels {
+                return weights;
+            }
+        }
+        Channels::Custom(labels) if labels.len() == channels => {
+            return labels
+                .iter()
+                .map(|label| match label {
+                    ChannelLabel::Positioned(pos) => position_weight(*pos),
+                    _ => 1.0,
+                })
+                .collect();
+        }
+        _ => {}
+    }
+    (0..channels)
+        .map(|i| fallback_channel_weight(channels, i))
+        .collect()
 }
 
 /// Streaming meter for one file.
 struct Meter {
     rate: u32,
     filters: Vec<(Biquad, Biquad)>,
+    weights: Vec<f64>,
     sub_block: usize,
     filled: usize,
     energy: f64,
@@ -361,10 +404,26 @@ struct Meter {
 }
 
 impl Meter {
+    #[cfg(test)]
     fn new(rate: u32, channels: usize) -> Self {
+        Self::with_weights(
+            rate,
+            channels,
+            (0..channels)
+                .map(|i| fallback_channel_weight(channels, i))
+                .collect(),
+        )
+    }
+
+    fn with_layout(rate: u32, channels: usize, layout: &Channels) -> Self {
+        Self::with_weights(rate, channels, channel_weights_for(layout, channels))
+    }
+
+    fn with_weights(rate: u32, channels: usize, weights: Vec<f64>) -> Self {
         Self {
             rate,
             filters: vec![k_weighting(f64::from(rate)); channels],
+            weights,
             sub_block: (rate as usize / 10).max(1),
             filled: 0,
             energy: 0.0,
@@ -373,6 +432,7 @@ impl Meter {
         }
     }
 
+    #[cfg(test)]
     fn feed(&mut self, samples: &[f32]) {
         let channels = self.filters.len();
         for frame in samples.chunks_exact(channels) {
@@ -382,12 +442,42 @@ impl Meter {
                 self.peak = self.peak.max(value.abs());
                 let (shelf, high_pass) = &mut self.filters[index];
                 let weighted = high_pass.run(shelf.run(value));
-                sum += channel_weight(channels, index) * weighted * weighted;
+                sum += self.weights[index] * weighted * weighted;
             }
             self.energy += sum;
             self.filled += 1;
             if self.filled == self.sub_block {
                 self.sub_blocks.push(self.energy / self.sub_block as f64);
+                self.energy = 0.0;
+                self.filled = 0;
+            }
+        }
+    }
+
+    fn feed_planar(&mut self, planar: &[Vec<f32>], mut on_sub_block: impl FnMut(f64)) {
+        let channels = self.filters.len();
+        let Some(frames) = planar.first().map(Vec::len) else {
+            return;
+        };
+        if planar.len() < channels {
+            return;
+        }
+        for frame in 0..frames {
+            let mut sum = 0.0;
+            for (index, (plane, (shelf, high_pass))) in
+                planar.iter().zip(self.filters.iter_mut()).enumerate()
+            {
+                let value = f64::from(plane[frame]);
+                self.peak = self.peak.max(value.abs());
+                let weighted = high_pass.run(shelf.run(value));
+                sum += self.weights[index] * weighted * weighted;
+            }
+            self.energy += sum;
+            self.filled += 1;
+            if self.filled == self.sub_block {
+                let block_energy = self.energy / self.sub_block as f64;
+                self.sub_blocks.push(block_energy);
+                on_sub_block(block_energy);
                 self.energy = 0.0;
                 self.filled = 0;
             }
@@ -413,8 +503,12 @@ impl Meter {
 pub enum Unanalysed {
     /// The file could not be decoded.
     Undecodable,
-    /// The file could not be opened or read to its end: it may be
-    /// mid-copy, or its folder may be failing. Worth another try later.
+    /// The file ended before its declared audio frames were decoded.
+    Truncated,
+    /// The stream changed sample rate or channel count mid-file.
+    Reshaped,
+    /// The file could not be opened or read due to a transient I/O error
+    /// (for example a failing mount or permission issue). Worth retrying later.
     Unreadable,
     /// The time allowed ran out.
     OutOfTime,
@@ -439,39 +533,116 @@ pub fn analyse_until(
     let mut ended: Option<Unanalysed> = None;
     let mut reshaped = false;
     let mut packets = 0u32;
-    let decoded = super::probe::decode_stream(at, format, |rate, channels, block| {
-        if rate == 0 {
-            ended = Some(Unanalysed::Undecodable);
-            return false;
-        }
-        let meter = meter.get_or_insert_with(|| Meter::new(rate, channels as usize));
-        if meter.filters.len() != channels as usize || meter.rate != rate {
-            // A stream that changes shape mid-file is not measured.
-            reshaped = true;
-            return false;
-        }
-        meter.feed(block);
-        packets += 1;
-        if packets.is_multiple_of(64) {
-            if stop() {
-                ended = Some(Unanalysed::Stopped);
+    let decoded = super::probe::decode_stream_raw(
+        at,
+        format,
+        |_| {},
+        |_, rate, channels, raw, planar| {
+            if rate == 0 || channels == 0 {
+                ended = Some(Unanalysed::Undecodable);
                 return false;
             }
-            if Instant::now() > deadline {
-                ended = Some(Unanalysed::OutOfTime);
+            let meter = meter.get_or_insert_with(|| {
+                Meter::with_layout(rate, channels as usize, raw.spec().channels())
+            });
+            if meter.filters.len() != channels as usize || meter.rate != rate {
+                // A stream that changes shape mid-file is not measured.
+                reshaped = true;
                 return false;
             }
-        }
-        true
-    });
+            meter.feed_planar(planar, |_| {});
+            packets += 1;
+            if packets.is_multiple_of(64) {
+                if stop() {
+                    ended = Some(Unanalysed::Stopped);
+                    return false;
+                }
+                if Instant::now() > deadline {
+                    ended = Some(Unanalysed::OutOfTime);
+                    return false;
+                }
+            }
+            true
+        },
+    );
     if let Some(ended) = ended {
         return Err(ended);
     }
-    // A stream that stopped early (a decode or read error on the way) is
-    // not measured: its numbers would describe part of the track.
     match (decoded, meter) {
-        (Ok(end), Some(meter)) if !reshaped && !end.cut_short && !end.wobbled => Ok(meter.finish()),
-        (Ok(end), _) if end.cut_short && !end.wobbled => Err(Unanalysed::Unreadable),
+        (Ok(((), end)), Some(meter))
+            if !reshaped && !end.truncated && !end.transient_io && !end.wobbled =>
+        {
+            Ok(meter.finish())
+        }
+        (Ok(_), _) if reshaped => Err(Unanalysed::Reshaped),
+        (Ok(((), end)), _) if end.transient_io => Err(Unanalysed::Unreadable),
+        (Ok(((), end)), _) if end.truncated && !end.wobbled => Err(Unanalysed::Truncated),
+        (Err(super::TagsError::Io { .. }), _) => Err(Unanalysed::Unreadable),
+        _ => Err(Unanalysed::Undecodable),
+    }
+}
+
+/// Measure integrated loudness and full mastering forensics in a single
+/// streaming decode pass.
+pub fn analyse_with_forensics_until(
+    at: TrackFile<'_>,
+    deadline: Instant,
+    stop: &dyn Fn() -> bool,
+) -> Result<(TrackLoudness, super::forensics::TrackForensics), Unanalysed> {
+    let format = format_for_path(at.path()).map_err(|_| Unanalysed::Undecodable)?;
+    let mut meter: Option<Meter> = None;
+    let mut ended: Option<Unanalysed> = None;
+    let mut reshaped = false;
+    let mut packets = 0u32;
+    let decoded = super::probe::decode_stream_raw(
+        at,
+        format,
+        |meta| (meta.clone(), None::<super::forensics::ForensicsCollector>),
+        |(meta, forensics), rate, channels, raw, planar| {
+            if rate == 0 || channels == 0 {
+                ended = Some(Unanalysed::Undecodable);
+                return false;
+            }
+            let meter = meter.get_or_insert_with(|| {
+                Meter::with_layout(rate, channels as usize, raw.spec().channels())
+            });
+            if meter.filters.len() != channels as usize || meter.rate != rate {
+                reshaped = true;
+                return false;
+            }
+            let forensics = forensics.get_or_insert_with(|| {
+                meta.sample_rate = rate;
+                meta.channels = channels;
+                super::forensics::ForensicsCollector::full(meta)
+            });
+            meter.feed_planar(planar, |sub_energy| forensics.push_lra_100ms(sub_energy));
+            forensics.feed(raw, planar);
+            packets += 1;
+            if packets.is_multiple_of(64) {
+                if stop() {
+                    ended = Some(Unanalysed::Stopped);
+                    return false;
+                }
+                if Instant::now() > deadline {
+                    ended = Some(Unanalysed::OutOfTime);
+                    return false;
+                }
+            }
+            true
+        },
+    );
+    if let Some(ended) = ended {
+        return Err(ended);
+    }
+    match (decoded, meter) {
+        (Ok(((_, Some(collector)), end)), Some(meter))
+            if !reshaped && !end.truncated && !end.transient_io && !end.wobbled =>
+        {
+            Ok((meter.finish(), collector.finish()))
+        }
+        (Ok(_), _) if reshaped => Err(Unanalysed::Reshaped),
+        (Ok((_, end)), _) if end.transient_io => Err(Unanalysed::Unreadable),
+        (Ok((_, end)), _) if end.truncated && !end.wobbled => Err(Unanalysed::Truncated),
         (Err(super::TagsError::Io { .. }), _) => Err(Unanalysed::Unreadable),
         _ => Err(Unanalysed::Undecodable),
     }
@@ -770,6 +941,36 @@ mod tests {
         assert!(measure(&[&plain[..], &id3v1].concat()).is_ok());
         let stale = &plain[before_last..before_last + (last - before_last) / 2];
         assert!(measure(&[&plain[..], stale].concat()).is_ok());
-        assert_eq!(measure(&plain[..before_last]), Err(Unanalysed::Unreadable));
+        // 1-block truncation (at `last` or mid-`last`) MUST NOT be masked as OK.
+        assert_eq!(measure(&plain[..last]), Err(Unanalysed::Truncated));
+        assert_eq!(measure(&plain[..last + 10]), Err(Unanalysed::Truncated));
+        assert_eq!(measure(&plain[..before_last]), Err(Unanalysed::Truncated));
+
+        // Large truncated multi-KB frame with non-tag tail bytes must never
+        // false-pass via accidental CRC-16 == 0 collision.
+        let mut fake_tail = plain[..last + 10].to_vec();
+        fake_tail.extend((0u32..16_384).map(|i| ((i.wrapping_mul(2654435761)) >> 24) as u8));
+        assert_eq!(measure(&fake_tail), Err(Unanalysed::Truncated));
+    }
+
+    #[test]
+    fn surround_7_1_channel_weights_honor_lfe_and_surrounds() {
+        let layout_7_1 = Channels::Positioned(
+            Position::FRONT_LEFT
+                | Position::FRONT_RIGHT
+                | Position::FRONT_CENTER
+                | Position::LFE1
+                | Position::REAR_LEFT
+                | Position::REAR_RIGHT
+                | Position::SIDE_LEFT
+                | Position::SIDE_RIGHT,
+        );
+        let weights = channel_weights_for(&layout_7_1, 8);
+        assert_eq!(weights, vec![1.0, 1.0, 1.0, 0.0, 1.41, 1.41, 1.41, 1.41]);
+
+        let fallback = (0..8)
+            .map(|i| fallback_channel_weight(8, i))
+            .collect::<Vec<_>>();
+        assert_eq!(fallback, vec![1.0, 1.0, 1.0, 0.0, 1.41, 1.41, 1.41, 1.41]);
     }
 }

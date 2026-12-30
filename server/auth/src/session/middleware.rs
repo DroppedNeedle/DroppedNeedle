@@ -416,14 +416,27 @@ fn warn_refused_origin(
 /// is on the scheme's default port, so a proxy on any other port has to
 /// pass the browser's `Host` through unchanged.
 pub fn effective_origin(request: &Request, trusted: &TrustedProxies) -> Option<Origin> {
-    Origin::from_host(
-        if arrived_over_https(request, trusted) {
-            "https"
-        } else {
-            "http"
-        },
-        &effective_host(request, trusted),
-    )
+    effective_origin_parts(request.uri(), request.headers(), peer_of(request), trusted)
+}
+
+/// [`effective_origin`] from already-extracted request parts, for handlers
+/// that also consume the request body.
+pub fn effective_origin_parts(
+    uri: &axum::http::Uri,
+    headers: &axum::http::HeaderMap,
+    peer: Option<SocketAddr>,
+    trusted: &TrustedProxies,
+) -> Option<Origin> {
+    let scheme = if is_secure_trusted(
+        uri.scheme_str().unwrap_or("http"),
+        headers,
+        trusted.is_trusted(peer),
+    ) {
+        "https"
+    } else {
+        "http"
+    };
+    Origin::from_host(scheme, &effective_host_parts(uri, headers, peer, trusted))
 }
 
 /// True when the browser reached this request over HTTPS: direct TLS, or
@@ -450,9 +463,18 @@ fn peer_of(request: &Request) -> Option<SocketAddr> {
 /// else the URI host. Unknown or untrusted peers fail closed to the direct
 /// host, so a spoofed forwarded host can never satisfy the check.
 pub fn effective_host(request: &Request, trusted: &TrustedProxies) -> String {
-    if trusted.is_trusted(peer_of(request)) {
-        let forwarded = request
-            .headers()
+    effective_host_parts(request.uri(), request.headers(), peer_of(request), trusted)
+}
+
+/// [`effective_host`] from already-extracted request parts.
+pub fn effective_host_parts(
+    uri: &axum::http::Uri,
+    headers: &axum::http::HeaderMap,
+    peer: Option<SocketAddr>,
+    trusted: &TrustedProxies,
+) -> String {
+    if trusted.is_trusted(peer) {
+        let forwarded = headers
             .get("x-forwarded-host")
             .and_then(|value| value.to_str().ok())
             .map(|value| value.split(',').next().unwrap_or("").trim())
@@ -461,14 +483,13 @@ pub fn effective_host(request: &Request, trusted: &TrustedProxies) -> String {
             return host.to_owned();
         }
     }
-    if let Some(host) = request
-        .headers()
+    if let Some(host) = headers
         .get(axum::http::header::HOST)
         .and_then(|v| v.to_str().ok())
     {
         return host.to_owned();
     }
-    request.uri().host().unwrap_or("").to_owned()
+    uri.host().unwrap_or("").to_owned()
 }
 
 #[cfg(test)]

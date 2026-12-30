@@ -1,3 +1,10 @@
+//! Post-mapping normalization passes and report helpers for `.nsp` imports.
+//!
+//! Run in order by `nsp::convert`: `prune_node` folds constants and dropped
+//! rules, `flatten_root_children` merges same-mode groups, `trim_depth` caps
+//! nesting at two levels, and `budget_node` enforces `MAX_TRACK_RULES`,
+//! followed by sort, name, and overall direction resolution.
+
 use std::collections::HashMap;
 
 use serde_json::Value;
@@ -386,6 +393,7 @@ fn parse_sort_key(raw: &str) -> Option<(SmartPlaylistSort, bool)> {
         "playcount" => SmartPlaylistSort::PlayCount,
         "rating" => SmartPlaylistSort::Rating,
         "lastplayed" => SmartPlaylistSort::LastPlayed,
+        "dynamicrange" | "dynamic_range" => SmartPlaylistSort::DynamicRange,
         _ => return None,
     };
     Some((sort, descending))

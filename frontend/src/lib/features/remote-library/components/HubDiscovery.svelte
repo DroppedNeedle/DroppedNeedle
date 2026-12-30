@@ -6,7 +6,7 @@
 	import GenreSongsBrowser, {
 		type BrowseTrack
 	} from '$lib/features/remote-library/components/GenreSongsBrowser.svelte';
-	import { Box, Radio, Sparkles } from 'lucide-svelte';
+	import { Box, Compass, Radio } from 'lucide-svelte';
 	import type { Snippet } from 'svelte';
 	import {
 		fetchRemoteGenreSongs,
@@ -72,11 +72,22 @@
 	const genreTracks = new SvelteMap<string, RemoteTrack>();
 	const GENRE_TRACKS_MAX = 500;
 
-	async function fetchGenreSongs(chosen: string[], limit: number, offset: number) {
-		const tracks = await fetchRemoteGenreSongs(remote.source, chosen, caps.multiGenre, {
-			limit,
-			offset
-		});
+	async function fetchGenreSongs(
+		chosen: string[],
+		limit: number,
+		offset: number,
+		signal?: AbortSignal
+	) {
+		const tracks = await fetchRemoteGenreSongs(
+			remote.source,
+			chosen,
+			caps.multiGenre,
+			{
+				limit,
+				offset
+			},
+			signal
+		);
 		if (genreTracks.size > GENRE_TRACKS_MAX) genreTracks.clear();
 		for (const t of tracks) genreTracks.set(t.id, t);
 		return tracks.map(toBrowseTrack);
@@ -184,7 +195,7 @@
 	{#if caps.recommendations}
 		<DiscoveryShelf
 			title="Recommended for you"
-			icon={Sparkles}
+			icon={Compass}
 			bare
 			loading={discoveryQuery.isFetching}
 			empty={!discoveryQuery.isFetching && recommended.length === 0}

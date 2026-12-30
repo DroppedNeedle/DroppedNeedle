@@ -1,5 +1,3 @@
-:root{--err:#ff837a}
-@media (prefers-color-scheme:light){:root{--err:#a32628}}
 .top,main{max-width:40rem}
 main{padding-bottom:2.5rem}
 .brand{flex:none}

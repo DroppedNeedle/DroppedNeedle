@@ -1,11 +1,24 @@
 <script lang="ts">
+	import { browser } from '$app/environment';
 	import { Check, CircleAlert, RotateCcw, Trash2, X } from 'lucide-svelte';
-	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
+	import { SvelteSet } from 'svelte/reactivity';
+	import { readonlyMap } from '$lib/utils/collections';
 	import {
 		createBulkHeldMutation,
-		createRecheckAllHeldMutation
+		createRecheckAllHeldMutation,
+		getHeldBulkJobQuery,
+		HELD_BULK_LIMIT
 	} from '$lib/features/downloads/queries/HeldQueries.svelte';
 	import type { HeldEntry, HeldFile } from '$lib/features/downloads/queries/types';
+	import {
+		applyEffects,
+		downloadsChanged,
+		dropImportsChanged,
+		libraryChanged
+	} from '$lib/queries/effects';
+	import { serverEvents } from '$lib/queries/events/dispatcher';
+	import { authStore } from '$lib/stores/authStore.svelte';
+	import { toastStore } from '$lib/stores/toast';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
@@ -16,16 +29,89 @@
 	import HeldEntryCard from './HeldEntryCard.svelte';
 	import QueueSectionHead from './QueueSectionHead.svelte';
 
+	interface ActiveBulkJob {
+		jobId: string;
+		action: 'import' | 'discard';
+		total: number;
+		names: Record<number, string>;
+		remainingIds?: number[];
+	}
+
+	function storageKeyFor(userId: string | undefined): string | null {
+		return userId ? `dn:held-bulk:${userId}` : null;
+	}
+
+	function readStoredJob(userId: string | undefined): ActiveBulkJob | null {
+		if (!browser) return null;
+		const key = storageKeyFor(userId);
+		if (!key) return null;
+		try {
+			const raw = sessionStorage.getItem(key);
+			if (!raw) return null;
+			const parsed = JSON.parse(raw) as Partial<ActiveBulkJob>;
+			if (
+				typeof parsed.jobId === 'string' &&
+				(parsed.action === 'import' || parsed.action === 'discard') &&
+				typeof parsed.total === 'number'
+			) {
+				return {
+					jobId: parsed.jobId,
+					action: parsed.action,
+					total: parsed.total,
+					names: parsed.names && typeof parsed.names === 'object' ? parsed.names : {},
+					remainingIds: Array.isArray(parsed.remainingIds) ? parsed.remainingIds : []
+				};
+			}
+		} catch {
+			// sessionStorage may be blocked or corrupt; ignore safely
+		}
+		return null;
+	}
+
+	function writeStoredJob(userId: string | undefined, job: ActiveBulkJob | null): void {
+		if (!browser) return;
+		const key = storageKeyFor(userId);
+		if (!key) return;
+		try {
+			if (job) {
+				sessionStorage.setItem(key, JSON.stringify(job));
+			} else {
+				sessionStorage.removeItem(key);
+			}
+		} catch {
+			// ignore storage quota / privacy mode errors
+		}
+	}
+
 	interface Props {
 		/** Files waiting for a decision, one entry per download or upload. */
 		entries: HeldEntry[];
+		/** Total held entries across pages (defaults to loaded count). */
+		total?: number;
+		/** Whether another cursor page of held entries is available. */
+		hasMore?: boolean;
+		/** Whether the next page is currently loading. */
+		loadingMore?: boolean;
+		/** Whether the last load-more request failed. */
+		loadMoreError?: boolean;
+		/** Fetch the next page of held entries. */
+		onloadmore?: () => void;
 		/** The download an entry can hunt again from, when it grabbed the wrong edition. */
 		retryTaskOf?: (entry: HeldEntry) => string | null;
 		/** Optional section anchor id for jump links. */
 		id?: string;
 	}
 
-	let { entries, retryTaskOf = () => null, id }: Props = $props();
+	let {
+		entries,
+		total,
+		hasMore = false,
+		loadingMore = false,
+		loadMoreError = false,
+		onloadmore,
+		retryTaskOf = () => null,
+		id
+	}: Props = $props();
 
 	const recheckAll = createRecheckAllHeldMutation();
 	const recheckEntryIds = $derived(
@@ -38,7 +124,7 @@
 	const ALL = 'all';
 	let reason = $state<string>(ALL);
 	const reasons = $derived.by(() => {
-		const counts = new SvelteMap<string, { text: string; count: number }>();
+		const counts = readonlyMap<string, { text: string; count: number }>();
 		for (const entry of entries) {
 			for (const file of new Map(entry.files.map((f) => [f.reason, f])).values()) {
 				const row = counts.get(file.reason) ?? { text: file.reason_text, count: 0 };
@@ -63,25 +149,143 @@
 
 	const bulk = createBulkHeldMutation();
 	let run = $state<{ action: 'import' | 'discard'; done: number; total: number } | null>(null);
+	let activeJob = $state<ActiveBulkJob | null>(null);
+	let settledJobId = $state<string | null>(null);
+	let loadedUserId = $state<string | undefined>(undefined);
+	let queuedNote = $state<string | null>(null);
 	let confirming = $state<'import' | 'discard' | null>(null);
 	let failures = $state<{ name: string; error: string }[]>([]);
 	let stopped = $state<{ error: string; unsure: number } | null>(null);
 	const nameOf = (entry: HeldEntry | undefined) =>
 		[entry?.artist_name, entry?.album_title].filter(Boolean).join(' - ') ||
+		entry?.files[0]?.display_name ||
 		entry?.files[0]?.original_name ||
 		'Held files';
 
+	// Restore any in-flight durable bulk job for the signed-in user across reload,
+	// and clear immediately on sign-out or account switch.
+	$effect(() => {
+		const uid = authStore.user?.id;
+		if (uid === loadedUserId) return;
+		loadedUserId = uid;
+		settledJobId = null;
+		activeJob = uid ? readStoredJob(uid) : null;
+	});
+
+	const bulkJobQuery = getHeldBulkJobQuery(() => activeJob?.jobId ?? null);
+
+	// SSE-driven live progress strictly while a durable bulk job is active (zero polling timers).
+	$effect(() => {
+		if (!activeJob) return;
+		let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+		const unsub = serverEvents.on('downloads.changed', () => {
+			if (debounceTimer !== null) clearTimeout(debounceTimer);
+			debounceTimer = setTimeout(() => {
+				debounceTimer = null;
+				void bulkJobQuery.refetch();
+			}, 150);
+		});
+		return () => {
+			if (debounceTimer !== null) clearTimeout(debounceTimer);
+			unsub();
+		};
+	});
+
+	// Settle active durable bulk job when it finishes, fails, or disappears (404).
+	$effect(() => {
+		const job = activeJob;
+		if (!job) return;
+		if (bulkJobQuery.isError) {
+			activeJob = null;
+			writeStoredJob(authStore.user?.id, null);
+			return;
+		}
+		const data = bulkJobQuery.data;
+		if (!data || data.job_id !== job.jobId) return;
+		if (data.state !== 'done' && data.state !== 'failed') return;
+		if (settledJobId === job.jobId) return;
+		settledJobId = job.jobId;
+
+		const failedItems = data.results.filter((r) => r.status === 'failed');
+		const doneCount = data.results.filter((r) => r.status === 'done').length;
+		const remaining = job.remainingIds ?? [];
+		const retryIds = [...failedItems.map((r) => r.entry_id), ...remaining];
+		selected.clear();
+		for (const id of retryIds) selected.add(id);
+
+		failures = failedItems.map((r) => ({
+			name: job.names[r.entry_id] ?? 'Held files',
+			error: r.message ?? 'This entry could not be handled.'
+		}));
+		stopped =
+			data.state === 'failed'
+				? {
+						error:
+							data.message ??
+							'The bulk import stopped before finishing. Review any remaining held entries and try again.',
+						unsure: Math.max(0, data.total - data.processed)
+					}
+				: null;
+
+		const verb = job.action === 'import' ? 'Imported' : 'Discarded';
+		if (data.state === 'failed') {
+			toastStore.show({
+				message:
+					data.message ??
+					'The bulk import stopped before finishing. Review any remaining held entries and try again.',
+				type: 'error'
+			});
+		} else {
+			const countDone = data.results.length > 0 ? doneCount : data.processed;
+			const summary =
+				failedItems.length > 0
+					? `${verb} ${countDone}, ${failedItems.length} not handled`
+					: `${verb} ${countDone}`;
+			toastStore.show({ message: summary, type: failedItems.length > 0 ? 'info' : 'success' });
+		}
+
+		const uid = authStore.user?.id;
+		void applyEffects(downloadsChanged(uid), dropImportsChanged(uid), libraryChanged());
+		activeJob = null;
+		writeStoredJob(uid, null);
+	});
+
+	const working = $derived(run !== null || activeJob !== null);
+	const workingAction = $derived(activeJob?.action ?? run?.action ?? null);
+	const workingProgress = $derived.by(() => {
+		if (activeJob) {
+			return {
+				done: bulkJobQuery.data?.processed ?? 0,
+				total: bulkJobQuery.data?.total ?? activeJob.total
+			};
+		}
+		return run;
+	});
+
+	// Match backend `bulk_importable` (`imports_in_bulk`): forensic/DR holds
+	// and files AcoustID could not confirm require explicit per-entry review
+	// and are never eligible for bulk Import.
+	const isForensicHold = (file: HeldFile) =>
+		file.reason === 'suspect_transcode' ||
+		file.reason === 'lower_dynamic_range' ||
+		(file.reason === 'corrupt' && file.forensic_md5_mismatch === true);
 	// The files bulk Import takes, as the server picks them: those offering
-	// Import, Retry or "Use this file". A lower-quality version, a single found
-	// only on its album and a file with no track wait for their own button.
+	// Import or Retry, and those no better than yours. A lower-quality version,
+	// a file AcoustID could not confirm, a single found only on its album and a
+	// file with no track wait for their own button.
 	const takes = (file: HeldFile) =>
+		!isForensicHold(file) &&
+		file.reason !== 'fingerprint_unconfirmed' &&
 		file.actions.some(
 			(action) => action === 'import' || action === 'retry' || action === 'use_this_file'
 		);
-	const importing = $derived(picked.filter((e) => e.files.some(takes)));
+	const isEntryBulkImportable = (entry: HeldEntry) =>
+		entry.bulk_importable !== false && entry.files.some(takes);
+	const importing = $derived(picked.filter(isEntryBulkImportable));
 	const importFiles = $derived(importing.flatMap((e) => e.files.filter(takes)));
 	const replaces = $derived(importFiles.filter((f) => f.actions.includes('use_this_file')).length);
-	const skipped = $derived(picked.filter((e) => !e.files.some(takes)));
+	const skipped = $derived(picked.filter((e) => !isEntryBulkImportable(e)));
+	const skippedForensicCount = $derived(skipped.filter((e) => e.files.some(isForensicHold)).length);
 	const leftOver = $derived(
 		importing.reduce((n, e) => n + e.files.filter((f) => !takes(f)).length, 0)
 	);
@@ -94,7 +298,11 @@
 	const entriesText = (n: number) => `${n} ${n === 1 ? 'entry' : 'entries'}`;
 	const importLines = $derived(
 		importFiles.length === 0
-			? ["Nothing ticked can be imported in bulk. Use each entry's own buttons."]
+			? [
+					skippedForensicCount > 0
+						? 'Audio verification holds require individual review and cannot be imported in bulk. Open each entry to inspect or override.'
+						: "Nothing ticked can be imported in bulk. Use each entry's own buttons."
+				]
 			: [
 					(importFiles.length === 1
 						? '1 file goes into your library.'
@@ -109,9 +317,13 @@
 										? ` All ${replaces} replace your copies, which go to the recycle bin.`
 										: ` ${replaces} replace your copies, which go to the recycle bin.`),
 					skipped.length === 1
-						? `${nameOf(skipped[0])} has nothing to import and stays held.`
+						? skippedForensicCount === 1
+							? `${nameOf(skipped[0])} was flagged by audio verification and stays held for individual review.`
+							: `${nameOf(skipped[0])} has nothing to import and stays held.`
 						: skipped.length > 1
-							? `${entriesText(skipped.length)} have nothing to import and stay held.`
+							? skippedForensicCount === skipped.length
+								? `${entriesText(skipped.length)} were flagged by audio verification and stay held for individual review.`
+								: `${entriesText(skipped.length)} cannot be imported in bulk and stay held.`
 							: '',
 					leftOver === 1
 						? '1 file needs its own button and stays held.'
@@ -133,10 +345,18 @@
 			id: e.id,
 			release_group_mbid: e.release_group_mbid
 		}));
-		const names = new Map(targets.map((t) => [t.id, nameOf(entries.find((e) => e.id === t.id))]));
-		run = { action, done: 0, total: targets.length };
+		const namesRecord: Record<number, string> = {};
+		for (const target of targets) {
+			namesRecord[target.id] = nameOf(entries.find((e) => e.id === target.id));
+		}
+		run = {
+			action,
+			done: 0,
+			total: Math.min(targets.length, action === 'import' ? HELD_BULK_LIMIT : targets.length)
+		};
 		failures = [];
 		stopped = null;
+		queuedNote = null;
 		confirming = null;
 		bulk.mutate(
 			{
@@ -148,6 +368,25 @@
 			},
 			{
 				onSuccess: (result) => {
+					if (result.jobId) {
+						const queuedCount = result.queued ?? Math.min(targets.length, HELD_BULK_LIMIT);
+						const nextJob: ActiveBulkJob = {
+							jobId: result.jobId,
+							action,
+							total: queuedCount,
+							names: namesRecord,
+							remainingIds: result.remainingIds
+						};
+						settledJobId = null;
+						activeJob = nextJob;
+						writeStoredJob(authStore.user?.id, nextJob);
+						selected.clear();
+						for (const id of result.remainingIds) selected.add(id);
+						if (result.remainingIds.length > 0) {
+							queuedNote = `${queuedCount} of ${targets.length} queued; remaining entries stay selected for the next batch.`;
+						}
+						return;
+					}
 					const handled = new Set(result.results.map((r) => r.entry_id));
 					const retryIds = [
 						...result.results.filter((r) => r.status === 'failed').map((r) => r.entry_id),
@@ -158,7 +397,7 @@
 					failures = result.results
 						.filter((r) => r.status === 'failed')
 						.map((r) => ({
-							name: names.get(r.entry_id) ?? 'Held files',
+							name: namesRecord[r.entry_id] ?? 'Held files',
 							error: r.message ?? 'This entry could not be handled.'
 						}));
 					stopped = result.stopped
@@ -172,7 +411,7 @@
 </script>
 
 <section {id} class="scroll-mt-24">
-	<QueueSectionHead title="To decide" aside="files kept" count={entries.length}>
+	<QueueSectionHead title="To decide" aside="files kept" count={total ?? entries.length}>
 		{#snippet actions()}
 			{#if recheckEntryIds.length > 0}
 				<Button
@@ -213,14 +452,13 @@
 		</div>
 	{/if}
 
-	{#if entries.length > 1 || run !== null}
+	{#if entries.length > 1 || working}
 		<SelectionBar
 			count={picked.length}
 			label="Selected held entries"
-			working={run !== null}
-			workingLabel={run?.action === 'import' ? 'Importing' : 'Discarding'}
-			progress={run}
-			alwaysShow={entries.length > 1}
+			{working}
+			workingLabel={workingAction === 'import' ? 'Importing' : 'Discarding'}
+			progress={workingProgress}
 			onclear={() => selected.clear()}
 		>
 			{#snippet actions()}
@@ -228,8 +466,11 @@
 					variant="warning"
 					size="sm"
 					icon={Check}
-					loading={run?.action === 'import'}
-					disabled={picked.length === 0 || run !== null}
+					loading={workingAction === 'import'}
+					disabled={importing.length === 0 || working}
+					title={picked.length > 0 && importing.length === 0
+						? 'Selected entries need individual review before importing'
+						: undefined}
 					onclick={() => (confirming = 'import')}
 				>
 					Import
@@ -238,14 +479,23 @@
 					variant="danger-outline"
 					size="sm"
 					icon={Trash2}
-					loading={run?.action === 'discard'}
-					disabled={picked.length === 0 || run !== null}
+					loading={workingAction === 'discard'}
+					disabled={picked.length === 0 || working}
 					onclick={() => (confirming = 'discard')}
 				>
 					Discard
 				</Button>
 			{/snippet}
 		</SelectionBar>
+	{/if}
+
+	{#if queuedNote}
+		<div class="mb-3 rounded-box border border-edge bg-base-200 p-3">
+			<div class="flex items-center justify-between gap-2 text-sm text-base-content" role="status">
+				<span>{queuedNote}</span>
+				<IconButton icon={X} label="Dismiss note" size="sm" onclick={() => (queuedNote = null)} />
+			</div>
+		</div>
 	{/if}
 
 	{#if failures.length > 0 || stopped}
@@ -295,6 +545,29 @@
 			/>
 		{/each}
 	</div>
+
+	{#if (hasMore || loadMoreError) && onloadmore}
+		<div class="mt-4 flex flex-col items-center gap-2">
+			{#if total != null && total > entries.length}
+				<p class="font-mono text-xs text-muted">
+					{entries.length} of {total} loaded
+				</p>
+			{/if}
+			{#if loadMoreError}
+				<p role="alert" class="text-sm text-error">Couldn't load more held files - try again.</p>
+			{/if}
+			<Button
+				variant="outline"
+				size="sm"
+				class="max-sm:min-h-11"
+				loading={loadingMore}
+				loadingLabel="Loading..."
+				onclick={onloadmore}
+			>
+				Load more held files
+			</Button>
+		</div>
+	{/if}
 </section>
 
 <ConfirmDialog

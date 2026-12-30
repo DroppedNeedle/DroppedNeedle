@@ -211,7 +211,9 @@ impl WarmScheduler {
             if self.listening.namespace() != source {
                 break;
             }
-            let wait = self.warm_one(row).await;
+            let Some(wait) = self.warm_one(row).await else {
+                continue;
+            };
             let now = self.clock.now_ms();
             if let Err(error) = self.activity.finish(row, now, now + wait).await {
                 tracing::warn!(%error, "could not reschedule discover activity");
@@ -219,23 +221,22 @@ impl WarmScheduler {
         }
     }
 
-    /// Warm one feature; returns how long until it is due again, ms.
-    async fn warm_one(&self, row: &Activity) -> i64 {
-        let Some(registration) = self
+    /// Warm one feature; returns how long until it is due again, ms, or `None`
+    /// when the feature has no background warmer.
+    async fn warm_one(&self, row: &Activity) -> Option<i64> {
+        let registration = self
             .registrations
             .iter()
-            .find(|registration| registration.feature() == row.feature)
-        else {
-            // Artist pages have no background warmer; check back later.
-            return WARM_AGAIN_MS;
-        };
-        match tokio::time::timeout(FEATURE_TIMEOUT, registration.warm(&row.user_id)).await {
-            Ok(true) => WARM_AGAIN_MS,
-            Ok(false) => RETRY_MS,
-            Err(_) => {
-                tracing::warn!(feature = row.feature.as_str(), "discover warm timed out");
-                RETRY_MS
-            }
-        }
+            .find(|registration| registration.feature() == row.feature)?;
+        Some(
+            match tokio::time::timeout(FEATURE_TIMEOUT, registration.warm(&row.user_id)).await {
+                Ok(true) => WARM_AGAIN_MS,
+                Ok(false) => RETRY_MS,
+                Err(_) => {
+                    tracing::warn!(feature = row.feature.as_str(), "discover warm timed out");
+                    RETRY_MS
+                }
+            },
+        )
     }
 }

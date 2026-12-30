@@ -112,15 +112,13 @@
 			}
 		}}
 	>
-		<div class="rounded-full bg-black/50 backdrop-blur-sm">
-			<ContextMenu items={getMenuItems()} position="end" size="xs" />
-		</div>
+		<ContextMenu items={getMenuItems()} position="end" size="xs" triggerVariant="neutral" />
 	</div>
 
 	<div
 		class="absolute bottom-2 right-2 z-20 flex items-center gap-1.5 {playShown
 			? ''
-			: 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity'}"
+			: 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity'}"
 	>
 		{#if size === 'md'}
 			<IconButton

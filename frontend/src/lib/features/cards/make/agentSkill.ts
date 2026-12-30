@@ -60,8 +60,11 @@ const READ_PARAMS: Record<CanonicalReadId, string> = {
 	'following.releases': 'limit, days (1-365), include_owned',
 	'requests.mine': 'limit',
 	'player.now': 'also dn.player.state and dn.on("player", fn)',
+	'sound.clock': '',
+	'sound.tags': 'view (mine, server), selected',
 	'admin.downloads': 'limit, status',
-	'admin.health': ''
+	'admin.health': '',
+	'admin.audio_health': ''
 };
 
 const ACTION_CALLS: Record<CardAction, string> = {

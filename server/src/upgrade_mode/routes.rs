@@ -132,7 +132,7 @@ pub async fn upgrade_state(
 }
 
 /// How to sign in to the upgrade page.
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Clone, Deserialize, ToSchema)]
 #[serde(tag = "method", rename_all = "snake_case")]
 pub enum UpgradeSignInBody {
     /// A v2 admin's username and password.
@@ -147,6 +147,19 @@ pub enum UpgradeSignInBody {
         /// The code, with or without its dashes.
         code: String,
     },
+}
+
+impl std::fmt::Debug for UpgradeSignInBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Password { username, .. } => f
+                .debug_struct("Password")
+                .field("username", username)
+                .field("password", &"[REDACTED]")
+                .finish(),
+            Self::Code { .. } => f.debug_struct("Code").field("code", &"[REDACTED]").finish(),
+        }
+    }
 }
 
 /// Sign in to the upgrade page with a v2 admin's password or the one-time

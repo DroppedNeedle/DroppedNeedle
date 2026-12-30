@@ -1,7 +1,9 @@
 //! DTOs, constants, and input validation for admin-configured named card feeds.
 
 use axum::http::header::{HeaderName, HeaderValue};
-use droppedneedle_kernel::http_client::{check_web_url, url_is_non_public_literal};
+use droppedneedle_kernel::http_client::{
+    check_web_url, url_is_metabrainz, url_is_non_public_literal,
+};
 use droppedneedle_kernel::runtime_config::mask::SECRET_MASK as KERNEL_SECRET_MASK;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
@@ -105,7 +107,7 @@ pub struct CardFeedListResponse {
 }
 
 /// Request body for `POST /api/v3/admin/card-feeds`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateCardFeedRequest {
     /// Unique feed slug (`^[a-z0-9][a-z0-9-]{0,47}$`).
@@ -134,8 +136,24 @@ pub struct CreateCardFeedRequest {
     pub allow_members: bool,
 }
 
+impl std::fmt::Debug for CreateCardFeedRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreateCardFeedRequest")
+            .field("slug", &self.slug)
+            .field("description", &self.description)
+            .field("url", &self.url)
+            .field("format", &self.format)
+            .field("header_name", &self.header_name)
+            .field("header_value", &"[REDACTED]")
+            .field("cache_ttl_seconds", &self.cache_ttl_seconds)
+            .field("allow_lan", &self.allow_lan)
+            .field("allow_members", &self.allow_members)
+            .finish()
+    }
+}
+
 /// Request body for `PUT /api/v3/admin/card-feeds/{slug}`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateCardFeedRequest {
     /// Optional short plain-text description (up to 200 characters).
@@ -162,8 +180,23 @@ pub struct UpdateCardFeedRequest {
     pub allow_members: bool,
 }
 
+impl std::fmt::Debug for UpdateCardFeedRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UpdateCardFeedRequest")
+            .field("description", &self.description)
+            .field("url", &self.url)
+            .field("format", &self.format)
+            .field("header_name", &self.header_name)
+            .field("header_value", &"[REDACTED]")
+            .field("cache_ttl_seconds", &self.cache_ttl_seconds)
+            .field("allow_lan", &self.allow_lan)
+            .field("allow_members", &self.allow_members)
+            .finish()
+    }
+}
+
 /// Request body for `POST /api/v3/admin/card-feeds/test`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TestCardFeedRequest {
     /// Existing feed slug when testing an edit whose secret header is masked.
@@ -182,6 +215,19 @@ pub struct TestCardFeedRequest {
     /// Allow loopback and private LAN addresses during the test.
     #[serde(default)]
     pub allow_lan: bool,
+}
+
+impl std::fmt::Debug for TestCardFeedRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TestCardFeedRequest")
+            .field("slug", &self.slug)
+            .field("url", &self.url)
+            .field("format", &self.format)
+            .field("header_name", &self.header_name)
+            .field("header_value", &"[REDACTED]")
+            .field("allow_lan", &self.allow_lan)
+            .finish()
+    }
 }
 
 /// Live probe result from `POST /api/v3/admin/card-feeds/test`.
@@ -294,7 +340,7 @@ impl FeedValidationError {
 }
 
 /// How an update or test request supplies its optional secret header value.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum HeaderInput {
     /// No custom header configured (clears any stored secret on update).
     None,
@@ -302,6 +348,22 @@ pub enum HeaderInput {
     KeepExisting { name: String },
     /// Replace/use a newly provided plaintext header value.
     Plaintext { name: String, value: String },
+}
+
+impl std::fmt::Debug for HeaderInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::None => f.write_str("None"),
+            Self::KeepExisting { name } => {
+                f.debug_struct("KeepExisting").field("name", name).finish()
+            }
+            Self::Plaintext { name, .. } => f
+                .debug_struct("Plaintext")
+                .field("name", name)
+                .field("value", &"[REDACTED]")
+                .finish(),
+        }
+    }
 }
 
 /// Validated feed configuration ready for persistence.
@@ -374,6 +436,12 @@ pub fn validate_feed_url(raw: &str, allow_lan: bool) -> Result<String, FeedValid
             "Feed URL must use http:// or https:// with no credentials and may not target blocked addresses.",
         ));
     };
+    if url_is_metabrainz(&checked) {
+        return Err(FeedValidationError::on(
+            "url",
+            "Official MusicBrainz, ListenBrainz, and Cover Art Archive hosts cannot be used.",
+        ));
+    }
     if !allow_lan && url_is_non_public_literal(&checked) {
         return Err(FeedValidationError::on(
             "url",
@@ -538,6 +606,23 @@ mod tests {
                 validate_feed_url(always_blocked, true).is_err(),
                 "{always_blocked} must be refused even with allow_lan = true"
             );
+        }
+
+        for metabrainz in [
+            "https://musicbrainz.org/ws/2/artist",
+            "https://beta.musicbrainz.org./ws/2/artist",
+            "https://api.listenbrainz.org/1/user/test/listens",
+            "https://coverartarchive.org/release/abc",
+            "https://sub.coverartarchive.org/release/abc",
+            "https://metabrainz.org/",
+        ] {
+            for allow_lan in [false, true] {
+                let err = validate_feed_url(metabrainz, allow_lan).unwrap_err();
+                assert_eq!(
+                    err.field, "url",
+                    "{metabrainz} (allow_lan={allow_lan}) must fail on url field"
+                );
+            }
         }
     }
 

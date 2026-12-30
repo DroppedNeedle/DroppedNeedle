@@ -18,7 +18,7 @@ import PlaylistsPage from './+page.svelte';
 type Sync = RouteData<'GET /api/v3/playlists/{playlist_id}/sync'>;
 
 const SYNC_OK: Sync = {
-	syncable: true,
+	source: 'spotify',
 	enabled: true,
 	whole_albums: false,
 	grant: 'not_needed',
@@ -26,7 +26,7 @@ const SYNC_OK: Sync = {
 	songs_left: 0,
 	hold: null,
 	failure: null,
-	spotify_off: false,
+	source_off: false,
 	checked_at: null
 };
 
@@ -63,7 +63,8 @@ const LISTS: PlaylistListItemV3[] = [
 	playlist('indie', 'Indie summer', {
 		kind: 'imported',
 		source_ref: 'spotify:abc',
-		updated_at: 1_767_000_000
+		updated_at: 1_767_000_000,
+		sync_attention: { kind: 'playlist_gone', stopped: true }
 	}),
 	playlist('mix', 'Your Weekly Mix', { kind: 'weekly_mix', source_ref: 'weekly_mix:u1' }),
 	playlist('added', 'Added recently', {
@@ -460,7 +461,7 @@ describe('the Playlists page', () => {
 		const api = routes(LISTS);
 		api.use({ 'GET /api/v3/playlist-folders': apiError(500, 'INTERNAL') });
 		await renderWithQuery(PlaylistsPage, {});
-		await expect.element(page.getByText("Couldn't load your folders")).toBeVisible();
+		await expect.element(page.getByText("Your folders didn't load")).toBeVisible();
 		expect(region('Your playlists').elements()).toHaveLength(0);
 
 		api.use({
@@ -469,7 +470,7 @@ describe('the Playlists page', () => {
 				placements: [{ playlist_id: 'road', folder_id: 'trips', sort_order: 1 }]
 			}
 		});
-		await page.getByRole('button', { name: 'Retry' }).click();
+		await page.getByRole('button', { name: 'Try again' }).click();
 		await expect.element(region('Trips').getByText('Road trip')).toBeVisible();
 	});
 
@@ -687,5 +688,23 @@ describe('the Playlists page', () => {
 		await expect
 			.element(page.getByRole('heading', { name: 'Made for you' }))
 			.not.toBeInTheDocument();
+	});
+
+	it('shows inline Sync stopped wording for a ListenBrainz playlist', async () => {
+		routes([
+			playlist('lb-sync', 'LB Mix', {
+				kind: 'imported',
+				source_ref: 'listenbrainz:11111111-1111-4111-8111-111111111111',
+				sync_attention: { kind: 'not_linked', stopped: true }
+			})
+		]);
+		await renderWithQuery(PlaylistsPage, {});
+
+		const yours = region('Your playlists');
+		await expect.element(yours.getByText('LB Mix')).toBeVisible();
+		await expect.element(yours.getByText('Sync stopped', { exact: true })).toBeVisible();
+		await expect
+			.element(yours.getByText(": ListenBrainz isn't connected. Connect it in Profile > Scrobbling."))
+			.toBeInTheDocument();
 	});
 });

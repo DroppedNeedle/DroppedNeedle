@@ -49,7 +49,7 @@ pub enum TransportParam {
 
 /// Login request fields. The full clean-slate shape is API-design scope; the
 /// `transport` param is mechanism and lives here.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct LoginRequest {
     /// Username (matched case-insensitively, as in v2).
     pub username: String,
@@ -58,6 +58,16 @@ pub struct LoginRequest {
     /// Credential handoff; defaults to cookie.
     #[serde(default)]
     pub transport: TransportParam,
+}
+
+impl std::fmt::Debug for LoginRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoginRequest")
+            .field("username", &self.username)
+            .field("password", &"[REDACTED]")
+            .field("transport", &self.transport)
+            .finish()
+    }
 }
 
 /// Per-request login inputs owned by the transport layer.
@@ -97,7 +107,7 @@ pub enum LoginError {
 }
 
 /// Stored local credential returned by [`Users::login_credential`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct LocalCredential {
     /// User id.
     pub user_id: String,
@@ -105,6 +115,16 @@ pub struct LocalCredential {
     pub display_name: String,
     /// The stored scheme tag and hash, as read.
     pub password: StoredPassword,
+}
+
+impl std::fmt::Debug for LocalCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LocalCredential")
+            .field("user_id", &self.user_id)
+            .field("display_name", &self.display_name)
+            .field("password", &self.password)
+            .finish()
+    }
 }
 
 /// `Cache-Control` value on every login/token-mint response.

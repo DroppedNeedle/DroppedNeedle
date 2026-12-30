@@ -214,40 +214,92 @@ async fn set_library(
 ) -> Result<AccountLibrary, LibraryFailure> {
     let setting = LibrarySetting::from_stored(body.library_mode, body.adds_need_approval);
     let id = user_id.to_owned();
-    // The albums an own library starts with, listed before the write: it
-    // walks the person's requests and playlists, which a write must not.
-    let seed: Vec<(String, bool)> = if setting.mode == LibraryMode::Own {
-        deps.catalog
-            .read_long("admin_library.seed", move |conn| {
-                let whole = holdings::account(conn, &id)?
-                    .is_some_and(|person| person.library_mode() == LibraryMode::Whole);
-                if !whole {
-                    return Ok(Vec::new());
-                }
-                conn.prepare_cached(sql::SEED_ALBUMS.text())?
-                    .query_map(params![id], sql::SeedAlbum::read)?
-                    .map(|row| row.map(|row| (row.album_id, row.approval)))
-                    .collect()
-            })
-            .await?
-    } else {
-        Vec::new()
-    };
-    let id = user_id.to_owned();
+    // The albums and songs an own library starts with, listed before the
+    // write: it walks the person's requests and playlists, which a write
+    // must not.
+    type Seeds = Vec<(String, bool)>;
+    const SEED_CHUNK: usize = 500;
+    let (target_person, albums, song_chunks): (Option<Principal>, Seeds, Vec<Seeds>) =
+        if setting.mode == LibraryMode::Own {
+            deps.catalog
+                .read_long("admin_library.seed", move |conn| {
+                    let Some(person) = holdings::account(conn, &id)?
+                        .filter(|person| person.library_mode() == LibraryMode::Whole)
+                    else {
+                        return Ok((None, Vec::new(), Vec::new()));
+                    };
+                    let target = Principal::acting_for(
+                        person.user_id().to_owned(),
+                        person.role(),
+                        setting,
+                        Some(person.username_display().to_owned()),
+                    );
+                    let albums: Seeds = conn
+                        .prepare_cached(sql::SEED_ALBUMS.text())?
+                        .query_map(params![id], sql::Seed::read)?
+                        .map(|row| row.map(|row| (row.id, row.approval)))
+                        .collect::<rusqlite::Result<_>>()?;
+                    let raw_songs: Vec<sql::SeedSong> = conn
+                        .prepare_cached(sql::SEED_SONGS.text())?
+                        .query_map(params![id], sql::SeedSong::read)?
+                        .collect::<rusqlite::Result<_>>()?;
+                    Ok((
+                        Some(target),
+                        albums,
+                        chunk_seed_songs(raw_songs, SEED_CHUNK),
+                    ))
+                })
+                .await?
+        } else {
+            (None, Vec::new(), Vec::new())
+        };
     let at = deps.clock.now_ms();
+    // Chunk seeding in <= 500 estimated written rows per writer-lane turn
+    // BEFORE flipping library_mode so a crash mid-seed never leaves an
+    // Own-mode user half-seeded or exceeds the writer-lane turn budget.
+    if let Some(person) = target_person {
+        for chunk in albums.chunks(SEED_CHUNK) {
+            let person = person.clone();
+            let chunk = chunk.to_vec();
+            let id = user_id.to_owned();
+            deps.catalog
+                .db()
+                .write(Lane::Foreground, "admin_library.seed_albums", move |tx| {
+                    let still_whole = holdings::account(tx, &id)?
+                        .is_some_and(|now| now.library_mode() == LibraryMode::Whole);
+                    if still_whole {
+                        holdings::seed_on_switch(tx, &person, &chunk, &[], at)?;
+                    }
+                    Ok::<_, WriteError>(())
+                })
+                .await
+                .map_err(|error| write_failure("admin_library.seed_albums", error))?;
+        }
+        for chunk in song_chunks {
+            let person = person.clone();
+            let id = user_id.to_owned();
+            deps.catalog
+                .db()
+                .write(Lane::Foreground, "admin_library.seed_songs", move |tx| {
+                    let still_whole = holdings::account(tx, &id)?
+                        .is_some_and(|now| now.library_mode() == LibraryMode::Whole);
+                    if still_whole {
+                        holdings::seed_on_switch(tx, &person, &[], &chunk, at)?;
+                    }
+                    Ok::<_, WriteError>(())
+                })
+                .await
+                .map_err(|error| write_failure("admin_library.seed_songs", error))?;
+        }
+    }
+    let id = user_id.to_owned();
     let changed = deps
         .catalog
         .db()
         .write(Lane::Foreground, "admin_library.setting", move |tx| {
-            let Some(was) = Users::set_library_in(tx, &id, setting)? else {
+            let Some(_was) = Users::set_library_in(tx, &id, setting)? else {
                 return Ok(false);
             };
-            if was == LibraryMode::Whole
-                && setting.mode == LibraryMode::Own
-                && let Some(person) = holdings::account(tx, &id)?
-            {
-                holdings::seed_on_switch(tx, &person, &seed, at)?;
-            }
             Ok::<_, WriteError>(true)
         })
         .await
@@ -261,6 +313,48 @@ async fn set_library(
         library_mode: setting.mode,
         adds_need_approval: setting.adds_need_approval,
     })
+}
+
+/// Pack `songs` (ordered by `(album_id, approval DESC)`) into writer-lane
+/// chunks whose worst-case written rows stay within `max_rows`. Each distinct
+/// `(album_id, approval)` group is charged `album_tracks + 3` (`mark_others`
+/// over all `local_tracks` rows on the album plus `library_user_albums`,
+/// `library_user_partial_albums`, and `library_user_stats` revision bump), so
+/// mixed approved and unapproved songs on the same album are accounted for
+/// independently and never double-write past `max_rows`. A single box set
+/// whose `album_tracks + 3` exceeds `max_rows` runs alone in its own turn so
+/// its partial row and track marks remain atomic.
+pub(crate) fn chunk_seed_songs(
+    songs: Vec<sql::SeedSong>,
+    max_rows: usize,
+) -> Vec<Vec<(String, bool)>> {
+    let mut chunks: Vec<Vec<(String, bool)>> = Vec::new();
+    let mut current: Vec<(String, bool)> = Vec::new();
+    let mut used = 0usize;
+    let mut i = 0usize;
+    while i < songs.len() {
+        let album = songs[i].album_id.as_str();
+        let approval = songs[i].approval;
+        let album_tracks = songs[i].album_tracks.max(1) as usize;
+        let mut end = i + 1;
+        while end < songs.len() && songs[end].album_id == album && songs[end].approval == approval {
+            end += 1;
+        }
+        let cost = album_tracks.saturating_add(3).max(end - i);
+        if !current.is_empty() && used.saturating_add(cost) > max_rows {
+            chunks.push(std::mem::take(&mut current));
+            used = 0;
+        }
+        for song in &songs[i..end] {
+            current.push((song.id.clone(), song.approval));
+        }
+        used = used.saturating_add(cost);
+        i = end;
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    chunks
 }
 
 /// Refuse an empty list or one longer than `max`.
@@ -568,4 +662,50 @@ async fn people_of(
 /// `ids` as a JSON list, for a statement reading them with `json_each`.
 fn json_ids(ids: &[String]) -> Result<String, LibraryFailure> {
     holdings::json_ids(ids).map_err(|error| LibraryFailure::Internal(error.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seed(id: &str, approval: bool, album_id: &str, album_tracks: i64) -> sql::SeedSong {
+        sql::SeedSong {
+            id: id.to_owned(),
+            approval,
+            album_id: album_id.to_owned(),
+            album_tracks,
+        }
+    }
+
+    #[test]
+    fn chunk_seed_songs_charges_each_album_approval_group_within_budget() {
+        // Album A has 300 total tracks with BOTH approved and unapproved songs:
+        // each (album_id, approval) group costs 303 rows so they must split into
+        // separate <= 500-row turns rather than double-writing ~600 rows together.
+        let songs = vec![
+            seed("a-t1", true, "a", 300),
+            seed("a-t2", true, "a", 300),
+            seed("a-t3", false, "a", 300),
+            seed("b-t1", true, "b", 150),
+            seed("c-t1", true, "c", 600),
+            seed("d-t1", true, "d", 10),
+        ];
+        let chunks = chunk_seed_songs(songs, 500);
+        assert_eq!(
+            chunks.len(),
+            4,
+            "mixed album + oversize box set split cleanly"
+        );
+        assert_eq!(
+            chunks[0],
+            vec![("a-t1".to_owned(), true), ("a-t2".to_owned(), true)]
+        );
+        assert_eq!(
+            chunks[1],
+            vec![("a-t3".to_owned(), false), ("b-t1".to_owned(), true)]
+        );
+        // Oversize 600-track box set runs alone in its own dedicated turn.
+        assert_eq!(chunks[2], vec![("c-t1".to_owned(), true)]);
+        assert_eq!(chunks[3], vec![("d-t1".to_owned(), true)]);
+    }
 }

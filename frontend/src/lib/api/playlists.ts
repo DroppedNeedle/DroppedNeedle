@@ -17,12 +17,13 @@ export type PlaylistTrack = Required<
 	};
 
 export type PlaylistSummary = Required<
-	Omit<Schemas['PlaylistSummary'], 'created_at' | 'updated_at' | 'is_redacted'>
-> & {
-	created_at: string;
-	updated_at: string;
-	is_redacted: false;
-};
+	Omit<Schemas['PlaylistSummary'], 'created_at' | 'updated_at' | 'is_redacted' | 'sync_attention'>
+> &
+	Pick<Schemas['PlaylistSummary'], 'sync_attention'> & {
+		created_at: string;
+		updated_at: string;
+		is_redacted: false;
+	};
 
 export type PlaylistDetail = PlaylistSummary & { tracks: PlaylistTrack[] };
 

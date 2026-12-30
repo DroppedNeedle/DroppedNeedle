@@ -5,6 +5,7 @@ import { api } from '$lib/api/client';
 import { queryOptions } from '@tanstack/svelte-query';
 
 export type Conversion = components['schemas']['Conversion'];
+export type EffectiveTranscodeBitrates = components['schemas']['EffectiveTranscodeBitrates'];
 
 // A song waits for this before it loads, so it never hangs on a server that is gone.
 const READ_TIMEOUT_MS = 5_000;

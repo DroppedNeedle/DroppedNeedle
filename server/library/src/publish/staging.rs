@@ -15,8 +15,9 @@
 //!   touching the tag stack, so pure moves never trip tag refusals
 //!   (read-only formats, mixed ID3) on files whose tags they keep.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+use std::sync::Arc;
 
 use super::super::tags::save::{accepts, check_writable, inspect_file, writable};
 
@@ -178,7 +179,7 @@ pub fn stage_raw_header_restore(
         })
     })?;
     if super::snapshots::sha256_hex(&reconstructed) != restore.expected_source_sha256 {
-        return Err(PublishError::TagRefused(
+        return Err(PublishError::VerifyMismatch(
             "raw header restore did not reproduce expected original file hash".into(),
         ));
     }
@@ -252,7 +253,7 @@ pub fn stage_normalized_tags(
     };
     let final_digest = raw_header::core_audio_digest(format, &final_bytes).map_err(map_refusal)?;
     if final_digest != raw_snapshot.original_audio_digest {
-        return Err(PublishError::TagRefused(
+        return Err(PublishError::VerifyMismatch(
             "normalized file audio digest diverged from original".into(),
         ));
     }
@@ -267,11 +268,61 @@ pub fn stage_normalized_tags(
     .map_err(map_refusal)?;
     drop(final_bytes);
     if super::snapshots::sha256_hex(&round_trip) != source_sha256 {
-        return Err(PublishError::TagRefused(
+        return Err(PublishError::VerifyMismatch(
             "raw header undo round-trip did not reproduce original file bytes".into(),
         ));
     }
     Ok((saved, raw_snapshot, raw_blob))
+}
+
+/// Content-addressed pool sharing identical embedded picture bytes across
+/// tracks in a single album or bundle by SHA-256.
+#[derive(Debug, Default)]
+pub struct PicturePool {
+    by_sha256: HashMap<String, Arc<[u8]>>,
+}
+
+impl PicturePool {
+    /// Create an empty pool.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Return the pooled bytes for `sha256`, storing `data` on first sight.
+    pub fn intern(&mut self, sha256: &str, data: Vec<u8>) -> Arc<[u8]> {
+        if let Some(existing) = self.by_sha256.get(sha256) {
+            return Arc::clone(existing);
+        }
+        let shared: Arc<[u8]> = Arc::from(data);
+        self.by_sha256
+            .insert(sha256.to_owned(), Arc::clone(&shared));
+        shared
+    }
+
+    /// Look up already-interned picture bytes by SHA-256.
+    #[must_use]
+    pub fn get(&self, sha256: &str) -> Option<Arc<[u8]>> {
+        self.by_sha256.get(sha256).map(Arc::clone)
+    }
+
+    /// Number of distinct picture blobs currently held.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.by_sha256.len()
+    }
+
+    /// Drop pooled entries referenced only by the pool itself.
+    pub fn prune_unshared(&mut self) {
+        self.by_sha256
+            .retain(|_, bytes| Arc::strong_count(bytes) > 1);
+    }
+
+    /// Whether the pool holds no picture blobs.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.by_sha256.is_empty()
+    }
 }
 
 /// Read the current semantic tag document for one audio file: every
@@ -280,29 +331,45 @@ pub fn stage_normalized_tags(
 /// round-trip; unknown frames and custom tags stay preserved by the
 /// save wrapper's byte-level handling, not by this document.
 pub fn document_from_file(file: TrackFile<'_>) -> Result<TagDocument, PublishError> {
-    document_from_file_with(file, false)
+    document_from_file_with(file, false, None)
 }
 
 fn document_from_file_with(
     file: TrackFile<'_>,
     check_healing: bool,
+    pool: Option<&mut PicturePool>,
 ) -> Result<TagDocument, PublishError> {
     let name = message_name_path(file.path());
     let fields = inspect_file(file, check_healing)
-        .and_then(|inspected| inspected.field_document())
+        .and_then(|mut inspected| inspected.take_field_document())
         .map_err(|error| match error {
             TagsError::UnrecognizedExtension { extension } => {
                 PublishError::Capability(format!("format {extension} has no staged writer").into())
             }
             other => PublishError::Validation(sanitize_tags_message(&name, other).into()),
         })?;
-    Ok(document_from_fields(fields))
+    Ok(document_from_fields_inner(fields, pool))
 }
 
 /// The semantic document of a file's fields, however they were read
 /// (from the file itself, or from tags captured before an earlier
 /// version of DroppedNeedle changed it).
 pub fn document_from_fields(fields: super::super::tags::FieldDocument) -> TagDocument {
+    document_from_fields_inner(fields, None)
+}
+
+/// [`document_from_fields`], interning identical picture bytes through `pool`.
+pub fn document_from_fields_with_pool(
+    fields: super::super::tags::FieldDocument,
+    pool: &mut PicturePool,
+) -> TagDocument {
+    document_from_fields_inner(fields, Some(pool))
+}
+
+fn document_from_fields_inner(
+    fields: super::super::tags::FieldDocument,
+    mut pool: Option<&mut PicturePool>,
+) -> TagDocument {
     let mut managed = TagUpdates::new();
     for (field, values) in fields.values {
         managed.insert(TagTarget::Field(field), values);
@@ -312,13 +379,20 @@ pub fn document_from_fields(fields: super::super::tags::FieldDocument) -> TagDoc
     for ((field, spelling), values) in fields.spellings {
         managed.insert(TagTarget::Spelling(field, spelling), values);
     }
-    let mut picture_bytes = BTreeMap::new();
+    let mut picture_bytes: BTreeMap<String, Arc<[u8]>> = BTreeMap::new();
     let pictures = fields
         .pictures
         .into_iter()
         .map(|picture| {
             let sha256 = super::snapshots::sha256_hex(&picture.data);
-            picture_bytes.insert(sha256.clone(), picture.data);
+            let bytes = match pool.as_deref_mut() {
+                Some(pool) => pool.intern(&sha256, picture.data),
+                None => match picture_bytes.get(&sha256) {
+                    Some(existing) => Arc::clone(existing),
+                    None => Arc::from(picture.data),
+                },
+            };
+            picture_bytes.entry(sha256.clone()).or_insert(bytes);
             PictureRef::new(
                 picture.kind,
                 picture.mime,
@@ -353,7 +427,29 @@ pub fn document_for_write(
     updates: &TagUpdates,
     heal: bool,
 ) -> Result<TagDocument, PublishError> {
-    let mut document = document_from_file_with(file, heal)?;
+    let document = document_from_file_with(file, heal, None)?;
+    prepare_document_for_write(document, file.path(), updates)
+}
+
+/// [`document_for_write`], interning identical picture bytes through `pool`.
+pub fn document_for_write_with_pool(
+    file: TrackFile<'_>,
+    updates: &TagUpdates,
+    heal: bool,
+    pool: &mut PicturePool,
+) -> Result<TagDocument, PublishError> {
+    let document = document_from_file_with(file, heal, Some(pool))?;
+    prepare_document_for_write(document, file.path(), updates)
+}
+
+/// Apply [`document_for_write`]'s before-state preparation to an already-read
+/// [`TagDocument`], checking opaque-field conflicts, inserting missing update
+/// targets, and recording held pictures when `updates` replaces them.
+pub(crate) fn prepare_document_for_write(
+    mut document: TagDocument,
+    path: &Path,
+    updates: &TagUpdates,
+) -> Result<TagDocument, PublishError> {
     let opaque = updates.targets().find_map(|target| match target {
         TagTarget::Field(field) if document.opaque.iter().any(|name| name == field.name()) => {
             Some(field.name())
@@ -364,7 +460,7 @@ pub fn document_for_write(
         return Err(PublishError::Capability(
             format!(
                 "field {name} of '{}' holds a value undo could not restore",
-                message_name_path(file.path())
+                message_name_path(path)
             )
             .into(),
         ));
@@ -385,7 +481,7 @@ pub fn document_for_write(
             return Err(PublishError::Capability(
                 format!(
                     "a picture in '{}' has a MIME type undo could not restore",
-                    message_name_path(file.path())
+                    message_name_path(path)
                 )
                 .into(),
             ));
@@ -452,6 +548,17 @@ pub fn restore_updates(
     updates
 }
 
+/// Map a tag-save [`Refusal`] onto the corresponding [`PublishError`] gate.
+pub fn map_refusal(refusal: Refusal) -> PublishError {
+    match refusal {
+        Refusal::ReadOnlyFormat { .. } => PublishError::Capability(refusal.to_string().into()),
+        Refusal::VerifyMismatch { .. } => PublishError::VerifyMismatch(refusal.to_string().into()),
+        Refusal::NoByteInventory { .. }
+        | Refusal::UnencodableItem { .. }
+        | Refusal::SaveFailed { .. } => PublishError::TagRefused(refusal.to_string().into()),
+    }
+}
+
 /// Map a tag failure onto the publisher gates. Deterministic
 /// refusals (read-only format, unencodable item, mixed tag) are
 /// capability blocks: retrying cannot help. Verify and save faults
@@ -470,13 +577,7 @@ fn map_tags_error(error: TagsError) -> PublishError {
         | TagsError::Fingerprint { path, reason } => PublishError::Validation(
             format!("unreadable audio '{}': {reason}", message_name(&path)).into(),
         ),
-        TagsError::SaveRefused { refusal, .. } => match refusal {
-            Refusal::ReadOnlyFormat { .. } => PublishError::Capability(refusal.to_string().into()),
-            Refusal::NoByteInventory { .. }
-            | Refusal::UnencodableItem { .. }
-            | Refusal::VerifyMismatch { .. }
-            | Refusal::SaveFailed { .. } => PublishError::TagRefused(refusal.to_string().into()),
-        },
+        TagsError::SaveRefused { refusal, .. } => map_refusal(refusal),
     }
 }
 
@@ -520,5 +621,45 @@ fn sanitize_tags_message(name: &str, error: TagsError) -> String {
         TagsError::SaveRefused { refusal, .. } => {
             format!("save refused for '{name}': {refusal}")
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tags::save::PictureSpec;
+
+    #[test]
+    fn picture_pool_deduplicates_identical_cover_bytes_across_documents() {
+        let cover_a = vec![0x42_u8; 4096];
+        let cover_b = vec![0x99_u8; 2048];
+        let sha_a = super::super::snapshots::sha256_hex(&cover_a);
+        let sha_b = super::super::snapshots::sha256_hex(&cover_b);
+
+        let doc_with = |data: Vec<u8>| crate::tags::FieldDocument {
+            pictures: vec![PictureSpec {
+                kind: 3,
+                mime: "image/jpeg".to_owned(),
+                description: String::new(),
+                info: None,
+                data,
+            }],
+            ..Default::default()
+        };
+
+        let mut pool = PicturePool::new();
+        let first = document_from_fields_with_pool(doc_with(cover_a.clone()), &mut pool);
+        let second = document_from_fields_with_pool(doc_with(cover_a), &mut pool);
+        let third = document_from_fields_with_pool(doc_with(cover_b), &mut pool);
+
+        assert_eq!(pool.len(), 2);
+        let a1 = first.picture_bytes.get(&sha_a).expect("first cover");
+        let a2 = second.picture_bytes.get(&sha_a).expect("second cover");
+        let b3 = third.picture_bytes.get(&sha_b).expect("third cover");
+        assert!(
+            Arc::ptr_eq(a1, a2),
+            "identical cover bytes across documents must share one Arc<[u8]>"
+        );
+        assert!(!Arc::ptr_eq(a1, b3));
     }
 }

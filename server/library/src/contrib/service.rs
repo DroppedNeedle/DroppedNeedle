@@ -29,14 +29,12 @@ pub struct ContributionService {
     discogs: Arc<dyn DiscogsContrib>,
     musicbrainz: Arc<dyn MusicBrainzContrib>,
     catalog: Arc<dyn ContributionCatalog>,
-    evidence: Arc<dyn AttachmentEvidence>,
     clock: Arc<dyn Clock>,
 }
 
 impl ContributionService {
     pub fn new(
         store: Arc<SqliteContributions>,
-        evidence: Arc<dyn AttachmentEvidence>,
         providers: ContribProviders,
         catalog: Arc<dyn ContributionCatalog>,
         clock: Arc<dyn Clock>,
@@ -46,17 +44,12 @@ impl ContributionService {
             discogs: providers.discogs,
             musicbrainz: providers.musicbrainz,
             catalog,
-            evidence,
             clock,
         }
     }
 
     pub fn store(&self) -> &Arc<SqliteContributions> {
         &self.store
-    }
-
-    pub fn evidence(&self) -> &Arc<dyn AttachmentEvidence> {
-        &self.evidence
     }
 
     pub fn now(&self) -> f64 {
@@ -882,15 +875,8 @@ impl ContributionService {
                 )
             })
             .collect();
-        let relative_paths: HashMap<String, String> = context
-            .tracks
-            .iter()
-            .map(|t| (t.id.clone(), t.relative_path.clone()))
-            .collect();
-        let decision = self
-            .evidence
-            .decide_attachment(contribution, verified, &recording_mbids, &relative_paths)
-            .await;
+        let decision =
+            super::attachment::decide_attachment(contribution, verified, &recording_mbids);
         Ok((decision, context))
     }
 
@@ -910,7 +896,7 @@ impl ContributionService {
             id: uuid::Uuid::new_v4().to_string(),
             local_album_id: contribution.local_album_id.clone(),
             requested_by_user_id: requested_by.map(str::to_string),
-            matcher_version: self.evidence.matcher_version(),
+            matcher_version: super::attachment::MATCHER_VERSION.to_owned(),
             state: state.to_string(),
             terminal_reason_code: reason_code.or_else(|| decision.reason_code.clone()),
             selected_candidate_key: decision.selected_candidate_key.clone(),
@@ -1093,7 +1079,8 @@ impl ContributionService {
                     title: track.title.clone(),
                     artist_name: track.artist_name.clone(),
                     duration_seconds: track.duration_seconds,
-                    duration_reliable: track.duration_seconds.is_some_and(|d| d > 0.0),
+                    duration_reliable: track.duration_measured
+                        && track.duration_seconds.is_some_and(|d| d > 0.0),
                 });
             medium_titles
                 .entry(disc_number)
@@ -1273,18 +1260,16 @@ fn provider_failure_to_contrib(failure: ProviderFailure) -> ContribError {
 
 fn validate_public_base_url(base_url: &str) -> Result<(), ContribError> {
     let invalid = ContribError::validation("The public DroppedNeedle URL is not valid.");
-    let rest = base_url
-        .strip_prefix("https://")
-        .or_else(|| base_url.strip_prefix("http://"))
-        .ok_or_else(|| invalid.clone())?;
-    let authority = rest.split('/').next().unwrap_or("");
-    let authority = authority.split(['?', '#']).next().unwrap_or("");
-    // Quirk (v2): userinfo is rejected but an explicit port is fine.
-    if authority.is_empty() || authority.contains('@') {
+    if base_url
+        .bytes()
+        .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    {
         return Err(invalid);
     }
-    let host = authority.split(':').next().unwrap_or("");
-    if host.trim().is_empty() {
+    let Some(url) = droppedneedle_providers::web_address::web_address(base_url) else {
+        return Err(invalid);
+    };
+    if url.query().is_some() || url.fragment().is_some() {
         return Err(invalid);
     }
     Ok(())

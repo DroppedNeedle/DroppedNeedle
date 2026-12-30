@@ -103,7 +103,7 @@ impl LinkStore {
         self.db
             .read("youtube links", |conn| {
                 let links = conn
-                    .prepare(sql::LINKS.text())?
+                    .prepare_cached(sql::LINKS.text())?
                     .query_map([], link_from_row)?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 Ok(links)
@@ -117,7 +117,7 @@ impl LinkStore {
         self.db
             .read("youtube track links", move |conn| {
                 let tracks = conn
-                    .prepare(sql::TRACK_LINKS.text())?
+                    .prepare_cached(sql::TRACK_LINKS.text())?
                     .query_map(params![album_id], track_from_row)?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 Ok(tracks)

@@ -77,11 +77,7 @@
 			}
 		} catch (error) {
 			if (ac.signal.aborted) return;
-			toastStore.show({
-				message:
-					error instanceof Error && error.message ? error.message : "Couldn't read that .nsp file",
-				type: 'error'
-			});
+			toastStore.fromError(error, "Couldn't read that .nsp file");
 		} finally {
 			if (controller === ac) {
 				importing = false;

@@ -98,27 +98,25 @@
 				DroppedNeedle uses the Deezer sign-in saved in Deemix. Sign in on Deemix's own page.
 			</p>
 
-			<Card variant="bordered" padding="md" as="section">
-				<div class="flex flex-col gap-2">
-					<h4 class="dn-set-kicker">
-						<FolderTree class="size-4 text-muted" aria-hidden="true" />
-						<label for="deemix-mount">Downloads folder</label>
-					</h4>
-					<p class="text-xs text-muted">
-						Where DroppedNeedle sees Deemix's downloads folder, mounted read-write into this
-						container on the same disk as your library.
-					</p>
-					<Input
-						id="deemix-mount"
-						label="Downloads folder"
-						size="sm"
-						mono
-						class="w-full"
-						bind:value={draft.downloads_mount}
-						placeholder="/deemix-downloads"
-					/>
-				</div>
-			</Card>
+			<section class="flex flex-col gap-2 border-t border-line pt-4">
+				<h4 class="dn-set-kicker">
+					<FolderTree class="size-4 text-muted" aria-hidden="true" />
+					<label for="deemix-mount">Downloads folder</label>
+				</h4>
+				<p class="text-xs text-muted">
+					Where DroppedNeedle sees Deemix's downloads folder, mounted read-write into this container
+					on the same disk as your library.
+				</p>
+				<Input
+					id="deemix-mount"
+					label="Downloads folder"
+					size="sm"
+					mono
+					class="w-full"
+					bind:value={draft.downloads_mount}
+					placeholder="/deemix-downloads"
+				/>
+			</section>
 
 			{#if section.bar.joined}
 				<SaveBar {...section.bar} testLabel="Test connection" />

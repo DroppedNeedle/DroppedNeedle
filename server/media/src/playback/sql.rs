@@ -1,9 +1,6 @@
 //! The playback store's statements.
 
-// `sql!` joins one token per part, so a part built by a definition macro
-// is written in parentheses.
-#![allow(unused_parens, clippy::double_parens)]
-
+use droppedneedle_auth::listed_user;
 use droppedneedle_kernel::db::time::Millis;
 use droppedneedle_library::corrections::continuation::CURRENT_TRACK;
 use droppedneedle_library::recording_mbid;
@@ -50,15 +47,15 @@ droppedneedle_kernel::sql! {
     pub(super) PREFS = "SELECT scrobble_to_lastfm, scrobble_to_listenbrainz, \
          navidrome_handles_external_scrobbles, \
          now_playing_visibility, auto_request_personal_mix, \
-         year_review_include_listens \
+         year_review_include_listens, timezone \
          FROM user_listening_prefs WHERE user_id = ?1";
     /// Store one user's whole preferences row.
     pub(super) SAVE_PREFS = "INSERT INTO user_listening_prefs \
          (user_id, scrobble_to_lastfm, scrobble_to_listenbrainz, \
           navidrome_handles_external_scrobbles, \
           now_playing_visibility, updated_at, auto_request_personal_mix, \
-          year_review_include_listens) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+          year_review_include_listens, timezone) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
          ON CONFLICT (user_id) DO UPDATE SET \
           scrobble_to_lastfm = excluded.scrobble_to_lastfm, \
           scrobble_to_listenbrainz = excluded.scrobble_to_listenbrainz, \
@@ -66,21 +63,38 @@ droppedneedle_kernel::sql! {
           now_playing_visibility = excluded.now_playing_visibility, \
           updated_at = excluded.updated_at, \
           auto_request_personal_mix = excluded.auto_request_personal_mix, \
-          year_review_include_listens = excluded.year_review_include_listens";
+          year_review_include_listens = excluded.year_review_include_listens, \
+          timezone = excluded.timezone";
     /// The stored document of one user's link to one service, and whether
     /// the link is enabled.
     pub(super) CONNECTION = "SELECT connection_data, enabled FROM user_connections \
          WHERE user_id = ?1 AND service = ?2";
-    /// One user's display name and username.
-    pub(super) DISPLAY_NAMES = "SELECT display_name, username FROM auth_users WHERE id = ?1";
+    /// One user's chosen display name; NULL when they have not chosen one.
+    /// Never falls back to an unchosen default or login username.
+    pub(super) DISPLAY_NAMES = "SELECT CASE WHEN " + (listed_user!("u")) + " THEN u.display_name END \
+         FROM auth_users u WHERE u.id = ?1";
+    /// One user's chosen display name and login username, for compat
+    /// `getNowPlaying` where Subsonic requires a non-empty `username`.
+    pub(super) COMPAT_USER_NAME = "SELECT CASE WHEN " + (listed_user!("u"))
+        + " THEN u.display_name END AS display_name, u.username AS username \
+         FROM auth_users u WHERE u.id = ?1";
+    /// Chosen display name and login username of one account.
+    pub(super) row CompatUserNameRow for [COMPAT_USER_NAME] {
+        display_name: Option<String>,
+        username: Option<String>,
+    }
     /// Record how one playback ended.
     pub(super) RECORD_EVENT = "INSERT INTO media_playback_events \
          (id, user_id, local_track_id, recording_mbid, release_group_mbid, track_name, \
           artist_name, source, client, started_at, ended_at, listened_ms, duration_ms, \
           ended_by, came_from, came_from_id, counted) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)";
-    /// Every playback event of one user.
-    pub(super) FORGET_EVENTS = "DELETE FROM media_playback_events WHERE user_id = ?1";
+    /// Up to 500 playback events of one user, seeking the covering user index
+    /// and deleting by integer rowid.
+    pub(super) FORGET_EVENTS_CHUNK = "DELETE FROM media_playback_events \
+         WHERE rowid IN ( \
+           SELECT rowid FROM media_playback_events WHERE user_id = ?1 LIMIT 500 \
+         )";
     /// Up to 500 playback events that ended before `?1` (unix ms).
     pub(super) PRUNE_OLD_EVENTS_CHUNK = "DELETE FROM media_playback_events \
          WHERE id IN (SELECT id FROM media_playback_events WHERE ended_at < ?1 LIMIT 500)";

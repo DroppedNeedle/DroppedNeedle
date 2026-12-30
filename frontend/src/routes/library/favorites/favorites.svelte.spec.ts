@@ -13,14 +13,17 @@ import FavoritesLandingPage from './+page.svelte';
 import FavoriteAlbumsPage from './albums/+page.svelte';
 import FavoriteArtistsPage from './artists/+page.svelte';
 import FavoriteTracksPage from './tracks/+page.svelte';
+import {
+	makeAlbum as buildAlbum,
+	makeTrack as buildTrack,
+	signInAs,
+	type LibraryAlbum,
+	type LibraryTrack
+} from '$lib/test/fixtures';
 import { testGoto, testPage } from '$lib/test/page.svelte';
-import { authStore } from '$lib/stores/authStore.svelte';
-import { toAuthUser } from '$lib/features/auth/queries/types';
 
 type Stats = RouteData<'GET /api/v3/library/stats'>;
-type AlbumPage = RouteData<'GET /api/v3/library/albums'>;
 type ArtistPage = RouteData<'GET /api/v3/library/artists'>;
-type TrackPage = RouteData<'GET /api/v3/library/tracks'>;
 
 function makeStats(overrides: Partial<Stats> = {}): Stats {
 	return {
@@ -44,32 +47,8 @@ function makeStats(overrides: Partial<Stats> = {}): Stats {
 	};
 }
 
-function makeAlbum(id: string, title: string): AlbumPage['items'][number] {
-	return {
-		id,
-		title,
-		artist_name: 'Aurora',
-		artist_id: 'artist-1',
-		release_group_mbid: null,
-		release_mbid: null,
-		artist_mbid: null,
-		identity_state: 'local_only',
-		guess_contradicted: false,
-		track_count: 10,
-		total_duration_seconds: 2400,
-		total_size_bytes: 1048576,
-		format: 'flac',
-		year: 2024,
-		is_compilation: false,
-		cover_available: false,
-		art_missing: true,
-		favorite: true,
-		place: 'yours',
-		date_added: 1,
-		contribution_id: null,
-		contribution_state: null
-	};
-}
+const makeAlbum = (id: string, title: string): LibraryAlbum =>
+	buildAlbum({ id, title, favorite: true });
 
 function makeArtist(id: string, name: string): ArtistPage['items'][number] {
 	return {
@@ -88,51 +67,14 @@ function makeArtist(id: string, name: string): ArtistPage['items'][number] {
 	};
 }
 
-function makeTrack(id: string, title: string): TrackPage['items'][number] {
-	return {
-		id,
-		title,
-		album_id: 'album-1',
-		row_revision: 1,
-		album_title: 'First Light',
-		artist_id: 'artist-1',
-		artist_name: 'Aurora',
-		album_artist_id: 'artist-1',
-		album_artist_name: 'Aurora',
-		disc_number: 1,
-		track_number: 1,
-		year: 2024,
-		genre: null,
-		duration_seconds: 210,
-		format: 'flac',
-		bit_rate: null,
-		sample_rate: null,
-		bit_depth: null,
-		channels: null,
-		file_size_bytes: 1024,
-		date_added: 1,
-		cover_available: false,
-		art_missing: true,
-		favorite: true,
-		place: 'yours'
-	};
-}
+const makeTrack = (id: string, title: string): LibraryTrack =>
+	buildTrack({ id, title, favorite: true });
 
 beforeEach(() => {
 	localStorage.clear();
 	testGoto.mockClear();
 	testPage.url = new URL('http://localhost/library/favorites');
-	authStore.setUser(
-		toAuthUser({
-			id: 'user-1',
-			display_name: 'Someone',
-			role: 'user',
-			email: null,
-			avatar_url: null,
-			username: 'someone',
-			username_display: 'Someone'
-		})
-	);
+	signInAs('user');
 });
 
 describe('library favourites routes', () => {
@@ -290,10 +232,7 @@ describe('library favourites routes', () => {
 	});
 
 	it('refreshes Tracks tab counts and rows live when favourites change', async () => {
-		let tracks: TrackPage['items'] = [
-			makeTrack('t1', 'First Song'),
-			makeTrack('t2', 'Second Song')
-		];
+		let tracks: LibraryTrack[] = [makeTrack('t1', 'First Song'), makeTrack('t2', 'Second Song')];
 		let favTrackCount = 2;
 
 		const api = fakeApi({

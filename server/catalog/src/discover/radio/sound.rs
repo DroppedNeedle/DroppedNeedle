@@ -14,7 +14,7 @@
 use std::collections::{HashMap, HashSet};
 
 use droppedneedle_library::sound::search::VERY_CLOSE_UNDER;
-use droppedneedle_library::sound::{SoundIndex, SoundTrack};
+use droppedneedle_library::sound::{AlbumAllow, SoundIndex, SoundTrack};
 
 use super::walk::{Step, walk};
 
@@ -58,6 +58,8 @@ pub struct Steering<'a> {
     pub played: &'a [String],
     /// Each artist's taste group, by MusicBrainz id lowercased.
     pub groups: &'a HashMap<String, i64>,
+    /// Per-track distance penalties from private skip learning (`0.0..=0.06`).
+    pub skip_penalties: &'a HashMap<String, f32>,
     /// Leave the genre fence off.
     pub sound_only: bool,
 }
@@ -88,7 +90,7 @@ fn fenced(
     let group = |track: &str| {
         index
             .track(track)
-            .and_then(|track| track.artist_mbid.as_deref())
+            .and_then(|track| index.track_artist_mbid(track))
             .and_then(|mbid| groups.get(mbid))
     };
     match (group(seed), group(candidate)) {
@@ -103,25 +105,25 @@ fn candidates(
     seed: &Seed,
     seed_ids: &HashSet<&str>,
     steering: &Steering<'_>,
+    allow: &AlbumAllow,
     asked: usize,
 ) -> Vec<(Step, Found)> {
     // Tracks never to take are left out before the search counts, so a
     // long station keeps finding new ones.
     let skip = |track: &SoundTrack| {
-        steering.excluded.contains(&track.track_id)
-            || seed_ids.contains(track.track_id.as_str())
-            || track
-                .artist_mbid
-                .as_deref()
+        steering.excluded.contains(&*track.track_id)
+            || seed_ids.contains(&*track.track_id)
+            || index
+                .track_artist_mbid(track)
                 .is_some_and(|artist| (steering.hidden_artist)(artist))
     };
-    let Some(found) = index.similar(&seed.track_id, asked, &skip) else {
+    let Some(found) = index.similar_in(&seed.track_id, allow, asked, &skip) else {
         return Vec::new();
     };
     let mut list: Vec<(Step, Found)> = found
         .into_iter()
         .filter_map(|near| {
-            let artist = index.track(&near.track_id)?.artist_key().to_owned();
+            let artist = index.artist_key_of(index.track(&near.track_id)?).to_owned();
             let mut to_seed = near.distance;
             if !steering.sound_only
                 && fenced(
@@ -140,6 +142,9 @@ fn candidates(
                     .is_some_and(|apart| apart < NOT_THIS_NEAR)
             }) {
                 to_seed += NOT_THIS_PUSH;
+            }
+            if let Some(&penalty) = steering.skip_penalties.get(&near.track_id) {
+                to_seed += penalty;
             }
             Some((
                 Step {
@@ -171,6 +176,20 @@ pub fn station(
     steering: &Steering<'_>,
     count: usize,
 ) -> Vec<Found> {
+    station_in(index, seeds, steering, &AlbumAllow::Everything, count)
+}
+
+/// [`station`] restricted to albums permitted by `allow` before dot products.
+pub fn station_in(
+    index: &SoundIndex,
+    seeds: &[Seed],
+    steering: &Steering<'_>,
+    allow: &AlbumAllow,
+    count: usize,
+) -> Vec<Found> {
+    if allow.is_empty() || count == 0 {
+        return Vec::new();
+    }
     let asked = count.max(FEWEST_ASKED);
     let seed_ids: HashSet<&str> = seeds.iter().map(|seed| seed.track_id.as_str()).collect();
     let (more_like, own): (Vec<&Seed>, Vec<&Seed>) = seeds
@@ -204,7 +223,7 @@ pub fn station(
         for (at, seed) in order.iter().enumerate() {
             let turns = if seed.more_like { MORE_LIKE_WEIGHT } else { 1 };
             let list = lists[at]
-                .get_or_insert_with(|| candidates(index, seed, &seed_ids, steering, asked));
+                .get_or_insert_with(|| candidates(index, seed, &seed_ids, steering, allow, asked));
             for _ in 0..turns {
                 while let Some((step, found)) = list.get(cursors[at]) {
                     cursors[at] += 1;
@@ -235,7 +254,7 @@ pub fn station(
     let recent: Vec<String> = steering
         .played
         .iter()
-        .filter_map(|id| Some(index.track(id)?.artist_key().to_owned()))
+        .filter_map(|id| Some(index.artist_key_of(index.track(id)?).to_owned()))
         .collect();
     walk(steps, start, &recent, count, |a, b| index.distance(a, b))
         .into_iter()

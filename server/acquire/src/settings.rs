@@ -19,7 +19,9 @@ use droppedneedle_kernel::runtime_config::secret_sections::{
     LidarrImportConnection, SpotifySettings,
 };
 use droppedneedle_kernel::runtime_config::settings_error::SettingsError;
-use droppedneedle_kernel::runtime_config::{ConfigError, ConfigStore, Listed, Live, Plain, Secret};
+use droppedneedle_kernel::runtime_config::{
+    ConfigError, ConfigStore, Listed, Live, Masked, Plain, Secret,
+};
 
 use super::imports::error::ImportsError;
 
@@ -100,9 +102,9 @@ fn open<S: Listed>(live: &Live<S>) -> Result<Arc<Plain<S>>, ConfigError> {
 pub(crate) fn settings_failed(error: ConfigError) -> ImportsError {
     match SettingsError::from_config(error) {
         SettingsError::InvalidInput { message } => ImportsError::InvalidInput { message },
-        refused @ SettingsError::InvalidField { .. } => ImportsError::InvalidInput {
-            message: refused.to_string(),
-        },
+        SettingsError::InvalidField { field, reason } => {
+            ImportsError::InvalidField { field, reason }
+        }
         SettingsError::Busy { cause } => ImportsError::Busy { cause },
         other => ImportsError::internal(&other),
     }
@@ -151,6 +153,19 @@ impl ConfigLidarrSettings {
             .await
             .map(|_| ())
             .map_err(settings_failed)
+    }
+
+    /// Resolve submitted Lidarr values for a live probe: a masked key resolves
+    /// to the stored key only when the normalized target origin matches.
+    pub fn unmask(
+        &self,
+        incoming: Masked<LidarrConnectionSettings>,
+    ) -> Result<Plain<LidarrImportConnection>, ImportsError> {
+        let section = incoming.map(|settings| LidarrImportConnection {
+            url: settings.url,
+            api_key: Secret::new(settings.api_key),
+        });
+        self.store.unmask(section).map_err(settings_failed)
     }
 }
 

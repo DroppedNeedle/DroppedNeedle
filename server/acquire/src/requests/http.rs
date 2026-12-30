@@ -10,7 +10,8 @@ use super::service::{BatchCancelled, Decided, MixDecided};
 
 /// Status, code and details for each requests error. Quota and storage
 /// refusals keep their details for the Requests page, a busy database is
-/// `SERVER_BUSY`, and a fault's cause goes to the log only.
+/// `SERVER_BUSY`, an outside service that did not answer is its
+/// provider's 503, and a fault's cause goes to the log only.
 impl From<RequestsError> for ApiError {
     fn from(error: RequestsError) -> Self {
         match error {
@@ -35,6 +36,17 @@ impl From<RequestsError> for ApiError {
                 Unavailable::ServerBusy,
                 format_args!("database busy: {operation}"),
             ),
+            RequestsError::Unavailable {
+                provider,
+                retry_after,
+                cause,
+            } => ApiError::unavailable(
+                Unavailable::Provider {
+                    provider,
+                    retry_after,
+                },
+                cause,
+            ),
             RequestsError::Internal { cause } => ApiError::internal(cause),
         }
     }
@@ -49,8 +61,13 @@ pub(crate) fn decided_reply(outcome: Decided) -> ActionResponse {
             format!("Request is not awaiting approval (status: {status})")
         }
         Decided::Approved { title } => format!("Approved: {title}"),
+        Decided::ApprovedScheduled {
+            title,
+            scheduled_for,
+        } => format!("Approved: {title} (scheduled for {scheduled_for})"),
         Decided::ApprovedNotStarted { title } => format!("Approved but failed to start: {title}"),
         Decided::ApprovedStale => "Approved request became stale".to_owned(),
+        Decided::DispatchedNow { title } => format!("Searching now: {title}"),
         Decided::Rejected { title } => format!("Rejected: {title}"),
         Decided::CancelledRequest { title } => format!("Cancelled request for {title}"),
         Decided::CancelledDownload { title } => format!("Cancelled download of {title}"),

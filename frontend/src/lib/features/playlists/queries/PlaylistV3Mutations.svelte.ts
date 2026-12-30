@@ -93,8 +93,8 @@ export const createRequestPlaylistSongMutation = () =>
 	}));
 
 /**
- * Turns a playlist's Spotify sync on or off, for its owner. The answer is
- * the sync as the switch left it.
+ * Turns a playlist's sync (Spotify or ListenBrainz) on or off, for its owner.
+ * The answer is the sync as the switch left it.
  */
 export function createSetPlaylistSyncMutation() {
 	const client = useQueryClient();
@@ -113,6 +113,7 @@ export function createSetPlaylistSyncMutation() {
 					client
 				),
 			effects: () => [
+				playlistListChanged(authStore.user?.id),
 				playlistRequestStatesChanged(),
 				spotifyPlaylistsChanged(authStore.user?.id),
 				pendingApprovalsChanged(authStore.user?.id)
@@ -141,9 +142,6 @@ export const createKeepSpotifyAlbumMutation = () =>
 			pendingApprovalsChanged(authStore.user?.id)
 		]
 	}));
-
-/** Reads one playlist again, after its tracks' sources were healed. */
-export const refreshPlaylist = (id: string) => applyEffects(...detail(id));
 
 /** Drops one playlist's kept source answer, so the next visit asks again. */
 export const forgetPlaylistSources = (id: string) =>

@@ -11,15 +11,15 @@ use droppedneedle_kernel::layouts::PageKey;
 use droppedneedle_kernel::runtime_config::Live;
 use droppedneedle_kernel::runtime_config::sections::{
     CodeCardsPolicy, ContentSecurityPolicyMode, CustomCards, ListenBrainzSettings, Personalization,
-    PersonalizationMode, SecuritySettings, listenbrainz_reads_on,
+    PersonalizationMode, SecuritySettings, SoundAnalysisSettings, listenbrainz_reads_on,
 };
 
 use super::models::{
     BoardItem, BuiltinHomeWidget, BuiltinRequirement, BuiltinWidgetInfo, CustomWidgetConfig,
-    EditTarget, InheritedPageLayoutResponse, LayoutSource, PageLayoutDocument, PageLayoutResponse,
-    ResetAllPersonalLayoutsResponse, ResolvedBoardItem, ResolvedPageLayoutDocument,
-    SavePageLayoutRequest, SharedPageLayoutResponse, UnavailableReason, default_document,
-    merge_missing_builtins,
+    EditTarget, InheritedPageLayoutResponse, LayoutSource, LayoutStatMetricsResponse,
+    PageLayoutDocument, PageLayoutResponse, ResetAllPersonalLayoutsResponse, ResolvedBoardItem,
+    ResolvedPageLayoutDocument, SavePageLayoutRequest, SharedPageLayoutResponse, UnavailableReason,
+    default_document, merge_missing_builtins,
 };
 use super::store::{EffectiveStored, LayoutStore, LiveSources, SourceRefs};
 use super::validate::{DecodedLayout, decode_lenient, validate_and_serialize};
@@ -83,18 +83,21 @@ pub struct LayoutService {
     custom_cards: Live<CustomCards>,
     security: Live<SecuritySettings>,
     listenbrainz: Live<ListenBrainzSettings>,
+    sound_analysis: Live<SoundAnalysisSettings>,
     events: EventHub,
 }
 
 impl LayoutService {
-    /// Build over the layout store, live policy, security, and ListenBrainz
-    /// settings, and event hub.
+    /// Build over the layout store, live policy, security, ListenBrainz, and
+    /// sound analysis settings, and event hub.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         store: LayoutStore,
         personalization: Live<Personalization>,
         custom_cards: Live<CustomCards>,
         security: Live<SecuritySettings>,
         listenbrainz: Live<ListenBrainzSettings>,
+        sound_analysis: Live<SoundAnalysisSettings>,
         events: EventHub,
     ) -> Self {
         Self {
@@ -103,8 +106,23 @@ impl LayoutService {
             custom_cards,
             security,
             listenbrainz,
+            sound_analysis,
             events,
         }
+    }
+
+    /// Sound and mastering figures backing the Home board `stat_ticket` metrics
+    /// for `caller`'s own library view. Returns `sound_analysed = 0` while
+    /// sound analysis is switched off or unreadable.
+    pub async fn stat_metrics(
+        &self,
+        caller: &Principal,
+    ) -> Result<LayoutStatMetricsResponse, LayoutError> {
+        let sound_enabled = self
+            .sound_analysis
+            .read()
+            .is_some_and(|section| section.sound_analysis_enabled);
+        self.store.stat_metrics(caller, sound_enabled).await
     }
 
     /// Read personalization mode for read-only requests, degrading to `Allow`

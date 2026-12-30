@@ -16,6 +16,7 @@ import { earliestStart, fadeWindow, type Move, type SoundEdges } from './fadeWin
 import { AUTOPLAY_BLOCKED, NativeAudioSource } from './NativeAudioSource';
 import type { TranscodeFormat } from './transcodeTarget';
 import type { PlaybackSource, QueueItem } from './types';
+import type { TrackLoudness } from '../queries/loudness';
 import { crossfade } from '../state/crossfade.svelte';
 
 // B starts this long before A ends, so a start timer up to about 60 ms late
@@ -58,6 +59,8 @@ export interface Preload {
 	seekable: boolean;
 	/** Where its sound fades out and ends, when its loudness read gave them. */
 	edges?: SoundEdges | null;
+	/** Full loudness & mastering payload carried across handover for telemetry. */
+	loudness?: TrackLoudness | null;
 }
 
 export interface TransitionHooks {
@@ -168,6 +171,7 @@ export function createTransition(hooks: TransitionHooks) {
 	}
 
 	function dropPreload(): void {
+		clearArm();
 		if (!next) return;
 		next.source.destroy();
 		next = null;

@@ -13,6 +13,10 @@ export const SettingsQueryKeyFactory = {
 		key(userScope(userId), 'settings', 'import-folder-status'),
 	soundAnalysisStatus: (userId: UserId) =>
 		key(userScope(userId), 'settings', 'sound-analysis-status'),
+	unheldPreviewPrefix: (userId: UserId) =>
+		key(userScope(userId), 'settings', 'retention', 'unheld-preview'),
+	unheldPreview: (userId: UserId, days: number) =>
+		key(userScope(userId), 'settings', 'retention', 'unheld-preview', days),
 	cacheStats: (userId: UserId) => key(userScope(userId), 'admin', 'cache', 'stats'),
 	apiKeys: () => key(ADMIN, 'api-keys', 'list')
 };

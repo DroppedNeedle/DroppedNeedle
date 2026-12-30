@@ -34,7 +34,7 @@ use droppedneedle_auth::{Admin, User};
 use droppedneedle_kernel::error::{ApiError, Unavailable};
 use droppedneedle_kernel::extract::{ValidJson, ValidQuery};
 use droppedneedle_kernel::mount::{Routes, routes};
-use droppedneedle_providers::musicbrainz::is_valid_mbid;
+use droppedneedle_kernel::text::normalize_mbid;
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -721,13 +721,9 @@ fn validate_optional_mbid(value: Option<String>, field: &str) -> Result<Option<S
     let Some(mbid) = trimmed_non_empty(value) else {
         return Ok(None);
     };
-    let lower = mbid.to_ascii_lowercase();
-    if !is_valid_mbid(&lower) {
-        return Err(ApiError::invalid_input(format!(
-            "{field} must be a valid MusicBrainz UUID."
-        )));
-    }
-    Ok(Some(lower))
+    normalize_mbid(&mbid).map(Some).ok_or_else(|| {
+        ApiError::invalid_input(format!("{field} must be a valid MusicBrainz UUID."))
+    })
 }
 
 /// Refresh one album's cover from Cover Art Archive.

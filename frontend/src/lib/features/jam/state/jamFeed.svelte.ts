@@ -144,8 +144,8 @@ export function startJamFeed(userId: string): () => void {
 	async function followAsHost(): Promise<void> {
 		try {
 			host ??= await loadHost();
-		} catch {
-			return toastStore.notify('Could not load the Jam. Try again.', 'error');
+		} catch (error) {
+			return toastStore.fromError(error, 'Could not load the Jam. Try again.');
 		}
 		// It reads the copy, which may have moved on since, or be another person's.
 		if (!stopped) host.apply();

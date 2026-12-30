@@ -36,8 +36,8 @@ const STALL_MS = 60_000;
 
 const PROXY_HINT = 'If you use a reverse proxy, check its upload limit.';
 
-/** What went wrong with an upload, in words a person can act on. */
-function uploadFailure(error: Error): string {
+/** Specific hints for transport stalls or reverse-proxy upload refusals. */
+function uploadFailure(error: Error): string | undefined {
 	if (error instanceof TransportError) {
 		if (error.code === 'TRANSPORT_STALLED') return `The upload stopped. ${PROXY_HINT}`;
 		if (error.code === 'TRANSPORT_NETWORK') return `The upload was cut off. ${PROXY_HINT}`;
@@ -49,7 +49,7 @@ function uploadFailure(error: Error): string {
 			? 'A proxy refused the upload as too large. Raise its upload limit.'
 			: `The upload failed (status ${error.status}). ${PROXY_HINT}`;
 	}
-	return error.message || 'Upload failed.';
+	return undefined;
 }
 
 export interface DropUpload {
@@ -72,6 +72,9 @@ export const createUploadDropMutation = () =>
 		},
 		effects: () => [dropImportsChanged(authStore.user?.id)],
 		onError: (error: Error) => {
-			toastStore.show({ message: uploadFailure(error), type: 'error', duration: 8000 });
+			toastStore.fromError(error, 'Upload failed.', {
+				message: uploadFailure(error),
+				duration: 8000
+			});
 		}
 	}));

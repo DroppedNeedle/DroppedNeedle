@@ -5,7 +5,7 @@
 	the files could not be read says so, from the album's history.
 -->
 <script lang="ts">
-	import { CirclePause } from 'lucide-svelte';
+	import { CirclePause, TriangleAlert } from 'lucide-svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import type { AlbumDetailView } from '$lib/features/library/queries/types';
 	import { createReenableAlbumManagementMutation } from '$lib/features/library/queries/LibraryCatalogMutations.svelte';
@@ -17,6 +17,7 @@
 	} from '$lib/features/library-management/queries/LibraryManagementMutations.svelte';
 	import AsyncButton from '$lib/ui/AsyncButton.svelte';
 	import Card from '$lib/ui/Card.svelte';
+	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 
 	interface Props {
 		album: AlbumDetailView;
@@ -86,64 +87,88 @@
 	});
 	const handBackNote = $derived(
 		album.release_mbid
-			? `DroppedNeedle will retag and rename these files from ${editionTitle ?? 'its edition'}. Changes made outside DroppedNeedle are overwritten. The run can be undone from the operations page.`
+			? `DroppedNeedle will retag and rename these files from ${editionTitle ?? 'its edition'}. Changes made outside DroppedNeedle are overwritten. The run can be undone from Activity.`
 			: 'DroppedNeedle will manage this album again once it has an edition.'
 	);
 	// The files could not be read (a share that is not mounted): said here,
 	// with the same button to try again.
 	const handBackRefusal = $derived(handBackRefusalMessage(handBack.error));
+	let confirmHandBackOpen = $state(false);
+
+	async function handBackConfirmed(): Promise<void> {
+		try {
+			await handBack.mutateAsync({ albumId: album.id });
+		} catch (error) {
+			const refusal = handBackRefusalMessage(error);
+			throw refusal ? new Error(refusal, { cause: error }) : error;
+		}
+	}
 </script>
 
 {#if hold && holdCopy}
 	<Card as="section" variant="bordered" padding="md" aria-label="Left unmanaged">
-		<div class="flex flex-wrap items-start gap-3 sm:flex-nowrap">
-			<div
-				class="grid size-9 shrink-0 place-items-center rounded-xl bg-warning/10 text-warning"
-				aria-hidden="true"
-			>
-				<CirclePause class="h-5 w-5" />
-			</div>
-			<div class="min-w-0 flex-1">
-				<p class="text-[0.66rem] font-extrabold tracking-[0.12em] text-muted uppercase">
-					Left unmanaged
-				</p>
+		<div class="min-w-0">
+			<p class="font-mono text-xs font-semibold tracking-wider text-muted uppercase">
+				Left unmanaged
+			</p>
+			<div class="mt-0.5 flex items-center gap-2">
+				<CirclePause class="size-4 shrink-0 text-warning" aria-hidden="true" />
 				<h3 class="hero-title text-lg font-bold">{holdCopy.heading}</h3>
-				{#if holdCopy.body}<p class="text-xs text-muted">{holdCopy.body}</p>{/if}
-				{#if handBackStopped}<p class="mt-1 text-xs text-warning" role="status">
-						Handing it back stopped: the files couldn't be read.
-					</p>{/if}
-				<div class="mt-3 flex flex-wrap items-center gap-3">
-					{#if hold.kind === 'your_choice'}
-						<AsyncButton
-							variant="outline"
-							size="sm"
-							disabled={hold.exclusion_revision == null}
-							pending={reenableManagement.isPending}
-							onclick={() =>
-								hold.exclusion_revision != null &&
-								reenableManagement
-									.mutateAsync({ albumId: album.id, expectedRevision: hold.exclusion_revision })
-									.catch(() => undefined)}
-						>
-							Manage it again
-						</AsyncButton>
-					{:else}
-						<AsyncButton
-							variant="outline"
-							size="sm"
-							disabled={hold.handing_back}
-							pending={handBack.isPending}
-							onclick={() => handBack.mutateAsync({ albumId: album.id }).catch(() => undefined)}
-						>
-							{hold.handing_back ? 'Being handed back' : 'Manage it again'}
-						</AsyncButton>
-						<p class="max-w-xl flex-1 text-xs text-muted">{handBackNote}</p>
-					{/if}
-				</div>
-				{#if handBackRefusal}<div class="mt-2 text-sm text-warning" role="status">
-						{handBackRefusal}
-					</div>{/if}
 			</div>
+			{#if holdCopy.body}<p class="text-xs text-muted">{holdCopy.body}</p>{/if}
+			{#if handBackStopped}<p class="mt-1 text-xs text-warning" role="status">
+					Handing it back stopped: the files couldn't be read.
+				</p>{/if}
+			<div class="mt-3 flex flex-wrap items-center gap-3">
+				{#if hold.kind === 'your_choice'}
+					<AsyncButton
+						variant="outline"
+						size="sm"
+						disabled={hold.exclusion_revision == null}
+						pending={reenableManagement.isPending}
+						onclick={() =>
+							hold.exclusion_revision != null &&
+							reenableManagement
+								.mutateAsync({ albumId: album.id, expectedRevision: hold.exclusion_revision })
+								.catch(() => undefined)}
+					>
+						Manage it again
+					</AsyncButton>
+				{:else}
+					<AsyncButton
+						variant="outline"
+						size="sm"
+						disabled={hold.handing_back}
+						pending={handBack.isPending}
+						onclick={() => (confirmHandBackOpen = true)}
+					>
+						{hold.handing_back ? 'Being handed back' : 'Manage it again'}
+					</AsyncButton>
+					<p class="max-w-xl flex-1 text-xs text-muted">{handBackNote}</p>
+				{/if}
+			</div>
+			{#if handBackRefusal}<div class="mt-2 text-sm text-warning" role="status">
+					{handBackRefusal}
+				</div>{/if}
 		</div>
 	</Card>
+
+	<ConfirmDialog
+		bind:open={confirmHandBackOpen}
+		title="Manage this album again?"
+		message="{album.title}{album.artist_name
+			? ` by ${album.artist_name}`
+			: ''} goes back to your rules. Edits made outside DroppedNeedle will be overwritten."
+		confirmLabel="Manage again"
+		cancelLabel="Keep as it is"
+		tone="warning"
+		paper
+		focusTitle
+		onconfirm={handBackConfirmed}
+	>
+		<p class="mt-2 flex items-center gap-1.5 text-sm font-semibold text-paper-warning">
+			<TriangleAlert class="size-3.5 shrink-0" aria-hidden="true" />
+			Files on disk will change.
+		</p>
+	</ConfirmDialog>
 {/if}

@@ -1,15 +1,21 @@
 // Profile-only CSS theme queries and mutations. Kept apart from
 // appearance.svelte.ts so the signed-in shell (which applies saved appearance
 // on Home) never pulls theme CRUD into Home's initial bundle.
-import { createQuery, useQueryClient } from '@tanstack/svelte-query';
+import {
+	createQuery,
+	queryOptions,
+	useQueryClient,
+	type QueryClient
+} from '@tanstack/svelte-query';
 import { api } from '$lib/api/client';
 import { ApiError } from '$lib/api/errors';
 import { v3 } from '$lib/api/v3/endpoint';
 import type { components } from '$lib/api/v3/openapi';
 import { createAppMutation, cssThemesChanged, myAppearanceChanged } from '$lib/queries/effects';
 import { AppearanceQueryKeyFactory } from '$lib/queries/featureKeys';
+import { queryClient } from '$lib/queries/QueryClient';
 import { authStore } from '$lib/stores/authStore.svelte';
-import { customCssSaveError } from '$lib/stores/customCss.svelte';
+import { customCssRefusal } from '$lib/stores/customCss.svelte';
 import { keepAnswer } from './appearance.svelte';
 
 type Schemas = components['schemas'];
@@ -20,6 +26,7 @@ export type CssThemeUpdate = Schemas['CssThemeUpdate'];
 export type CssThemeVisibility = Schemas['CssThemeVisibility'];
 export type SharedCssThemeSummary = Schemas['SharedCssThemeSummary'];
 export type CssThemeFork = Schemas['CssThemeFork'];
+export type CssThemePackage = Schemas['CssThemePackage'];
 
 export const getMyCssThemesQuery = (enabled: () => boolean = () => true) =>
 	createQuery(() => ({
@@ -35,6 +42,27 @@ export const getSharedCssThemesQuery = (enabled: () => boolean = () => true) =>
 		queryFn: ({ signal }) => api.v3.GET(v3('/api/v3/me/appearance/shared-css-themes'), { signal }),
 		enabled: Boolean(authStore.user?.id) && enabled()
 	}));
+
+/** One of the caller's themes in full, for export. Never mounted as a screen query: export reads it fresh through `fetchMyCssTheme`. */
+const getMyCssThemeQueryOptions = (themeId: string) =>
+	queryOptions({
+		queryKey: AppearanceQueryKeyFactory.cssTheme(authStore.user?.id, themeId),
+		queryFn: ({ signal }) =>
+			api.v3.GET(
+				v3('/api/v3/me/appearance/css-themes/{theme_id}', { path: { theme_id: themeId } }),
+				{
+					signal
+				}
+			)
+	});
+
+/** Read one of the caller's themes in full, fresh from the server, for export. */
+export async function fetchMyCssTheme(
+	themeId: string,
+	client: QueryClient = queryClient
+): Promise<CssTheme> {
+	return client.fetchQuery({ ...getMyCssThemeQueryOptions(themeId), staleTime: 0 });
+}
 
 /** Snapshot CSS as one of the caller's named themes. */
 export const createCssThemeMutation = () =>
@@ -52,6 +80,15 @@ export interface UpdateCssThemeVariables {
 	css?: string;
 	visibility?: CssThemeVisibility;
 }
+
+/** Import a portable theme package as a new private theme of the caller's. The server validates the package, then applies the usual create rules. */
+export const createImportCssThemeMutation = () =>
+	createAppMutation(() => ({
+		mutationFn: (pkg: CssThemePackage) =>
+			api.v3.POST(v3('/api/v3/me/appearance/css-themes/import'), pkg),
+		onMutate: () => ({ userId: authStore.user?.id }),
+		effects: (_answer, _pkg, context) => [cssThemesChanged(context?.userId)]
+	}));
 
 /** Rename a theme, change its sheet, share it, or any of those. A field left out keeps its value. */
 export const createUpdateCssThemeMutation = () =>
@@ -167,31 +204,56 @@ export const createForkSharedCssThemeMutation = () =>
 		effects: (_answer, _fork, context) => [cssThemesChanged(context?.userId)]
 	}));
 
+/** Domain-specific refusal wording for CSS theme error codes, or undefined. */
+export function cssThemeRefusal(error: unknown): string | undefined {
+	if (!(error instanceof ApiError)) return undefined;
+	if (error.code === 'CSS_THEME_NAME_INVALID') {
+		return 'Use 1 to 64 visible characters with no control characters.';
+	}
+	if (error.code === 'CSS_THEME_NAME_TAKEN') {
+		return 'You already have a theme with that name.';
+	}
+	if (error.code === 'CSS_THEME_LIMIT_REACHED') {
+		return 'You already have 50 CSS themes. Delete one first.';
+	}
+	if (error.code === 'CSS_THEME_EMPTY') {
+		return 'Your CSS is empty, so there is nothing to save as a theme.';
+	}
+	if (error.code === 'CSS_THEME_NOT_FOUND') {
+		return 'That theme is not there any more.';
+	}
+	if (error.code === 'CSS_THEME_DISABLED') {
+		return 'An admin has disabled that theme, so it cannot be shared again.';
+	}
+	if (error.code === 'CSS_THEME_PACKAGE_INVALID') {
+		const field =
+			error.details && typeof error.details === 'object'
+				? (error.details as { field?: unknown }).field
+				: undefined;
+		if (field === 'schema_version') {
+			return 'That CSS theme package uses a schema version this server does not understand.';
+		}
+		if (field === 'content_hash') {
+			return "That CSS theme package's content hash does not match its CSS.";
+		}
+		if (field === 'id') {
+			return 'That CSS theme package has no source theme id.';
+		}
+		if (field === 'revision') {
+			return 'That CSS theme package has an invalid revision.';
+		}
+		return 'That CSS theme package is not valid.';
+	}
+	if (error.code.startsWith('CUSTOM_CSS_')) {
+		return customCssRefusal(error);
+	}
+	return undefined;
+}
+
 /** A theme refusal worded for the screen, in a name field, dialog, or toast. */
 export function cssThemeError(error: unknown): string {
-	if (error instanceof ApiError) {
-		if (error.code === 'CSS_THEME_NAME_INVALID') {
-			return 'Use 1 to 64 visible characters with no control characters.';
-		}
-		if (error.code === 'CSS_THEME_NAME_TAKEN') {
-			return 'You already have a theme with that name.';
-		}
-		if (error.code === 'CSS_THEME_LIMIT_REACHED') {
-			return 'You already have 50 CSS themes. Delete one first.';
-		}
-		if (error.code === 'CSS_THEME_EMPTY') {
-			return 'Your CSS is empty, so there is nothing to save as a theme.';
-		}
-		if (error.code === 'CSS_THEME_NOT_FOUND') {
-			return 'That theme is not there any more.';
-		}
-		if (error.code === 'CSS_THEME_DISABLED') {
-			return 'An admin has disabled that theme, so it cannot be shared again.';
-		}
-		if (error.code.startsWith('CUSTOM_CSS_')) {
-			return customCssSaveError(error);
-		}
-		return error.message || 'Could not save the CSS theme. Try again.';
-	}
+	const specific = cssThemeRefusal(error);
+	if (specific) return specific;
+	if (error instanceof ApiError && error.message) return error.message;
 	return 'Could not save the CSS theme. Try again.';
 }

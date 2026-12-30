@@ -9,13 +9,15 @@ use droppedneedle_auth::Role;
 use droppedneedle_auth::session::store::SessionKind;
 use droppedneedle_kernel::clock::Clock as _;
 use droppedneedle_kernel::db::{DbError, Lane};
-use droppedneedle_kernel::runtime_config::sections::SoundAnalysisSettings;
 use droppedneedle_library::sound::{Closeness, SoundSearch};
 use droppedneedle_providers::Providers;
 use serde_json::{Value, json};
 
 use crate::common::auth::{AuthRig, test_principal, with_test_principal};
-use crate::discover_queue::{call, discover_deps, discover_routes};
+use crate::discover_common::{
+    Script, call, deps, discover_deps, discover_routes, mbid_num as mbid, seen_now,
+    settled_page as wait_settled_page, sound_on, vec_at_f32 as at_angle,
+};
 
 /// The seed track, at 0 degrees, by the seed artist.
 const SEED: &str = "seed";
@@ -37,10 +39,6 @@ const AROUND: [(&str, f64); 8] = [
 /// distance from the seed.
 const WALKED: [&str; 8] = ["c1", "c3", "c5", "c7", "c2", "c4", "c6", "c8"];
 
-fn mbid(n: usize) -> String {
-    format!("{n:08x}-0000-4000-8000-000000000000")
-}
-
 /// One planted library track and its sound.
 struct Planted {
     id: &'static str,
@@ -49,14 +47,6 @@ struct Planted {
     title: &'static str,
     recording: Option<String>,
     vector: Vec<f32>,
-}
-
-fn at_angle(degrees: f64) -> Vec<f32> {
-    let radians = degrees.to_radians();
-    let mut vector = vec![0.0f32; 200];
-    vector[0] = radians.cos() as f32;
-    vector[1] = radians.sin() as f32;
-    vector
 }
 
 fn planted(id: &'static str, artist: usize, degrees: f64) -> Planted {
@@ -152,18 +142,9 @@ async fn plant(rig: &AuthRig, tracks: Vec<Planted>) {
         .expect("library planted");
 }
 
-fn sound_on(rig: &AuthRig, on: bool) {
-    rig.config
-        .save_blocking(SoundAnalysisSettings {
-            sound_analysis_enabled: on,
-            sound_analysis_paused: false,
-        })
-        .expect("sound analysis saved");
-}
-
 async fn radio(rig: &AuthRig, tag: &str) -> (crate::common::ScratchDir, Router) {
     let dir = crate::common::ScratchDir::new(tag);
-    let app = discover_routes(discover_deps(rig, &dir, Providers::closed(), |_| {}));
+    let app = discover_routes(deps(rig, &dir));
     (dir, app)
 }
 
@@ -854,18 +835,12 @@ async fn similar_tracks_answer_in_order_with_their_closeness() {
 }
 
 /// The Discover page once a build for the signed-in person has settled.
-async fn settled_page(app: &Router) -> Value {
-    tokio::time::timeout(crate::common::PATIENCE, async {
-        loop {
-            let (_, page) = call(app, "GET", "/api/v3/discover", None).await;
-            if page["refreshing"] == false && page["generated_at"].is_number() {
-                return page;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("the page was built")
+async fn settled_page(
+    content: &droppedneedle_catalog::discover::content::LiveContent,
+    user: &str,
+    app: &Router,
+) -> Value {
+    wait_settled_page(content, user, app, "the page was built").await
 }
 
 /// The bench's section on `page`, and whether it has a state line.
@@ -926,13 +901,13 @@ async fn the_bench_is_tuned_to_the_most_played_analysed_track() {
         .await
         .expect("plays written");
     sound_on(&rig, true);
-    crate::discover_queue::seen_now(&rig, "user-1").await;
-    crate::discover_queue::seen_now(&rig, "user-2").await;
+    seen_now(&rig, "user-1").await;
+    seen_now(&rig, "user-2").await;
     let dir = crate::common::ScratchDir::new("radio-bench-seed");
     let deps = discover_deps(&rig, &dir, Providers::closed(), |_| {});
     let app = discover_routes(deps.clone());
 
-    let page = settled_page(&app).await;
+    let page = settled_page(&deps.content, "user-1", &app).await;
     let (section, stated) = bench(&page);
     let section = section.expect("the bench is on the page");
     assert_eq!(section["seed"]["track_id"], "c3", "{page}");
@@ -940,13 +915,14 @@ async fn the_bench_is_tuned_to_the_most_played_analysed_track() {
     assert_eq!(section["analysis_version"], 1);
     assert!(!stated, "{page}");
 
+    let content = std::sync::Arc::clone(&deps.content);
     let bea = with_test_principal(
         droppedneedle_catalog::discover::routes()
             .with_state(deps)
             .into_router(),
         test_principal("user-2", Role::User, "sess-bea", SessionKind::Standard),
     );
-    let page = settled_page(&bea).await;
+    let page = settled_page(&content, "user-2", &bea).await;
     let section = bench(&page).0.expect("the bench is on Bea's page too");
     assert!(section.get("seed").is_none(), "{page}");
 
@@ -981,11 +957,13 @@ async fn turning_sound_analysis_on_brings_the_bench_to_a_built_page() {
         .await
         .expect("plays written");
     sound_on(&rig, false);
-    crate::discover_queue::seen_now(&rig, "user-1").await;
+    seen_now(&rig, "user-1").await;
     let dir = crate::common::ScratchDir::new("radio-bench-on");
-    let app = discover_routes(discover_deps(&rig, &dir, Providers::closed(), |_| {}));
+    let deps = discover_deps(&rig, &dir, Providers::closed(), |_| {});
+    let content = std::sync::Arc::clone(&deps.content);
+    let app = discover_routes(deps);
 
-    let page = settled_page(&app).await;
+    let page = settled_page(&content, "user-1", &app).await;
     assert_eq!(bench(&page), (None, false), "{page}");
 
     sound_on(&rig, true);
@@ -994,7 +972,7 @@ async fn turning_sound_analysis_on_brings_the_bench_to_a_built_page() {
         asked["refreshing"], true,
         "the old page is built again: {asked}"
     );
-    let page = settled_page(&app).await;
+    let page = settled_page(&content, "user-1", &app).await;
     let section = bench(&page).0.expect("the bench is on the new page");
     assert_eq!(section["analysis_version"], 1, "{page}");
     assert_eq!(section["model"], "MSD_musicnn");
@@ -1032,7 +1010,7 @@ async fn turning_sound_analysis_on_brings_the_bench_to_a_built_page() {
         asked["refreshing"], true,
         "a page that never built the bench is built again: {asked}"
     );
-    let page = settled_page(&app).await;
+    let page = settled_page(&content, "user-1", &app).await;
     assert!(bench(&page).0.is_some(), "{page}");
 }
 
@@ -1047,7 +1025,7 @@ async fn genre_radio_tops_up_seeds_from_musicbrainz_tag_artists_not_lastfm() {
 
     let rig = AuthRig::new("radio-genre-mb").await;
     plant(&rig, vec![planted(SEED, 0, 0.0)]).await;
-    let script = Arc::new(crate::discover_queue::Script {
+    let script = Arc::new(Script {
         tag_artists: vec![ArtistRow {
             name: "artist-0".to_owned(),
             mbid: Some(mbid(0)),
@@ -1098,7 +1076,7 @@ async fn listening_data_loved_uses_six_hour_stats_cache_ttl() {
     let rig = AuthRig::new("loved-stats-ttl").await;
     let clock = Arc::new(ManualClock::at(1_790_000_000_000));
     let cache = ProviderCacheStore::new(CacheDb::scratch(), clock.clone());
-    let script = Arc::new(crate::discover_queue::Script {
+    let script = Arc::new(Script {
         loved: vec![LovedTrack {
             name: "Creep".to_owned(),
             artist_name: "Radiohead".to_owned(),
@@ -1143,4 +1121,177 @@ async fn listening_data_loved_uses_six_hour_stats_cache_ttl() {
         .expect("refreshed loved read after 6h");
     assert_eq!(third.len(), 1);
     assert_eq!(script.loved_reads.load(Ordering::SeqCst), 2);
+}
+
+/// Playlist radio resolves a playlist entry's local artist UUID through
+/// `local_artist_external_identities` to its real MusicBrainz MBID and skips
+/// sentinel/placeholder artist IDs such as the local Various Artists UUID.
+#[tokio::test]
+async fn playlist_artists_resolves_local_artist_mbid() {
+    use std::sync::Arc;
+
+    const LOCAL_ARTIST_UUID: &str = "aaaa1111-1111-4111-8111-111111111111";
+    const REAL_ARTIST_MBID: &str = "bbbb2222-2222-4222-8222-222222222222";
+    const VA_SENTINEL: &str = "00000000-0000-4000-8000-000000000001";
+
+    let rig = AuthRig::new("radio-playlist-local-mbid").await;
+    rig.platform
+        .db
+        .write(Lane::Foreground, "test.playlist_local_artist", |tx| {
+            tx.execute(
+                "INSERT OR IGNORE INTO auth_users (id, display_name, role, created_at) \
+                 VALUES ('user-1', 'Ada', 'user', 0)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO local_artists (id, display_name, folded_name, kind, \
+                 created_at, updated_at) VALUES (?1, 'Portishead', 'portishead', 'group', 1, 1)",
+                [LOCAL_ARTIST_UUID],
+            )?;
+            tx.execute(
+                "INSERT INTO local_artist_external_identities (local_artist_id, provider, \
+                 provider_artist_id, decision_source, selected_at) \
+                 VALUES (?1, 'musicbrainz', ?2, 'manual', 1)",
+                [LOCAL_ARTIST_UUID, REAL_ARTIST_MBID],
+            )?;
+            tx.execute(
+                "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+                 album_artist_id, grouping_source, created_at, updated_at) \
+                 VALUES ('alb-p', 'r1', 'alb-p', 'Dummy', 'dummy', ?1, 'automatic', 1, 1)",
+                [LOCAL_ARTIST_UUID],
+            )?;
+            tx.execute(
+                "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, \
+                 relative_path, path_hash, file_size_bytes, file_mtime_ns, stat_revision, \
+                 title, title_folded, artist_name, album_title, album_title_folded, \
+                 file_format, availability, ingest_source, imported_at, membership_source, \
+                 embedded_release_group_mbid) \
+                 VALUES ('trk-p1', 'alb-p', 'r1', '/music/p1.flac', 'p1.flac', 'hp1', 1, 1, \
+                 'sp1', 'Mysterons', 'mysterons', 'Portishead', 'Dummy', 'dummy', 'flac', \
+                 'indexed', 'scan', 1, 'automatic', 'cccc3333-3333-4333-8333-333333333333')",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO local_track_artists (local_track_id, position, local_artist_id, role) \
+                 VALUES ('trk-p1', 0, ?1, 'main')",
+                [LOCAL_ARTIST_UUID],
+            )?;
+            tx.execute(
+                "INSERT INTO catalog_playlists (id, name, created_at, updated_at, user_id) \
+                 VALUES ('pl-local', 'Local Artists', 1, 1, 'user-1')",
+                [],
+            )?;
+            // Entry 1: stores the local artist UUID with blank artist_name so
+            // only local_artist_external_identities can resolve the MBID.
+            tx.execute(
+                "INSERT INTO catalog_playlist_tracks (id, playlist_id, position, track_name, \
+                 artist_name, album_name, artist_id, source_type, created_at) \
+                 VALUES ('pt-1', 'pl-local', 0, 'Mysterons', '', 'Dummy', ?1, 'library', 1)",
+                [LOCAL_ARTIST_UUID],
+            )?;
+            // Entry 2: stores the local Various Artists sentinel UUID.
+            tx.execute(
+                "INSERT INTO catalog_playlist_tracks (id, playlist_id, position, track_name, \
+                 artist_name, album_name, artist_id, source_type, created_at) \
+                 VALUES ('pt-2', 'pl-local', 1, 'Compilation Track', 'Various Artists', \
+                 'Comp', ?1, 'library', 1)",
+                [VA_SENTINEL],
+            )?;
+            Ok::<_, DbError>(())
+        })
+        .await
+        .expect("seeded playlist");
+
+    sound_on(&rig, false);
+    let script = Arc::new(Script::default());
+    let dir = crate::common::ScratchDir::new("radio-playlist-local-mbid");
+    let app = discover_routes(discover_deps(&rig, &dir, Providers::closed(), |network| {
+        *network = Arc::clone(&script) as Arc<_>;
+    }));
+
+    let (ids, _, body) = plan(
+        &app,
+        json!({"seed_type": "playlist", "seed_id": "pl-local", "mode": "hybrid", "count": 5}),
+    )
+    .await;
+    assert_eq!(
+        ids,
+        ["trk-p1"],
+        "playlist radio must resolve local artist UUID to its MusicBrainz MBID: {body}"
+    );
+    let (sug_status, sug_body) = call(
+        &app,
+        "POST",
+        "/api/v3/discover/playlist-suggestions",
+        Some(json!({"playlist_id": "pl-local", "count": 5})),
+    )
+    .await;
+    assert_eq!(sug_status, 200, "{sug_body}");
+    assert_eq!(
+        sug_body["profile"]["artist_mbids"],
+        json!([REAL_ARTIST_MBID]),
+        "playlist_artists must resolve local artist UUID to real MBID and exclude local VA sentinel: {sug_body}"
+    );
+    assert_eq!(sug_body["profile"]["track_count"], 2, "{sug_body}");
+
+    // Verify EXPLAIN QUERY PLAN for PLAYLIST_ENTRIES (with local_artist and
+    // local_artist_mbid subselects) both with and without sqlite_stat1.
+    // Seed enough artists so ANALYZE reflects multi-row selectivity instead of
+    // a 1-row table scan.
+    rig.platform
+        .db
+        .write(Lane::Foreground, "test.playlist_eqp_pad", |tx| {
+            for i in 0..64usize {
+                let la = format!("pad-artist-{i}");
+                let ext = mbid(5000 + i);
+                tx.execute(
+                    "INSERT INTO local_artists (id, display_name, folded_name, kind, \
+                     created_at, updated_at) VALUES (?1, ?1, ?1, 'group', 1, 1)",
+                    [&la],
+                )?;
+                tx.execute(
+                    "INSERT INTO local_artist_external_identities (local_artist_id, provider, \
+                     provider_artist_id, decision_source, selected_at) \
+                     VALUES (?1, 'musicbrainz', ?2, 'manual', 1)",
+                    [&la, &ext],
+                )?;
+            }
+            Ok::<_, DbError>(())
+        })
+        .await
+        .expect("pad artists");
+    let plan_sql = "EXPLAIN QUERY PLAN \
+        SELECT p.artist_id, p.artist_name, \
+         EXISTS (SELECT 1 FROM local_artists la WHERE la.id = p.artist_id) AS local_artist, \
+         (SELECT lower(le.provider_artist_id) FROM local_artists la \
+          CROSS JOIN local_artist_external_identities le \
+            ON le.local_artist_id = la.id AND le.provider = 'musicbrainz' \
+          WHERE la.id = p.artist_id \
+            AND la.kind NOT IN ('various_artists', 'unknown')) AS local_artist_mbid \
+        FROM catalog_playlist_tracks p WHERE p.playlist_id = 'pl-local' ORDER BY p.position";
+    for (label, prep) in [
+        ("with sqlite_stat1", "ANALYZE;"),
+        (
+            "without sqlite_stat1",
+            "DELETE FROM sqlite_stat1; ANALYZE sqlite_schema;",
+        ),
+    ] {
+        let lines: Vec<String> = rig
+            .platform
+            .db
+            .write(Lane::Foreground, "test.playlist_eqp", move |tx| {
+                tx.execute_batch(prep)?;
+                let mut stmt = tx.prepare(plan_sql)?;
+                let rows = stmt
+                    .query_map([], |row| row.get::<_, String>(3))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok::<_, DbError>(rows)
+            })
+            .await
+            .expect("eqp runs");
+        assert!(
+            lines.iter().all(|line| !line.starts_with("SCAN ")),
+            "PLAYLIST_ENTRIES must stay indexed ({label}): {lines:?}"
+        );
+    }
 }

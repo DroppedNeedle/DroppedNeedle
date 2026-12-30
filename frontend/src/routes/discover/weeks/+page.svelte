@@ -1,6 +1,7 @@
 <script lang="ts">
 	import DiscoverTabs from '$lib/features/discover/components/DiscoverTabs.svelte';
-	import { untrack } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
+	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { prefersReducedMotion } from 'svelte/motion';
 	import { CalendarDays, Search } from 'lucide-svelte';
@@ -29,15 +30,56 @@
 		{ id: 'open', label: 'Never answered' }
 	];
 
-	let show = $state<Show>('all');
-	let typed = $state('');
-	let search = $state('');
+	const VALID_SHOW = new Set<Show>(['all', 'kept', 'later', 'passed', 'open']);
+	let show = $derived.by<Show>(() => {
+		const raw = page.url.searchParams.get('show');
+		return raw && VALID_SHOW.has(raw as Show) ? (raw as Show) : 'all';
+	});
+	const urlSearch = $derived(page.url.searchParams.get('search')?.trim() ?? '');
+	let lastUrlSearch = untrack(() => urlSearch);
+	let typed = $state(untrack(() => urlSearch));
+	let search = $state(untrack(() => urlSearch));
+
+	$effect(() => {
+		if (urlSearch === lastUrlSearch) return;
+		lastUrlSearch = urlSearch;
+		clearTimeout(typing);
+		typed = urlSearch;
+		search = urlSearch;
+	});
+
+	function syncUrl(patch: { show?: Show; search?: string }) {
+		const nextUrl = new URL(page.url);
+		if (patch.show !== undefined) {
+			if (patch.show === 'all') nextUrl.searchParams.delete('show');
+			else nextUrl.searchParams.set('show', patch.show);
+		}
+		if (patch.search !== undefined) {
+			if (!patch.search) nextUrl.searchParams.delete('search');
+			else nextUrl.searchParams.set('search', patch.search);
+		}
+		if (nextUrl.href !== page.url.href) {
+			void goto(nextUrl, { replaceState: true, noScroll: true, keepFocus: true });
+		}
+	}
+
+	function selectShow(next: Show) {
+		show = next;
+		syncUrl({ show: next });
+	}
+
 	let typing: ReturnType<typeof setTimeout> | undefined;
 	function onsearch(value: string) {
 		typed = value;
 		clearTimeout(typing);
-		typing = setTimeout(() => (search = value.trim()), 300);
+		typing = setTimeout(() => {
+			const trimmed = value.trim();
+			search = trimmed;
+			lastUrlSearch = trimmed;
+			syncUrl({ search: trimmed });
+		}, 300);
 	}
+	onDestroy(() => clearTimeout(typing));
 
 	const list = getPastWeeksQuery(() => ({ state: show === 'all' ? null : show, search }));
 	const weeks = $derived(list.data?.pages.flatMap((page) => page.items) ?? []);
@@ -55,11 +97,9 @@
 					{ label: 'Picked', value: record.picked },
 					{ label: 'Sampled', value: record.sampled },
 					{ label: 'Kept', value: record.answers.kept },
-					{ label: 'You knew', value: record.answers.known },
 					{ label: 'Later', value: record.answers.later },
-					{ label: 'Passed', value: record.answers.passed },
-					{ label: 'Open', value: record.answers.open }
-				]
+					{ label: 'Passed', value: record.answers.passed }
+				].filter((stat) => stat.value > 0)
 			: []
 	);
 
@@ -120,10 +160,6 @@
 			{#if monthOn}
 				<span class="dn-weeks-page__split" aria-hidden="true"></span>
 				<StatRow stats={monthStats} label="A month on" class="dn-weeks-page__stats" />
-				<p class="dn-weeks-page__line">
-					<strong>{monthOn.played} of {monthOn.kept}</strong>
-					kept {monthOn.kept === 1 ? 'album' : 'albums'} still played a month on.
-				</p>
 			{:else if record.counted_from_at}
 				<span class="dn-weeks-page__caps dn-weeks-page__note">
 					Still played a month on: counted from {dayMonth(record.counted_from_at)}
@@ -135,7 +171,7 @@
 	<Tabs
 		tabs={TABS}
 		selected={show}
-		onselect={(id) => (show = id)}
+		onselect={selectShow}
 		label="Show"
 		idPrefix="past-weeks"
 		scroll
@@ -207,9 +243,9 @@
 	}
 	.dn-weeks-page__caps {
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-weight: 600;
-		letter-spacing: 0.16em;
+		letter-spacing: 0.14em;
 		text-transform: uppercase;
 	}
 	.dn-weeks-page__note {
@@ -220,16 +256,6 @@
 		align-self: stretch;
 		width: 3px;
 		background: var(--dn-line);
-	}
-	.dn-weeks-page__line {
-		flex-basis: 100%;
-		margin: 0;
-		padding-top: 0.625rem;
-		border-top: 1px dashed var(--dn-line);
-		font-size: 0.9375rem;
-	}
-	.dn-weeks-page__line strong {
-		color: var(--color-title);
 	}
 	.dn-weeks-page__record :global(.dn-weeks-page__stats) {
 		flex: 0 1 auto;

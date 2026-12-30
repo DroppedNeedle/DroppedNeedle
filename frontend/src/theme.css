@@ -125,6 +125,7 @@
 	--color-paper: var(--dn-paper);
 	--color-paper-content: var(--dn-paper-content);
 	--color-paper-border: var(--dn-paper-border);
+	--color-paper-warning: var(--dn-paper-warning);
 	--color-focus: var(--dn-focus);
 	--color-edge: var(--dn-edge);
 	--color-line: var(--dn-line);
@@ -152,6 +153,11 @@
 	--dn-paper-white: #fffdf5;
 	/* amber as text on paper or that stock: 6.0 on the paper */
 	--dn-paper-warning: #855000;
+	/* plum as text on cream paper: 7.06 on #f6f3e8 */
+	--dn-paper-secondary: #6a3d8f;
+	/* forest outline and focus ring on cream paper: 5.9 on #f6f3e8 */
+	--dn-paper-action-edge: #1e6a38;
+	--dn-paper-focus: #1e6a38;
 	/* the matte counter Discover's week lies on, its top and its foot */
 	--dn-mat-hi: #172018;
 	--dn-mat: #0f1610;
@@ -166,6 +172,9 @@
 	--dn-frit-opacity: 0.75;
 	--dn-vinyl: #0b0e0c;
 	--dn-vinyl-groove: #2b342b;
+	/* ListenBrainz brand mark halves on paper (10.5 and 4.4 on cream #f6f3e8) */
+	--dn-lb-indigo: #353070;
+	--dn-lb-orange: #d95d22;
 }
 
 [data-theme='midnight'] {
@@ -188,6 +197,11 @@
 	/* a step up from the dark island, with the same light ink (10.9) */
 	--dn-paper-white: #2c3a2f;
 	--dn-paper-warning: #f4bc65;
+	/* plum as text on midnight dark paper: 8.19 on #222d24 */
+	--dn-paper-secondary: #d7b8f0;
+	/* acid edge and focus ring keep >10:1 contrast on midnight dark paper */
+	--dn-paper-action-edge: #b8ef64;
+	--dn-paper-focus: #d9f69a;
 	--dn-mat-hi: #172018;
 	--dn-mat: #0f1610;
 	--dn-focus: #d9f69a;
@@ -198,6 +212,9 @@
 	--dn-frit-opacity: 0.75;
 	--dn-vinyl: #0b0e0c;
 	--dn-vinyl-groove: #2b342b;
+	/* ListenBrainz brand mark halves on midnight paper #222d24 (5.6 and 4.1) */
+	--dn-lb-indigo: #9c96f2;
+	--dn-lb-orange: #eb743b;
 }
 
 [data-theme='light'] {
@@ -215,6 +232,11 @@
 	--dn-paper-border: #aebeaa;
 	--dn-paper-white: #ffffff;
 	--dn-paper-warning: #855000;
+	/* plum as text on light paper: 7.74 on #fffdf5 */
+	--dn-paper-secondary: #6a3d8f;
+	/* forest outline and focus ring on warm paper */
+	--dn-paper-action-edge: #1e6a38;
+	--dn-paper-focus: #1e6a38;
 	/* pale stone */
 	--dn-mat-hi: #f1f2e4;
 	--dn-mat: #e6e9d9;
@@ -227,6 +249,9 @@
 	--dn-frit-opacity: 0.45;
 	--dn-vinyl: #0b0e0c;
 	--dn-vinyl-groove: #2b342b;
+	/* ListenBrainz brand mark halves on light paper #fffdf5 (11.3 and 4.7) */
+	--dn-lb-indigo: #353070;
+	--dn-lb-orange: #d95d22;
 }
 
 /* Dark is the base look; `light:` overrides the few raw palette colours that

@@ -52,7 +52,7 @@
 	<div class="alert alert-error" role="alert">
 		<div>
 			<p class="font-semibold">This settings section did not load.</p>
-			<p class="mt-1 text-sm opacity-80">Check your connection, then try again.</p>
+			<p class="mt-1 text-sm">Check your connection, then try again.</p>
 		</div>
 		<Button size="sm" onclick={retryLoad}>Try again</Button>
 	</div>

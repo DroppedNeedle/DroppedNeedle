@@ -18,10 +18,6 @@ class LocalFolderIndexer:
     def _source_dir(self) -> str:
         return (self.ctx.settings.get("source_dir") or "").strip()
 
-    @property
-    def indexer_name(self) -> str:
-        return "plugin:local-folder-indexer"
-
     def is_configured(self) -> bool:
         return bool(self._source_dir())
 
@@ -83,7 +79,7 @@ class LocalFolderIndexer:
         artist_name: str,
         track_title: str,
         album_title: str | None = None,
-        duration_seconds: int | None = None,
+        duration_seconds: float | None = None,
         *,
         timeout: float = 30.0,
     ) -> list[IndexerResult]:

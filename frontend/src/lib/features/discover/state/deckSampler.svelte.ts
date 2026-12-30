@@ -21,7 +21,7 @@
  * phone with its screen off keeps going. The lock screen reads `lockScreen`
  * through the shell's one media session.
  */
-import { SvelteMap, SvelteSet } from 'svelte/reactivity';
+import { readonlyMap, readonlySet } from '$lib/utils/collections';
 import { audioFocus } from '$lib/features/player/state/audioFocus.svelte';
 import type { NowPlaying, PlaybackState } from '$lib/features/player/playback/types';
 import { toastStore } from '$lib/stores/toast';
@@ -105,9 +105,9 @@ const SOURCES: Record<string, PreviewSource> = { itunes: 'itunes' };
 
 function createDeckSampler() {
 	let status = $state<SamplerStatus>('idle');
-	let station = $state<SampleEntry[]>([]);
+	let station = $state.raw<SampleEntry[]>([]);
 	let entryIndex = $state(0);
-	let tracks = $state<SampleClip[]>([]);
+	let tracks = $state.raw<SampleClip[]>([]);
 	let trackIndex = $state(0);
 	let provider = $state<string | null>(null);
 	let progress = $state(0); // 0..1 within the current preview
@@ -154,18 +154,18 @@ function createDeckSampler() {
 	let activeLease: AudioLease | null = null;
 	let useA = true;
 	let ticker: IntervalHandle | null = null;
-	const transitionTimers = new SvelteSet<TimeoutHandle>();
+	const transitionTimers = readonlySet<TimeoutHandle>();
 	let pendingTransition: { lease: AudioLease; session: number; run: () => void } | null = null;
 	let session = 0;
 	let playAttempt = 0;
 	// Per run: the entries whose first clip started, and whether any did.
-	const firstClips = new SvelteSet<number>();
+	const firstClips = readonlySet<number>();
 	let heardAny = false;
 	// The next station entry's clips, fetched while this one plays.
 	let ahead: { index: number; promise: Promise<FetchedClips>; clips: SampleClip[] | null } | null =
 		null;
 	// Where a stopped audition picks up when its play is pressed again.
-	const resumeAt = new SvelteMap<string, number>();
+	const resumeAt = readonlyMap<string, number>();
 
 	type FetchedClips = { tracks: SampleClip[]; provider: string | null };
 

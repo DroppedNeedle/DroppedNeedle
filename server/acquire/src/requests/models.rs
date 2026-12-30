@@ -55,6 +55,14 @@ pub struct AlbumIntake {
     /// asker's own row; it never changes what the request does.
     #[serde(default)]
     pub made_from: Option<MadeFrom>,
+    /// Release date (`YYYY-MM-DD` or `YYYY-MM`) from the catalog page, when known.
+    /// A strictly future date holds the request until release day unless
+    /// `search_now` is set.
+    #[serde(default)]
+    pub release_date: Option<String>,
+    /// Skip release-day holding and search immediately.
+    #[serde(default)]
+    pub search_now: bool,
 }
 
 /// Who asks for a song. A person's own ask downloads ahead of everything
@@ -204,6 +212,9 @@ pub struct IntakeResponse {
     /// already held it (`yours`, or `waiting` for an admin); absent when
     /// the ask downloads.
     pub place: Option<LibraryPlace>,
+    /// Release date (`YYYY-MM-DD`, UTC) when the request is held until release day.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scheduled_for: Option<String>,
 }
 
 /// Exact-track intake response.
@@ -269,17 +280,6 @@ pub struct BatchCancelResponse {
     pub message: String,
 }
 
-/// One grouped status detail behind the request card's expander. Intake
-/// has no producer for these yet, so views answer None until one exists.
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct RequestStatusMessage {
-    /// Group heading, when grouped.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    /// Detail lines.
-    pub messages: Vec<String>,
-}
-
 /// One request row in list views.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct RequestItem {
@@ -309,20 +309,12 @@ pub struct RequestItem {
     /// Download progress percent (0-100) from the linked task, when linked.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub progress: Option<f64>,
-    /// Epoch seconds when the transfer should finish. None: no live ETA
-    /// source exists.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub eta: Option<u64>,
     /// Total transfer bytes from the linked task, once known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<f64>,
     /// Bytes still to transfer from the linked task, once known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size_remaining: Option<f64>,
-    /// Task status detail groups behind the card's expander. None until a
-    /// producer exists.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub status_messages: Option<Vec<RequestStatusMessage>>,
     /// Why a live request has not started, when it waits.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waiting_reason: Option<WaitingReason>,
@@ -388,6 +380,9 @@ pub struct RequestItem {
     pub release_mbid: Option<String>,
     /// Co-requester count beyond the owner.
     pub requester_count: u32,
+    /// Release date (`YYYY-MM-DD`, UTC) when held until release day.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scheduled_for: Option<String>,
 }
 
 /// A live download's state as a request card shows it.
@@ -434,6 +429,8 @@ impl RequestTaskState {
 pub enum WaitingReason {
     /// No download source is set up.
     NoDownloadSource,
+    /// Download settings could not be read.
+    SettingsUnreadable,
     /// The owner's request count for the window is used up (a followed
     /// artist's new release waits this way).
     RequestQuotaFull,
@@ -442,6 +439,8 @@ pub enum WaitingReason {
     /// Nothing holds it back now: a busy database kept its download from
     /// being queued, and the next pass of waiting requests starts it.
     WaitingToStart,
+    /// Held until the album's release date arrives (00:00 UTC).
+    ScheduledForRelease,
 }
 
 /// What made a request row.
@@ -640,6 +639,32 @@ pub struct PersonalMixApprovalsResponse {
     pub count: u32,
     /// Approvals already granted, which an admin may revoke.
     pub granted: Vec<PersonalMixApprovalItem>,
+}
+
+/// The caller's own ListenBrainz playlists: the ones they made, then the
+/// ones they edit.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ListenBrainzPlaylistsResponse {
+    pub playlists: Vec<ListenBrainzPlaylist>,
+}
+
+/// One ListenBrainz playlist, without its songs.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ListenBrainzPlaylist {
+    /// Its ListenBrainz id, an MBID.
+    pub id: String,
+    /// Its title, empty when it has none.
+    pub title: String,
+    /// The ListenBrainz user who made it.
+    pub creator: String,
+    /// The playlist here it was imported to, when it was.
+    pub imported_as: Option<String>,
+}
+
+/// The playlist a ListenBrainz import created or updated.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ListenBrainzImportResponse {
+    pub playlist_id: String,
 }
 
 /// Personal-mix refresh outcome. The schema renames to avoid discover's

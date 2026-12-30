@@ -151,7 +151,7 @@ async fn phase_personal_crud_concurrency_and_validation(app: &TestApp, admin: &s
     assert_eq!(body["document"]["hidden"], json!([]));
 
     let items = body["document"]["items"].as_array().expect("items array");
-    assert_eq!(items.len(), 17);
+    assert_eq!(items.len(), BuiltinHomeWidget::ALL.len());
     assert_eq!(items[0]["widget"], json!("your_music_card"));
     assert_eq!(items[0]["width"], json!("three_quarter"));
     assert_eq!(items[0]["available"], json!(true));
@@ -628,7 +628,10 @@ async fn phase_personal_crud_concurrency_and_validation(app: &TestApp, admin: &s
     assert_eq!(body["source"], json!("default"));
     assert_eq!(body["has_personal_layout"], json!(false));
     assert_eq!(body["revision"], json!(0));
-    assert_eq!(body["document"]["items"].as_array().unwrap().len(), 17);
+    assert_eq!(
+        body["document"]["items"].as_array().unwrap().len(),
+        BuiltinHomeWidget::ALL.len()
+    );
 }
 
 /// Lenient reads drop unknown/removed widget variants with a warning and
@@ -723,7 +726,7 @@ async fn phase_lenient_read_and_rollback(app: &TestApp) {
 
     // Auto-merged built-ins carry `is_new: true` in `builtins`, while already-known ones carry `false`.
     let builtins = body["builtins"].as_array().unwrap();
-    assert_eq!(builtins.len(), 17);
+    assert_eq!(builtins.len(), BuiltinHomeWidget::ALL.len());
     let find_builtin = |name: &str| {
         builtins
             .iter()

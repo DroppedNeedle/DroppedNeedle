@@ -208,9 +208,11 @@
 				{:else}
 					{task.artist_name}
 				{/if}
-				{#if task.year}<span class="text-muted mr-1.5 ml-0.5">·</span>{task.year}{/if}
+				{#if task.year}<span class="text-muted" aria-hidden="true">
+						&nbsp;·&nbsp;
+					</span>{task.year}{/if}
 				{#if task.download_type === 'track' && task.track_title}
-					<span class="text-muted mr-1.5 ml-0.5">·</span>{task.track_title}
+					<span class="text-muted" aria-hidden="true">&nbsp;·&nbsp;</span>{task.track_title}
 				{/if}
 			</p>
 			<div class="row__chips">
@@ -219,8 +221,8 @@
 					<StatusChip size="xs">{formatSourceName(task.source)}</StatusChip>
 				{/if}
 				{#if task.source === 'usenet' && task.download_type === 'track'}
-					<span title="A whole album NZB was fetched to extract this one track">
-						<StatusChip size="xs">via album NZB</StatusChip>
+					<span title="A whole album download was fetched to extract this one track">
+						<StatusChip size="xs">from album download</StatusChip>
 					</span>
 				{/if}
 				{#if task.edition_pinned}
@@ -318,7 +320,7 @@
 					onclick={() =>
 						reimport.mutate({ id: task.id, release_group_mbid: task.release_group_mbid })}
 					disabled={reimport.isPending}
-					title="Already fixed this in the download client? Check the downloads mount again without re-searching."
+					title="Already fixed this in the download client? Check the downloads folder again without re-searching."
 					aria-label="Retry import"
 				>
 					{reimport.isPending ? 'Checking...' : 'Retry import'}
@@ -500,6 +502,7 @@
 		padding: 0.5rem 0.75rem;
 		border: 1px solid var(--dn-line);
 		border-radius: var(--radius-field);
+		background: var(--color-base-100);
 		font-size: 0.75rem;
 	}
 

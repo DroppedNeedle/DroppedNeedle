@@ -42,8 +42,13 @@ pub type DownloadWake = Arc<dyn Fn() + Send + Sync>;
 /// roots need. Blocking; it logs its own failures.
 pub type LibraryRootsSaved = Arc<dyn Fn() + Send + Sync>;
 
+/// Nudges `discover.app_lists` for users with Time-of-Day mixes when Sound
+/// Analysis settings change so Subsonic/Jellyfin playlists sync immediately.
+pub type SoundAppListsRefresh = Arc<dyn Fn() -> BoxFuture<'static, ()> + Send + Sync>;
+
 /// Production effects: the events kick, the download worker's wake, the
-/// library's roots refresh and layout policy event broadcasts.
+/// library's roots refresh, layout policy event broadcasts, and sound
+/// Time-of-Day app-list refreshes.
 pub struct LiveSaveEffects {
     /// Events sweep kick.
     pub kick: Arc<dyn EventsKick>,
@@ -58,11 +63,14 @@ pub struct LiveSaveEffects {
     pub personalization: Live<Personalization>,
     /// Live custom cards policy section read when broadcasting changes.
     pub custom_cards: Live<CustomCards>,
+    /// App-list refresh hook run when sound analysis settings change.
+    pub sound_app_lists: SoundAppListsRefresh,
 }
 
 impl LiveSaveEffects {
     /// Build over the kick, the worker's wake, the roots refresh, the event
-    /// hub, and the live layout and custom cards policies.
+    /// hub, the live layout and custom cards policies, and the sound app-list
+    /// refresh hook.
     pub fn new(
         kick: Arc<dyn EventsKick>,
         download_wake: DownloadWake,
@@ -70,6 +78,7 @@ impl LiveSaveEffects {
         events: EventHub,
         personalization: Live<Personalization>,
         custom_cards: Live<CustomCards>,
+        sound_app_lists: SoundAppListsRefresh,
     ) -> Self {
         Self {
             kick,
@@ -78,6 +87,7 @@ impl LiveSaveEffects {
             events,
             personalization,
             custom_cards,
+            sound_app_lists,
         }
     }
 }
@@ -110,6 +120,9 @@ impl SaveEffects for LiveSaveEffects {
                             mode,
                             code_cards_policy,
                         }));
+                }
+                Effect::RefreshSoundAppLists => {
+                    (self.sound_app_lists)().await;
                 }
             }
         })

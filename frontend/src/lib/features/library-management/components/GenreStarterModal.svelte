@@ -3,7 +3,7 @@
 	Applying a pack edits the draft only; saving still goes through SaveBar.
 -->
 <script lang="ts">
-	import { Sparkles } from 'lucide-svelte';
+	import { Package } from 'lucide-svelte';
 
 	import { getLibraryManagementGenreStartersQuery } from '$lib/features/library-management/queries/LibraryManagementQueries.svelte';
 	import type { GenreStarterPack } from '$lib/features/library-management/queries/types';
@@ -48,7 +48,7 @@
 	size="lg"
 	title="Starter packs"
 	description="Load a curated starting point into your draft rules, then tailor it to your library."
-	icon={Sparkles}
+	icon={Package}
 	iconTone="action"
 	focusTitle
 >

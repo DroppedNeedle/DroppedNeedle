@@ -60,8 +60,8 @@
 
 	let mixedUndoOpen = $state(false);
 	let mixedUndoTarget = $state<LibraryManagementOperationHistoryItem | null>(null);
-	let mixedBlocked = $state<LibraryManagementUndoBlockedBundle[]>([]);
-	let mixedClean = $state<LibraryManagementUndoCleanBundle[]>([]);
+	let mixedBlocked = $state.raw<LibraryManagementUndoBlockedBundle[]>([]);
+	let mixedClean = $state.raw<LibraryManagementUndoCleanBundle[]>([]);
 
 	const opsQuery = getLibraryManagementOperationsQuery(
 		() => authStore.user?.id,

@@ -189,10 +189,28 @@ pub struct SuggestionTrack {
     pub art_missing: bool,
     /// Container or codec label.
     pub format: String,
+    /// Bit depth for lossless files, when probed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bit_depth: Option<i64>,
+    /// Bit rate in kbps, when probed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bit_rate: Option<i64>,
+    /// Sample rate in Hz, when probed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_rate: Option<i64>,
+    /// Audio channel count, when probed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channels: Option<i64>,
     /// Release year, when known.
     pub year: Option<i64>,
     /// Duration, seconds.
     pub duration_seconds: Option<f64>,
+    /// Disc number, when known (> 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disc_number: Option<i64>,
+    /// Track number within the disc, when known (> 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_number: Option<i64>,
     /// Which pool the track came from.
     pub reason: SuggestionReason,
 }
@@ -209,6 +227,8 @@ pub enum SuggestionReason {
     Surprise,
     /// A random pick from the asked-for decade.
     SameEra,
+    /// Acoustically close to the currently playing seed track.
+    ByEar,
 }
 
 /// A library track with why it was suggested and whether its album's
@@ -226,8 +246,14 @@ impl From<(TrackRecord, SuggestionReason, bool)> for SuggestionTrack {
             cover_available: track.cover_available,
             art_missing,
             format: track.format,
+            bit_depth: track.bit_depth,
+            bit_rate: track.bit_rate,
+            sample_rate: track.sample_rate,
+            channels: track.channels,
             year: track.year,
             duration_seconds: track.duration_seconds,
+            disc_number: (track.disc_number > 0).then_some(track.disc_number),
+            track_number: (track.track_number > 0).then_some(track.track_number),
             reason,
         }
     }
@@ -248,6 +274,8 @@ pub struct SuggestionsQuery {
     pub limit: Option<i64>,
     /// Era anchor for the `same_era` pool, e.g. 1990.
     pub decade: Option<i64>,
+    /// Optional currently playing local track id for `by_ear` acoustic suggestions.
+    pub seed_track_id: Option<String>,
 }
 
 /// One decade shelf. Fetch the shelf's albums through the album list with
@@ -279,6 +307,65 @@ pub struct RecentQuery {
     pub limit: Option<i64>,
 }
 
+/// What part a lyric agent sings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LyricAgentRole {
+    /// Lead singer.
+    Main,
+    /// Another singer.
+    Voice,
+    /// Background vocals.
+    Bg,
+    /// A group singing together.
+    Group,
+}
+
+/// One singer, group, or background-vocal part named by cue lines.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct LyricAgentView {
+    /// Agent id, unique within the lyrics track.
+    pub id: String,
+    /// What part this agent sings.
+    pub role: LyricAgentRole,
+    /// Singer name, when the source supplies one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// What kind of secondary lyric layer a track carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LyricLayerKind {
+    /// A translation into another language.
+    Translation,
+    /// A pronunciation or romanization layer.
+    Pronunciation,
+}
+
+/// One word, syllable, or intervening separator segment within a cue line.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct LyricWordView {
+    /// Segment text, sliced safely on UTF-8 character boundaries.
+    pub text: String,
+    /// Segment start, seconds.
+    pub start_seconds: f64,
+    /// Segment end, seconds.
+    pub end_seconds: f64,
+}
+
+/// One word-timed part of a lyric line, sung by one agent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct LyricCueLineView {
+    /// Index into `LyricsView::agents`, when the track names agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<usize>,
+    /// Text of this part.
+    pub text: String,
+    /// Word and separator segments in order; concatenating them yields `text`.
+    pub words: Vec<LyricWordView>,
+}
+
 /// One lyric line.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct LyricLine {
@@ -286,6 +373,24 @@ pub struct LyricLine {
     pub text: String,
     /// Line start, seconds, for synced lyrics.
     pub start_seconds: Option<f64>,
+    /// Line end, seconds, when the source carries one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_seconds: Option<f64>,
+    /// Word-timed parts of this line, main part first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cue_lines: Vec<LyricCueLineView>,
+}
+
+/// One translation or pronunciation layer aligned with the main lyrics.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct LyricLayerView {
+    /// Whether this layer is a translation or pronunciation guide.
+    pub kind: LyricLayerKind,
+    /// BCP-47 language tag when named by the source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lang: Option<String>,
+    /// Layer lines in time order.
+    pub lines: Vec<LyricLine>,
 }
 
 /// Stored lyrics for one track. Missing lyrics read as 404, never empty.
@@ -297,6 +402,12 @@ pub struct LyricsView {
     pub is_synced: bool,
     /// Lyric lines in order.
     pub lines: Vec<LyricLine>,
+    /// Singers, groups, and background-vocal parts named by `cue_lines`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<LyricAgentView>,
+    /// Optional translation and pronunciation layers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<LyricLayerView>,
 }
 
 /// Which of these MusicBrainz album ids the library holds or has an open

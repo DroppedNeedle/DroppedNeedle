@@ -8,6 +8,8 @@
 	import { getApiUrl } from '$lib/api/api-utils';
 	import Button from '$lib/ui/Button.svelte';
 	import Modal from '$lib/ui/Modal.svelte';
+	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
+	import Tabs from '$lib/ui/Tabs.svelte';
 
 	let { open = $bindable(false), onImported }: { open?: boolean; onImported?: () => void } =
 		$props();
@@ -79,50 +81,54 @@
 	description="Pre-provision accounts from your media server. Each imported user signs in with their own Jellyfin or Plex login - no password is set here."
 	size="lg"
 >
-	<div role="tablist" class="tabs tabs-box">
-		<button
-			role="tab"
-			aria-selected={activeProvider === 'jellyfin'}
-			class="tab gap-2 {activeProvider === 'jellyfin' ? 'tab-active' : ''}"
-			onclick={() => switchProvider('jellyfin')}
-		>
-			<JellyfinIcon class="h-4 w-4 text-info" />
-			Jellyfin
-		</button>
-		<button
-			role="tab"
-			aria-selected={activeProvider === 'plex'}
-			class="tab gap-2 {activeProvider === 'plex' ? 'tab-active' : ''}"
-			onclick={() => switchProvider('plex')}
-		>
-			<PlexIcon class="h-4 w-4 text-plex" />
-			Plex
-		</button>
-	</div>
+	<Tabs
+		tabs={[
+			{ id: 'jellyfin' as const, label: 'Jellyfin' },
+			{ id: 'plex' as const, label: 'Plex' }
+		]}
+		selected={activeProvider}
+		onselect={switchProvider}
+		label="Media server"
+		idPrefix="import-users"
+		panelClass="mt-4 max-h-80 overflow-y-auto space-y-1.5"
+	>
+		{#snippet tab(item)}
+			{#if item.id === 'jellyfin'}
+				<JellyfinIcon class="h-4 w-4 text-info" />
+			{:else}
+				<PlexIcon class="h-4 w-4 text-plex" />
+			{/if}
+			{item.label}
+		{/snippet}
 
-	<div class="mt-4 max-h-80 overflow-y-auto space-y-1.5">
-		{#if candidatesQuery.isPending}
-			{#each Array(3) as _, i (`import-skel-${i}`)}
-				<div class="flex items-center gap-3 p-2.5 bg-base-300/40 rounded-box animate-pulse">
-					<div class="w-5 h-5 rounded bg-base-300"></div>
-					<div class="w-8 h-8 rounded-full bg-base-300"></div>
-					<div class="flex-1">
-						<div class="h-3.5 bg-base-300 rounded w-32"></div>
-					</div>
+		<QueryBoundary
+			query={candidatesQuery}
+			what="accounts from this service"
+			isEmpty={() => candidates.length === 0}
+		>
+			{#snippet loading()}
+				<div class="space-y-1.5">
+					{#each Array(3) as _, i (`import-skel-${i}`)}
+						<div class="flex items-center gap-3 p-2.5 bg-base-300/40 rounded-box animate-pulse">
+							<div class="w-5 h-5 rounded bg-base-300"></div>
+							<div class="w-8 h-8 rounded-full bg-base-300"></div>
+							<div class="flex-1">
+								<div class="h-3.5 bg-base-300 rounded w-32"></div>
+							</div>
+						</div>
+					{/each}
 				</div>
-			{/each}
-		{:else if candidatesQuery.isError}
-			<div class="alert alert-error py-2 text-sm">Couldn't load accounts from this service.</div>
-		{:else if candidates.length === 0}
-			<div class="text-center py-10 text-sm text-muted">
-				No {activeProvider === 'plex' ? 'Plex' : 'Jellyfin'} accounts found. Check that this service is
-				configured.
-			</div>
-		{:else}
+			{/snippet}
+			{#snippet empty()}
+				<div class="text-center py-10 text-sm text-muted">
+					No {activeProvider === 'plex' ? 'Plex' : 'Jellyfin'} accounts found. Check that this service
+					is configured.
+				</div>
+			{/snippet}
 			{#each candidates as candidate (candidate.provider_uid)}
 				<label
 					class="flex items-center gap-3 p-2.5 bg-base-300/30 rounded-box transition-colors {candidate.already_imported
-						? 'opacity-50'
+						? 'text-muted'
 						: 'hover:bg-base-300/50 cursor-pointer'}"
 				>
 					<input
@@ -143,7 +149,7 @@
 								onerror={() => (broken = [...broken, candidate.provider_uid])}
 							/>
 						{:else}
-							<UserRound class="h-4 w-4 text-primary/60" />
+							<UserRound class="h-4 w-4 text-primary" aria-hidden="true" />
 						{/if}
 					</div>
 					<div class="flex-1 min-w-0">
@@ -157,8 +163,8 @@
 					{/if}
 				</label>
 			{/each}
-		{/if}
-	</div>
+		</QueryBoundary>
+	</Tabs>
 
 	{#if resultMsg}
 		<div class="alert alert-success py-2 text-sm mt-3">{resultMsg}</div>

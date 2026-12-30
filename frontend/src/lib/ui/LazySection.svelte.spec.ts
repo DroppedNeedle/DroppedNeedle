@@ -33,10 +33,56 @@ describe('LazySection', () => {
 		expect(page.getByText('More by Lumen').query()).toBeNull();
 		expect(onshow).not.toHaveBeenCalled();
 
+		// Force layout so the spacer establishes scroll height before scrolling.
+		void document.body.offsetHeight;
+		const targetY = Math.max(1, spacer.offsetHeight - window.innerHeight * 1.5);
 		// Half a screen below the bottom of the view.
-		window.scrollTo(0, spacer.offsetHeight - window.innerHeight * 1.5);
+		window.scrollTo({ top: targetY, behavior: 'instant' });
+		await frame();
+		await frame();
+		expect(window.scrollY).toBeGreaterThan(0);
 		// The observer reports on a later frame, which can take a while on a busy host.
-		await expect.poll(() => onshow.mock.calls.length, { timeout: 5000, interval: 200 }).toBe(1);
+		await expect.poll(() => onshow.mock.calls.length, { timeout: 5000, interval: 100 }).toBe(1);
+		await expect.element(page.getByText('More by Lumen')).toBeInTheDocument();
+	});
+
+	it('uses the latest entry when IntersectionObserver delivers a batch', async () => {
+		const spacer = pageAbove();
+		window.scrollTo(0, 0);
+		void spacer.offsetHeight;
+		const RealIntersectionObserver = globalThis.IntersectionObserver;
+		const disconnect = vi.fn();
+		let callback: IntersectionObserverCallback | undefined;
+		let observer: IntersectionObserver | undefined;
+		globalThis.IntersectionObserver = class {
+			constructor(cb: IntersectionObserverCallback) {
+				callback = cb;
+				observer = this as unknown as IntersectionObserver;
+			}
+			observe() {}
+			disconnect = disconnect;
+		} as unknown as typeof IntersectionObserver;
+		onTestFinished(() => {
+			globalThis.IntersectionObserver = RealIntersectionObserver;
+		});
+
+		const entry = (isIntersecting: boolean, top: number) =>
+			({ isIntersecting, boundingClientRect: { top } }) as IntersectionObserverEntry;
+		const onshow = vi.fn();
+		await render(LazySection, { children: shelf, onshow });
+		await frame();
+		expect(callback).toBeDefined();
+		expect(observer).toBeDefined();
+
+		callback?.([entry(true, 400), entry(false, 2000)], observer as IntersectionObserver);
+		await frame();
+		expect(onshow).not.toHaveBeenCalled();
+		expect(page.getByText('More by Lumen').query()).toBeNull();
+		expect(disconnect).not.toHaveBeenCalled();
+
+		callback?.([entry(false, 2000), entry(true, 400)], observer as IntersectionObserver);
+		expect(onshow).toHaveBeenCalledTimes(1);
+		expect(disconnect).toHaveBeenCalledTimes(1);
 		await expect.element(page.getByText('More by Lumen')).toBeInTheDocument();
 	});
 });

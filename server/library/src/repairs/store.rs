@@ -14,7 +14,7 @@ use droppedneedle_providers::musicbrainz::is_valid_mbid;
 use rusqlite::types::{Type, Value};
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params, params_from_iter};
 
-use super::classify::{IdentityState, TrackState};
+use super::classify::IdentityState;
 use super::models::{
     ApplyResult, EditionSummary, FindingCode, FindingPage, FindingPayload, FindingRow,
     FindingState, Guard, NewRepair, Phase, Purpose, RepairEstimate, Scope, Summary, Verdict,
@@ -34,7 +34,7 @@ use crate::reidentify::store::album_revisions;
 use crate::repairs::sql::{
     ConfirmedAlbum, CurrentFindingCount, EditionCandidate, EditionTags, FindingCount,
     FindingPageRow, HistoryRow, IdentifiedRow, OpenFindingRow, RepairScope, RepairScopeKind,
-    RootAlbumCount, SnapshotRow, SubjectIdentity, SubjectTrack, WatermarkRow,
+    RootAlbumCount, SnapshotRow, SubjectIdentity, WatermarkRow,
 };
 use droppedneedle_kernel::db::statement::ListLen;
 
@@ -186,7 +186,6 @@ fn scope_sql(
             // never rechecked for removal.
             None => RepairScopeKind::RevisableMatches,
         },
-        Purpose::ManagementReadiness => RepairScopeKind::ManagementReadiness,
         Purpose::CatalogIdentityHygiene => {
             values.extend(album_ids.iter().cloned().map(Value::Text));
             albums = album_ids.len();
@@ -196,8 +195,9 @@ fn scope_sql(
             }
             RepairScopeKind::CatalogIdentityHygiene
         }
-        // Play filing works through play rows, not a list of albums.
-        Purpose::PlayHistoryFiling => {
+        // Play filing works through play rows, not a list of albums;
+        // management readiness is retired.
+        Purpose::ManagementReadiness | Purpose::PlayHistoryFiling => {
             values.clear();
             RepairScopeKind::Nothing
         }
@@ -223,6 +223,9 @@ pub fn create(
     new: &NewRepair,
     now: f64,
 ) -> Result<OperationJob, OperationError> {
+    if new.purpose == Purpose::ManagementReadiness {
+        return Err(OperationError::NotFound(reasons::REPAIR_NOT_FOUND));
+    }
     if new.idempotency_key.trim().is_empty() {
         return Err(OperationError::Invalid(reasons::IDEMPOTENCY_KEY_EMPTY));
     }
@@ -426,7 +429,7 @@ pub struct IdentifiedPage {
 /// The next [`IDENTIFIED_PAGE`] finished identification jobs after
 /// `after`, oldest first.
 pub fn identified_after(conn: &Connection, after: &Watermark) -> rusqlite::Result<IdentifiedPage> {
-    let mut stmt = conn.prepare(crate::repairs::sql::IDENTIFIED_AFTER.text())?;
+    let mut stmt = conn.prepare_cached(crate::repairs::sql::IDENTIFIED_AFTER.text())?;
     let rows = stmt
         .query_map(
             params![after.at_ms, after.job_id, IDENTIFIED_PAGE as i64],
@@ -451,7 +454,7 @@ pub fn identified_after(conn: &Connection, after: &Watermark) -> rusqlite::Resul
     // An identification may have accepted the copy a hidden album's marks
     // wait for, so each cleanup also looks at every such album.
     if page.last.is_some() {
-        let mut stmt = conn.prepare(crate::repairs::sql::MARKS_CANDIDATES.text())?;
+        let mut stmt = conn.prepare_cached(crate::repairs::sql::MARKS_CANDIDATES.text())?;
         let marked = stmt
             .query_map([], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -518,7 +521,7 @@ pub const TRACK_ID_BACKFILL_KEY: &str = "track-id-elsewhere:v1:backfill";
 /// an album a person decided: a chosen or imported identity, a match taken
 /// off, or a review a person settled.
 pub fn track_id_backfill_albums(conn: &Connection) -> rusqlite::Result<Vec<String>> {
-    let mut stmt = conn.prepare(crate::repairs::sql::TRACK_ID_BACKFILL_ALBUMS.text())?;
+    let mut stmt = conn.prepare_cached(crate::repairs::sql::TRACK_ID_BACKFILL_ALBUMS.text())?;
     stmt.query_map(params![PROVIDER], |row| row.get(0))?
         .collect()
 }
@@ -532,7 +535,7 @@ pub const GROUP_ONLY_BACKFILL_KEY: &str = "group-only-edition:v1:backfill";
 /// album a person decided: a chosen or imported match, a custom edition,
 /// or a review a person settled.
 pub fn group_only_backfill_albums(conn: &Connection) -> rusqlite::Result<Vec<String>> {
-    let mut stmt = conn.prepare(crate::repairs::sql::GROUP_ONLY_BACKFILL_ALBUMS.text())?;
+    let mut stmt = conn.prepare_cached(crate::repairs::sql::GROUP_ONLY_BACKFILL_ALBUMS.text())?;
     stmt.query_map(params![PROVIDER], |row| row.get(0))?
         .collect()
 }
@@ -545,7 +548,8 @@ pub const CARRIED_GROUP_ONLY_BACKFILL_KEY: &str = "carried-group-only-edition:v1
 /// edition and may still be given one (`CARRIED_EDITION_OPEN`), with
 /// every indexed file in a folder identified automatically.
 pub fn carried_group_only_backfill_albums(conn: &Connection) -> rusqlite::Result<Vec<String>> {
-    let mut stmt = conn.prepare(crate::repairs::sql::CARRIED_GROUP_ONLY_BACKFILL_ALBUMS.text())?;
+    let mut stmt =
+        conn.prepare_cached(crate::repairs::sql::CARRIED_GROUP_ONLY_BACKFILL_ALBUMS.text())?;
     stmt.query_map(params![PROVIDER], |row| row.get(0))?
         .collect()
 }
@@ -560,11 +564,11 @@ pub const OLDER_CONFIRMATIONS_BACKFILL_KEY: &str = "older-confirmations:v1:backf
 /// an album a person decided, detached or settled a review of, a custom
 /// edition, or one with a file in a folder not identified automatically.
 pub fn older_confirmation_albums(conn: &Connection) -> rusqlite::Result<Vec<String>> {
-    let mut stmt = conn.prepare(crate::repairs::sql::CONFIRMED_ALBUMS_WITH_GROUP.text())?;
+    let mut stmt = conn.prepare_cached(crate::repairs::sql::CONFIRMED_ALBUMS_WITH_GROUP.text())?;
     let confirmed: Vec<ConfirmedAlbum> = stmt
         .query_map(params![PROVIDER], ConfirmedAlbum::read)?
         .collect::<rusqlite::Result<_>>()?;
-    let mut files = conn.prepare(crate::repairs::sql::OLDER_CONFIRMATION_ALBUMS.text())?;
+    let mut files = conn.prepare_cached(crate::repairs::sql::OLDER_CONFIRMATION_ALBUMS.text())?;
     let mut albums = Vec::new();
     for album in confirmed {
         let tagged: Vec<Option<String>> = files
@@ -610,7 +614,7 @@ impl Backfill {
 /// start or after a scan) asks again. Settled once a look saw at least one
 /// such album and none of them waited, whether or not one moved.
 pub fn edition_id_albums(conn: &Connection) -> rusqlite::Result<Backfill> {
-    let mut stmt = conn.prepare(crate::repairs::sql::EDITION_ID_ALBUMS.text())?;
+    let mut stmt = conn.prepare_cached(crate::repairs::sql::EDITION_ID_ALBUMS.text())?;
     let confirmed: Vec<EditionCandidate> = stmt
         .query_map(
             params![PROVIDER, RELEASE_DOCUMENT_MISSING],
@@ -618,7 +622,7 @@ pub fn edition_id_albums(conn: &Connection) -> rusqlite::Result<Backfill> {
         )?
         .collect::<rusqlite::Result<_>>()?;
     let candidates = confirmed.len();
-    let mut files = conn.prepare(crate::repairs::sql::ALBUM_EDITION_TAGS.text())?;
+    let mut files = conn.prepare_cached(crate::repairs::sql::ALBUM_EDITION_TAGS.text())?;
     let mut albums = Vec::new();
     let mut waiting = 0usize;
     for album in confirmed {
@@ -739,7 +743,7 @@ pub fn history(
     before: Option<(f64, String)>,
 ) -> rusqlite::Result<Vec<(String, Result<RepairSnapshot, Unreadable>)>> {
     let (created, id) = before.unzip();
-    let mut stmt = conn.prepare(crate::repairs::sql::HISTORY.text())?;
+    let mut stmt = conn.prepare_cached(crate::repairs::sql::HISTORY.text())?;
     stmt.query_map(
         params![
             purpose,
@@ -768,21 +772,14 @@ pub fn history(
 // One album, as the check sees it.
 // ---------------------------------------------------------------------------
 
-/// The album's identity, files and revisions.
+/// The album's identity and revisions.
 #[derive(Debug, Clone)]
 pub struct Subject {
     pub identity: Option<IdentityState>,
     pub identity_revision: Option<i64>,
-    pub tracks: Vec<TrackState>,
     pub guard: Guard,
     /// Policies the album's files were scanned under.
     pub policies: Vec<String>,
-    /// `Some(current)` when a custom edition is active.
-    pub custom_current: Option<bool>,
-    /// The library root the album lives in.
-    pub root_id: String,
-    /// See [`IdentityState::person_declined`].
-    pub person_declined: bool,
 }
 
 /// The album as it is now; `None` once it is retired or has no files.
@@ -790,11 +787,6 @@ pub fn subject(conn: &Connection, album_id: &str) -> rusqlite::Result<Option<Sub
     let Some(revisions) = album_revisions(conn, album_id)? else {
         return Ok(None);
     };
-    let person_declined: bool = conn.query_row(
-        crate::repairs::sql::SUBJECT_PERSON_DECLINED.text(),
-        params![album_id],
-        |row| row.get(0),
-    )?;
     let identity: Option<(IdentityState, i64)> = conn
         .query_row(
             crate::repairs::sql::SUBJECT_ALBUM_IDENTITY.text(),
@@ -806,52 +798,21 @@ pub fn subject(conn: &Connection, album_id: &str) -> rusqlite::Result<Option<Sub
                         release_group_mbid: row.release_group_mbid,
                         release_mbid: row.release_mbid,
                         manual: row.decision_source.is_persons_choice(),
-                        person_declined,
                     },
                     row.row_revision,
                 ))
             },
         )
         .optional()?;
-    let mut stmt = conn.prepare(crate::repairs::sql::SUBJECT_TRACK_IDENTITIES.text())?;
-    let tracks = stmt
-        .query_map(params![album_id, PROVIDER], |row| {
-            let row = SubjectTrack::read(row)?;
-            Ok(TrackState {
-                local_track_id: row.local_track_id,
-                recording_mbid: row.recording_mbid,
-                release_mbid: row.release_mbid,
-                release_track_mbid: row.release_track_mbid,
-                medium_position: row.medium_position,
-                release_track_position: row.release_track_position,
-            })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let custom_current: Option<bool> = conn
-        .query_row(
-            crate::repairs::sql::CUSTOM_EDITION_IS_CURRENT.text(),
-            params![album_id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let root_id: String = conn.query_row(
-        crate::repairs::sql::SUBJECT_ALBUM_ROOT.text(),
-        params![album_id],
-        |row| row.get(0),
-    )?;
     Ok(Some(Subject {
-        root_id,
-        person_declined,
         identity_revision: identity.as_ref().map(|(_, revision)| *revision),
         identity: identity.map(|(state, _)| state),
-        tracks,
         guard: Guard {
             album_revision: revisions.album_revision,
             input_revision: revisions.input_revision,
             identity_revision: revisions.identity_revision,
         },
         policies: revisions.policies,
-        custom_current,
     }))
 }
 
@@ -936,7 +897,6 @@ pub fn save_finding(
         params![job_id, ordinal],
         |row| row.get(0),
     )?;
-    let candidate = verdict.payload.candidate.as_ref();
     let payload = serde_json::to_string(&verdict.payload)
         .map_err(|error| OperationError::Store(error.to_string()))?;
     tx.execute(
@@ -955,8 +915,8 @@ pub fn save_finding(
             },
             verdict.reason_code,
             verdict.apply_eligible,
-            candidate.and_then(|candidate| candidate.evidence.release_mbid.clone()),
-            candidate.map(|candidate| candidate.evidence.release_group_mbid.clone()),
+            Option::<String>::None,
+            Option::<String>::None,
             payload,
             crate::clock::ms(now),
             FindingState::Open
@@ -976,71 +936,6 @@ pub fn save_finding(
         now,
     )?;
     Ok(())
-}
-
-/// Apply a suggestion that passed the automatic acceptance gate, if the
-/// album still looks the way it was checked (the identity command checks
-/// that inside its write) and no person has turned it down since. The
-/// finding becomes `exact_release_auto_accepted` and returns the surviving
-/// album id; otherwise it stays a suggestion and returns `None`.
-pub fn auto_accept(
-    tx: &Transaction<'_>,
-    job_id: &str,
-    album_id: &str,
-    verdict: &Verdict,
-    now: f64,
-    retargeter: &dyn crate::corrections::continuation::TrackRetargeter,
-) -> Result<Option<String>, OperationError> {
-    let (Some(candidate), Some(guard)) = (
-        verdict.payload.candidate.as_ref(),
-        verdict.payload.guard.as_ref(),
-    ) else {
-        return Ok(None);
-    };
-    if !verdict.payload.auto_accept {
-        return Ok(None);
-    }
-    // A person may have turned the album down while it was looked up; the
-    // revisions the guard holds do not move for that.
-    let declined: bool = tx.query_row(
-        crate::repairs::sql::SUBJECT_PERSON_DECLINED.text(),
-        params![album_id],
-        |row| row.get(0),
-    )?;
-    if declined {
-        return Ok(None);
-    }
-    let expected = crate::identity::Expected {
-        album_revision: guard.album_revision,
-        input_revision: guard.input_revision.clone(),
-        identity_revision: guard.identity_revision.clone(),
-    };
-    let Some(survivor) = crate::edition::choice::accept_automatic_retargeting(
-        tx,
-        album_id,
-        candidate,
-        "EDITION_AUTO_ACCEPTED",
-        Some(job_id),
-        Some(&expected),
-        now,
-        retargeter,
-    )?
-    else {
-        return Ok(None);
-    };
-    tx.execute(
-        crate::repairs::sql::AUTO_ACCEPT.text(),
-        params![
-            job_id,
-            album_id,
-            crate::clock::ms(now),
-            FindingCode::ExactReleaseAutoAccepted,
-            FindingState::Applied,
-            ApplyResult::EditionAutoAccepted,
-            FindingCode::ExactReleaseSuggested
-        ],
-    )?;
-    Ok(Some(survivor))
 }
 
 /// Every album was checked: write the report summary and wait for Apply.
@@ -1078,7 +973,7 @@ pub fn end(
 
 fn summarize(conn: &Connection, job_id: &str, snap: &RepairSnapshot) -> rusqlite::Result<Summary> {
     let mut summary = Summary::new(snap.purpose, snap.target_matcher_version.clone());
-    let mut stmt = conn.prepare(crate::repairs::sql::FINDING_COUNTS.text())?;
+    let mut stmt = conn.prepare_cached(crate::repairs::sql::FINDING_COUNTS.text())?;
     let mut rows = stmt.query(params![job_id])?;
     while let Some(row) = rows.next()? {
         let row = FindingCount::read(row)?;
@@ -1089,7 +984,7 @@ fn summarize(conn: &Connection, job_id: &str, snap: &RepairSnapshot) -> rusqlite
         *summary.counts_by_reason.entry(row.reason_code).or_default() += row.finding_count;
         summary.total_identities += row.finding_count;
     }
-    let mut stmt = conn.prepare(crate::repairs::sql::FINDING_ALBUMS_BY_ROOT.text())?;
+    let mut stmt = conn.prepare_cached(crate::repairs::sql::FINDING_ALBUMS_BY_ROOT.text())?;
     summary.album_counts_by_root = stmt
         .query_map(params![job_id], |row| {
             let row = RootAlbumCount::read(row)?;
@@ -1114,16 +1009,7 @@ fn summarize(conn: &Connection, job_id: &str, snap: &RepairSnapshot) -> rusqlite
             .copied()
             .unwrap_or(0)
     };
-    summary.estimated_apply_changes = match snap.purpose {
-        Purpose::ManagementReadiness => {
-            count(FindingCode::MappingReady) + count(FindingCode::ExactReleaseSuggested)
-        }
-        _ => count(FindingCode::SafeDetach),
-    };
-    summary.ready_album_count = count(FindingCode::Ready);
-    summary.mapping_candidate_count = count(FindingCode::MappingReady);
-    summary.exact_release_required_count =
-        count(FindingCode::ExactReleaseRequired) + count(FindingCode::ExactReleaseSuggested);
+    summary.estimated_apply_changes = count(FindingCode::SafeDetach);
     summary.needs_review_count = count(FindingCode::NeedsReview);
     summary.provider_deferred_count = summary
         .counts_by_reason
@@ -1139,7 +1025,7 @@ fn summarize(conn: &Connection, job_id: &str, snap: &RepairSnapshot) -> rusqlite
 }
 
 // ---------------------------------------------------------------------------
-// Apply and discard.
+// Apply.
 // ---------------------------------------------------------------------------
 
 /// Turn a ready report into Apply work: one item per open, eligible
@@ -1151,14 +1037,12 @@ pub fn begin_apply(
     expected_row_revision: i64,
     now: f64,
 ) -> Result<OperationJob, OperationError> {
+    if purpose == Purpose::ManagementReadiness {
+        return Err(OperationError::NotFound(reasons::REPAIR_NOT_FOUND));
+    }
     let (job, snap) = repair_job(tx, job_id, purpose)?;
     if snap.phase == Phase::Apply {
         return Ok(job);
-    }
-    if purpose == Purpose::ManagementReadiness
-        && snap.target_matcher_version != super::models::MANAGEMENT_MAPPING_VERSION
-    {
-        return Err(OperationError::Invalid(reasons::RULES_CHANGED));
     }
     if job.state != OperationState::Ready || job.row_revision != expected_row_revision {
         return Err(OperationError::Conflict(reasons::REPORT_CHANGED));
@@ -1173,30 +1057,6 @@ pub fn begin_apply(
         crate::repairs::sql::SET_SNAPSHOT_PHASE.text(),
         params![job_id, Phase::Apply],
     )?;
-    job_after(tx, job_id)
-}
-
-/// The code a dismissed preparation report ends with.
-const DISCARDED: &str = "IDENTITY_PREPARATION_DISCARDED";
-
-/// Dismiss a ready preparation report without changing anything.
-pub fn discard(
-    tx: &Transaction<'_>,
-    job_id: &str,
-    expected_row_revision: i64,
-    now: f64,
-) -> Result<OperationJob, OperationError> {
-    let (job, snap) = repair_job(tx, job_id, Purpose::ManagementReadiness)?;
-    if job.state == OperationState::Cancelled && job.terminal_code.as_deref() == Some(DISCARDED) {
-        return Ok(job);
-    }
-    if job.state != OperationState::Ready
-        || snap.phase != Phase::DryRun
-        || job.row_revision != expected_row_revision
-    {
-        return Err(OperationError::Conflict(reasons::REPORT_CHANGED));
-    }
-    jobs::cancel_ready(tx, job_id, DISCARDED, now)?;
     job_after(tx, job_id)
 }
 
@@ -1255,14 +1115,6 @@ pub fn settle_finding(
 pub fn category_codes(purpose: Purpose, category: &str) -> Option<&'static [FindingCode]> {
     use FindingCode as F;
     let codes: &[FindingCode] = match (purpose, category) {
-        (Purpose::ManagementReadiness, "ready") => &[F::Ready],
-        (Purpose::ManagementReadiness, "mapping_ready") => &[F::MappingReady],
-        (Purpose::ManagementReadiness, "exact_release_required") => {
-            &[F::ExactReleaseRequired, F::ExactReleaseSuggested]
-        }
-        (Purpose::ManagementReadiness, "exact_release_auto_accepted") => {
-            &[F::ExactReleaseAutoAccepted]
-        }
         (_, "needs_review") => &[F::NeedsReview],
         (_, "unverifiable") => &[F::Unverifiable, F::Stale],
         (Purpose::ExistingMatches, "valid") => &[F::Valid],
@@ -1273,17 +1125,14 @@ pub fn category_codes(purpose: Purpose, category: &str) -> Option<&'static [Find
     Some(codes)
 }
 
-/// One page of a job's findings, newest change first. A preparation
-/// lists only findings that still describe the album as it is.
+/// One page of a job's findings, newest change first.
 pub fn findings_page(
     conn: &Connection,
     job_id: &str,
-    purpose: Purpose,
     codes: Option<&[FindingCode]>,
     cursor: Option<(f64, String)>,
     limit: usize,
 ) -> rusqlite::Result<FindingPage> {
-    let current = purpose == Purpose::ManagementReadiness;
     let mut values = vec![Value::Text(job_id.to_owned())];
     let by_code = codes.is_some();
     let code_count = codes.map_or(0, <[FindingCode]>::len);
@@ -1304,12 +1153,7 @@ pub fn findings_page(
         ]);
     }
     values.push(Value::Integer(limit as i64 + 1));
-    let page = crate::repairs::sql::findings_page(
-        current,
-        by_code,
-        ListLen::new(code_count),
-        after_cursor,
-    );
+    let page = crate::repairs::sql::findings_page(by_code, ListLen::new(code_count), after_cursor);
     let mut stmt = conn.prepare(&page)?;
     let mut items = stmt
         .query_map(params_from_iter(values), |row| {
@@ -1351,7 +1195,7 @@ pub fn findings_page(
     for item in &mut items {
         item.automatic_undo = live_automatic_edition_undo(conn, &item.local_album_id)?;
     }
-    let mut stmt = conn.prepare(&crate::repairs::sql::finding_counts(current))?;
+    let mut stmt = conn.prepare_cached(crate::repairs::sql::CURRENT_FINDING_COUNTS.text())?;
     let current_counts_by_finding = stmt
         .query_map(params![job_id], |row| {
             let row = CurrentFindingCount::read(row)?;

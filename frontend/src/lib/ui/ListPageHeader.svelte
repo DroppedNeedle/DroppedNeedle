@@ -35,8 +35,8 @@
 		subtitle?: string;
 		/** The list's total, beside the title ("221 albums"). */
 		count?: string | null;
-		/** The ticket's mono label. */
-		ticket: string;
+		/** The ticket's mono label; omit on compact working screens. */
+		ticket?: string;
 		/** Facts the ticket prints in place of its label. */
 		facts?: { figure: string; lines: readonly [string, string]; spoken?: string };
 		backHref?: string;
@@ -149,7 +149,7 @@
 					{subtitle}
 				</p>{/if}
 			{#if lede}<p class="dn-lph__lede">{lede}</p>{/if}
-			{#if tagline}<BarcodeTicket label={ticket} class="dn-lph__ticket" />{/if}
+			{#if tagline && ticket}<BarcodeTicket label={ticket} class="dn-lph__ticket" />{/if}
 		</div>
 		{#if tagline}
 			<p class="dn-lph__tagline">
@@ -165,7 +165,7 @@
 					/>
 				</svg>
 			</p>
-		{:else}
+		{:else if count || facts || ticket}
 			{#if !stroke}<span class="dn-decor dn-lph__rule" aria-hidden="true"></span>{/if}
 			<div class="dn-lph__meta">
 				{#if count}<p class="dn-lph__count">{count}</p>{/if}
@@ -176,7 +176,7 @@
 						spoken={facts.spoken}
 						class="dn-lph__ticket dn-lph__ticket--facts"
 					/>
-				{:else}
+				{:else if ticket}
 					<BarcodeTicket label={ticket} class="dn-lph__ticket" />
 				{/if}
 			</div>
@@ -645,14 +645,33 @@
 		}
 	}
 
-	@media (max-width: 379px) {
+	@media (max-width: 479px) {
 		.dn-lph__meta :global(.dn-lph__ticket),
-		.dn-lph--back .dn-lph__meta :global(.dn-lph__ticket) {
+		.dn-lph--back .dn-lph__meta :global(.dn-lph__ticket),
+		.dn-lph--tagline .dn-lph__titles :global(.dn-lph__ticket) {
 			display: none;
 		}
+		.dn-lph.dn-lph--tagline .dn-lph__titles {
+			padding-right: 0;
+			padding-bottom: 0;
+		}
+	}
+
+	@media (max-width: 379px) {
 		.dn-lph__actions :global(.btn) {
 			--fontsize: 0.75rem;
 			gap: 0.25rem;
+		}
+	}
+
+	@media (pointer: coarse) {
+		.dn-lph__back {
+			min-width: 2.75rem;
+			min-height: 2.75rem;
+		}
+		.dn-lph__actions :global(.btn) {
+			--size: 2.75rem;
+			min-height: 2.75rem;
 		}
 	}
 </style>

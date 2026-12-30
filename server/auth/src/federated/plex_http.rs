@@ -84,12 +84,21 @@ impl PlexTvError {
 }
 
 /// What `/resources` says about the account and one server.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ServerAccess {
     /// Whether the account can reach the server.
     pub member: bool,
     /// The account's token for the server, when plex.tv gives one.
     pub token: Option<String>,
+}
+
+impl std::fmt::Debug for ServerAccess {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServerAccess")
+            .field("member", &self.member)
+            .field("token", &self.token.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
 }
 
 /// What a plex.tv failure means for a sign-in. The cause goes to the log

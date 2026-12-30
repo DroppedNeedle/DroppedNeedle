@@ -44,6 +44,11 @@
 		{ value: 'automatic', label: 'Automatic identification' },
 		{ value: 'excluded', label: 'Excluded' }
 	];
+	const OVERRIDE_POLICY_OPTIONS: { value: LibraryIdentificationPolicy; label: string }[] = [
+		{ value: 'local_metadata', label: 'Local metadata' },
+		{ value: 'automatic', label: 'Automatic' },
+		{ value: 'excluded', label: 'Excluded' }
+	];
 
 	function updateRoot(
 		id: string,
@@ -159,23 +164,20 @@
 							'-'} on disk
 					</p>
 				</div>
-				<label class="grid gap-1 text-xs">
-					<span>Default policy</span>
-					<select
-						class="select select-sm"
-						value={root.policy}
-						onchange={(event) =>
+				<SelectField
+					label="Default policy"
+					size="sm"
+					options={POLICY_OPTIONS}
+					help={policyCopy[root.policy]}
+					bind:value={
+						() => root.policy,
+						(next) =>
 							updateRoot(root.id, (value) => ({
 								...value,
-								policy: event.currentTarget.value as LibraryIdentificationPolicy
-							}))}
-					>
-						<option value="local_metadata">Local metadata</option><option value="automatic">
-							Automatic identification
-						</option><option value="excluded">Excluded</option>
-					</select>
-					<span class="mt-1 text-xs text-muted">{policyCopy[root.policy]}</span>
-				</label>
+								policy: next
+							}))
+					}
+				/>
 				<div class="flex gap-1 lg:justify-end">
 					<Button
 						variant="ghost"
@@ -226,27 +228,27 @@
 									</p>
 								</div>
 								{#if rule}
-									<select
-										class="select select-sm"
-										value={rule.policy}
-										aria-label={`Policy for ${rule.relative_path}`}
-										onchange={(event) =>
-											updateRoot(root.id, (value) => ({
-												...value,
-												rules: value.rules.map((current) =>
-													current.id === rule.id
-														? {
-																...current,
-																policy: event.currentTarget.value as LibraryIdentificationPolicy
-															}
-														: current
-												)
-											}))}
-									>
-										<option value="local_metadata">Local metadata</option><option value="automatic">
-											Automatic
-										</option><option value="excluded">Excluded</option>
-									</select>
+									<SelectField
+										bare
+										size="sm"
+										label={`Policy for ${rule.relative_path}`}
+										options={OVERRIDE_POLICY_OPTIONS}
+										bind:value={
+											() => rule.policy,
+											(next) =>
+												updateRoot(root.id, (value) => ({
+													...value,
+													rules: value.rules.map((current) =>
+														current.id === rule.id
+															? {
+																	...current,
+																	policy: next
+																}
+															: current
+													)
+												}))
+										}
+									/>
 									<IconButton
 										size="xs"
 										shape="square"

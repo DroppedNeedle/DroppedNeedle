@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
+use utoipa::{IntoParams, ToSchema};
 
 use droppedneedle_kernel::runtime_config::Masked;
 use droppedneedle_kernel::runtime_config::secret_sections::TypedLibrary;
@@ -540,4 +540,39 @@ pub struct SectionPrefsUpdate {
     pub page: SectionPage,
     /// Toggles to apply.
     pub sections: Vec<SectionPrefUpdateItem>,
+}
+
+// --- unheld songs dry-run preview -------------------------------------------------
+
+/// Query parameters for `GET /api/v3/settings/retention/unheld-preview`.
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct UnheldSongsPreviewQuery {
+    /// Grace period in days (1..=3650); defaults to saved `unheld_songs_retention_days`.
+    pub days: Option<i64>,
+}
+
+/// Read-only dry-run preview of songs currently held by nobody (and not
+/// protected by playlists, active shares, live Jams, open waits, or active
+/// wanted watches).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct UnheldSongsPreviewResponse {
+    /// Whether auto-recycle is currently enabled in saved settings.
+    pub tracking_active: bool,
+    /// Grace period in days evaluated by this preview.
+    pub days: i64,
+    /// Indexed unheld songs currently eligible.
+    pub unheld_tracks: u64,
+    /// Distinct albums holding those unheld songs.
+    pub unheld_albums: u64,
+    /// Combined file size of those unheld songs, in bytes.
+    pub unheld_bytes: u64,
+    /// Tracked songs already past `days` (always `0` when `tracking_active` is false).
+    pub due_now_tracks: u64,
+    /// Combined file size of `due_now_tracks`, in bytes (always `0` when off).
+    pub due_now_bytes: u64,
+    /// Accounts using whole-library mode whose unremoved songs stay protected.
+    pub whole_library_users: u64,
+    /// Recycle bin retention window in days, or `None` if unreadable.
+    pub recycle_bin_retention_days: Option<i64>,
 }

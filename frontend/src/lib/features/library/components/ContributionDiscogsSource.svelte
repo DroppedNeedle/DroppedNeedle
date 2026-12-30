@@ -3,6 +3,7 @@
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import Input from '$lib/ui/Input.svelte';
+	import { outsideLink } from '$lib/ui/outsideLink';
 	import type { LibraryContribution } from '$lib/features/library/queries/types';
 	import {
 		createRemoveDiscogsReleaseMutation,
@@ -26,6 +27,7 @@
 		)
 	);
 	const selected = $derived(contribution.discogs_source?.release ?? null);
+	const selectedHref = $derived(outsideLink(selectedReference?.canonical_url));
 	const exactInput = $derived(/^\d+$/.test(query.trim()) || query.includes('discogs.com/release/'));
 
 	function search(): void {
@@ -82,14 +84,16 @@
 						{#if selected?.released_date}
 							· {selected.released_date}{/if}
 					</p>
-					<a
-						class="link link-primary mt-2 inline-flex items-center gap-1 text-xs"
-						href={selectedReference.canonical_url}
-						target="_blank"
-						rel="noopener noreferrer"
-					>
-						Data provided by Discogs <ExternalLink class="h-3 w-3" />
-					</a>
+					{#if selectedHref}
+						<a
+							class="link link-primary mt-2 inline-flex items-center gap-1 text-xs"
+							href={selectedHref}
+							target="_blank"
+							rel="noopener noreferrer"
+						>
+							Data provided by Discogs <ExternalLink class="h-3 w-3" />
+						</a>
+					{/if}
 				</div>
 				<div class="flex gap-2">
 					{#if canMutate}
@@ -159,6 +163,7 @@
 					{:else}
 						<ul class="space-y-2">
 							{#each searchMutation.data.results as result (result.release_id)}
+								{@const resultHref = outsideLink(result.canonical_url)}
 								<li class="rounded-box border border-base-content/10 bg-base-100/35 p-4">
 									<div class="flex flex-wrap items-start justify-between gap-3">
 										<div class="min-w-0">
@@ -177,14 +182,16 @@
 												{#if result.format_summary}
 													· {result.format_summary}{/if}
 											</p>
-											<a
-												class="link link-primary mt-2 inline-flex items-center gap-1 text-xs"
-												href={result.canonical_url}
-												target="_blank"
-												rel="noopener noreferrer"
-											>
-												Data provided by Discogs <ExternalLink class="h-3 w-3" />
-											</a>
+											{#if resultHref}
+												<a
+													class="link link-primary mt-2 inline-flex items-center gap-1 text-xs"
+													href={resultHref}
+													target="_blank"
+													rel="noopener noreferrer"
+												>
+													Data provided by Discogs <ExternalLink class="h-3 w-3" />
+												</a>
+											{/if}
 										</div>
 										<Button
 											variant="outline"

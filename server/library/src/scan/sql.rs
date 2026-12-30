@@ -2,9 +2,6 @@
 //! records, and for its chunked clean-ups the rows each one reads before
 //! it starts and the one-row deletes its chunks run.
 
-// `sql!` needs a macro call in parentheses to take it as one part.
-#![allow(unused_parens, clippy::double_parens)]
-
 use droppedneedle_kernel::db::statement::Choice;
 use droppedneedle_kernel::db::time::Millis;
 
@@ -184,16 +181,13 @@ droppedneedle_kernel::sql! {
     /// none, or an automatic one without an edition or still unconfirmed.
     /// Only `automatic`: a match v2 took from the files' own ids already
     /// rests on stronger evidence than edition hints. Albums a person
-    /// detached, or whose review they turned down, are left alone.
+    /// declined, or whose review they turned down, are left alone.
     pub(super) UNSETTLED_ALBUM_OF_TRACK = "SELECT t.local_album_id FROM local_tracks t \
              WHERE t.id = ?1 AND NOT EXISTS (SELECT 1 FROM local_album_external_identities i \
                WHERE i.local_album_id = t.local_album_id AND i.provider = 'musicbrainz' \
                AND (i.decision_source != 'automatic' OR (i.release_mbid IS NOT NULL \
-                 AND NOT EXISTS (SELECT 1 FROM library_album_match_state s \
-                   WHERE s.local_album_id = t.local_album_id)))) \
-             AND NOT EXISTS (SELECT 1 FROM library_album_match_state s \
-               WHERE s.local_album_id = t.local_album_id \
-               AND s.reason_code = 'DETACHED_BY_PERSON') \
+                 AND NOT " + (crate::match_flagged!("t.local_album_id")) + "))) \
+             AND NOT " + (crate::declined_flag!("t.local_album_id")) + " \
              AND NOT EXISTS (SELECT 1 FROM library_identify_reviews r \
                WHERE r.local_album_id = t.local_album_id \
                AND r.state IN ('rejected','dismissed','excluded'))";
@@ -258,7 +252,7 @@ droppedneedle_kernel::sql! {
                                      THEN version ELSE MAX(version + 1, excluded.version) END, \
                                  content_hash = excluded.content_hash, \
                                  updated_at = excluded.updated_at, \
-                                 row_revision = row_revision + 1";
+                                 row_revision = row_revision + 1 WHERE local_album_artwork.source <> 'manual'";
     pub(super) DROP_FILE_ARTWORK = "DELETE FROM local_album_artwork \
                              WHERE local_album_id = ?1 AND source IN ('folder', 'embedded')";
     pub(super) WRITE_ARTWORK_CHECK = "INSERT INTO local_album_artwork_checks \
@@ -499,9 +493,32 @@ droppedneedle_kernel::sql! {
          title_provenance = ?46, album_title_provenance = ?47, \
          album_artist_provenance = ?48, row_revision = row_revision + 1 \
          WHERE id = ?1";
-    /// Fallback inline tag refresh when the placed file's stat could not be read.
+    /// Fallback inline tag refresh when the placed file's stat is kept as-is
+    /// (clean manual tag edit whose placed stat differs from the DB's exact stat).
     pub(super) REFRESH_PUBLISHED_TRACK_NO_STAT = "UPDATE local_tracks SET \
          root_id = ?2, relative_path = ?3, file_path = ?4, path_hash = ?5, \
+         tag_revision = ?6, tags_read_at = ?7, \
+         title = ?8, title_folded = ?9, artist_name = ?10, artist_name_folded = ?11, \
+         album_title = ?12, album_title_folded = ?13, album_artist_name = ?14, \
+         album_artist_name_folded = ?15, tag_album_title = ?16, tag_album_artist_name = ?17, \
+         disc_number = ?18, track_number = ?19, year = ?20, release_type = ?21, \
+         title_sort = ?22, artist_sort = ?23, album_sort = ?24, album_artist_sort = ?25, \
+         disc_subtitle = ?26, is_compilation = ?27, embedded_release_group_mbid = ?28, \
+         embedded_release_mbid = ?29, embedded_recording_mbid = ?30, \
+         embedded_release_track_mbid = ?31, embedded_artist_mbid = ?32, \
+         embedded_album_artist_mbid = ?33, duration_seconds = ?34, duration_measured = ?35, \
+         bit_rate = ?36, sample_rate = ?37, channels = ?38, \
+         replaygain_track_gain = ?39, replaygain_album_gain = ?40, \
+         replaygain_track_peak = ?41, replaygain_album_peak = ?42, \
+         title_provenance = ?43, album_title_provenance = ?44, \
+         album_artist_provenance = ?45, row_revision = row_revision + 1 \
+         WHERE id = ?1";
+    /// Inline tag refresh when the track's prior stat must be invalidated so
+    /// the next scan classifies the placed file as changed and stale loudness
+    /// and sound analyses stop serving immediately.
+    pub(super) REFRESH_PUBLISHED_TRACK_INVALIDATE_STAT = "UPDATE local_tracks SET \
+         root_id = ?2, relative_path = ?3, file_path = ?4, path_hash = ?5, \
+         stat_revision = '', stat_revision_kind = 'exact', \
          tag_revision = ?6, tags_read_at = ?7, \
          title = ?8, title_folded = ?9, artist_name = ?10, artist_name_folded = ?11, \
          album_title = ?12, album_title_folded = ?13, album_artist_name = ?14, \
@@ -532,7 +549,8 @@ droppedneedle_kernel::sql! {
     pub(super) READ_TRACK_GENRES = "SELECT position, name, folded_name, source \
          FROM local_track_genres WHERE local_track_id = ?1 ORDER BY position";
     /// Current grouping and display fields of an album for inline publish sync.
-    pub(super) READ_ALBUM_FOR_PUBLISH_SYNC = "SELECT grouping_source, retired_into_album_id, \
+    pub(super) READ_ALBUM_FOR_PUBLISH_SYNC = "SELECT grouping_source, \
+         grouping_locked = 1 AS grouping_locked, retired_into_album_id, \
          grouping_key, title, album_artist_name, tag_album_title, tag_album_artist_name, \
          album_artist_id, album_artist_sort_name, year, original_release_date, primary_genre, \
          is_compilation FROM local_albums WHERE id = ?1";
@@ -541,6 +559,12 @@ droppedneedle_kernel::sql! {
          FROM local_tracks INDEXED BY idx_local_tracks_album_availability \
          WHERE local_album_id = ?1 AND availability = 'indexed' \
          AND id NOT IN (SELECT value FROM json_each(?2))";
+    /// Invalidate `stat_revision` on a track refreshed by a `from_match` bundle
+    /// when its album could not sync a grouping key shift inline, so the next
+    /// scan reconciles all tracks of the album together without splitting.
+    pub(super) INVALIDATE_PUBLISHED_TRACK_STAT = "UPDATE local_tracks SET \
+         stat_revision = '', stat_revision_kind = 'exact' \
+         WHERE id = ?1 AND stat_revision <> ''";
     /// Inline album grouping & metadata sync after all indexed tracks of an automatic
     /// album were refreshed by `publish::commit_bundle`.
     pub(super) SYNC_PUBLISHED_ALBUM = "UPDATE local_albums SET \
@@ -1015,7 +1039,7 @@ droppedneedle_kernel::sql! {
                  AND t.availability = 'indexed' AND t.id IS NOT ?4 AND NOT " + TRACK_GONE + "))";
     pub(super) ALBUM_PRESENCE = "SELECT t.root_id, t.relative_path, " + TRACK_PRESENT + " AS present FROM local_tracks t \
          WHERE t.local_album_id = ?2 AND t.availability = 'indexed'";
-    pub(super) FIND_MOVED_BY_RECORDING = "SELECT t.id, t.local_album_id, " + SAME_PLACE + " AS same_place, t.duration_seconds FROM local_tracks t" + " WHERE t.embedded_recording_mbid = ?2 AND " + TRACK_GONE;
+    pub(super) FIND_MOVED_BY_RECORDING = "SELECT t.id, t.local_album_id, " + SAME_PLACE + " AS same_place, t.duration_seconds FROM local_tracks t WHERE t.embedded_recording_mbid IS NOT NULL AND lower(t.embedded_recording_mbid) = lower(?2) AND " + TRACK_GONE;
     pub(super) FIND_MOVED_BY_TITLE = "SELECT t.id, t.local_album_id, " + SAME_PLACE + " AS same_place, t.duration_seconds FROM local_tracks t" + " WHERE t.title_folded = ?2 AND " + SAME_PLACE + " AND " + TRACK_GONE;
     pub(super) MOVED_PAIRS_OF_GONE_TRACK = "SELECT " + MOVED_COLUMNS + " FROM local_tracks t JOIN local_tracks n \
          ON n.availability = 'indexed' AND n.album_title_folded = t.album_title_folded \
@@ -1150,6 +1174,16 @@ droppedneedle_kernel::sql! {
     pub(super) ALBUM_HOLDS_NEW_FILES = "SELECT EXISTS (SELECT 1 FROM local_tracks t \
          CROSS JOIN library_scan_held_scopes h \
          WHERE t.local_album_id = ?1 AND " + (held!("t", "h")) + ")";
+    /// Whether any library folder is currently held back by the scan.
+    pub(super) HAS_HELD_SCOPES = "SELECT EXISTS (SELECT 1 FROM library_scan_held_scopes)";
+    /// Subset of album ids in JSON array `?1` with at least one scanned file
+    /// sitting in a held folder first indexed after the hold began.
+    pub(super) ALBUMS_HOLDING_NEW_FILES = "SELECT DISTINCT t.local_album_id \
+         FROM json_each(?1) a \
+         CROSS JOIN local_tracks t INDEXED BY idx_local_tracks_album_order \
+           ON t.local_album_id = a.value \
+         CROSS JOIN library_scan_held_scopes h \
+         WHERE " + (held!("t", "h"));
     /// Mounts under scope `?2` of root `?1` with no file under them in run `?3`'s inventory, with how many indexed tracks the run walked past.
     pub(super) EMPTY_MOUNTS = "SELECT relative_path, indexed FROM (SELECT m.relative_path, \
                (SELECT COUNT(*) FROM local_tracks t WHERE t.root_id = m.root_id \
@@ -1226,7 +1260,7 @@ droppedneedle_kernel::sql! {
     OR (t.relative_path > ?2 || '/' AND t.relative_path < ?2 || '0'))";
     /// Mark one listed path (`?2` under root `?1`) missing at `?3`, only while run `?4` still walked past it.
     pub(super) MARK_WALKED_PAST_MISSING = "UPDATE local_tracks AS t SET availability = 'missing', missing_at = ?3 \
-     WHERE t.root_id = ?1 AND t.relative_path = ?2 AND t.availability = 'indexed' AND " + (walked_past!("?4"));
+     WHERE t.root_id = ?1 AND t.relative_path = ?2 AND t.availability = 'indexed' AND " + (walked_past!("?4")) + " RETURNING local_album_id";
     /// Whether run `?1` lifts the hold aliased `h`: the run completed and walked a folder covering it to the end, refused no folder covering it or inside it, held back no folder equal to or inside it (nor any ancestor unless `h` itself was confirmed for this run), and either the admin confirmed `h` for this run or no file under it went missing in the run from an album that holds no indexed file and is not merged into another. `?2` is now, for a run with no start. `+t.root_id` keeps the missing-track read on the run's missing tracks: before the new depth index has statistics the planner would walk the whole root by it, once per held folder.
     pub(super) fragment HOLD_LIFTS = "EXISTS (SELECT 1 FROM library_scan_runs r \
        JOIN library_scan_run_scopes s ON s.run_id = r.id \
@@ -1441,6 +1475,7 @@ droppedneedle_kernel::sql! {
     }
     pub(super) row AlbumPublishSyncRow for [READ_ALBUM_FOR_PUBLISH_SYNC] {
         grouping_source: GroupingSource,
+        grouping_locked: bool,
         retired_into_album_id: Option<String>,
         grouping_key: String,
         title: String,

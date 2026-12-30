@@ -28,7 +28,7 @@
 		getWaitingAlbumsQuery,
 		type WaitingAlbum
 	} from '$lib/features/library/queries/EditionQueries.svelte';
-	import { MATCH_FILES, NEEDS_MATCHING, failureSentence, fitLine } from './edition/editionCopy';
+	import { MATCH_FILES, NEEDS_MATCHING, failureRefusal, fitLine } from './edition/editionCopy';
 
 	interface Props {
 		view: WaitingView;
@@ -90,7 +90,7 @@
 	}
 
 	function failed(error: unknown, fallback: string): void {
-		toastStore.show({ message: failureSentence(error, fallback), type: 'error' });
+		toastStore.fromError(error, fallback, { message: failureRefusal(error) });
 		// A stale row is read again, so the list shows the album as it is now.
 		if (error instanceof ApiError && error.status === 409) void query.refetch();
 	}

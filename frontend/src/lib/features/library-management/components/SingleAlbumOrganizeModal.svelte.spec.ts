@@ -1,20 +1,20 @@
 import { page } from 'vitest/browser';
+import { tick } from 'svelte';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { toAuthUser } from '$lib/features/auth/queries/types';
 import { readLibraryManagementPreviewToken } from '$lib/features/library-management/queries/LibraryManagementPreviewTokens';
 import type {
 	LibraryManagementRootAssignment,
 	LibraryManagementRootOverrides,
 	LibraryManagementSettingsResponse
 } from '$lib/features/library-management/queries/types';
-import { authStore } from '$lib/stores/authStore.svelte';
-import { apiError, fakeApi, type RouteData } from '$lib/test/api';
+import { apiError, fakeApi, type FakeRoutes, type RouteData } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
+import { baseSettings, profileId } from '$lib/test/libraryManagementTestFixtures';
 import { renderWithQuery } from '$lib/test/render';
 
 import '../../../../app.css';
 import { undoUntilDate } from './LibraryManagementDisplay';
-import { baseSettings, profileId } from './libraryManagementTestFixtures';
 import SingleAlbumOrganizeModal from './SingleAlbumOrganizeModal.svelte';
 
 type PreviewDetail = RouteData<'GET /api/v3/library/management/previews/{job_id}'>;
@@ -150,6 +150,7 @@ function previewDetail(overrides: Partial<PreviewDetail> = {}): PreviewDetail {
 			artwork_change_count: 1,
 			path_change_count: 1,
 			sidecar_change_count: 1,
+			lyrics_files_count: 0,
 			expanded_track_count: 0,
 			estimated_temporary_bytes: 1024,
 			organized_album_count: 0,
@@ -230,46 +231,48 @@ const samplePlanItem = {
 	collisions: []
 };
 
+function serve(overrides: FakeRoutes = {}) {
+	let previewSeq = 0;
+	return fakeApi({
+		'GET /api/v3/settings/library-management': baseSettings(),
+		'GET /api/v3/settings/library/policy-tree': singleRootTree(),
+		'POST /api/v3/library/management/previews': () => {
+			previewSeq += 1;
+			return {
+				job_id: `preview-${previewSeq}`,
+				preview_token: `token-${previewSeq}`,
+				created_at: 1700000000,
+				expires_at: 1700086400,
+				existing: false
+			};
+		},
+		'GET /api/v3/library/management/previews/{job_id}': previewDetail(),
+		'GET /api/v3/library/management/previews/{job_id}/items': planItems([samplePlanItem]),
+		'POST /api/v3/library/management/previews/{job_id}/discard': previewDetail({
+			state: 'cancelled',
+			ready_for_confirmation: false
+		}),
+		...overrides
+	});
+}
+
 beforeEach(() => {
 	sessionStorage.clear();
-	authStore.setUser(
-		toAuthUser({
-			id: 'admin-1',
-			display_name: 'Admin',
-			role: 'admin',
-			email: null,
-			avatar_url: null,
-			username: 'admin',
-			username_display: 'Admin'
-		})
-	);
+	signInAs('admin');
 });
 
 describe('SingleAlbumOrganizeModal', () => {
 	it('auto-selects the single-root profile and overrides, and switches profiles cleanly', async () => {
-		let previewSeq = 0;
-		const api = fakeApi({
+		const api = serve({
 			'GET /api/v3/settings/library-management': twoProfileSettings([
 				makeAssignment('root-1', SECOND_PROFILE_ID, rootOverrides)
 			]),
-			'GET /api/v3/settings/library/policy-tree': singleRootTree(),
-			'POST /api/v3/library/management/previews': () => {
-				previewSeq += 1;
-				return {
-					job_id: `preview-${previewSeq}`,
-					preview_token: `token-${previewSeq}`,
-					created_at: 1700000000,
-					expires_at: 1700086400,
-					existing: false
-				};
-			},
 			'GET /api/v3/library/management/previews/{job_id}': ({ params }) =>
 				previewDetail({
 					job_id: params.job_id,
 					profile_id: params.job_id === 'preview-1' ? SECOND_PROFILE_ID : profileId,
 					profile_name: params.job_id === 'preview-1' ? 'Minimal Tagger' : 'Picard-style Organizer'
 				}),
-			'GET /api/v3/library/management/previews/{job_id}/items': planItems([samplePlanItem]),
 			'POST /api/v3/library/management/previews/{job_id}/discard': ({ params }) =>
 				previewDetail({
 					job_id: params.job_id,
@@ -332,23 +335,7 @@ describe('SingleAlbumOrganizeModal', () => {
 	});
 
 	it('renders path changes, expandable tag/artwork/sidecar diffs, and the Already organized empty state', async () => {
-		const api = fakeApi({
-			'GET /api/v3/settings/library-management': baseSettings(),
-			'GET /api/v3/settings/library/policy-tree': singleRootTree(),
-			'POST /api/v3/library/management/previews': {
-				job_id: 'preview-1',
-				preview_token: 'token-1',
-				created_at: 1700000000,
-				expires_at: 1700086400,
-				existing: false
-			},
-			'GET /api/v3/library/management/previews/{job_id}': previewDetail(),
-			'GET /api/v3/library/management/previews/{job_id}/items': planItems([samplePlanItem]),
-			'POST /api/v3/library/management/previews/{job_id}/discard': previewDetail({
-				state: 'cancelled',
-				ready_for_confirmation: false
-			})
-		});
+		const api = serve();
 
 		const view = await renderWithQuery(SingleAlbumOrganizeModal, {
 			open: true,
@@ -406,9 +393,7 @@ describe('SingleAlbumOrganizeModal', () => {
 	});
 
 	it('deduplicates TAKEN_OVER_WARNING and surfaces blocked items with links', async () => {
-		fakeApi({
-			'GET /api/v3/settings/library-management': baseSettings(),
-			'GET /api/v3/settings/library/policy-tree': singleRootTree(),
+		serve({
 			'POST /api/v3/library/management/previews': {
 				job_id: 'preview-warn',
 				preview_token: 'token-warn',
@@ -484,11 +469,7 @@ describe('SingleAlbumOrganizeModal', () => {
 						action: ''
 					}
 				}
-			]),
-			'POST /api/v3/library/management/previews/{job_id}/discard': previewDetail({
-				state: 'cancelled',
-				ready_for_confirmation: false
-			})
+			])
 		});
 
 		await renderWithQuery(SingleAlbumOrganizeModal, {
@@ -544,9 +525,7 @@ describe('SingleAlbumOrganizeModal', () => {
 				summary: tenFiles,
 				...overrides
 			});
-		const api = fakeApi({
-			'GET /api/v3/settings/library-management': baseSettings(),
-			'GET /api/v3/settings/library/policy-tree': singleRootTree(),
+		const api = serve({
 			'POST /api/v3/library/management/previews': {
 				job_id: 'preview-1',
 				preview_token: 'stale-token',
@@ -555,7 +534,6 @@ describe('SingleAlbumOrganizeModal', () => {
 				existing: false
 			},
 			'GET /api/v3/library/management/previews/{job_id}': previewDetail({ summary: tenFiles }),
-			'GET /api/v3/library/management/previews/{job_id}/items': planItems([samplePlanItem]),
 			'POST /api/v3/library/management/previews/{job_id}/reissue': {
 				job_id: 'preview-1',
 				preview_token: 'fresh-token',
@@ -651,18 +629,7 @@ describe('SingleAlbumOrganizeModal', () => {
 	});
 
 	it("names each failed file's own reason when organizing fails", async () => {
-		fakeApi({
-			'GET /api/v3/settings/library-management': baseSettings(),
-			'GET /api/v3/settings/library/policy-tree': singleRootTree(),
-			'POST /api/v3/library/management/previews': {
-				job_id: 'preview-1',
-				preview_token: 'token-1',
-				created_at: 1700000000,
-				expires_at: 1700086400,
-				existing: false
-			},
-			'GET /api/v3/library/management/previews/{job_id}': previewDetail(),
-			'GET /api/v3/library/management/previews/{job_id}/items': planItems([samplePlanItem]),
+		serve({
 			'POST /api/v3/library/management/previews/{job_id}/apply': {
 				id: 'op-9',
 				kind: 'library_management',
@@ -744,7 +711,7 @@ describe('SingleAlbumOrganizeModal', () => {
 		};
 
 		// 1. Profile has artwork OFF, but folder override turns embedded artwork ON -> visible.
-		const api = fakeApi({
+		const api = serve({
 			'GET /api/v3/settings/library-management': {
 				...base,
 				profiles: [artOffProfile],
@@ -756,7 +723,6 @@ describe('SingleAlbumOrganizeModal', () => {
 					})
 				]
 			},
-			'GET /api/v3/settings/library/policy-tree': singleRootTree(),
 			'POST /api/v3/library/management/previews': {
 				job_id: 'preview-empty',
 				preview_token: 'token-empty',
@@ -878,7 +844,6 @@ describe('SingleAlbumOrganizeModal', () => {
 	});
 
 	it('refreshes cover, re-plans preview, and shows the local-art-kept info bar when local art stays', async () => {
-		let previewSeq = 0;
 		const emptyDetail = (jobId: string) =>
 			previewDetail({
 				job_id: jobId,
@@ -893,19 +858,7 @@ describe('SingleAlbumOrganizeModal', () => {
 					sidecar_change_count: 0
 				}
 			});
-		const api = fakeApi({
-			'GET /api/v3/settings/library-management': baseSettings(),
-			'GET /api/v3/settings/library/policy-tree': singleRootTree(),
-			'POST /api/v3/library/management/previews': () => {
-				previewSeq += 1;
-				return {
-					job_id: `preview-${previewSeq}`,
-					preview_token: `token-${previewSeq}`,
-					created_at: 1700000000,
-					expires_at: 1700086400,
-					existing: false
-				};
-			},
+		const api = serve({
 			'GET /api/v3/library/management/previews/{job_id}': ({ params }) =>
 				emptyDetail(params.job_id),
 			'GET /api/v3/library/management/previews/{job_id}/items': planItems([]),
@@ -947,7 +900,6 @@ describe('SingleAlbumOrganizeModal', () => {
 	});
 
 	it('guards against zombie previews when switching rule sets or closing mid-refresh', async () => {
-		let previewSeq = 0;
 		let resolveRefresh: ((value: unknown) => void) | null = null;
 		const emptyDetail = (jobId: string, pid: string) =>
 			previewDetail({
@@ -964,19 +916,8 @@ describe('SingleAlbumOrganizeModal', () => {
 					sidecar_change_count: 0
 				}
 			});
-		const api = fakeApi({
+		const api = serve({
 			'GET /api/v3/settings/library-management': twoProfileSettings(),
-			'GET /api/v3/settings/library/policy-tree': singleRootTree(),
-			'POST /api/v3/library/management/previews': () => {
-				previewSeq += 1;
-				return {
-					job_id: `preview-${previewSeq}`,
-					preview_token: `token-${previewSeq}`,
-					created_at: 1700000000,
-					expires_at: 1700086400,
-					existing: false
-				};
-			},
 			'GET /api/v3/library/management/previews/{job_id}': ({ params }) =>
 				emptyDetail(params.job_id, params.job_id === 'preview-1' ? profileId : SECOND_PROFILE_ID),
 			'GET /api/v3/library/management/previews/{job_id}/items': planItems([]),
@@ -1010,7 +951,8 @@ describe('SingleAlbumOrganizeModal', () => {
 			has_local_art: false,
 			prefer_local_cover_art: true
 		});
-		await new Promise((r) => setTimeout(r, 50));
+		for (let i = 0; i < 4; i++) await Promise.resolve();
+		await tick();
 		expect(api.calls('POST /api/v3/library/management/previews')).toHaveLength(2);
 
 		// Now start another refresh and close the modal mid-flight -> must NOT trigger a preview!
@@ -1028,12 +970,12 @@ describe('SingleAlbumOrganizeModal', () => {
 			has_local_art: false,
 			prefer_local_cover_art: true
 		});
-		await new Promise((r) => setTimeout(r, 50));
+		for (let i = 0; i < 4; i++) await Promise.resolve();
+		await tick();
 		expect(api.calls('POST /api/v3/library/management/previews')).toHaveLength(2);
 	});
 
 	it('disables Apply changes while Refresh cover is pending and prevents an in-flight refresh from resetting applyJobId', async () => {
-		let previewSeq = 0;
 		let resolveRefresh: ((value: unknown) => void) | null = null;
 		const tagsOnlyDetail = (jobId: string) =>
 			previewDetail({
@@ -1046,19 +988,7 @@ describe('SingleAlbumOrganizeModal', () => {
 					sidecar_change_count: 0
 				}
 			});
-		const api = fakeApi({
-			'GET /api/v3/settings/library-management': baseSettings(),
-			'GET /api/v3/settings/library/policy-tree': singleRootTree(),
-			'POST /api/v3/library/management/previews': () => {
-				previewSeq += 1;
-				return {
-					job_id: `preview-${previewSeq}`,
-					preview_token: `token-${previewSeq}`,
-					created_at: 1700000000,
-					expires_at: 1700086400,
-					existing: false
-				};
-			},
+		const api = serve({
 			'GET /api/v3/library/management/previews/{job_id}': ({ params }) =>
 				tagsOnlyDetail(params.job_id),
 			'GET /api/v3/library/management/previews/{job_id}/items': planItems([
@@ -1173,9 +1103,7 @@ describe('SingleAlbumOrganizeModal', () => {
 						}
 					});
 
-		const api = fakeApi({
-			'GET /api/v3/settings/library-management': baseSettings(),
-			'GET /api/v3/settings/library/policy-tree': singleRootTree(),
+		const api = serve({
 			'POST /api/v3/library/management/previews': () => {
 				previewSeq += 1;
 				return {

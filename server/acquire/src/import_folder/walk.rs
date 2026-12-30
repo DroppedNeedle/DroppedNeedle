@@ -160,14 +160,16 @@ pub fn sidecars(root: &Path, folder: &str) -> Vec<(String, String)> {
             if name.starts_with('.') || kind.is_symlink() {
                 continue;
             }
+            let disc_of_album = depth == 0 && is_disc_folder(&name);
             let rel = if prefix.is_empty() {
                 name
             } else {
                 format!("{prefix}/{name}")
             };
             if kind.is_dir() && depth + 1 < MAX_DEPTH {
-                // A folder that is an album of its own keeps its files.
-                if !is_disc_folder(&name_of(&rel)) && holds_audio(&entry.path()) {
+                // A folder that is an album of its own keeps its files; only a
+                // direct disc subfolder (`depth == 0`) belongs to `folder`.
+                if !disc_of_album && contains_audio(&entry.path(), depth + 1) {
                     continue;
                 }
                 stack.push((entry.path(), rel, depth + 1));
@@ -180,23 +182,81 @@ pub fn sidecars(root: &Path, folder: &str) -> Vec<(String, String)> {
     found
 }
 
-/// The last part of a path below the import folder.
-fn name_of(rel: &str) -> String {
-    rel.rsplit('/').next().unwrap_or(rel).to_owned()
+/// Collect sidecars for the distinct non-empty album folder(s) owning audio
+/// files beneath `base_root` (the import folder for `ImportFolder`, or a job's
+/// staging dir for `Upload`). Loose tracks at the top collect no sidecars.
+pub(crate) async fn collect_sidecars(
+    base_root: PathBuf,
+    album_folders: Vec<String>,
+) -> Vec<crate::intake::SidecarFile> {
+    let mut unique: Vec<String> = Vec::new();
+    for folder in album_folders {
+        if !folder.is_empty() && !unique.contains(&folder) {
+            unique.push(folder);
+        }
+    }
+    if unique.is_empty() {
+        return Vec::new();
+    }
+    let root = base_root.clone();
+    let found = tokio::task::spawn_blocking(move || {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for album in &unique {
+            for (below, rel) in sidecars(&root, album) {
+                if seen.insert(below.clone()) {
+                    out.push((below, rel));
+                }
+            }
+        }
+        out
+    })
+    .await
+    .unwrap_or_default();
+    found
+        .into_iter()
+        .map(|(below, rel)| crate::intake::SidecarFile {
+            path: base_root.join(below),
+            rel,
+        })
+        .collect()
 }
 
-/// Whether `dir` holds an audio file directly (never through a link).
-fn holds_audio(dir: &Path) -> bool {
-    std::fs::read_dir(dir).is_ok_and(|entries| {
-        entries.flatten().any(|entry| {
-            entry.file_type().is_ok_and(|kind| kind.is_file()) && is_audio(&entry.path())
-        })
-    })
+/// Whether `dir` holds an audio file directly or inside any non-hidden,
+/// non-symlink subfolder within [`MAX_DEPTH`].
+fn contains_audio(dir: &Path, depth: usize) -> bool {
+    if depth >= MAX_DEPTH {
+        return false;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_symlink() {
+            continue;
+        }
+        if kind.is_file() && is_audio(&entry.path()) {
+            return true;
+        }
+        if kind.is_dir() && contains_audio(&entry.path(), depth + 1) {
+            return true;
+        }
+    }
+    false
 }
 
 /// The album folder an audio file at `rel` belongs to: its own folder, or
 /// the one above when its own is a disc folder (never the top).
-fn album_folder(rel: &str) -> String {
+pub(crate) fn album_folder(rel: &str) -> String {
     let parent = match rel.rsplit_once('/') {
         Some((parent, _)) => parent,
         None => return String::new(),

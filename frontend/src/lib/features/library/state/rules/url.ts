@@ -1,4 +1,6 @@
 import {
+	isAudioHealthRuleValue,
+	isCuratedSoundTag,
 	leafCount,
 	maxRules,
 	MAX_RULE_GROUP_QUERY_BYTES,
@@ -41,7 +43,13 @@ const ALLOWED_FIELDS: Record<RuleEntity, ReadonlySet<AnyRule['field']>> = {
 		'date_added',
 		'album_artist',
 		'duration',
-		'lossless'
+		'lossless',
+		'sound_tag',
+		'dynamic_range',
+		'loudness_range',
+		'true_peak',
+		'plr',
+		'audio_health'
 	]),
 	albums: new Set<AnyRule['field']>(['rating', 'favorite', 'artist', 'genre', 'year']),
 	artists: new Set<AnyRule['field']>(['rating', 'favorite'])
@@ -104,7 +112,11 @@ function parseRule(raw: unknown, allowedFields: ReadonlySet<AnyRule['field']>): 
 			return validateRule(rule) === null ? normalizeRule(rule) : null;
 		}
 		case 'year':
-		case 'play_count': {
+		case 'play_count':
+		case 'dynamic_range':
+		case 'loudness_range':
+		case 'true_peak':
+		case 'plr': {
 			if (!hasOnlyKeys(raw, ['field', 'op', 'value', 'min', 'max'])) return null;
 			if (typeof raw.op !== 'string' || !NUMBER_RANGE_OPS.has(raw.op as NumberRangeOperator)) {
 				return null;
@@ -191,6 +203,23 @@ function parseRule(raw: unknown, allowedFields: ReadonlySet<AnyRule['field']>): 
 			if (!hasOnlyKeys(raw, ['field', 'value'])) return null;
 			if (typeof raw.value !== 'boolean') return null;
 			return { field: 'lossless', value: raw.value };
+		}
+		case 'sound_tag': {
+			if (!hasOnlyKeys(raw, ['field', 'op', 'value'])) return null;
+			if (typeof raw.op !== 'string' || !MEMBERSHIP_OPS.has(raw.op as MembershipOperator)) {
+				return null;
+			}
+			if (typeof raw.value !== 'string' || !isCuratedSoundTag(raw.value)) return null;
+			return {
+				field: 'sound_tag',
+				op: raw.op as MembershipOperator,
+				value: raw.value
+			};
+		}
+		case 'audio_health': {
+			if (!hasOnlyKeys(raw, ['field', 'value'])) return null;
+			if (typeof raw.value !== 'string' || !isAudioHealthRuleValue(raw.value)) return null;
+			return { field: 'audio_health', value: raw.value };
 		}
 		default:
 			return null;

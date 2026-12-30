@@ -95,7 +95,7 @@ pub fn document_from_captured(
                 .map(|atom| Mp4AtomTruth {
                     kind: atom.kind,
                     items: atom.values.iter().map(mp4_item).collect(),
-                    types: vec![None; atom.values.len()],
+                    types: atom.values.iter().map(mp4_type).collect(),
                 })
                 .collect();
             TagField::ALL
@@ -111,6 +111,17 @@ pub fn document_from_captured(
     };
     collect_reads(&mut document, reads);
     Ok(document)
+}
+
+/// Realistic MP4 `data` box type code for a captured value. v2 JSON snapshots
+/// do not record raw type codes, and every captured value has a payload, so
+/// `Some(...)` distinguishes it from a dataless MP4 atom.
+fn mp4_type(value: &CapturedValue) -> Option<u32> {
+    match value {
+        CapturedValue::Text(_) | CapturedValue::Freeform { .. } => Some(1),
+        CapturedValue::Integer(_) | CapturedValue::Bool(_) => Some(21),
+        CapturedValue::Pair(_, _) | CapturedValue::Bytes(_) => Some(0),
+    }
 }
 
 fn mp4_item(value: &CapturedValue) -> Mp4Item {

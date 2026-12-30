@@ -173,6 +173,6 @@ sql! {
 
 /// Delete specific outbox rows by exact id list for one target.
 pub(crate) fn delete_outbox_ids(n: ListLen) -> String {
-    let marks = vec!["?"; n.get()].join(", ");
+    let marks = n.marks();
     format!("DELETE FROM app_notification_outbox WHERE target_id = ? AND id IN ({marks})")
 }

@@ -232,6 +232,9 @@ pub struct MediaStream {
     /// `Audio`, `Video`, `EmbeddedImage`, ...
     #[serde(default, rename = "Type")]
     pub kind: Option<String>,
+    /// Sample bit depth, when Jellyfin reports it on the audio stream.
+    #[serde(default)]
+    pub bit_depth: Option<i64>,
 }
 
 /// The calling user's data on an item.
@@ -330,13 +333,22 @@ pub struct QueryFilters {
 }
 
 /// `POST /Users/AuthenticateByName` answer.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct AuthenticationResult {
     /// The signed-in user.
     pub user: AuthenticatedUser,
     /// User-scoped access token.
     pub access_token: String,
+}
+
+impl std::fmt::Debug for AuthenticationResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthenticationResult")
+            .field("user", &self.user)
+            .field("access_token", &"[REDACTED]")
+            .finish()
+    }
 }
 
 /// The user in an authentication answer.

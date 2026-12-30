@@ -10,12 +10,15 @@
 	import Card from '$lib/ui/Card.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import ReceiptStrip from '$lib/ui/ReceiptStrip.svelte';
-	import { statFigure } from '../../state/stats';
+	import { getLayoutStatMetricsQuery } from '../../queries/widgetData.svelte';
+	import { needsLayoutStatMetrics, statFigure } from '../../state/stats';
 	import type { CustomWidgetProps } from './types';
 
 	let { config, look }: CustomWidgetProps<'stat_ticket'> = $props();
 
 	const query = getLibraryStatsQuery();
+	const needsExtra = $derived(needsLayoutStatMetrics(config.metrics));
+	const extraQuery = getLayoutStatMetricsQuery(() => needsExtra);
 	const tickets = $derived(look === 'narrow' ? 1 : look === 'medium' ? 2 : 0);
 </script>
 
@@ -24,29 +27,35 @@
 		<div class="skeleton skeleton-shimmer h-24 w-full"></div>
 	{/snippet}
 	{#snippet children(stats)}
-		{@const figures = config.metrics.map((metric) => statFigure(stats, metric))}
-		<section aria-label={config.title ?? 'Your library in numbers'}>
-			{#if config.title}<h2 class="dn-stat__title">{config.title}</h2>{/if}
-			{#if tickets > 0}
-				<div class="dn-stat__tickets">
-					{#each figures.slice(0, tickets) as entry (entry.label)}
-						<BarcodeTicket
-							figure={entry.figure}
-							lines={[entry.label, entry.line]}
-							spoken="{entry.figure} {entry.label}"
+		{#if needsExtra && extraQuery.isPending}
+			<div class="skeleton skeleton-shimmer h-24 w-full"></div>
+		{:else}
+			{@const figures = config.metrics.map((metric) =>
+				statFigure(stats, metric, extraQuery.data ?? null)
+			)}
+			<section aria-label={config.title ?? 'Your library in numbers'}>
+				{#if config.title}<h2 class="dn-stat__title">{config.title}</h2>{/if}
+				{#if tickets > 0}
+					<div class="dn-stat__tickets">
+						{#each figures.slice(0, tickets) as entry (entry.label)}
+							<BarcodeTicket
+								figure={entry.figure}
+								lines={[entry.label, entry.line]}
+								spoken="{entry.figure} {entry.label}"
+							/>
+						{/each}
+					</div>
+				{:else}
+					<Card variant="paper" padding="sm">
+						<ReceiptStrip
+							flat
+							label="Your library in numbers"
+							cells={figures.map((entry) => ({ figure: entry.figure, label: entry.label }))}
 						/>
-					{/each}
-				</div>
-			{:else}
-				<Card variant="paper" padding="sm">
-					<ReceiptStrip
-						flat
-						label="Your library in numbers"
-						cells={figures.map((entry) => ({ figure: entry.figure, label: entry.label }))}
-					/>
-				</Card>
-			{/if}
-		</section>
+					</Card>
+				{/if}
+			</section>
+		{/if}
 	{/snippet}
 </QueryBoundary>
 

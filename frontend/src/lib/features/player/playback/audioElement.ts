@@ -1,4 +1,5 @@
 import { AudioEngine } from './audioEngine';
+import { playbackTelemetry } from '../state/playbackTelemetry.svelte';
 
 // A clip of silence, played once on each deck at the first click or key so
 // Safari lets that element play later without one.
@@ -20,6 +21,17 @@ export interface DeckLease {
 	release(): void;
 }
 
+/**
+ * The player's single unrouted `<audio>` element for cross-origin 30s previews
+ * (never wired into `MediaElementAudioSourceNode`, which would mute cross-origin
+ * media without CORS headers).
+ */
+export interface PreviewLease {
+	readonly element: HTMLAudioElement;
+	held(): boolean;
+	release(): void;
+}
+
 interface Deck {
 	element: HTMLAudioElement;
 	generation: number;
@@ -28,7 +40,14 @@ interface Deck {
 	playedAt: number;
 }
 
+interface PreviewDeck {
+	element: HTMLAudioElement;
+	generation: number;
+	held: boolean;
+}
+
 let decks: Deck[] = [];
+let previewDeck: PreviewDeck | null = null;
 let plays = 0;
 let engine: AudioEngine | null = null;
 
@@ -45,6 +64,7 @@ export function setAudioDecks(elements: readonly HTMLAudioElement[]): void {
 	if (same && engine) return;
 	engine?.destroy();
 	engine = null;
+	playbackTelemetry.attachEngine(null);
 	for (const deck of decks) deck.element.removeEventListener('playing', onDeckPlaying);
 	for (const element of elements) element.addEventListener('playing', onDeckPlaying);
 	decks = elements.map((element) => ({ element, generation: 0, held: false, playedAt: 0 }));
@@ -53,6 +73,7 @@ export function setAudioDecks(elements: readonly HTMLAudioElement[]): void {
 		const newEngine = new AudioEngine();
 		newEngine.connect(elements);
 		engine = newEngine;
+		playbackTelemetry.attachEngine(newEngine);
 	} catch {
 		// connect() can throw (InvalidStateError, SecurityError).
 		// The decks still play without EQ or fades - engine stays null.
@@ -89,30 +110,88 @@ export function claimDeck(): DeckLease {
 }
 
 /**
- * Plays the silent clip on every deck no source holds, inside the first
- * click or key, so each may play later without one. A deck claimed
- * meanwhile is left to its new owner.
+ * Mounts (or clears) the unrouted `<audio>` slot reserved for 30s previews.
+ * Kept off `AudioEngine` so cross-origin preview CDN streams play audibly.
+ */
+export function setPreviewDeck(element: HTMLAudioElement | null): void {
+	if (!element) {
+		if (previewDeck) {
+			previewDeck.held = false;
+			previewDeck.generation++;
+		}
+		previewDeck = null;
+		return;
+	}
+	if (previewDeck?.element === element) return;
+	previewDeck = { element, generation: 0, held: false };
+}
+
+/**
+ * Claims the unrouted preview `<audio>` element. Invalidates any prior stale
+ * lease on the slot since only one preview plays at a time.
+ */
+export function claimPreviewElement(): PreviewLease {
+	if (!previewDeck) {
+		throw new Error(
+			'Preview audio element not mounted: setPreviewDeck() must be called before playback'
+		);
+	}
+	const slot = previewDeck;
+	slot.held = true;
+	const generation = ++slot.generation;
+	const held = () => previewDeck === slot && slot.held && slot.generation === generation;
+	return {
+		element: slot.element,
+		held,
+		release: () => {
+			if (!held()) return;
+			slot.held = false;
+			slot.generation++;
+		}
+	};
+}
+
+/**
+ * Detaches the current media source from an `<audio>` element cleanly.
+ * Assigning `src = ''` resolves to the document URL and fires a spurious
+ * `MEDIA_ERR_SRC_NOT_SUPPORTED` onto a recycled deck.
+ */
+export function clearAudioElement(audio: HTMLAudioElement): void {
+	audio.removeAttribute('src');
+	audio.load();
+}
+
+function unlockElement(slot: {
+	element: HTMLAudioElement;
+	generation: number;
+	held: boolean;
+}): void {
+	if (slot.held) return;
+	const generation = slot.generation;
+	const el = slot.element;
+	const settle = () => {
+		el.muted = false;
+		if (slot.held || slot.generation !== generation) return;
+		el.pause();
+		clearAudioElement(el);
+	};
+	el.muted = true;
+	el.src = SILENT_CLIP;
+	try {
+		void el.play().then(settle, settle);
+	} catch {
+		settle();
+	}
+}
+
+/**
+ * Plays the silent clip on every deck no source holds (including the unrouted
+ * preview slot), inside the first click or key, so each may play later without
+ * one. A deck claimed meanwhile is left to its new owner.
  */
 export function unlockIdleDecks(): void {
-	for (const deck of decks) {
-		if (deck.held) continue;
-		const generation = deck.generation;
-		const el = deck.element;
-		const settle = () => {
-			el.muted = false;
-			if (deck.held || deck.generation !== generation) return;
-			el.pause();
-			el.removeAttribute('src');
-			el.load();
-		};
-		el.muted = true;
-		el.src = SILENT_CLIP;
-		try {
-			void el.play().then(settle, settle);
-		} catch {
-			settle();
-		}
-	}
+	for (const deck of decks) unlockElement(deck);
+	if (previewDeck) unlockElement(previewDeck);
 }
 
 export function tryGetAudioEngine(): AudioEngine | null {

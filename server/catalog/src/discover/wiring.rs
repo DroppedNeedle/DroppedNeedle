@@ -70,6 +70,12 @@ pub struct DiscoverInputs {
     /// Playlists and the library's tracks, for the lists Discover keeps
     /// for a person's apps.
     pub collections: crate::collections::CollectionsState,
+    /// Server default timezone for Time-of-Day mixes when a user saved none.
+    pub timezone: crate::year::ServerZone,
+    /// Process-wide kept facts and ListenBrainz background read budget.
+    pub facts: Arc<facts::KeptFacts>,
+    /// Live event hub for announcing Discover pool and weekly set completions.
+    pub events: droppedneedle_kernel::events::EventHub,
 }
 
 /// The live listening reads production makes.
@@ -120,7 +126,7 @@ fn deps_with(
     network: Arc<dyn ListeningNetwork>,
     catalog: Catalog,
 ) -> DiscoverDeps {
-    let kept = facts::KeptFacts::new(inputs.db.clone(), Arc::clone(&inputs.clock));
+    let kept = (*inputs.facts).clone();
     let listening = ListeningData::new(
         Arc::clone(&network),
         inputs.providers.cache.clone(),
@@ -183,7 +189,7 @@ fn deps_with(
         forgets: forgets.clone(),
         sound: inputs.sound.clone(),
     });
-    let (home, genre_art, charts) = home::wire(home::HomeWiring {
+    let (home, charts) = home::wire(home::HomeWiring {
         db: inputs.db.clone(),
         catalog: catalog.local().clone(),
         clock: Arc::clone(&inputs.clock),
@@ -216,12 +222,14 @@ fn deps_with(
         facts: kept.clone(),
         youtube: config.live(),
         due: Arc::clone(&due),
+        timezone: inputs.timezone.clone(),
     }));
     let app_lists = Arc::new(engine::app_lists::AppListJobs::new(
         inputs.db.clone(),
         inputs.collections.clone(),
         Arc::clone(&inputs.clock),
         forgets.clone(),
+        config.live(),
     ));
     let taste = Arc::new(engine::jobs::TasteJobs::new(engine::jobs::TasteInputs {
         db: inputs.db.clone(),
@@ -236,6 +244,7 @@ fn deps_with(
         clock: Arc::clone(&inputs.clock),
         listening: listening.clone(),
         forgets: forgets.clone(),
+        events: inputs.events.clone(),
     }));
     let weekly = Arc::new(engine::weekly::WeeklySets::new(
         engine::weekly::WeeklyInputs {
@@ -245,6 +254,7 @@ fn deps_with(
             forgets: forgets.clone(),
             due: Arc::clone(&due),
             answers: Arc::clone(&answers),
+            events: inputs.events.clone(),
         },
     ));
     let warm_scheduler = Arc::new(scheduler::WarmScheduler::new(
@@ -262,7 +272,6 @@ fn deps_with(
             inputs.db.clone(),
             page,
             home,
-            genre_art,
             Arc::clone(&due),
         )),
         answers,
@@ -313,7 +322,7 @@ fn reads_catalog(inputs: &DiscoverInputs, config: &ConfigStore) -> Catalog {
             purchase_links: Arc::new(NoPurchaseLinks),
             details: Arc::new(NoDetails),
             cover_warm: inputs.warm.clone(),
-            facts: facts::KeptFacts::new(inputs.db.clone(), Arc::clone(&inputs.clock)),
+            facts: (*inputs.facts).clone(),
         },
     )
 }

@@ -3,8 +3,10 @@
 use droppedneedle_kernel::error::ApiError;
 
 pub mod artist_link;
+pub mod audio_health;
 pub mod contrib;
 pub mod corrections;
+pub mod cover;
 pub mod duplicates;
 pub mod edition;
 pub mod error;
@@ -26,6 +28,17 @@ pub mod scan;
 pub mod sound;
 pub mod track_sound;
 
+/// Run store-backed work on a blocking thread and return its raw result.
+pub(crate) async fn spawn_raw<T, E>(
+    work: impl FnOnce() -> Result<T, E> + Send + 'static,
+) -> Result<Result<T, E>, tokio::task::JoinError>
+where
+    T: Send + 'static,
+    E: Send + 'static,
+{
+    tokio::task::spawn_blocking(work).await
+}
+
 /// Run store-backed work on a blocking thread: the library stores are
 /// synchronous SQLite and must not stall the async workers. The work's
 /// error answers through `ApiError: From<E>`.
@@ -37,7 +50,7 @@ where
     E: Send + 'static,
     ApiError: From<E>,
 {
-    tokio::task::spawn_blocking(work)
+    spawn_raw(work)
         .await
         .map_err(ApiError::internal)?
         .map_err(ApiError::from)

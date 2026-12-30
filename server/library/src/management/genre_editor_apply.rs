@@ -6,7 +6,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use droppedneedle_kernel::db::Lane;
 use rusqlite::{OptionalExtension as _, params};
 
 use super::enrich::{LiveSources, Source};
@@ -28,7 +27,7 @@ use super::sql::{
     self, AlbumOverrideBatchRow, ArtistAlbumRow, GenreEditorAlbumRow, TrackOverrideBatchRow,
 };
 use super::store::{self, NewJob};
-use crate::jobs::{self, ManagementPhase, OperationJob, OperationKind};
+use crate::jobs::{self, ManagementPhase, OperationKind};
 use crate::publish::publisher::read_revision;
 use crate::tags::{TagEdit, TagField, save};
 
@@ -189,7 +188,8 @@ impl Management {
                 .db
                 .read_blocking("management.single_genre_apply_state", |conn| {
                     let tracks = selection::tracks(conn, &scope)?;
-                    let snapshots = load_album_genre_snapshots(conn, &[album.id.clone()])?;
+                    let snapshots =
+                        load_album_genre_snapshots(conn, std::slice::from_ref(&album.id))?;
                     let gate = planner::match_gate(conn, &album.id, manage_unconfirmed)?;
                     Ok::<_, ManagementError>((tracks, snapshots, gate.is_some()))
                 })?;
@@ -301,9 +301,11 @@ impl Management {
             // overrides only without modifying any files on disk.
             (Vec::new(), Vec::new())
         } else {
-            let sandbox = self.parts.publishing.publish_sandbox().map_err(|error| {
-                ManagementError::Conflict(format!("No library folder can be written: {error}"))
-            })?;
+            let sandbox = self
+                .parts
+                .publishing
+                .publish_sandbox()
+                .map_err(super::reasons::sandbox_conflict)?;
             let scripts = CompiledScripts::new(&pinned);
             let live = if mode == TagEditMode::ResetCanonical {
                 LiveSources::of([Source::Listenbrainz])
@@ -406,42 +408,39 @@ impl Management {
             tracks.len() as i64
         };
 
-        enum SingleCommit {
-            Existing(String),
-            Committed { job: OperationJob, wake: bool },
-        }
-        let committed = self.parts.db.write_blocking(
-            Lane::Foreground,
+        let new_job = NewJob {
+            id: &job_id,
+            requested_by: Some(actor),
+            idempotency_key,
+            mode: JobMode::Preview.as_str(),
+            selection_json: &selection_json,
+            profile_snapshot_json: &profile_json,
+            revisions: &revisions,
+            catalog_revision: i64::try_from(catalog_revision).unwrap_or(i64::MAX),
+            now,
+            expires_at,
+            target_root_id: None,
+            linked_job_id: None,
+            summary: &summary,
+            origin: Origin::Manual,
+            intent: &full_intent,
+            proposed_settings_revision: None,
+        };
+        let committed = store::commit_ready_job(
+            &self.parts.db,
             "management.commit_album_genre_edit",
+            &self.parts.boot_id,
+            &self.parts.active_staged,
+            &new_job,
+            &items,
             |tx| {
-                if let Some(key) = idempotency_key
-                    && let Some(existing_id) = store::job_for_key(tx, key)?
-                {
-                    return Ok::<_, ManagementError>(SingleCommit::Existing(existing_id));
+                if let Some(key) = idempotency_key {
+                    return Ok(store::job_for_key(tx, key)?);
                 }
-                store::insert_ready_job(
-                    tx,
-                    &NewJob {
-                        id: &job_id,
-                        requested_by: Some(actor),
-                        idempotency_key,
-                        mode: JobMode::Preview.as_str(),
-                        selection_json: &selection_json,
-                        profile_snapshot_json: &profile_json,
-                        revisions: &revisions,
-                        catalog_revision: i64::try_from(catalog_revision).unwrap_or(i64::MAX),
-                        now,
-                        expires_at,
-                        target_root_id: None,
-                        linked_job_id: None,
-                        summary: &summary,
-                        origin: Origin::Manual,
-                        intent: &full_intent,
-                        proposed_settings_revision: None,
-                    },
-                    &items,
-                )?;
-                let wake = if bundles.is_empty() {
+                Ok(None)
+            },
+            |tx| {
+                if bundles.is_empty() {
                     store::save_tag_edit(
                         tx,
                         &tag_edit_intent,
@@ -453,7 +452,7 @@ impl Management {
                     store::set_mode(tx, &job_id, JobMode::Apply.as_str())?;
                     store::complete_without_work(tx, &job_id, "TAG_EDIT_SAVED", now)?;
                     store::record_apply_key(tx, &job_id, &apply_key)?;
-                    false
+                    Ok(false)
                 } else {
                     store::begin_apply(
                         tx,
@@ -464,17 +463,13 @@ impl Management {
                         &bundles,
                         now,
                     )?;
-                    true
-                };
-                let job = jobs::job(tx, &job_id)?.ok_or(ManagementError::NotFound(
-                    "This management job does not exist.",
-                ))?;
-                Ok(SingleCommit::Committed { job, wake })
+                    Ok(true)
+                }
             },
         )?;
 
         match committed {
-            SingleCommit::Existing(existing_id) => self.replay_album_genre_apply(
+            store::ReadyJobCommit::Existing(existing_id) => self.replay_album_genre_apply(
                 &existing_id,
                 GenreEditScope::Album,
                 &selection_json,
@@ -484,7 +479,7 @@ impl Management {
                 Vec::new(),
                 actor,
             ),
-            SingleCommit::Committed { job, wake } => {
+            store::ReadyJobCommit::Committed { job, result: wake } => {
                 if wake {
                     jobs::wake(&self.parts.wakeups, OperationKind::LibraryManagement);
                 }

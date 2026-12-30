@@ -379,6 +379,33 @@ async fn phase_counts_callers_own_plays(app: &TestApp) {
     );
     assert_eq!(year["genres"], 3, "{year}");
 
+    let ada_years = review(
+        app,
+        &ada.authorization,
+        "/api/v3/me/year-in-review?zone=UTC",
+    )
+    .await;
+    let adas_2025 = ada_years["years"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["year"] == 2025))
+        .cloned()
+        .expect("Ada's 2025 summary row");
+    assert_eq!(
+        (
+            adas_2025["plays"].clone(),
+            adas_2025["state"].clone(),
+            adas_2025["listened_ms"].clone(),
+            adas_2025["includes_listens"].clone(),
+        ),
+        (
+            year["plays"].clone(),
+            year["state"].clone(),
+            year["listened_ms"].clone(),
+            json!(false),
+        ),
+        "years summary must match full YearReview on plays-only: {ada_years}"
+    );
+
     let years = review(
         app,
         &bob.authorization,
@@ -1125,4 +1152,242 @@ async fn phase_listens_hardened_and_stored_pref(app: &TestApp) {
     assert_eq!(year_2023["has_imported_listens"], true, "{year_2023}");
     assert_eq!(year_2023["listens_enabled"], true, "{year_2023}");
     assert_eq!(year_2023["includes_listens"], false, "{year_2023}");
+
+    // Years summary list must match full YearReview on listened_ms and includes_listens for every year.
+    let year_row = |y: i64| {
+        years_on["years"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["year"] == y)
+            .cloned()
+            .unwrap_or_else(|| panic!("missing year {y} in {years_on}"))
+    };
+    let row_2025 = year_row(2025);
+    assert_eq!(
+        (
+            row_2025["plays"].clone(),
+            row_2025["listened_ms"].clone(),
+            row_2025["includes_listens"].clone(),
+        ),
+        (
+            year_2025["plays"].clone(),
+            year_2025["listened_ms"].clone(),
+            year_2025["includes_listens"].clone(),
+        ),
+        "2025 summary row must match full review with deduplicated listens: {row_2025}"
+    );
+    let row_2023 = year_row(2023);
+    assert_eq!(
+        (
+            row_2023["plays"].clone(),
+            row_2023["listened_ms"].clone(),
+            row_2023["includes_listens"].clone(),
+        ),
+        (
+            year_2023["plays"].clone(),
+            year_2023["listened_ms"].clone(),
+            json!(false),
+        ),
+        "2023 summary row must report includes_listens=false: {row_2023}"
+    );
+    let row_2024 = year_row(2024);
+    assert_eq!(row_2024["includes_listens"], true, "{row_2024}");
+    assert_eq!(row_2024["listened_ms"], 0, "{row_2024}");
+}
+
+#[tokio::test]
+async fn year_review_batched_json_each_spans_multiple_500_id_chunks_with_exact_results() {
+    use droppedneedle_kernel::db::{DbError, Lane};
+
+    let app = TestApp::start("year-review-batched-chunks").await;
+    let ada = app.login_user("ada-batch").await;
+    let auth = ada.authorization.as_str();
+    let user_id = ada.user_id.clone();
+
+    const COUNT: usize = 520;
+    let y2025_start = at(2025, 2, 1, 12, 0);
+    let y2024_before = at(2024, 6, 1, 12, 0);
+    app.state()
+        .library
+        .db
+        .write(Lane::Foreground, "test.seed_year_520", move |tx| {
+            tx.execute(
+                "INSERT INTO media_history_imports (user_id, state, source, entries_read, updated_at)
+                 VALUES (?1, 'current', 'upload', 1, 100)",
+                [&user_id],
+            )?;
+            let mut ins_art = tx.prepare(
+                "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, 'person', 1, 1)",
+            )?;
+            let mut ins_art_id = tx.prepare(
+                "INSERT INTO local_artist_external_identities
+                   (local_artist_id, provider, provider_artist_id, decision_source, selected_at)
+                 VALUES (?1, 'musicbrainz', ?2, 'automatic', 1)",
+            )?;
+            let mut ins_alb = tx.prepare(
+                "INSERT INTO local_albums
+                   (id, root_id, grouping_key, title, title_folded, album_artist_id,
+                    album_artist_name, grouping_source, created_at, updated_at)
+                 VALUES (?1, 'r1', ?1, ?2, ?3, ?4, ?5, 'automatic', 1, 1)",
+            )?;
+            let mut ins_trk = tx.prepare(
+                "INSERT INTO local_tracks
+                   (id, local_album_id, root_id, file_path, relative_path, path_hash,
+                    file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+                    album_title, album_title_folded, artist_name, artist_name_folded,
+                    file_format, duration_seconds, ingest_source, imported_at, membership_source)
+                 VALUES (?1, ?2, 'r1', ?3, ?3, ?1, 10, 1, 'sr1', ?4, ?5, ?6, ?7, ?8, ?9,
+                         'flac', 180.0, 'scan', 1, 'automatic')",
+            )?;
+            let mut ins_trk_id = tx.prepare(
+                "INSERT INTO local_track_external_identities
+                   (local_track_id, provider, recording_mbid, decision_source, selected_at)
+                 VALUES (?1, 'musicbrainz', ?2, 'automatic', 1)",
+            )?;
+            let mut ins_tgenre = tx.prepare(
+                "INSERT INTO local_track_genres (local_track_id, position, name, folded_name, source)
+                 VALUES (?1, 0, ?2, ?3, 'local')",
+            )?;
+            let mut ins_agenre = tx.prepare(
+                "INSERT INTO catalog_artist_genres (artist_mbid, genre_folded, genre, learned_at)
+                 VALUES (?1, ?2, ?3, 1)",
+            )?;
+            let mut ins_play = tx.prepare(
+                "INSERT INTO library_play_history
+                   (id, user_id, local_track_id, local_album_id, local_artist_id,
+                    track_name, artist_name, album_name, duration_ms, source, played_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 180000, 'local', ?9)",
+            )?;
+            let mut ins_listen = tx.prepare(
+                "INSERT INTO media_imported_listens
+                   (user_id, listened_at, recording_mbid, artist_mbid, artist_name, track_name, imported_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)",
+            )?;
+
+            // One play in 2024 so `new_artists` has prior history and runs `HEARD_BEFORE_BATCH`.
+            ins_art.execute(rusqlite::params!["ar-old", "Old Band", "old band"])?;
+            ins_play.execute(rusqlite::params![
+                "p-old",
+                user_id,
+                Option::<&str>::None,
+                Option::<&str>::None,
+                "ar-old",
+                "Old Song",
+                "Old Band",
+                Option::<&str>::None,
+                y2024_before
+            ])?;
+
+            for i in 0..COUNT {
+                let ar_id = format!("ar-{i:04}");
+                let ar_name = format!("Artist {i:04}");
+                let ar_fold = format!("artist {i:04}");
+                let ar_mbid = format!("00000000-0000-4000-8000-{i:012x}");
+                let al_id = format!("al-{i:04}");
+                let al_title = format!("Album {i:04}");
+                let al_fold = format!("album {i:04}");
+                let t_id = format!("t-{i:04}");
+                let t_title = format!("Track {i:04}");
+                let t_fold = format!("track {i:04}");
+                let rec_mbid = format!("11111111-1111-4111-8111-{i:012x}");
+
+                ins_art.execute(rusqlite::params![ar_id, ar_name, ar_fold])?;
+                ins_art_id.execute(rusqlite::params![ar_id, ar_mbid])?;
+                ins_alb.execute(rusqlite::params![al_id, al_title, al_fold, ar_id, ar_name])?;
+                ins_trk.execute(rusqlite::params![
+                    t_id,
+                    al_id,
+                    format!("{t_id}.flac"),
+                    t_title,
+                    t_fold,
+                    al_title,
+                    al_fold,
+                    ar_name,
+                    ar_fold,
+                ])?;
+                ins_trk_id.execute(rusqlite::params![t_id, rec_mbid])?;
+
+                if i % 2 == 0 {
+                    // Track genre wins over artist genre.
+                    ins_tgenre.execute(rusqlite::params![t_id, "TrackGenre", "trackgenre"])?;
+                    ins_agenre.execute(rusqlite::params![
+                        ar_mbid,
+                        "ignoredartistgenre",
+                        "IgnoredArtistGenre"
+                    ])?;
+                } else {
+                    // No track genre -> falls back to artist genre.
+                    ins_agenre.execute(rusqlite::params![ar_mbid, "artistgenre", "ArtistGenre"])?;
+                }
+
+                // First 260 artists have a 2024 imported listen -> NOT new in 2025!
+                if i < 260 {
+                    ins_listen.execute(rusqlite::params![
+                        user_id,
+                        y2024_before + (i as i64) * 1000,
+                        rec_mbid,
+                        ar_mbid,
+                        ar_name,
+                        t_title,
+                    ])?;
+                }
+                // Every artist has 1 local play in 2025 + 1 imported listen in 2025 (at different timestamp).
+                ins_play.execute(rusqlite::params![
+                    format!("p-{i:04}"),
+                    user_id,
+                    t_id,
+                    al_id,
+                    ar_id,
+                    t_title,
+                    ar_name,
+                    al_title,
+                    y2025_start + (i as i64) * 10_000,
+                ])?;
+                ins_listen.execute(rusqlite::params![
+                    user_id,
+                    y2025_start + 10_000_000 + (i as i64) * 10_000,
+                    rec_mbid,
+                    ar_mbid,
+                    ar_name,
+                    t_title,
+                ])?;
+            }
+            Ok::<_, DbError>(())
+        })
+        .await
+        .unwrap();
+
+    let year = review(
+        &app,
+        auth,
+        "/api/v3/me/year-in-review/2025?zone=UTC&listens=true",
+    )
+    .await;
+    assert_eq!(year["plays"], (COUNT * 2) as i64, "{year}");
+    assert_eq!(
+        year["new_artists"]["count"], 260,
+        "260 artists heard before 2025 must be excluded by HEARD_BEFORE_BATCH: {year}"
+    );
+    // 260 even tracks * 2 plays = 520 TrackGenre, 260 odd tracks * 2 plays = 520 ArtistGenre.
+    assert_eq!(year["genres"], 2, "{year}");
+    let top_genres = year["top_genres"].as_array().unwrap();
+    assert!(
+        top_genres
+            .iter()
+            .any(|g| g["name"] == "TrackGenre" && g["plays"] == 520),
+        "{top_genres:?}"
+    );
+    assert!(
+        top_genres
+            .iter()
+            .any(|g| g["name"] == "ArtistGenre" && g["plays"] == 520),
+        "{top_genres:?}"
+    );
+    assert!(
+        !year["top_albums"].as_array().unwrap().is_empty(),
+        "album_details populated top_albums"
+    );
+    app.stop().await;
 }

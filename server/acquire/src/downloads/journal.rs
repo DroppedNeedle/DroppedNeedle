@@ -15,11 +15,13 @@ use super::source_tag::SourceTag;
 use super::sources::SourceHandle;
 use super::state::TaskStatus;
 use super::store::{
-    AttemptRow, DownloadStore, ItemHolder, QuarantineRow, RetryAnchor, StoreError, TaskRow,
+    AttemptRow, DownloadStore, ItemHolder, QuarantineRow, RejectedCopiesFilter, RetryAnchor,
+    StoreError, TaskRow,
 };
 use crate::db::AcquireDb;
 use crate::dispatch::DispatchOrigin;
 use crate::flows::seams::TickSink;
+use crate::held::store::HeldRows;
 use crate::requests::settle::announce_fulfilled;
 
 /// The download journal. Every write is one transaction on the shared
@@ -35,13 +37,16 @@ enum RetryLimitSource {
 }
 
 impl RetryLimitSource {
-    fn max_retries(&self) -> Option<i64> {
+    fn policy(&self) -> Option<DownloadPolicy> {
         let Self::Live(live) = self else {
             return None;
         };
-        live.read().map(|policy| {
-            i64::from(super::watchdog::RetryPolicy::from_policy(&policy).auto_retry_max())
-        })
+        live.read().map(|policy| (**policy).clone())
+    }
+
+    fn retry_policy(&self) -> Option<super::watchdog::RetryPolicy> {
+        self.policy()
+            .map(|policy| super::watchdog::RetryPolicy::from_policy(&policy))
     }
 }
 
@@ -49,7 +54,7 @@ impl RetryLimitSource {
 pub struct Journal {
     db: AcquireDb,
     ticks: Arc<dyn TickSink>,
-    /// Live download policy for reading `auto_retry_max` on terminal failures.
+    /// Live download policy for reading [`super::watchdog::RetryPolicy`] on terminal failures.
     retry_limit: RetryLimitSource,
     /// Wakes the download worker when its queue changes.
     wake: tokio::sync::watch::Sender<u64>,
@@ -68,7 +73,7 @@ impl Journal {
     }
 
     /// Production constructor with a live download policy handle so terminal
-    /// failures respect `auto_retry_max`.
+    /// failures respect the effective retry policy.
     pub fn open(db: AcquireDb, ticks: Arc<dyn TickSink>, policy: Live<DownloadPolicy>) -> Self {
         Self {
             db,
@@ -93,6 +98,11 @@ impl Journal {
     /// The database, for the stores beside the journal that share it.
     pub fn db(&self) -> &AcquireDb {
         &self.db
+    }
+
+    /// Snapshot of the live download policy, when wired with one.
+    pub(crate) fn policy(&self) -> Option<DownloadPolicy> {
+        self.retry_limit.policy()
     }
 
     /// Run one closure against the download store inside one background
@@ -120,13 +130,13 @@ impl Journal {
         F: for<'a, 'b> FnOnce(&'a DownloadStore<'b>) -> Result<R, StoreError> + Send + 'static,
     {
         let notifications = self.db.notifications().clone();
-        let auto_retry_max = self.retry_limit.max_retries();
+        let retry_policy = self.retry_limit.retry_policy();
         let notify_mask = super::store::compute_notify_mask(notifications.as_ref());
         let (result, fulfilled) = self
             .db
             .db()
             .write(lane, name, move |tx| {
-                let store = DownloadStore::for_write(tx, notify_mask, auto_retry_max);
+                let store = DownloadStore::for_write(tx, notify_mask, retry_policy);
                 let result = op(&store)?;
                 for event in store.take_notifications() {
                     notifications.record(tx, event)?;
@@ -196,10 +206,22 @@ impl Journal {
         .await
     }
 
-    /// Retryable tasks (see [`DownloadStore::list_retryable`]).
+    /// Retryable tasks (see [`DownloadStore::list_retryable`]) that wait on
+    /// no held file. A held task stays due until a person decides, so it is
+    /// left out here rather than costing every pass a turn on the writer;
+    /// the write that starts a retry asks again.
     pub async fn read_retryable(&self, max_retry_count: i64) -> Result<Vec<TaskRow>, StoreError> {
         self.read("downloads.retryable", move |store| {
-            store.list_retryable(max_retry_count)
+            // Share one WAL snapshot so list_retryable and asks_holding agree
+            // on which failed tasks are held right now.
+            let mut tasks = store.list_retryable(max_retry_count)?;
+            if tasks.is_empty() {
+                return Ok(tasks);
+            }
+            let ids: Vec<String> = tasks.iter().map(|task| task.id.clone()).collect();
+            let held = HeldRows::new(store.conn()).asks_holding(&ids)?;
+            tasks.retain(|task| !held.contains(&task.id));
+            Ok(tasks)
         })
         .await
     }
@@ -247,16 +269,30 @@ impl Journal {
         .await
     }
 
-    /// Stored handles of active or preserved Soulseek attempts excluding
-    /// `exclude_job_name` (when non-empty).
+    /// Stored handles and materialized path lists of active or preserved
+    /// Soulseek attempts excluding `exclude_job_name` (when non-empty).
     pub async fn read_active_slskd_handles(
         &self,
         exclude_job_name: &str,
-    ) -> Result<Vec<String>, StoreError> {
+    ) -> Result<Vec<(String, String)>, StoreError> {
         let exclude = exclude_job_name.to_owned();
         self.read("downloads.active_slskd_handles", move |store| {
             store.active_slskd_handles(&exclude)
         })
+        .await
+    }
+
+    /// Stored handles of active or preserved Soulseek attempts excluding
+    /// `exclude_attempt_id`.
+    pub async fn read_active_slskd_handles_except_attempt(
+        &self,
+        exclude_attempt_id: &str,
+    ) -> Result<Vec<String>, StoreError> {
+        let exclude = exclude_attempt_id.to_owned();
+        self.read(
+            "downloads.active_slskd_handles_except_attempt",
+            move |store| store.active_slskd_handles_except_attempt(&exclude),
+        )
         .await
     }
 
@@ -404,10 +440,16 @@ impl Journal {
     ) -> Result<Blocklist, StoreError> {
         let group = task.release_group_mbid.clone();
         let not_better = task.origin == DispatchOrigin::Upgrade;
+        let policy = self.policy().unwrap_or_default();
+        let filter = RejectedCopiesFilter::from_policy(&policy, not_better);
         let live = self
             .read("downloads.automatic_blocklist", move |store| {
                 let mut live = store.load_quarantine_set(now, QUARANTINE_TTL_SECONDS)?;
-                live.extend(store.album_rejected_copies(&group, not_better)?.pairs());
+                live.extend(
+                    store
+                        .album_rejected_copies_filtered(&group, filter)?
+                        .pairs(),
+                );
                 Ok(live)
             })
             .await?;

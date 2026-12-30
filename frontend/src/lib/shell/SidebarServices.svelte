@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import '$lib/features/player/components/now-playing.css';
 	import { Disc3 } from 'lucide-svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
@@ -46,130 +47,64 @@
 	);
 </script>
 
+{#snippet serviceItem(
+	key: Exclude<ServiceSource, 'localfiles'>,
+	label: string,
+	setting: 'youtube' | 'jellyfin' | 'navidrome' | 'plex',
+	playing: boolean,
+	icon: Snippet
+)}
+	{#if !services.isHidden(key)}
+		{#if services.hasEntry(key)}
+			<li>
+				<a
+					href={withBasePath(servicePath(key))}
+					class="is-drawer-close:tooltip is-drawer-close:tooltip-right"
+					class:menu-active={onService(key)}
+					data-tip={label}
+					aria-label={playing ? `${label} - Playing` : label}
+					aria-current={onService(key) ? 'page' : undefined}
+				>
+					<div class="relative inline-flex">
+						{@render icon()}
+						{#if playing}
+							<span
+								class="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-primary animate-pulse"
+								aria-hidden="true"
+							></span>
+							<span class="sr-only">Playing on {label}</span>
+						{/if}
+					</div>
+					<span class="is-drawer-close:hidden">{label}</span>
+					{#if playing}
+						<div
+							class="now-playing-bars now-playing-bars--sm ml-auto is-drawer-close:hidden"
+							aria-hidden="true"
+						>
+							<span></span><span></span><span></span>
+						</div>
+					{/if}
+				</a>
+			</li>
+		{:else if services.integrations.loaded && authStore.isAdmin}
+			<SidebarServiceHint {label} {setting} {icon} />
+		{/if}
+	{/if}
+{/snippet}
+
+{#snippet youtubeIcon()}<YouTubeIcon class="h-5 w-5 text-error" />{/snippet}
+{#snippet jellyfinIcon()}<JellyfinIcon class="h-5 w-5 text-info" />{/snippet}
+{#snippet navidromeIcon()}<NavidromeIcon class="h-5 w-5 text-primary" />{/snippet}
+{#snippet plexIcon()}<PlexIcon class="h-5 w-5 text-[rgb(var(--brand-plex))]" />{/snippet}
+
 {#if services.integrations.loaded && anyEntryVisible}
-	<div class="dn-rail__rule" aria-hidden="true"></div>
+	<li class="dn-rail__rule" role="separator" aria-hidden="true"></li>
 {/if}
 
-{#if !services.isHidden('youtube')}
-	{#if services.hasEntry('youtube')}
-		<li>
-			<a
-				href={withBasePath(servicePath('youtube'))}
-				class="is-drawer-close:tooltip is-drawer-close:tooltip-right"
-				class:menu-active={onService('youtube')}
-				data-tip="YouTube"
-				aria-label="YouTube"
-				aria-current={onService('youtube') ? 'page' : undefined}
-			>
-				<YouTubeIcon class="h-5 w-5 text-error" />
-				<span class="is-drawer-close:hidden">YouTube</span>
-			</a>
-		</li>
-	{:else if services.integrations.loaded && authStore.isAdmin}
-		<SidebarServiceHint label="YouTube" setting="youtube">
-			{#snippet icon()}<YouTubeIcon class="h-5 w-5 text-error" />{/snippet}
-		</SidebarServiceHint>
-	{/if}
-{/if}
-
-{#if !services.isHidden('jellyfin')}
-	{#if services.hasEntry('jellyfin')}
-		<li>
-			<a
-				href={withBasePath(servicePath('jellyfin'))}
-				class="is-drawer-close:tooltip is-drawer-close:tooltip-right"
-				class:menu-active={onService('jellyfin')}
-				data-tip="Jellyfin"
-				aria-label="Jellyfin"
-				aria-current={onService('jellyfin') ? 'page' : undefined}
-			>
-				<div class="relative inline-flex">
-					<JellyfinIcon class="h-5 w-5 text-info" />
-					{#if jellyfinPlaying}
-						<span class="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-primary animate-pulse"
-						></span>
-					{/if}
-				</div>
-				<span class="is-drawer-close:hidden">Jellyfin</span>
-				{#if jellyfinPlaying}
-					<div class="now-playing-bars now-playing-bars--sm ml-auto is-drawer-close:hidden">
-						<span></span><span></span><span></span>
-					</div>
-				{/if}
-			</a>
-		</li>
-	{:else if services.integrations.loaded && authStore.isAdmin}
-		<SidebarServiceHint label="Jellyfin" setting="jellyfin">
-			{#snippet icon()}<JellyfinIcon class="h-5 w-5 text-info" />{/snippet}
-		</SidebarServiceHint>
-	{/if}
-{/if}
-
-{#if !services.isHidden('navidrome')}
-	{#if services.hasEntry('navidrome')}
-		<li>
-			<a
-				href={withBasePath(servicePath('navidrome'))}
-				class="is-drawer-close:tooltip is-drawer-close:tooltip-right"
-				class:menu-active={onService('navidrome')}
-				data-tip="Navidrome"
-				aria-label="Navidrome"
-				aria-current={onService('navidrome') ? 'page' : undefined}
-			>
-				<div class="relative inline-flex">
-					<NavidromeIcon class="h-5 w-5 text-primary" />
-					{#if navidromePlaying}
-						<span class="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-primary animate-pulse"
-						></span>
-					{/if}
-				</div>
-				<span class="is-drawer-close:hidden">Navidrome</span>
-				{#if navidromePlaying}
-					<div class="now-playing-bars now-playing-bars--sm ml-auto is-drawer-close:hidden">
-						<span></span><span></span><span></span>
-					</div>
-				{/if}
-			</a>
-		</li>
-	{:else if services.integrations.loaded && authStore.isAdmin}
-		<SidebarServiceHint label="Navidrome" setting="navidrome">
-			{#snippet icon()}<NavidromeIcon class="h-5 w-5 text-primary" />{/snippet}
-		</SidebarServiceHint>
-	{/if}
-{/if}
-
-{#if !services.isHidden('plex')}
-	{#if services.hasEntry('plex')}
-		<li>
-			<a
-				href={withBasePath(servicePath('plex'))}
-				class="is-drawer-close:tooltip is-drawer-close:tooltip-right"
-				class:menu-active={onService('plex')}
-				data-tip="Plex"
-				aria-label="Plex"
-				aria-current={onService('plex') ? 'page' : undefined}
-			>
-				<div class="relative inline-flex">
-					<PlexIcon class="h-5 w-5 text-[rgb(var(--brand-plex))]" />
-					{#if plexPlaying}
-						<span class="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-primary animate-pulse"
-						></span>
-					{/if}
-				</div>
-				<span class="is-drawer-close:hidden">Plex</span>
-				{#if plexPlaying}
-					<div class="now-playing-bars now-playing-bars--sm ml-auto is-drawer-close:hidden">
-						<span></span><span></span><span></span>
-					</div>
-				{/if}
-			</a>
-		</li>
-	{:else if services.integrations.loaded && authStore.isAdmin}
-		<SidebarServiceHint label="Plex" setting="plex">
-			{#snippet icon()}<PlexIcon class="h-5 w-5 text-[rgb(var(--brand-plex))]" />{/snippet}
-		</SidebarServiceHint>
-	{/if}
-{/if}
+{@render serviceItem('youtube', 'YouTube', 'youtube', false, youtubeIcon)}
+{@render serviceItem('jellyfin', 'Jellyfin', 'jellyfin', jellyfinPlaying, jellyfinIcon)}
+{@render serviceItem('navidrome', 'Navidrome', 'navidrome', navidromePlaying, navidromeIcon)}
+{@render serviceItem('plex', 'Plex', 'plex', plexPlaying, plexIcon)}
 
 {#if !services.isHidden('localfiles')}
 	{#if services.hasEntry('localfiles')}
@@ -179,15 +114,16 @@
 				class="is-drawer-close:tooltip is-drawer-close:tooltip-right"
 				class:menu-active={onService('localfiles')}
 				data-tip="Local Files"
-				aria-label="Local Files"
+				aria-label={localPlaying ? 'Local Files - Playing' : 'Local Files'}
 				aria-current={onService('localfiles') ? 'page' : undefined}
 			>
 				<div class="relative inline-flex">
 					<LocalFilesIcon class="h-5 w-5 text-accent" />
 					{#if localPlaying}
-						<span class="absolute -top-1 -right-1" aria-label="Playing local files">
+						<span class="absolute -top-1 -right-1" aria-hidden="true">
 							<Disc3 class="vinyl-spin h-3 w-3 text-accent" />
 						</span>
+						<span class="sr-only">Playing local files</span>
 					{/if}
 				</div>
 				<span class="is-drawer-close:hidden">Local Files</span>

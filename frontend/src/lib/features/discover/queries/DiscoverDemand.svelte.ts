@@ -67,7 +67,9 @@ export function useDiscoverActivity(
 			signalEntry();
 		};
 		const observer = element
-			? new IntersectionObserver(([entry]) => {
+			? new IntersectionObserver((entries) => {
+					const entry = entries.at(-1);
+					if (!entry) return;
 					visible = entry.isIntersecting;
 					signalEntry();
 				})

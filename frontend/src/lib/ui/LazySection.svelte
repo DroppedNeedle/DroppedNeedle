@@ -43,7 +43,9 @@
 			return;
 		}
 		const observer = new IntersectionObserver(
-			([entry]) => {
+			(entries) => {
+				// A busy page hears several changes at once; the last is how it is now.
+				const entry = entries.at(-1);
 				if (entry && (entry.isIntersecting || entry.boundingClientRect.top < 0)) {
 					observer.disconnect();
 					show();

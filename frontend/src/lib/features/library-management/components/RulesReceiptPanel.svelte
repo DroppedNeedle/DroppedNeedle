@@ -43,7 +43,7 @@
 		namingScripts: ManagementScriptSettings[];
 		taggingScripts: ManagementScriptSettings[];
 		selectedAlbumId?: string | null;
-		receipt?: ManagementSampleReceiptResponse | null;
+		onreceipt?: (receipt: ManagementSampleReceiptResponse | null) => void;
 		sticky?: boolean;
 		/** The height cap while pinned, set beside the pinned offset. */
 		pinnedMaxHeight?: string;
@@ -57,7 +57,7 @@
 		namingScripts,
 		taggingScripts,
 		selectedAlbumId = $bindable(null),
-		receipt = $bindable(null),
+		onreceipt,
 		sticky = false,
 		pinnedMaxHeight = '',
 		hideEyebrow = false,
@@ -131,7 +131,7 @@
 	);
 
 	$effect(() => {
-		receipt = receiptQuery.data ?? null;
+		onreceipt?.(receiptQuery.data ?? null);
 	});
 
 	let announcement = $state('');
@@ -278,7 +278,7 @@
 					{#if !hideEyebrow || current?.is_synthetic}
 						<div class="flex flex-wrap items-center gap-1.5">
 							{#if !hideEyebrow}
-								<p class="font-mono text-[11px] font-semibold tracking-wider text-muted uppercase">
+								<p class="font-mono text-xs font-semibold tracking-wider text-muted uppercase">
 									Live receipt
 								</p>
 							{/if}
@@ -327,7 +327,7 @@
 					Shuffle
 				</Button>
 				{#if receiptQuery.isFetching && receiptQuery.data}
-					<span class="ml-auto font-mono text-[11px] text-muted">Updating...</span>
+					<span class="ml-auto font-mono text-xs text-muted">Updating...</span>
 				{/if}
 			</div>
 
@@ -395,7 +395,7 @@
 
 				<!-- Fixed-height status slot so toggling aspects never shifts the 9 receipt lines -->
 				<div
-					class="flex h-7 items-center rounded-field border border-line bg-base-200/60 px-2.5 text-xs text-muted"
+					class="flex h-7 items-center rounded-field border border-line bg-base-200 px-2.5 text-xs text-muted"
 					role="status"
 				>
 					<span class="truncate">
@@ -413,10 +413,10 @@
 					data-group="paths"
 					data-highlight={highlightGroup === 'paths' || undefined}
 				>
-					<p class="font-mono text-[11px] font-semibold tracking-wider text-muted uppercase">
+					<p class="font-mono text-xs font-semibold tracking-wider text-muted uppercase">
 						Where files live
 					</p>
-					<div class="divide-y divide-base-content/10 border-t border-base-content/10">
+					<div class="divide-y divide-line border-t border-line">
 						<!-- 1. naming_and_paths -->
 						<div class="py-1.5 text-xs" data-aspect="naming_and_paths">
 							<div class="flex items-center justify-between gap-2">
@@ -425,7 +425,7 @@
 								>
 									Names &amp; folders
 								</span>
-								<span class="font-mono text-[11px] {namingOn ? 'text-base-content' : 'text-muted'}">
+								<span class="font-mono text-xs {namingOn ? 'text-base-content' : 'text-muted'}">
 									{#if !namingOn}
 										OFF
 									{:else if data.naming_and_paths.changed_track_count > 0}
@@ -435,7 +435,7 @@
 									{/if}
 								</span>
 							</div>
-							<div class="mt-0.5 space-y-0.5 font-mono text-[11px] text-muted">
+							<div class="mt-0.5 space-y-0.5 font-mono text-xs text-muted">
 								{#if !namingOn}
 									<p class="truncate">Left where they are</p>
 									<p class="truncate">Paths stay unchanged</p>
@@ -462,9 +462,7 @@
 								>
 									Sidecar files
 								</span>
-								<span
-									class="font-mono text-[11px] {sidecarsOn ? 'text-base-content' : 'text-muted'}"
-								>
+								<span class="font-mono text-xs {sidecarsOn ? 'text-base-content' : 'text-muted'}">
 									{#if !sidecarsOn}
 										OFF
 									{:else if data.sidecars.moves.length > 0}
@@ -474,7 +472,7 @@
 									{/if}
 								</span>
 							</div>
-							<p class="mt-0.5 truncate text-[11px] text-muted">
+							<p class="mt-0.5 truncate text-xs text-muted">
 								{#if !sidecarsOn}
 									Left in original folder
 								{:else if data.sidecars.moves[0]}
@@ -493,17 +491,17 @@
 					data-group="inside"
 					data-highlight={highlightGroup === 'inside' || undefined}
 				>
-					<p class="font-mono text-[11px] font-semibold tracking-wider text-muted uppercase">
+					<p class="font-mono text-xs font-semibold tracking-wider text-muted uppercase">
 						What is inside files
 					</p>
-					<div class="divide-y divide-base-content/10 border-t border-base-content/10">
+					<div class="divide-y divide-line border-t border-line">
 						<!-- 3. tags -->
 						<div class="py-1.5 text-xs" data-aspect="tags">
 							<div class="flex items-center justify-between gap-2">
 								<span class={tagsOn ? 'font-medium text-base-content' : 'text-muted line-through'}>
 									Write tags
 								</span>
-								<span class="font-mono text-[11px] {tagsOn ? 'text-base-content' : 'text-muted'}">
+								<span class="font-mono text-xs {tagsOn ? 'text-base-content' : 'text-muted'}">
 									{#if !tagsOn}
 										OFF
 									{:else if data.tags.changed_track_count > 0}
@@ -514,7 +512,7 @@
 									{/if}
 								</span>
 							</div>
-							<div class="mt-0.5 space-y-0.5 text-[11px] text-muted">
+							<div class="mt-0.5 space-y-0.5 text-xs text-muted">
 								{#if !tagsOn}
 									<p>Existing tags kept untouched</p>
 								{:else if data.tags.sample_changes.length > 0}
@@ -550,7 +548,7 @@
 								>
 									Genres
 								</span>
-								<span class="font-mono text-[11px] {genresOn ? 'text-base-content' : 'text-muted'}">
+								<span class="font-mono text-xs {genresOn ? 'text-base-content' : 'text-muted'}">
 									{#if !genresOn}
 										OFF
 									{:else if data.genres.deferred}
@@ -562,7 +560,7 @@
 									{/if}
 								</span>
 							</div>
-							<p class="mt-0.5 truncate text-[11px] text-muted">
+							<p class="mt-0.5 truncate text-xs text-muted">
 								{#if !genresOn}
 									Genre tags left untouched
 								{:else if data.genres.deferred}
@@ -585,9 +583,7 @@
 								>
 									Credits &amp; AcoustID
 								</span>
-								<span
-									class="font-mono text-[11px] {creditsOn ? 'text-base-content' : 'text-muted'}"
-								>
+								<span class="font-mono text-xs {creditsOn ? 'text-base-content' : 'text-muted'}">
 									{#if !creditsOn}
 										OFF
 									{:else if data.identity_and_credits.deferred}
@@ -599,7 +595,7 @@
 									{/if}
 								</span>
 							</div>
-							<p class="mt-0.5 truncate text-[11px] text-muted">
+							<p class="mt-0.5 truncate text-xs text-muted">
 								{#if !creditsOn}
 									Credits and AcoustID skipped
 								{:else if data.identity_and_credits.deferred}
@@ -628,7 +624,7 @@
 								>
 									Lyrics
 								</span>
-								<span class="font-mono text-[11px] {lyricsOn ? 'text-base-content' : 'text-muted'}">
+								<span class="font-mono text-xs {lyricsOn ? 'text-base-content' : 'text-muted'}">
 									{#if !lyricsOn}
 										OFF
 									{:else if data.lyrics.deferred}
@@ -641,7 +637,7 @@
 									{/if}
 								</span>
 							</div>
-							<p class="mt-0.5 truncate text-[11px] text-muted">
+							<p class="mt-0.5 truncate text-xs text-muted">
 								{#if !lyricsOn}
 									Lyrics untouched
 								{:else if data.lyrics.deferred}
@@ -660,7 +656,7 @@
 								<span class={rgOn ? 'font-medium text-base-content' : 'text-muted line-through'}>
 									ReplayGain
 								</span>
-								<span class="font-mono text-[11px] {rgOn ? 'text-base-content' : 'text-muted'}">
+								<span class="font-mono text-xs {rgOn ? 'text-base-content' : 'text-muted'}">
 									{#if !rgOn}
 										OFF
 									{:else if data.replaygain.deferred}
@@ -672,7 +668,7 @@
 									{/if}
 								</span>
 							</div>
-							<p class="mt-0.5 truncate text-[11px] text-muted">
+							<p class="mt-0.5 truncate text-xs text-muted">
 								{#if !rgOn}
 									Loudness tags left untouched
 								{:else if data.replaygain.deferred}
@@ -691,17 +687,15 @@
 					data-group="artwork"
 					data-highlight={highlightGroup === 'artwork' || undefined}
 				>
-					<p class="font-mono text-[11px] font-semibold tracking-wider text-muted uppercase">
-						Artwork
-					</p>
-					<div class="divide-y divide-base-content/10 border-t border-base-content/10">
+					<p class="font-mono text-xs font-semibold tracking-wider text-muted uppercase">Artwork</p>
+					<div class="divide-y divide-line border-t border-line">
 						<!-- 8. embedded_artwork -->
 						<div class="py-1.5 text-xs" data-aspect="embedded_artwork">
 							<div class="flex items-center justify-between gap-2">
 								<span class={embOn ? 'font-medium text-base-content' : 'text-muted line-through'}>
 									Embed cover art
 								</span>
-								<span class="font-mono text-[11px] {embOn ? 'text-base-content' : 'text-muted'}">
+								<span class="font-mono text-xs {embOn ? 'text-base-content' : 'text-muted'}">
 									{#if !embOn}
 										OFF
 									{:else if data.embedded_artwork.deferred}
@@ -713,7 +707,7 @@
 									{/if}
 								</span>
 							</div>
-							<p class="mt-0.5 truncate text-[11px] text-muted">
+							<p class="mt-0.5 truncate text-xs text-muted">
 								{#if !embOn}
 									Embedded pictures left untouched
 								{:else if profile.artwork.use_edition_cover}
@@ -730,7 +724,7 @@
 								<span class={extOn ? 'font-medium text-base-content' : 'text-muted line-through'}>
 									Save cover image
 								</span>
-								<span class="font-mono text-[11px] {extOn ? 'text-base-content' : 'text-muted'}">
+								<span class="font-mono text-xs {extOn ? 'text-base-content' : 'text-muted'}">
 									{#if !extOn}
 										OFF
 									{:else if data.external_cover.deferred}
@@ -742,7 +736,7 @@
 									{/if}
 								</span>
 							</div>
-							<p class="mt-0.5 truncate text-[11px] text-muted">
+							<p class="mt-0.5 truncate text-xs text-muted">
 								{#if !extOn}
 									No cover image written beside tracks
 								{:else if data.external_cover.deferred}
@@ -771,7 +765,7 @@
 
 				{#if data.warnings.length > 0}
 					<div class="space-y-1 rounded-field border border-warning/45 bg-warning/10 p-2.5 text-xs">
-						<p class="flex items-center gap-1.5 font-semibold text-warning">
+						<p class="flex items-center gap-1.5 font-semibold text-paper-warning">
 							<TriangleAlert class="size-3.5 shrink-0" aria-hidden="true" />
 							Warnings
 						</p>
@@ -785,7 +779,7 @@
 	</div>
 
 	{#snippet foot()}
-		<p class="px-3.5 py-2 text-center font-mono text-[11px] text-muted">
+		<p class="px-3.5 py-2 text-center font-mono text-xs text-muted">
 			Nothing is written from this page
 		</p>
 	{/snippet}

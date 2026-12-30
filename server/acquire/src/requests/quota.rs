@@ -478,3 +478,107 @@ fn gib() -> u64 {
 fn gb_label(bytes_used: u64, cap_gb: u64) -> String {
     format!("{:.1} / {cap_gb} GB", bytes_used as f64 / gib() as f64)
 }
+
+#[cfg(test)]
+mod tests {
+    use droppedneedle_kernel::db::{Db, DbError, Lane};
+
+    use super::sql;
+
+    #[test]
+    fn library_bytes_matches_indexed_sum_across_codec_and_availability_transitions() {
+        let dir = droppedneedle_kernel::test_support::ScratchDir::new("quota-library-bytes")
+            .expect("scratch dir");
+        let path = dir.path().join("app.db");
+        droppedneedle_kernel::test_support::template::copy_to(&path).expect("template copies");
+        let db = Db::open_for_tests(&path).expect("db opens");
+
+        let assert_parity = |step: &str| {
+            let (via_stats, via_tracks): (i64, i64) = db
+                .read_blocking("test.library_bytes_parity", |conn| {
+                    let stats: i64 =
+                        conn.query_row(sql::LIBRARY_BYTES.text(), [], |row| row.get(0))?;
+                    let tracks: i64 = conn.query_row(
+                        "SELECT COALESCE(SUM(file_size_bytes), 0) FROM local_tracks \
+                         WHERE availability = 'indexed'",
+                        [],
+                        |row| row.get(0),
+                    )?;
+                    Ok::<_, DbError>((stats, tracks))
+                })
+                .expect("parity read");
+            assert_eq!(via_stats, via_tracks, "LIBRARY_BYTES mismatch at: {step}");
+        };
+
+        // 1. Empty database -> 0.
+        assert_parity("empty");
+
+        // 2. Insert mixed codecs (FLAC, lossy m4a with NULL bit_depth, ALAC M4A with bit_depth=16).
+        db.write_blocking(Lane::Foreground, "seed.tracks", |tx| {
+            tx.execute_batch(
+                "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at)
+                   VALUES ('ar1', 'Artist', 'artist', 'person', 1, 1);
+                 INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+                   album_artist_id, grouping_source, created_at, updated_at)
+                   VALUES ('al1', 'r1', 'g1', 'Album', 'album', 'ar1', 'automatic', 1, 1);
+                 INSERT INTO local_tracks
+                   (id, local_album_id, root_id, file_path, relative_path, path_hash,
+                    file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+                    album_title, album_title_folded, file_format, bit_depth, ingest_source,
+                    imported_at, membership_source, availability)
+                   VALUES
+                   ('t1', 'al1', 'r1', 'a.flac', 'a.flac', 'h1', 30000000, 1, 'sr1', 'One', 'one',
+                    'Album', 'album', 'FLAC', 16, 'scan', 1, 'automatic', 'indexed'),
+                   ('t2', 'al1', 'r1', 'b.m4a', 'b.m4a', 'h2', 8000000, 1, 'sr1', 'Two', 'two',
+                    'Album', 'album', 'm4a', NULL, 'scan', 1, 'automatic', 'indexed'),
+                   ('t3', 'al1', 'r1', 'c.m4a', 'c.m4a', 'h3', 25000000, 1, 'sr1', 'Three', 'three',
+                    'Album', 'album', 'M4A', 16, 'scan', 1, 'automatic', 'indexed');",
+            )?;
+            Ok::<_, DbError>(())
+        })
+        .expect("seed");
+        assert_parity("mixed codecs");
+
+        // 3. Single-track size shrink, case-only format update, and ALAC <-> lossy m4a transition.
+        db.write_blocking(Lane::Foreground, "mutate.codecs", |tx| {
+            tx.execute_batch(
+                "UPDATE local_tracks SET file_size_bytes = 12000000 WHERE id = 't1';
+                 UPDATE local_tracks SET file_format = 'flac' WHERE id = 't1';
+                 UPDATE local_tracks SET bit_depth = NULL WHERE id = 't3';
+                 UPDATE local_tracks SET bit_depth = 24 WHERE id = 't2';",
+            )?;
+            Ok::<_, DbError>(())
+        })
+        .expect("mutate codecs");
+        assert_parity("size shrink + codec/case transitions");
+
+        // 4. Availability transitions: indexed -> missing, indexed -> excluded, excluded -> indexed.
+        db.write_blocking(Lane::Foreground, "mutate.avail", |tx| {
+            tx.execute_batch(
+                "UPDATE local_tracks SET availability = 'missing' WHERE id = 't1';
+                 UPDATE local_tracks SET availability = 'excluded' WHERE id = 't2';",
+            )?;
+            Ok::<_, DbError>(())
+        })
+        .expect("missing/excluded");
+        assert_parity("missing and excluded");
+
+        db.write_blocking(Lane::Foreground, "restore.avail", |tx| {
+            tx.execute_batch("UPDATE local_tracks SET availability = 'indexed' WHERE id = 't2';")?;
+            Ok::<_, DbError>(())
+        })
+        .expect("restore");
+        assert_parity("excluded -> indexed");
+
+        // 5. Delete one track and mark remaining missing -> zero state.
+        db.write_blocking(Lane::Foreground, "delete.and.zero", |tx| {
+            tx.execute_batch(
+                "DELETE FROM local_tracks WHERE id = 't2';
+                 UPDATE local_tracks SET availability = 'missing' WHERE id = 't3';",
+            )?;
+            Ok::<_, DbError>(())
+        })
+        .expect("delete and zero");
+        assert_parity("all missing zero state");
+    }
+}

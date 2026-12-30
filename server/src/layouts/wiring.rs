@@ -26,6 +26,7 @@ impl LayoutsSetup {
             platform.settings.live(),
             platform.settings.live(),
             platform.settings.live(),
+            platform.settings.live(),
             platform.events.clone(),
         );
         Self {
@@ -43,6 +44,7 @@ impl LayoutsSetup {
 /// for admins.
 pub fn routes() -> Routes<LayoutsSetup> {
     Routes::new()
+        .user(routes!(h::get_layout_stat_metrics))
         .user(routes!(
             h::get_my_layout,
             h::put_my_layout,

@@ -53,9 +53,13 @@ const MAX_INTERPOLATION_ADVANCE_MS = 12_000;
 
 type InterpolationBasis = { serverProgress: number; updatedAt: number };
 
-export function createNowPlayingStore(events: EventDispatcher = serverEvents) {
+export function createNowPlayingStore(
+	events: EventDispatcher = serverEvents,
+	loadSnapshot: () => Promise<{ sessions?: NowPlayingEntry[] }> = fetchNowPlayingSnapshot
+) {
 	let sessions = $state.raw<NowPlayingSession[]>([]);
 	let unsubSnapshot: MuxUnsubscribe | null = null;
+	let unsubDisplayName: MuxUnsubscribe | null = null;
 	let tickTimer: ReturnType<typeof setInterval> | undefined;
 	let running = false;
 	let snapshots = 0;
@@ -136,10 +140,23 @@ export function createNowPlayingStore(events: EventDispatcher = serverEvents) {
 		applySnapshot((data.sessions ?? []).map(nowPlayingEntryToSession));
 	}
 
+	function onDisplayNameChanged(data: { user_id: string; display_name: string }): void {
+		const prefix = `${data.user_id}:`;
+		let changed = false;
+		const next = sessions.map((session) => {
+			if (!session.id.startsWith(prefix) || session.user_name === data.display_name) {
+				return session;
+			}
+			changed = true;
+			return { ...session, user_name: data.display_name };
+		});
+		if (changed) sessions = next;
+	}
+
 	async function hydrate(): Promise<void> {
 		const asked = snapshots;
 		try {
-			const data = await fetchNowPlayingSnapshot();
+			const data = await loadSnapshot();
 			if (snapshots !== asked) return; // the stream has said something newer
 			applySnapshot((data.sessions ?? []).map(nowPlayingEntryToSession));
 		} catch {
@@ -175,6 +192,7 @@ export function createNowPlayingStore(events: EventDispatcher = serverEvents) {
 		running = true;
 		void hydrate();
 		unsubSnapshot = events.on('snapshot', onSnapshot);
+		unsubDisplayName = events.on('profile.display_name_changed', onDisplayNameChanged);
 		syncTickTimer();
 		if (typeof document !== 'undefined') {
 			document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -185,6 +203,8 @@ export function createNowPlayingStore(events: EventDispatcher = serverEvents) {
 		running = false;
 		unsubSnapshot?.();
 		unsubSnapshot = null;
+		unsubDisplayName?.();
+		unsubDisplayName = null;
 		stopTickTimer();
 		if (typeof document !== 'undefined') {
 			document.removeEventListener('visibilitychange', handleVisibilityChange);

@@ -65,6 +65,20 @@ pub const DISK_FULL: &str = "DISK_FULL";
 pub const PROVIDER_NOT_CONFIGURED: &str = "PROVIDER_NOT_CONFIGURED";
 /// An admin-configured named card feed did not answer or returned a non-2xx status (502).
 pub const CARD_FEED_UNAVAILABLE: &str = "CARD_FEED_UNAVAILABLE";
+/// Expected revision does not match the stored one; refresh and retry (409).
+pub const STALE_REVISION: &str = "STALE_REVISION";
+/// MusicBrainz did not answer; callers or jobs retry later.
+pub const MUSICBRAINZ_UNAVAILABLE: &str = "MUSICBRAINZ_UNAVAILABLE";
+/// Last.fm is switched off on this server.
+pub const LASTFM_OFF: &str = "LASTFM_OFF";
+/// The user has not connected Spotify, or the link no longer refreshes.
+pub const SPOTIFY_NOT_LINKED: &str = "SPOTIFY_NOT_LINKED";
+/// The user's Spotify link lacks the scopes needed and must be reconnected.
+pub const SPOTIFY_RECONNECT_NEEDED: &str = "SPOTIFY_RECONNECT_NEEDED";
+/// Rolling request-count quota spent (429).
+pub const QUOTA_EXCEEDED: &str = "QUOTA_EXCEEDED";
+/// Library or personal storage budget full (403).
+pub const STORAGE_FULL: &str = "STORAGE_FULL";
 
 /// User-facing 404 message, kept from v2.
 pub const NOT_FOUND_MESSAGE: &str = "Not found";

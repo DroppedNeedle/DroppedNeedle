@@ -1,23 +1,23 @@
 <!--
 	One playlist in the Playlists page's lists: a small cover, the name, the
 	song count, where it came from when it was imported, the owner on a
-	shared one, and a warning only while its Spotify sync needs a look. The
+	shared one, and a warning only while its sync needs a look. The
 	whole row opens the playlist. Play and Shuffle show on hover and on
 	keyboard focus; a touch screen leaves them to the playlist's page.
 -->
 <script lang="ts">
 	import type { PlaylistSummary } from '$lib/api/playlists';
-	import { getPlaylistSyncQuery } from '$lib/features/playlists/queries/PlaylistV3Queries.svelte';
 	import { getSourceColor, getSourceLabel, playlistSourceType } from '$lib/utils/sources';
 	import { withBasePath } from '$lib/utils/basePath';
 	import { TriangleAlert } from 'lucide-svelte';
 	import JellyfinIcon from '$lib/media/icons/JellyfinIcon.svelte';
+	import ListenBrainzIcon from '$lib/media/icons/ListenBrainzIcon.svelte';
 	import NavidromeIcon from '$lib/media/icons/NavidromeIcon.svelte';
 	import PlexIcon from '$lib/media/icons/PlexIcon.svelte';
 	import SpotifyIcon from '$lib/media/icons/SpotifyIcon.svelte';
 	import PlaylistMosaic from '$lib/media/PlaylistMosaic.svelte';
 	import PlaylistPlayButtons from './PlaylistPlayButtons.svelte';
-	import { syncLine } from './syncStates';
+	import { syncAttentionLine } from './syncStates';
 	import type { Attachment } from 'svelte/attachments';
 
 	interface Props {
@@ -32,21 +32,14 @@
 	let sourceLabel = $derived(sourceType ? getSourceLabel(sourceType) : null);
 	let sourceColor = $derived(sourceType ? getSourceColor(sourceType) : null);
 
-	// Only the owner's Spotify lists have a sync to look at.
-	const syncQuery = getPlaylistSyncQuery(
-		() => playlist.id,
-		() => playlist.is_owner && sourceType === 'spotify'
+	// Only the owner's Spotify and ListenBrainz lists carry inline sync attention from the list read.
+	let syncWarning = $derived(
+		playlist.is_owner &&
+			playlist.sync_attention &&
+			(sourceType === 'spotify' || sourceType === 'listenbrainz')
+			? syncAttentionLine(playlist.sync_attention, sourceType)
+			: null
 	);
-	let syncWarning = $derived.by(() => {
-		const sync = syncQuery.data;
-		if (!sync?.enabled) return null;
-		const line = syncLine(sync);
-		if (line?.tone !== 'warn') return null;
-		return {
-			text: line.text,
-			short: sync.failure || sync.spotify_off ? 'Sync stopped' : 'Sync held'
-		};
-	});
 
 	let songs = $derived(`${playlist.track_count} song${playlist.track_count === 1 ? '' : 's'}`);
 	let owner = $derived(
@@ -76,6 +69,8 @@
 				<span class="pl-row__source" style:--pl-source={sourceColor}>
 					{#if sourceType === 'spotify'}
 						<SpotifyIcon class="size-3" />
+					{:else if sourceType === 'listenbrainz'}
+						<ListenBrainzIcon class="size-3" />
 					{:else if sourceType === 'jellyfin'}
 						<JellyfinIcon class="size-3" />
 					{:else if sourceType === 'navidrome'}
@@ -165,16 +160,18 @@
 	.pl-row__meta {
 		display: flex;
 		min-width: 0;
+		flex-wrap: wrap;
 		align-items: center;
-		gap: 0.625rem;
-		overflow: hidden;
+		gap: 0.25rem 0.625rem;
 		font-family: var(--font-mono);
 		font-size: 0.625rem;
 		font-weight: 700;
 		letter-spacing: 0.12em;
 		text-transform: uppercase;
-		white-space: nowrap;
 		color: var(--dn-muted);
+	}
+	.pl-row__meta > span {
+		white-space: nowrap;
 	}
 	.pl-row__source,
 	.pl-row__warn {

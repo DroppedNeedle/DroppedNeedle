@@ -288,7 +288,9 @@ impl E2e {
             &providers,
             Arc::new(droppedneedle_acquire::requests::mix::MixGrantHooks::new(
                 acquire.mixer.clone(),
+                acquire.spotify_sync.store().clone(),
             )),
+            Arc::new(droppedneedle_media::playback::listening_routes::NoTimezoneHooks),
             playback,
             p.clock.clone(),
             crate::common::history_store(p),
@@ -303,6 +305,7 @@ impl E2e {
                 library.scans.clone(),
                 &catalog_setup,
                 library.sound.clone(),
+                &droppedneedle_providers::Providers::closed(),
             ),
         );
         let backup_dir = p.config.root_app_dir.join("backups");
@@ -2512,6 +2515,28 @@ async fn cookie_mutation_needs_the_exact_origin() {
             "{headers:?}"
         );
     }
+    // Spotify auth start is a state-mutating POST enforced by check_origin;
+    // GET is rejected at the router with 405.
+    let (status, body, _) = call(
+        e2e.router(),
+        "POST",
+        "/api/v3/acquire/spotify/auth/url",
+        &[("cookie", jar.as_str()), ("origin", "https://evil.test")],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["message"], json!("Origin not allowed"));
+    let (status, _, _) = call(
+        e2e.router(),
+        "GET",
+        "/api/v3/acquire/spotify/auth/url",
+        &[("cookie", jar.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+
     assert_eq!(
         logout_all(&[("origin", "http://e2e.test:80")]).await,
         StatusCode::NO_CONTENT,

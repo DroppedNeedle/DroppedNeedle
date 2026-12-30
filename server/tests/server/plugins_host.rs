@@ -208,6 +208,44 @@ async fn indexer_search_album_forwards_release_group_mbid() {
     assert!(call["release_group_mbid"].is_null());
 }
 
+#[tokio::test]
+async fn indexer_search_track_forwards_duration_seconds() {
+    let rig = rig("indexer-duration").await;
+    let runtime = enable_toy(&rig, INDEXER_MANIFEST);
+    runtime.answer(methods::SEARCH_TRACK, Ok(json!([])));
+
+    let gathered = rig
+        .host
+        .search_track("plugin:toy", "Artist", "Track", Some("Album"), Some(215.5))
+        .await;
+    assert!(gathered.complete);
+    let call = runtime.calls_to(methods::SEARCH_TRACK).pop().unwrap();
+    assert_eq!(call["artist_name"], "Artist");
+    assert_eq!(call["track_title"], "Track");
+    assert_eq!(call["album_title"], "Album");
+    assert_eq!(call["duration_seconds"], 215.5);
+
+    for bad in [
+        None,
+        Some(0.0),
+        Some(-1.0),
+        Some(f64::NAN),
+        Some(f64::INFINITY),
+    ] {
+        let gathered = rig
+            .host
+            .search_track("plugin:toy", "Artist", "Track", None, bad)
+            .await;
+        assert!(gathered.complete);
+        let call = runtime.calls_to(methods::SEARCH_TRACK).pop().unwrap();
+        assert!(
+            call["duration_seconds"].is_null(),
+            "expected null for {bad:?}, got {}",
+            call["duration_seconds"]
+        );
+    }
+}
+
 const TOY_MANIFEST: &str = "[plugin]\n\
      name = \"toy\"\n\
      version = \"1.0.0\"\n\
@@ -267,6 +305,7 @@ async fn dropped_folder_shows_at_once_and_runs_no_code_until_enabled() {
     let listed: Vec<(String, bool)> = rig
         .host
         .list_plugins()
+        .await
         .iter()
         .map(|plugin| (plugin.manifest.name.clone(), plugin.error.is_some()))
         .collect();
@@ -284,7 +323,7 @@ async fn dropped_folder_shows_at_once_and_runs_no_code_until_enabled() {
         "half",
         &TOY_MANIFEST.replace("name = \"toy\"", "name = \"half\""),
     );
-    let half = rig.host.list_plugins();
+    let half = rig.host.list_plugins().await;
     let half = half
         .iter()
         .find(|plugin| plugin.manifest.name == "half")
@@ -347,6 +386,31 @@ async fn secrets_seal_at_rest_and_saves_reach_the_running_plugin() {
             .into_settings()["api_key"],
         "live-secret"
     );
+
+    // Changing a URL-like plugin setting while keeping a masked secret returns HTTP 400.
+    let with_url = HashMap::from([
+        ("api_key".to_owned(), "live-secret".to_owned()),
+        (
+            "base_url".to_owned(),
+            "https://stored.example/api".to_owned(),
+        ),
+    ]);
+    rig.host.update_settings("toy", true, with_url).unwrap();
+    let (status, err) = send(
+        router_as(&rig, "admin-1"),
+        "PUT",
+        "/api/v3/plugins/toy",
+        Some(json!({
+            "enabled": true,
+            "settings": {
+                "api_key": "********",
+                "base_url": "https://evil.example/api",
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{err}");
+    assert_eq!(err["error"]["code"], "INVALID_INPUT", "{err}");
 }
 
 #[tokio::test]
@@ -1164,7 +1228,7 @@ async fn a_plugin_handling_a_notice_cannot_publish_again() {
     assert_eq!(runtime.calls_to(methods::EVENT)[0]["kind"], "plugin_notice");
     let echo = rig
         .host
-        .publish_from_plugin("toy", "plugin_notice", &notice, "p", None)
+        .publish_from_plugin("toy", "plugin_notice", &notice, "p", Some("cause-1"))
         .unwrap();
     assert_eq!(echo.status, 409);
 }
@@ -1882,5 +1946,209 @@ async fn a_plugin_that_runs_late_is_asked_again_and_a_whole_answer_is_kept() {
         runtime.calls_to(methods::ENRICH_ALBUM).len(),
         3,
         "a whole answer is kept"
+    );
+}
+
+#[tokio::test]
+async fn concurrent_ext_publish_ignores_unrelated_delivery() {
+    use droppedneedle_plugins::runtime::{
+        BoxFuture, DownloadTaskEvent, EventKind, EventPayload, PluginConnection, PluginEvent,
+        RuntimeState, RuntimeStatus,
+    };
+    use tokio::sync::Notify;
+
+    struct GatedConnection {
+        entered: Notify,
+        release: Notify,
+        finished: Notify,
+        events: std::sync::Mutex<Vec<serde_json::Value>>,
+    }
+
+    impl PluginConnection for GatedConnection {
+        fn call<'a>(
+            &'a self,
+            method: &'a str,
+            params: serde_json::Value,
+            _timeout: Duration,
+        ) -> BoxFuture<'a, Result<serde_json::Value, CallError>> {
+            Box::pin(async move {
+                if method == methods::EVENT {
+                    self.events.lock().unwrap().push(params);
+                    self.entered.notify_one();
+                    self.release.notified().await;
+                    self.finished.notify_one();
+                }
+                Ok(serde_json::Value::Null)
+            })
+        }
+
+        fn notify(&self, _method: &str, _params: serde_json::Value) {}
+
+        fn status(&self) -> RuntimeStatus {
+            RuntimeStatus {
+                state: RuntimeState::Running,
+                restarts: 0,
+                last_error: None,
+                implemented: vec!["subscriber".to_owned(), "publisher".to_owned()],
+            }
+        }
+
+        fn stop(&self) -> BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    let rig = rig("concurrent-publish").await;
+    let gated = Arc::new(GatedConnection {
+        entered: Notify::new(),
+        release: Notify::new(),
+        finished: Notify::new(),
+        events: std::sync::Mutex::new(Vec::new()),
+    });
+    let host = PluginHost::new(
+        rig.dir.join("plugins"),
+        Arc::clone(&rig.config),
+        Arc::new(crate::common::plugin_fakes::SingleLauncher(
+            Arc::clone(&gated) as Arc<dyn PluginConnection>,
+        )),
+        rig.ticks.clone(),
+        rig.library.clone(),
+    );
+    write_plugin(&rig.dir, "toy", TOY_MANIFEST);
+    host.load_all();
+    host.update_settings("toy", true, HashMap::new()).unwrap();
+
+    let notice = PublishPayload::Fields(HashMap::from([("title".to_owned(), "hi".to_owned())]));
+    let note = PublishPayload::Fields(HashMap::from([("task_id".to_owned(), "t1".to_owned())]));
+
+    // (a) Deliver a depth-1 plugin_notice ("cause-1") and pause inside subscriber.on_event.
+    host.publish_from_plugin("toy", "plugin_notice", &notice, "p", Some("cause-1"))
+        .unwrap();
+    gated.entered.notified().await;
+    assert_eq!(gated.events.lock().unwrap()[0]["causation_id"], "cause-1");
+
+    // Publishing with the delivered notice's causation_id is refused with 409.
+    let echo = host
+        .publish_from_plugin("toy", "plugin_notice", &notice, "p", Some("cause-1"))
+        .unwrap();
+    assert_eq!(echo.status, 409);
+
+    // Concurrent /ext/ or on_tick publish (causation_id = None) succeeds with a fresh UUID.
+    let concurrent = host
+        .publish_from_plugin("toy", "download_note", &note, "ext", None)
+        .unwrap();
+    assert_eq!(concurrent.status, 200);
+    let fresh = host.recent_published().pop().unwrap();
+    assert!(!fresh.causation_id.is_empty());
+    assert_ne!(fresh.causation_id, "cause-1");
+
+    // (b) Finish on_event for "cause-1"; deferred publish echoing "cause-1" is STILL 409 via seen depth.
+    gated.release.notify_one();
+    gated.finished.notified().await;
+    host.wait_events_idle().await;
+    let deferred = host
+        .publish_from_plugin("toy", "plugin_notice", &notice, "p", Some("cause-1"))
+        .unwrap();
+    assert_eq!(deferred.status, 409);
+
+    let download_event = |causation_id: &str| PluginEvent {
+        kind: EventKind::DownloadCompleted,
+        payload: EventPayload::Download(DownloadTaskEvent {
+            task_id: "t-1".to_owned(),
+            user_id: String::new(),
+            release_group_mbid: String::new(),
+            source: "usenet".to_owned(),
+            outcome: "completed".to_owned(),
+        }),
+        causation_id: causation_id.to_owned(),
+    };
+
+    // (c) While handling a depth-0 engine event ("engine-1"):
+    host.dispatch_event(download_event("engine-1"));
+    gated.entered.notified().await;
+
+    // Concurrent None publish gets a fresh UUID != "engine-1".
+    let ext_during_engine = host
+        .publish_from_plugin("toy", "download_note", &note, "ext", None)
+        .unwrap();
+    assert_eq!(ext_during_engine.status, 200);
+    let rec = host.recent_published().pop().unwrap();
+    assert_ne!(rec.causation_id, "engine-1");
+
+    // Publish echoing "engine-1" inherits "engine-1".
+    let from_handler = host
+        .publish_from_plugin("toy", "download_note", &note, "evt", Some("engine-1"))
+        .unwrap();
+    assert_eq!(from_handler.status, 200);
+    assert_eq!(
+        host.recent_published().pop().unwrap().causation_id,
+        "engine-1"
+    );
+
+    // Single-delivery backpressure still skips a second inbound event while busy.
+    host.dispatch_event(download_event("engine-2"));
+    assert_eq!(host.dropped_event_counts().get("toy").copied(), Some(1));
+
+    gated.release.notify_one();
+    gated.finished.notified().await;
+
+    // (d) Oversized causation_id (> 128 bytes) returns Err.
+    let huge = "x".repeat(129);
+    assert!(
+        host.publish_from_plugin("toy", "download_note", &note, "p", Some(&huge))
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn list_plugins_uses_cached_install_record_and_keep_repository_id_refreshes_cache() {
+    let rig = rig("cached-install-record").await;
+    let remote = FakeGitHub::new();
+    github(&remote);
+    let deps = deps_for(&rig, &remote);
+    let admin = with_test_principal(
+        plugin_routes().with_state(deps).into_router(),
+        session("admin-1"),
+    );
+
+    // (a) Install plugin and verify cached install_record survives disk deletion until load_all().
+    let pinned = json!({"repository_url": "https://github.com/acme/toy", "commit": SHA});
+    let (status, _) = send(
+        admin.clone(),
+        "POST",
+        "/api/v3/plugins/install",
+        Some(pinned),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(rig.host.install_record("toy").unwrap().commit, SHA);
+
+    let record_path = rig.dir.join("plugins/toy/.droppedneedle-install.json");
+    let saved_json = std::fs::read_to_string(&record_path).unwrap();
+    std::fs::remove_file(&record_path).unwrap();
+
+    // Still served from in-memory cache without touching disk.
+    let (status, listed) = send(admin.clone(), "GET", "/api/v3/plugins", None).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed["plugins"][0]["install"]["commit"], SHA);
+    assert_eq!(rig.host.install_record("toy").unwrap().commit, SHA);
+
+    // Full reload refreshes from disk and observes removal.
+    rig.host.load_all();
+    assert!(rig.host.install_record("toy").is_none());
+
+    // (b) Write legacy record (repository_id = null), reload, then update on same commit.
+    let mut legacy: serde_json::Value = serde_json::from_str(&saved_json).unwrap();
+    legacy["repository_id"] = serde_json::Value::Null;
+    std::fs::write(&record_path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    rig.host.load_all();
+    assert_eq!(rig.host.install_record("toy").unwrap().repository_id, None);
+
+    let (status, update) = send(admin, "POST", "/api/v3/plugins/toy/update", Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{update}");
+    assert_eq!(update["updated"], false);
+    assert_eq!(
+        rig.host.install_record("toy").unwrap().repository_id,
+        Some(1001)
     );
 }

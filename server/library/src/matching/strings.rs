@@ -16,6 +16,15 @@ use unicode_normalization::char::is_combining_mark;
 
 /// Comparable form: no accents, no punctuation, no spaces, lowercase.
 pub fn fold(value: &str) -> String {
+    if value.is_ascii() {
+        let mut out = String::with_capacity(value.len());
+        for &byte in value.as_bytes() {
+            if byte.is_ascii_alphanumeric() {
+                out.push(byte.to_ascii_lowercase() as char);
+            }
+        }
+        return out;
+    }
     let mut out = String::with_capacity(value.len());
     for character in value.nfkd() {
         if is_combining_mark(character) {
@@ -162,17 +171,18 @@ fn strip_release_kind(value: &str) -> Cow<'_, str> {
 
 /// A credit's text before a featured-artist marker, trimmed.
 ///
-/// Cuts at the earliest whitespace, `(` or `[` boundary followed by
+/// Splits at the earliest whitespace, `(` or `[` boundary followed by
 /// `feat.`, `ft.`, `featuring`, `feat:`, `ft:`, `featuring:` (or bare
 /// `feat`/`ft` inside parentheses/brackets) and a non-empty guest credit.
-/// Never cuts at offset 0 (`"Feat. C"` stays intact), never cuts when the
-/// marker is the last token (`"Little Feat"` and `"A feat."` stay intact),
-/// and never cuts a bare unbracketed `"feat"` or `"ft"` (`"A feat C"`).
+/// Returns `(prefix, guest, remainder)` with any matching closing bracket
+/// stripped from `guest`. Never splits at offset 0 (`"Feat. C"`), never splits
+/// when the marker is the last token (`"Little Feat"` and `"A feat."`), and
+/// never splits a bare unbracketed `"feat"` or `"ft"` (`"A feat C"`).
 #[must_use]
-pub fn strip_featuring_boundary(credit: &str) -> &str {
+pub fn split_featuring_boundary(credit: &str) -> Option<(&str, &str, &str)> {
     let trimmed = credit.trim();
     if trimmed.is_empty() {
-        return trimmed;
+        return None;
     }
     let bytes = trimmed.as_bytes();
     let skip_ws = |start: usize| {
@@ -183,17 +193,20 @@ pub fn strip_featuring_boundary(credit: &str) -> &str {
         if idx == 0 {
             continue;
         }
-        let (bracketed, marker_start) = if ch == '(' || ch == '[' {
-            (true, skip_ws(idx + 1))
+        let (close_char, marker_start) = if ch == '(' || ch == '[' {
+            (Some(if ch == '(' { ')' } else { ']' }), skip_ws(idx + 1))
         } else if ch.is_whitespace() {
             let next_start = skip_ws(idx + ch.len_utf8());
             if next_start >= trimmed.len() {
                 break;
             }
             if matches!(bytes[next_start], b'(' | b'[') {
-                (true, skip_ws(next_start + 1))
+                (
+                    Some(if bytes[next_start] == b'(' { ')' } else { ']' }),
+                    skip_ws(next_start + 1),
+                )
             } else {
-                (false, next_start)
+                (None, next_start)
             }
         } else {
             continue;
@@ -203,7 +216,7 @@ pub fn strip_featuring_boundary(credit: &str) -> &str {
             continue;
         }
         let after_marker = &trimmed[marker_start..];
-        let markers: &[&str] = if bracketed {
+        let markers: &[&str] = if close_char.is_some() {
             &[
                 "featuring:",
                 "featuring",
@@ -233,12 +246,34 @@ pub fn strip_featuring_boundary(credit: &str) -> &str {
                         .chars()
                         .any(|c| !c.is_whitespace())
                 {
-                    return prefix;
+                    let (guest, remainder) = if let Some(close) = close_char {
+                        if let Some(pos) = tail.find(close) {
+                            (tail[..pos].trim(), tail[pos + 1..].trim())
+                        } else {
+                            (tail.trim().trim_end_matches([')', ']']).trim(), "")
+                        }
+                    } else {
+                        (tail.trim(), "")
+                    };
+                    if !guest.is_empty() {
+                        return Some((prefix, guest, remainder));
+                    }
                 }
             }
         }
     }
-    trimmed
+    None
+}
+
+/// Cuts at the earliest whitespace, `(` or `[` boundary followed by
+/// `feat.`, `ft.`, `featuring`, `feat:`, `ft:`, `featuring:` (or bare
+/// `feat`/`ft` inside parentheses/brackets) and a non-empty guest credit.
+/// Never cuts at offset 0 (`"Feat. C"` stays intact), never cuts when the
+/// marker is the last token (`"Little Feat"` and `"A feat."` stay intact),
+/// and never cuts a bare unbracketed `"feat"` or `"ft"` (`"A feat C"`).
+#[must_use]
+pub fn strip_featuring_boundary(credit: &str) -> &str {
+    split_featuring_boundary(credit).map_or_else(|| credit.trim(), |(prefix, _, _)| prefix)
 }
 
 /// Drop everything from a "feat." / "ft." / "featuring" marker on.
@@ -521,22 +556,7 @@ fn contains(outer: &[String], inner: &[String]) -> bool {
 /// An ISRC as matching compares it: trimmed, uppercased and without
 /// hyphens or spaces, when it has the ISRC shape (two letters, three
 /// letters or digits, seven digits). Anything else is none.
-pub fn isrc_key(raw: &str) -> Option<String> {
-    let key: String = raw
-        .trim()
-        .chars()
-        .filter(|character| *character != '-' && *character != ' ')
-        .map(|character| character.to_ascii_uppercase())
-        .collect();
-    let bytes = key.as_bytes();
-    let well_formed = bytes.len() == 12
-        && bytes[..2].iter().all(u8::is_ascii_uppercase)
-        && bytes[2..5]
-            .iter()
-            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
-        && bytes[5..].iter().all(u8::is_ascii_digit);
-    well_formed.then_some(key)
-}
+pub use droppedneedle_kernel::text::clean_isrc as isrc_key;
 
 /// Extract a specific calendar date (`YYYY-MM-DD` or `YYYY.MM.DD`) from
 /// a title, folder name, disambiguation, or ISO release date.
@@ -738,5 +758,27 @@ mod tests {
         assert_eq!(strip_edition_words("Led Zeppelin II"), "led zeppelin ii");
         assert_eq!(strip_edition_words("Album 2"), "album 2");
         assert_eq!(strip_edition_words("Album Vol. 2"), "album vol. 2");
+    }
+
+    #[test]
+    fn fold_ascii_fast_path_matches_unicode_for_all_128_bytes() {
+        fn slow_fold(value: &str) -> String {
+            let mut out = String::with_capacity(value.len());
+            for character in value.nfkd() {
+                if is_combining_mark(character) {
+                    continue;
+                }
+                if character.is_alphanumeric() {
+                    out.extend(character.to_lowercase());
+                }
+            }
+            out
+        }
+
+        for byte in 0u8..=127 {
+            let ch = byte as char;
+            let sample = format!("A{ch}9!_{ch}z");
+            assert_eq!(fold(&sample), slow_fold(&sample), "byte 0x{byte:02X}");
+        }
     }
 }

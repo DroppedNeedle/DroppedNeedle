@@ -22,6 +22,7 @@
 	// sections filled from the library or the person's own plays, which
 	// following artists does not fill
 	const OWN_SHELVES: ReadonlySet<SectionKey> = new Set([
+		'daily_mixes',
 		'gaps_in_your_artists',
 		'genre_list',
 		'from_your_shelves'
@@ -54,11 +55,14 @@
 			case 'thin':
 				return "That's all for now.";
 			case 'empty':
+				if (status.key === 'daily_mixes') {
+					return 'Not enough library tracks in your tastes yet for a mix.';
+				}
 				return followable
 					? 'Nothing here yet. Play, heart or follow a few artists.'
 					: 'Nothing here yet.';
 			case 'building':
-				return 'Still building.';
+				return status.key === 'daily_mixes' ? 'Building your mixes now.' : 'Still building.';
 		}
 	});
 </script>

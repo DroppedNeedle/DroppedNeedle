@@ -14,8 +14,6 @@ use serde_json::json;
 
 use droppedneedle_catalog::discover::due::Due;
 use droppedneedle_catalog::discover::engine::weekly::{self, Depth, SetDay, ShortReason, WEEK_MS};
-use droppedneedle_catalog::discover::facts::KeptFacts;
-use droppedneedle_catalog::discover::facts::job::FactJobs;
 use droppedneedle_catalog::discover::listening::UserMusic;
 use droppedneedle_catalog::discover::models::{
     DiscoverPrefs, PickReasonKind, PickState, SetSource, WeekStatus,
@@ -23,22 +21,16 @@ use droppedneedle_catalog::discover::models::{
 use droppedneedle_catalog::discover::services::DiscoverDeps;
 use droppedneedle_kernel::clock::Clock as _;
 use droppedneedle_kernel::db::Db;
-use droppedneedle_kernel::jobs::queue::JobQueue;
 use droppedneedle_kernel::page::PageRequest;
-use droppedneedle_providers::Providers;
 
 use crate::common::Probe;
 use crate::common::auth::AuthRig;
-use crate::discover_pool::id;
-use crate::discover_queue::{Script, call, discover_deps, discover_routes, insert, own};
+use crate::discover_common::{
+    DAY, HOUR, Script, USERS, build_weekly as build, call, deps_with, discover_routes, due, id,
+    insert, own, queued, seed, seen_at, taste_artist_sql, taste_build_sql, taste_group_sql,
+};
 
-const DAY: i64 = 86_400_000;
-const HOUR: i64 = 3_600_000;
 const SEEDS: usize = 10;
-
-fn seed(n: usize) -> String {
-    id(1, n)
-}
 
 fn album(n: usize) -> String {
     id(3, n)
@@ -48,28 +40,27 @@ fn album(n: usize) -> String {
 /// `span` ms up to `at`, ten seeds in three groups (shares 0.5, 0.3, 0.2),
 /// each seed in group `n % 3`.
 fn taste(user: &str, at: i64, plays: i64, span: i64) -> String {
-    let mut rows = format!(
-        "INSERT INTO catalog_taste_builds (user_id, built_at, plays_counted, \
-         imported_listens_counted, artists_played, seeds, history_from_at, history_to_at, \
-         incomplete) VALUES ('{user}', {at}, {plays}, 59, {SEEDS}, {SEEDS}, {from}, {at}, 0);",
-        from = at - span
+    let mut rows = taste_build_sql(
+        user,
+        at,
+        plays,
+        59,
+        SEEDS,
+        SEEDS,
+        (Some(at - span), Some(at)),
     );
     for (no, share) in [(0, 0.5), (1, 0.3), (2, 0.2)] {
-        rows += &format!(
-            "INSERT INTO catalog_taste_groups (user_id, group_no, anchor_artist_mbid, \
-             anchor_name, share, recent_share, trend) VALUES ('{user}', {no}, '{anchor}', \
-             'Anchor {no}', {share}, {share}, 'steady');",
-            anchor = seed(no)
-        );
+        rows += &taste_group_sql(user, no as i64, &seed(no), &format!("Anchor {no}"), share);
     }
     for n in 0..SEEDS {
-        rows += &format!(
-            "INSERT INTO catalog_taste_artists (user_id, artist_mbid_lower, artist_mbid, name, \
-             plays, imported_listens, months_active, weight, is_seed, group_no) \
-             VALUES ('{user}', '{s}', '{s}', 'Seed {n}', 5, 0, 1, {weight}, 1, {group});",
-            s = seed(n),
-            weight = 2.0 - n as f64 / 10.0,
-            group = n % 3
+        rows += &taste_artist_sql(
+            user,
+            &seed(n),
+            &format!("Seed {n}"),
+            5,
+            0,
+            2.0 - n as f64 / 10.0,
+            Some((n % 3) as i64),
         );
     }
     rows
@@ -137,9 +128,6 @@ fn source_pick(user: &str, n: usize, at: i64) -> String {
     )
 }
 
-const USERS: &str = "INSERT INTO auth_users (id, display_name, role, created_at) \
-     VALUES ('user-1', 'Ada', 'user', 0), ('user-2', 'Bob', 'user', 0);";
-
 /// The clock moved on to 01:00 on the next Friday; answers that Friday.
 fn to_friday(rig: &AuthRig) -> i64 {
     let now = rig.clock().now_ms();
@@ -149,56 +137,7 @@ fn to_friday(rig: &AuthRig) -> i64 {
 }
 
 fn deps(rig: &AuthRig, dir: &std::path::Path, script: Script) -> DiscoverDeps {
-    let script = Arc::new(script);
-    discover_deps(rig, dir, Providers::closed(), move |slot| *slot = script)
-}
-
-/// What queues Discover's work, with the warm cycle `enabled`.
-pub(crate) fn due(rig: &AuthRig, enabled: bool) -> Due {
-    let (db, clock) = (rig.platform.db.clone(), rig.platform.clock.clone());
-    Due::new(
-        db.clone(),
-        JobQueue::new(db.clone(), clock.clone()),
-        clock.clone(),
-        enabled,
-        (
-            FactJobs::new(KeptFacts::new(db, clock), Arc::new(Script::default())).due(),
-            crate::common::history_store(&rig.platform),
-            crate::discover_queue::fresh_feed(&rig.platform),
-        ),
-    )
-}
-
-/// Whether `user`'s job of `kind` is queued, clearing that kind's jobs.
-pub(crate) fn queued(db: &Db, kind: &str, user: &str) -> bool {
-    let queued: i64 = db.one(
-        "SELECT COUNT(*) FROM durable_jobs WHERE kind = ?1 AND idempotency_key = ?2 \
-         AND state = 'queued'",
-        [kind, user],
-    );
-    db.exec("DELETE FROM durable_jobs WHERE kind = ?1", [kind]);
-    queued > 0
-}
-
-/// `user` was last seen at `at`.
-pub(crate) async fn seen_at(db: &Db, user: &str, at: i64) {
-    insert(
-        db,
-        format!(
-            "INSERT INTO auth_tokens (id, user_id, token_hash, issued_at, expires_at, \
-             last_seen_at, revoked) VALUES ('{user}', '{user}', '{user}', 0, {end}, {at}, 0) \
-             ON CONFLICT (id) DO UPDATE SET last_seen_at = excluded.last_seen_at;",
-            end = at + 365 * DAY
-        ),
-    )
-    .await;
-}
-
-async fn build(deps: &DiscoverDeps, user: &str) {
-    deps.weekly
-        .run_once(user, |_| Ok(()))
-        .await
-        .expect("the weekly set job runs");
+    deps_with(rig, dir, Arc::new(script))
 }
 
 /// `user`'s set picks, every week, as stored.

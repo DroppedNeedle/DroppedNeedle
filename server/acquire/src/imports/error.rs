@@ -9,11 +9,10 @@
 
 use axum::http::StatusCode;
 use droppedneedle_kernel::error::ApiError;
+pub use droppedneedle_kernel::error::SPOTIFY_RECONNECT_NEEDED;
 
 /// No connection or settings stored for this import (Lidarr/Spotify).
 pub const IMPORT_NOT_CONFIGURED: &str = "IMPORT_NOT_CONFIGURED";
-/// The Spotify link was made before Liked Songs could be read.
-pub const SPOTIFY_RECONNECT_NEEDED: &str = "SPOTIFY_RECONNECT_NEEDED";
 /// Lidarr refused the stored key or the request, or is not at its address.
 pub const LIDARR_MISCONFIGURED: &str = "LIDARR_MISCONFIGURED";
 
@@ -22,10 +21,22 @@ pub const LIDARR_MISCONFIGURED: &str = "LIDARR_MISCONFIGURED";
 pub enum ImportsError {
     /// Unknown id. Fixed message, no details.
     NotFound,
+    /// Upstream refused access to the requested resource (403).
+    Forbidden {
+        /// What was refused, in plain language.
+        message: String,
+    },
     /// Bad input. The message is shown to the user.
     InvalidInput {
         /// What was wrong.
         message: String,
+    },
+    /// One field's value was refused (400 with `{field, reason}` details).
+    InvalidField {
+        /// Wire field name.
+        field: String,
+        /// Plain-language reason.
+        reason: String,
     },
     /// Valid input against the wrong state.
     Conflict {
@@ -82,7 +93,15 @@ impl From<ImportsError> for ApiError {
     fn from(error: ImportsError) -> Self {
         match error {
             ImportsError::NotFound => ApiError::not_found(),
+            ImportsError::Forbidden { message } => ApiError::forbidden(message),
             ImportsError::InvalidInput { message } => ApiError::invalid_input(message),
+            ImportsError::InvalidField { field, reason } => {
+                droppedneedle_kernel::runtime_config::settings_error::SettingsError::InvalidField {
+                    field,
+                    reason,
+                }
+                .into()
+            }
             ImportsError::Conflict { message } => ApiError::conflict(message),
             ImportsError::ReconnectNeeded => ApiError::new(
                 StatusCode::CONFLICT,

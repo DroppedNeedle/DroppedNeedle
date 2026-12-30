@@ -279,8 +279,9 @@ async fn library_management_placement_read_never_probes() {
 /// changes no artist row; undoing the run gives the row its old name back.
 #[tokio::test]
 async fn an_artist_renamed_by_a_managed_run_keeps_its_row() {
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
     use droppedneedle_library::tags::{TagField, read_fields};
+    use droppedneedle_library::test_support::save_tags;
 
     const ARTIST: &str = "10000000-0000-4000-8000-000000000005";
     let rig = Rig::start("lib-artist-rename").await;
@@ -446,13 +447,25 @@ async fn an_artist_renamed_by_a_managed_run_keeps_its_row() {
 /// is refused there and undone from History.
 #[tokio::test]
 async fn a_managed_change_is_undone_only_by_its_writer_or_an_admin() {
+    use droppedneedle_kernel::runtime_config::sections::FilesystemWatcher;
     use droppedneedle_library::publish::planner::PlanKind;
     use droppedneedle_library::publish::session::PreviewItemInput;
     use droppedneedle_library::tags::read_fields;
 
-    let rig = Rig::start("lib-manage-undo-roles").await;
+    let rig = Rig::start_hooked("lib-manage-undo-roles").await;
     rig.identify.recall_from(ambiguous_from);
     let app = &rig.app;
+    // Keep the live filesystem watcher off so an inotify re-stat cannot race
+    // back-to-back retag() and undo calls under load.
+    app.state()
+        .settings
+        .service()
+        .save(FilesystemWatcher {
+            enabled: false,
+            ..FilesystemWatcher::default()
+        })
+        .await
+        .expect("watcher off");
     let admin_auth = app.login_admin().await;
     let admin = [("authorization", admin_auth.as_str())];
     let mut curators = Vec::new();
@@ -1152,8 +1165,9 @@ async fn an_editions_tags_are_written_as_the_folders_profile_says() {
 #[tokio::test]
 async fn a_tagging_script_reads_the_files_values_and_writes_the_label() {
     use droppedneedle_library::management::settings::TAG_FILES_ONLY_PROFILE_ID as PICARD;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
     use droppedneedle_library::tags::{TagField, read_fields};
+    use droppedneedle_library::test_support::save_tags;
 
     let rig = Rig::start("lib-script-reads").await;
     let app = &rig.app;
@@ -1869,7 +1883,8 @@ async fn a_file_moved_by_hand_keeps_its_ids() {
 #[tokio::test]
 async fn long_missing_album_is_not_taken_over() {
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
 
     let rig = Rig::start("lib-no-takeover").await;
     let music = rig.app.config.root_app_dir.join("music");
@@ -2110,10 +2125,7 @@ async fn journal_on_a_removed_root_waits() {
     assert_eq!(recovery.publish_recoveries.len(), 1);
     assert!(recovery.publish_recoveries[0].1.starts_with("Deferred"));
     assert_eq!(
-        library
-            .publishing
-            .held_publish_bundles()
-            .expect("held reads"),
+        library.held_bundles.list().expect("held reads"),
         vec!["bundle-1".to_owned()]
     );
     assert_eq!(
@@ -2133,10 +2145,7 @@ async fn journal_on_a_removed_root_waits() {
         .publish_tick()
         .expect("maintenance retries");
     assert_eq!(
-        library
-            .publishing
-            .held_publish_bundles()
-            .expect("held reads"),
+        library.held_bundles.list().expect("held reads"),
         vec!["bundle-1".to_owned()]
     );
 }
@@ -2214,7 +2223,8 @@ async fn approve_first_candidate(library: &LibrarySetup, identify: &FakeProvider
 #[tokio::test(flavor = "multi_thread")]
 async fn a_removal_after_a_scan_changed_what_was_seen_moves_nothing() {
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
 
     let rig = Rig::start("lib-remove-scanned").await;
     let app = &rig.app;
@@ -2436,8 +2446,9 @@ async fn an_album_removal_names_the_row_it_saw() {
 #[tokio::test]
 async fn undo_restores_values_no_new_edit_could_write() {
     use droppedneedle_library::publish::planner::PlanKind;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
     use droppedneedle_library::tags::{TagField, read_fields};
+    use droppedneedle_library::test_support::save_tags;
 
     let (scratch, library, music) = bare_library("lib-undo-raw").await;
     let file = plant(&music, "album/01.flac", "management_full.flac");
@@ -2680,7 +2691,8 @@ async fn each_track_is_measured_once_until_its_file_changes() {
     use droppedneedle_library::loudness::{Pace, Sweep, TrackLevels};
     use droppedneedle_library::publish::planner::PlanKind;
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
 
     let (scratch, library, music) = bare_library("lib-loudness").await;
     plant(&music, "One/LP/01.flac", "flac_full_01.flac");
@@ -2708,14 +2720,21 @@ async fn each_track_is_measured_once_until_its_file_changes() {
             .expect("pass runs")
     };
     let levels = |id: &str| library.loudness.levels(id).expect("levels read");
-    // The fixtures are digital silence: measured, they have a peak of 0 and
-    // no gain.
+    use droppedneedle_library::loudness::LoudnessSource;
+    use droppedneedle_library::tags::forensics::{FlacMd5Status, TranscodeVerdict};
+    // The fixtures are digital silence: measured, they have a peak of 0,
+    // verified FLAC MD5, inconclusive spectral cutoff, and flat waveform.
     let measured = TrackLevels {
         track_gain_db: None,
         track_peak: Some(0.0),
         album_gain_db: None,
         album_peak: Some(0.0),
         edges: None,
+        flac_md5_status: Some(FlacMd5Status::Pass),
+        transcode_verdict: Some(TranscodeVerdict::Inconclusive),
+        waveform_peaks: Some(vec![0u8; 80]),
+        loudness_source: Some(LoudnessSource::Measured),
+        ..TrackLevels::default()
     };
 
     assert_eq!(
@@ -2726,7 +2745,7 @@ async fn each_track_is_measured_once_until_its_file_changes() {
     assert_eq!(levels("no-such-track"), None);
     let first = pass();
     assert_eq!((first.decoded, first.kept, first.finished), (2, 2, true));
-    assert_eq!(levels(&track), Some(measured));
+    assert_eq!(levels(&track), Some(measured.clone()));
     assert_eq!(pass().decoded, 0, "each track is measured once");
 
     approve_first_candidate(&library, &scratch.identify, &album).await;
@@ -2747,7 +2766,7 @@ async fn each_track_is_measured_once_until_its_file_changes() {
     );
     assert_eq!(
         levels(&track),
-        Some(measured),
+        Some(measured.clone()),
         "a move keeps the measurement"
     );
     assert_eq!(pass().decoded, 0, "a move leaves nothing to measure");
@@ -2766,6 +2785,7 @@ async fn each_track_is_measured_once_until_its_file_changes() {
         Some(TrackLevels {
             track_gain_db: Some(-3.0),
             track_peak: Some(0.5),
+            loudness_source: Some(LoudnessSource::Tags),
             ..TrackLevels::default()
         }),
         "a changed file is answered from its tags until it is measured again"
@@ -2911,10 +2931,14 @@ async fn sound_edges_are_served_and_old_measurements_are_measured_again() {
     assert_eq!(
         levels(),
         TrackLevels {
-            edges: None,
-            ..measured
+            track_gain_db: measured.track_gain_db,
+            track_peak: measured.track_peak,
+            album_gain_db: measured.album_gain_db,
+            album_peak: measured.album_peak,
+            loudness_source: measured.loudness_source,
+            ..TrackLevels::default()
         },
-        "an old measurement keeps its levelling numbers and serves no edges"
+        "an old v1 measurement keeps its levelling numbers and serves no edges or v3 forensics"
     );
     let again = pass();
     assert_eq!(
@@ -2990,10 +3014,11 @@ async fn a_failed_measure_again_keeps_the_old_measurement() {
     assert_eq!(pass().decoded, 1, "measured again for the version");
     assert_eq!(levels(), measured, "the old numbers stay");
     assert_eq!(
-        db.query_i64(
+        db.query_i64(&format!(
             "SELECT COUNT(*) FROM library_loudness_measurements \
-             WHERE measure_version = 2 AND outcome = 'measured'"
-        )
+             WHERE measure_version = {} AND outcome = 'measured'",
+            droppedneedle_library::loudness::MEASURE_VERSION
+        ))
         .expect("count reads"),
         1,
         "the row takes the new version"
@@ -3078,7 +3103,8 @@ async fn each_track_is_analysed_once_when_sound_analysis_is_on() {
     use droppedneedle_library::scan::{ScanKind, ScanRequest, ScanTrigger};
     use droppedneedle_library::sound::{Pace, SoundOutcome, SoundWaitReason, Sweep};
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
 
     let (_scratch, library, music) = bare_library("lib-sound").await;
     // Tagged, so a file moved by hand continues its track.
@@ -3745,9 +3771,10 @@ async fn library_contribution_seed_callback_verify_links_album() {
             "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
              path_hash, file_size_bytes, file_mtime_ns, stat_revision, tag_revision, title, \
              title_folded, artist_name, album_title, album_title_folded, track_number, \
-             duration_seconds, file_format, ingest_source, imported_at, membership_source) \
+             duration_seconds, duration_measured, file_format, ingest_source, imported_at, \
+             membership_source) \
              VALUES (?1, 'album-1', 'music', ?2, ?2, ?1, 1, 1, ?1, ?1, ?3, lower(?3), \
-             'Test Artist', 'Test Album', 'test album', ?4, 200.0, 'flac', 'scan', 1, \
+             'Test Artist', 'Test Album', 'test album', ?4, 200.0, 1, 'flac', 'scan', 1, \
              'automatic')",
             rusqlite::params![id, format!("album/{id}.flac"), title, number],
         )
@@ -3805,15 +3832,11 @@ async fn library_contribution_seed_callback_verify_links_album() {
     assert_eq!(status, StatusCode::OK, "{checked}");
     assert_eq!(checked["state"], json!("ready"));
 
-    let origin = [
-        ("authorization", auth.as_str()),
-        ("origin", "https://music.example"),
-    ];
     let (status, seed) = app
         .call(
             "POST",
             &format!("/api/v3/library/contributions/{id}/musicbrainz/seed"),
-            &origin,
+            &headers,
             Some(json!({"expected_row_revision": checked["row_revision"]})),
         )
         .await;
@@ -3827,9 +3850,7 @@ async fn library_contribution_seed_callback_verify_links_album() {
         .expect("redirect uri")
         .to_owned();
     let token = redirect
-        .strip_prefix(
-            "https://music.example/api/v3/library/contributions/musicbrainz/callback?token=",
-        )
+        .strip_prefix("http://test.local/api/v3/library/contributions/musicbrainz/callback?token=")
         .expect("callback points at this server")
         .to_owned();
 
@@ -4175,7 +4196,8 @@ async fn library_journey_undo_automatic_edition() {
     assert_eq!(before.0, "unmatched:AUTOMATIC_EDITION_UNDONE");
     {
         use droppedneedle_library::tags::TagField;
-        use droppedneedle_library::tags::save::{TagEdit, save_tags};
+        use droppedneedle_library::tags::save::TagEdit;
+        use droppedneedle_library::test_support::save_tags;
         save_tags(
             &music.join("album-r/01.flac"),
             &[TagEdit::verbatim(
@@ -4194,7 +4216,21 @@ async fn library_journey_undo_automatic_edition() {
         )
         .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    rig.identified(&album, 1).await;
+    let run_id = body["run_id"].as_str().expect("rescan run id").to_owned();
+    app.until("the rescan ends", || async {
+        let ended: i64 = app
+            .db()
+            .query_row(
+                "SELECT COUNT(*) FROM library_scan_runs WHERE id = ?1 \
+                 AND terminal_at IS NOT NULL AND next_end_pass IS NULL",
+                [&run_id],
+                |row| row.get(0),
+            )
+            .expect("runs read");
+        (ended == 1).then_some(())
+    })
+    .await;
+    rig.identified(&album, 0).await;
     assert!(rig.identify_store.album_identity(&album).unwrap().is_none());
     assert_eq!(flag_and_reviews(), before, "flag and reviews as they were");
     assert_eq!(recalls.load(std::sync::atomic::Ordering::SeqCst), 0);
@@ -4518,7 +4554,8 @@ async fn artist_duplicate_groups_list_open_and_dismiss() {
 /// MusicBrainz artist id when given, on both sides, and no release ids.
 fn tag_artist(file: &Path, album: &str, name: &str, sort: Option<&str>, id: Option<&str>) {
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
     let one = |value: &str| vec![value.to_owned()];
     let maybe = |value: Option<&str>| value.map(one).unwrap_or_default();
     let edits = vec![
@@ -4816,5 +4853,275 @@ async fn an_undone_artist_join_splits_and_stays_split() {
     let (status, body) = app.call("POST", &undo, &headers, None).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["error"]["code"], "ARTIST_JOIN_UNDONE", "{body}");
+    rig.stop().await;
+}
+
+/// Handing back a chosen edition clears any stale `CHOSEN_EDITION_*` match
+/// state (restorable via Undo) and gates the automatic retry lookup on
+/// `retry_gate`: `LocalMetadata` and `Excluded` albums still succeed in
+/// releasing the manual pin while queueing zero MB identify jobs, whereas
+/// `Automatic` albums clear the flag and enqueue a manual retry.
+#[tokio::test]
+async fn hand_back_clears_chosen_flag_and_respects_retry_gate() {
+    let rig = Rig::start("lib-hand-back-gate").await;
+    let app = &rig.app;
+    let auth = app.login_admin().await;
+    let headers = [("authorization", auth.as_str())];
+    let music = app.config.root_app_dir.join("music");
+    plant(&music, "album-local/01.flac", "flac_full_01.flac");
+    plant(&music, "album-excl/01.flac", "flac_full_02.flac");
+    plant(&music, "album-auto/01.flac", "management_full.flac");
+
+    rig.hold_identification().await;
+    app.add_library_folder("music", &music).await;
+
+    let album_for = |rel: &str| {
+        let track_id = rig
+            .scan_store
+            .track_at("music", rel)
+            .unwrap()
+            .expect("track indexed");
+        let conn = app.db();
+        conn.query_row(
+            "SELECT local_album_id FROM local_tracks WHERE id = ?1",
+            [&track_id],
+            |row| row.get::<_, String>(0),
+        )
+        .expect("album id")
+    };
+    let album_local = album_for("album-local/01.flac");
+    let album_excl = album_for("album-excl/01.flac");
+    let album_auto = album_for("album-auto/01.flac");
+    assert_ne!(album_local, album_excl);
+    assert_ne!(album_local, album_auto);
+
+    let seed_pinned_with_flag = |album_id: &str, policy: &str| {
+        let conn =
+            droppedneedle_kernel::db::open_connection(&app.config.library_db_path).expect("rw db");
+        conn.execute_batch(&format!(
+            "DELETE FROM library_identify_jobs WHERE local_album_id = '{album_id}'; \
+             UPDATE local_tracks SET applied_policy = '{policy}' WHERE local_album_id = '{album_id}'; \
+             DELETE FROM local_album_external_identities WHERE local_album_id = '{album_id}'; \
+             INSERT INTO local_album_external_identities (local_album_id, provider, \
+              release_group_mbid, release_mbid, decision_source, selected_at, row_revision) \
+              VALUES ('{album_id}', 'musicbrainz', '11111111-1111-4111-8111-111111111111', \
+              '22222222-2222-4222-8222-222222222222', 'manual', 1000, 3); \
+             INSERT OR REPLACE INTO library_album_match_state \
+              (local_album_id, state, reason_code, release_mbid, candidates_json, updated_at) \
+              VALUES ('{album_id}', 'unmatched', 'CHOSEN_EDITION_FITS_NO_FILE', \
+              '22222222-2222-4222-8222-222222222222', '[]', 1000);"
+        ))
+        .expect("seed pinned album");
+    };
+
+    seed_pinned_with_flag(&album_local, "local_metadata");
+    seed_pinned_with_flag(&album_excl, "excluded");
+    seed_pinned_with_flag(&album_auto, "automatic");
+
+    let flag_of = |album_id: &str| -> Option<String> {
+        let conn = app.db();
+        conn.query_row(
+            "SELECT reason_code FROM library_album_match_state WHERE local_album_id = ?1",
+            [album_id],
+            |row| row.get(0),
+        )
+        .ok()
+    };
+    let jobs_of = |album_id: &str| -> i64 {
+        let conn = app.db();
+        conn.query_row(
+            "SELECT COUNT(*) FROM library_identify_jobs WHERE local_album_id = ?1",
+            [album_id],
+            |row| row.get(0),
+        )
+        .expect("jobs count")
+    };
+    let source_of = |album_id: &str| -> Option<String> {
+        let conn = app.db();
+        conn.query_row(
+            "SELECT decision_source FROM local_album_external_identities \
+             WHERE local_album_id = ?1 AND provider = 'musicbrainz'",
+            [album_id],
+            |row| row.get(0),
+        )
+        .ok()
+    };
+
+    // 1. LocalMetadata: hand-back succeeds, clears CHOSEN_EDITION_FITS_NO_FILE,
+    //    drops pin to automatic, queues 0 MB jobs; undo restores pin + flag.
+    let (status, body) = app
+        .call(
+            "DELETE",
+            &format!("/api/v3/library/albums/{album_local}/edition?expected_identity_revision=3"),
+            &headers,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "local_metadata hand-back: {body}");
+    assert_eq!(source_of(&album_local).as_deref(), Some("automatic"));
+    assert_eq!(
+        flag_of(&album_local),
+        None,
+        "hand-back must clear CHOSEN_EDITION_FITS_NO_FILE"
+    );
+    assert_eq!(
+        jobs_of(&album_local),
+        0,
+        "LocalMetadata hand-back must not queue MB retry"
+    );
+
+    let rev_after: i64 = app
+        .db()
+        .query_row(
+            "SELECT row_revision FROM local_album_external_identities \
+             WHERE local_album_id = ?1 AND provider = 'musicbrainz'",
+            [&album_local],
+            |row| row.get(0),
+        )
+        .expect("identity rev");
+    let (status, body) = app
+        .call(
+            "POST",
+            &format!("/api/v3/library/albums/{album_local}/edition/undo"),
+            &headers,
+            Some(json!({ "expected_identity_revision": rev_after })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "undo restores pin + flag: {body}");
+    assert_eq!(source_of(&album_local).as_deref(), Some("manual"));
+    assert_eq!(
+        flag_of(&album_local).as_deref(),
+        Some("CHOSEN_EDITION_FITS_NO_FILE"),
+        "choice::undo must restore CHOSEN_EDITION_FITS_NO_FILE"
+    );
+
+    // 2. Excluded: hand-back succeeds, clears flag, queues 0 MB jobs.
+    let (status, body) = app
+        .call(
+            "DELETE",
+            &format!("/api/v3/library/albums/{album_excl}/edition?expected_identity_revision=3"),
+            &headers,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "excluded hand-back: {body}");
+    assert_eq!(source_of(&album_excl).as_deref(), Some("automatic"));
+    assert_eq!(flag_of(&album_excl), None);
+    assert_eq!(
+        jobs_of(&album_excl),
+        0,
+        "Excluded hand-back must not queue MB retry"
+    );
+
+    // 3. Automatic: hand-back succeeds, clears flag, AND queues a manual retry job.
+    let (status, body) = app
+        .call(
+            "DELETE",
+            &format!("/api/v3/library/albums/{album_auto}/edition?expected_identity_revision=3"),
+            &headers,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "automatic hand-back: {body}");
+    assert_eq!(source_of(&album_auto).as_deref(), Some("automatic"));
+    assert_eq!(flag_of(&album_auto), None);
+    assert_eq!(
+        jobs_of(&album_auto),
+        1,
+        "Automatic hand-back must queue retry job"
+    );
+
+    rig.stop().await;
+}
+
+/// An automatic-edition undo remains live after an unrelated edit bumps
+/// `local_albums.row_revision`: `live_automatic_edition_undo` reports the
+/// current album revision, a stale `expected_album_revision` still returns
+/// 409 `STALE_REVISION`, and the current album revision succeeds.
+#[tokio::test]
+async fn undo_automatic_survives_unrelated_album_revision_bump() {
+    use droppedneedle_library::edition::decisions::live_automatic_edition_undo;
+
+    let rig = Rig::start("lib-undo-auto-rev-bump").await;
+    let app = &rig.app;
+    let auth = app.login_admin().await;
+    let headers = [("authorization", auth.as_str())];
+    let music = app.config.root_app_dir.join("music");
+    plant(&music, "album-u/01.flac", "flac_full_01.flac");
+    plant(&music, "album-u/02.flac", "flac_full_02.flac");
+
+    rig.hold_identification().await;
+    app.add_library_folder("music", &music).await;
+    let track_id = rig
+        .scan_store
+        .track_at("music", "album-u/01.flac")
+        .unwrap()
+        .expect("track indexed");
+    let album = track_album(app, &headers, &track_id).await;
+    let release = tagged_release(&rig.identify_store, &album);
+    rig.identify.set_recall(RecallResult {
+        releases: vec![release],
+        ..RecallResult::default()
+    });
+    rig.release_identification();
+    rig.identified(&album, 1).await;
+
+    let (orig_album_rev, identity_rev) = live_automatic_edition_undo(&app.db(), &album)
+        .expect("undo reads")
+        .expect("undo live before unrelated edit");
+
+    // Simulate an unrelated album edit (e.g. grouping lock toggle / metadata edit)
+    // bumping `local_albums.row_revision`.
+    app.seed_with(
+        "UPDATE local_albums SET grouping_locked = 1, row_revision = row_revision + 1 \
+         WHERE id = ?1",
+        rusqlite::params![&album],
+    )
+    .await;
+    let bumped_album_rev = orig_album_rev + 1;
+
+    let live_after = live_automatic_edition_undo(&app.db(), &album).expect("undo reads");
+    assert_eq!(
+        live_after,
+        Some((bumped_album_rev, identity_rev)),
+        "live_automatic_edition_undo must return the current album row_revision after unrelated edit"
+    );
+
+    let undo = format!("/api/v3/library/albums/{album}/undo-automatic-edition");
+    // Stale album revision is still rejected with 409 STALE_REVISION.
+    let (status, body) = app
+        .call(
+            "POST",
+            &undo,
+            &headers,
+            Some(json!({
+                "expected_album_revision": orig_album_rev,
+                "expected_identity_revision": identity_rev,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "stale album rev: {body}");
+    assert_eq!(body["error"]["code"], json!("STALE_REVISION"));
+
+    // Current bumped album revision succeeds.
+    let (status, body) = app
+        .call(
+            "POST",
+            &undo,
+            &headers,
+            Some(json!({
+                "expected_album_revision": bumped_album_rev,
+                "expected_identity_revision": identity_rev,
+            })),
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "bumped album rev must succeed: {body}"
+    );
+    assert_eq!(body["outcome"], json!("cleared_to_review"));
+    assert!(rig.identify_store.album_identity(&album).unwrap().is_none());
+
     rig.stop().await;
 }

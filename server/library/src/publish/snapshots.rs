@@ -331,7 +331,9 @@ impl<'a> SnapshotStore<'a> {
         &self,
         bundle_id: &str,
     ) -> Result<Vec<(String, String, String, i64)>, PublishError> {
-        let mut stmt = self.conn.prepare(crate::publish::sql::BUNDLE.text())?;
+        let mut stmt = self
+            .conn
+            .prepare_cached(crate::publish::sql::BUNDLE.text())?;
         let rows = stmt.query_map(rusqlite::params![bundle_id], |row| {
             let row = sql::BundleSnapshot::read(row)?;
             Ok((row.id, row.track_id, row.blob_sha256, row.expiry_day))

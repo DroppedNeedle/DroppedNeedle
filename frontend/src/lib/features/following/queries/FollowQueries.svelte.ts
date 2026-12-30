@@ -2,7 +2,6 @@ import { v3 } from '$lib/api/v3/endpoint';
 import { api } from '$lib/api/client';
 import { createQuery } from '@tanstack/svelte-query';
 import { authStore } from '$lib/stores/authStore.svelte';
-import { STALE_SLOW } from '$lib/queries/staleTime';
 import { FollowQueryKeyFactory } from './FollowQueryKeyFactory';
 import { toFollowStatus, toFollowedArtist, toNewRelease } from './FollowAdapters';
 import type { NewReleasesResponse } from './types';
@@ -34,30 +33,42 @@ export const getFollowedArtistsQuery = () =>
 		}
 	}));
 
-// The release log: the last `days` days of releases from followed artists,
-// owned albums flagged (or hidden when includeOwned is false).
+// The release log: the last `days` days of releases from followed artists
+// (`window = 'recent'`), or strictly future releases soonest-first
+// (`window = 'upcoming'`). Owned albums are flagged (or hidden when
+// includeOwned is false).
 export const getRecentReleasesQuery = (
 	getDays: Getter<number>,
 	getLimit: Getter<number>,
-	getIncludeOwned: Getter<boolean> = () => true
+	getIncludeOwned: Getter<boolean> = () => true,
+	getWindow: Getter<'recent' | 'upcoming'> = () => 'recent'
 ) =>
-	createQuery(() => ({
-		queryKey: FollowQueryKeyFactory.recentReleases(
-			authStore.user?.id,
-			getDays(),
-			getLimit(),
-			getIncludeOwned()
-		),
-		queryFn: async ({ signal }): Promise<NewReleasesResponse> => {
-			const data = await api.v3.GET(
-				v3('/api/v3/following/new-releases/recent', {
-					query: { days: getDays(), limit: getLimit(), include_owned: getIncludeOwned() }
-				}),
-				{ signal }
-			);
-			return { items: data.items.map(toNewRelease), total: data.total };
-		}
-	}));
+	createQuery(() => {
+		const window = getWindow();
+		const days = window === 'upcoming' ? 30 : getDays();
+		return {
+			queryKey: FollowQueryKeyFactory.recentReleases(
+				authStore.user?.id,
+				days,
+				getLimit(),
+				getIncludeOwned(),
+				window
+			),
+			queryFn: async ({ signal }): Promise<NewReleasesResponse> => {
+				const data = await api.v3.GET(
+					v3('/api/v3/following/new-releases/recent', {
+						query: {
+							...(window === 'upcoming' ? { window } : { days }),
+							limit: getLimit(),
+							include_owned: getIncludeOwned()
+						}
+					}),
+					{ signal }
+				);
+				return { items: data.items.map(toNewRelease), total: data.total };
+			}
+		};
+	});
 
 export const getConcertsQuery = () =>
 	createQuery(() => ({
@@ -82,23 +93,7 @@ export const getCitySearchQuery = (getQ: Getter<string>) =>
 		enabled: getQ().trim().length >= 2
 	}));
 
-// drives the concerts half of the sidebar badge pair; SSE `concerts_new` +
-// reconnectEffects + window focus keep it current without an idle poll timer
-export const getUnseenConcertsCountQuery = () =>
-	createQuery(() => ({
-		queryKey: FollowQueryKeyFactory.concertsUnseen(authStore.user?.id),
-		queryFn: ({ signal }) => api.v3.GET(v3('/api/v3/following/concerts/unseen-count'), { signal }),
-		enabled: !!authStore.user?.id,
-		staleTime: STALE_SLOW
-	}));
-
-// drives the sidebar badge; the feed only changes when the daily poller runs,
-// so SSE `auto_download_enqueued` + reconnectEffects + focus refetch are enough
-export const getUnseenNewReleasesCountQuery = () =>
-	createQuery(() => ({
-		queryKey: FollowQueryKeyFactory.newReleasesUnseen(authStore.user?.id),
-		queryFn: ({ signal }) =>
-			api.v3.GET(v3('/api/v3/following/new-releases/unseen-count'), { signal }),
-		enabled: !!authStore.user?.id,
-		staleTime: STALE_SLOW
-	}));
+export {
+	getUnseenConcertsCountQuery,
+	getUnseenNewReleasesCountQuery
+} from './FollowBadgeQueries.svelte';

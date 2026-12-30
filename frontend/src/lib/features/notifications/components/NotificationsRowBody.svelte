@@ -1,11 +1,13 @@
 <!--
 	Expanded body of Profile > Linked accounts > Notifications. Mounted inside
-	<SettingsRow block="my-notifications"> so guardUnsaved associates typed
+	the `my-notifications` SettingsRow so guardUnsaved associates typed
 	drafts with the row (showing the Unsaved chip when folded and protecting
 	against accidental navigation).
 -->
 <script lang="ts">
 	import { RotateCcw, Send } from 'lucide-svelte';
+	import DiscordIcon from '$lib/media/icons/DiscordIcon.svelte';
+	import NtfyIcon from '$lib/media/icons/NtfyIcon.svelte';
 	import { ApiError } from '$lib/api/errors';
 	import {
 		createPatchMyNotificationEventsMutation,
@@ -162,10 +164,7 @@
 				type: 'success'
 			});
 		} catch (error) {
-			toastStore.show({
-				message: fieldMessage(error, "Couldn't re-enable this destination."),
-				type: 'error'
-			});
+			toastStore.fromError(error, "Couldn't re-enable this destination.");
 		} finally {
 			reEnabling = null;
 		}
@@ -176,10 +175,7 @@
 		try {
 			await patchEvents.mutateAsync({ ...data.events, [key]: next });
 		} catch (error) {
-			toastStore.show({
-				message: fieldMessage(error, "Couldn't update event preference."),
-				type: 'error'
-			});
+			toastStore.fromError(error, "Couldn't update event preference.");
 		} finally {
 			const { [key]: _removed, ...rest } = shownEvents;
 			shownEvents = rest;
@@ -216,7 +212,7 @@
 			{#if target.url_display}
 				<span class="font-mono text-xs text-muted">{target.url_display}</span>
 			{/if}
-			<span class="font-mono text-xs text-muted">
+			<span class="font-mono text-xs tabular-nums text-muted">
 				Last sent {formatLastSent(target.last_sent_at)}
 			</span>
 			{#if !target.enabled && allowReEnable}
@@ -249,7 +245,10 @@
 
 	<div class="dn-my-notify__section">
 		<div class="flex flex-wrap items-baseline justify-between gap-2">
-			<p class="dn-set-kicker">ntfy</p>
+			<p class="dn-set-kicker inline-flex items-center gap-1.5">
+				<NtfyIcon class="size-3.5 shrink-0" />
+				ntfy
+			</p>
 			{#if data.ntfy_server_host}
 				<span class="font-mono text-xs text-muted">{data.ntfy_server_host}</span>
 			{/if}
@@ -280,7 +279,7 @@
 		{:else}
 			{@render healthLine(data.ntfy, 'ntfy', true)}
 			<div class="dn-my-notify__input-row">
-				<div class="min-w-0 flex-1">
+				<div class="dn-my-notify__field">
 					<TextField
 						label="ntfy topic"
 						mono
@@ -322,10 +321,13 @@
 	</div>
 
 	<div class="dn-my-notify__section">
-		<p class="dn-set-kicker">Discord</p>
+		<p class="dn-set-kicker inline-flex items-center gap-1.5">
+			<DiscordIcon class="size-3.5 shrink-0" />
+			Discord
+		</p>
 		{@render healthLine(data.discord, 'discord', true)}
 		<div class="dn-my-notify__input-row">
-			<div class="min-w-0 flex-1">
+			<div class="dn-my-notify__field">
 				<SecretField
 					label="Discord webhook URL"
 					placeholder={data.discord.configured
@@ -405,18 +407,19 @@
 		<p class="dn-set-kicker">Events</p>
 		{#if !data.has_targets}
 			<p class="text-sm text-muted">Add ntfy or Discord above first.</p>
+		{:else}
+			{#each EVENT_ITEMS as item (item.key)}
+				<ToggleRow
+					label={item.label}
+					description={item.description}
+					disabled={patchEvents.isPending}
+					bind:checked={
+						() => shownEvents[item.key] ?? data.events[item.key],
+						(next: boolean) => handleToggleEvent(item.key, next)
+					}
+				/>
+			{/each}
 		{/if}
-		{#each EVENT_ITEMS as item (item.key)}
-			<ToggleRow
-				label={item.label}
-				description={item.description}
-				disabled={!data.has_targets || patchEvents.isPending}
-				bind:checked={
-					() => shownEvents[item.key] ?? data.events[item.key],
-					(next: boolean) => handleToggleEvent(item.key, next)
-				}
-			/>
-		{/each}
 	</div>
 </div>
 
@@ -438,6 +441,10 @@
 		flex-wrap: wrap;
 		align-items: flex-end;
 		gap: 0.5rem;
+	}
+	.dn-my-notify__field {
+		flex: 1 1 14rem;
+		min-width: min(14rem, 100%);
 	}
 	.dn-my-notify__btns {
 		display: flex;

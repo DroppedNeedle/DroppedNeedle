@@ -126,6 +126,8 @@ pub enum Outcome {
     NeedsLink(ListenSource),
     /// It is built from the person's tastes, which are not worked out yet.
     NeedsTaste,
+    /// Its background job is currently queued or running.
+    Building,
     /// It was built from ListenBrainz rows kept since this time (unix
     /// seconds), whose daily read has missed since.
     Dated(i64),
@@ -402,6 +404,8 @@ impl Builder<'_> {
                 Some(Outcome::Built)
             } else if def.key == SectionKey::DailyMixes && self.mixes_need_taste(user_id).await {
                 Some(Outcome::NeedsTaste)
+            } else if def.key == SectionKey::DailyMixes && self.mixes_building(user_id).await {
+                Some(Outcome::Building)
             } else {
                 match self.missing_link(def, &user, lb_user.as_deref()) {
                     Some(Some(service)) => Some(Outcome::NeedsLink(service)),
@@ -589,6 +593,17 @@ impl Builder<'_> {
         }
     }
 
+    /// Whether the Daily Mixes job is queued or running for the person.
+    async fn mixes_building(&self, user_id: &str) -> bool {
+        match mixes::store::job_pending(self.queue_db.db(), user_id).await {
+            Ok(pending) => pending,
+            Err(error) => {
+                tracing::warn!(%error, "mix job state unreadable for the mixes' state");
+                false
+            }
+        }
+    }
+
     /// One radio shelf per seed artist: albums from similar artists, picked
     /// round-robin with at most two per artist.
     async fn radio_sections(
@@ -642,7 +657,6 @@ impl Builder<'_> {
                     items,
                     source: Some(source),
                     fallback_message: None,
-                    connect_service: None,
                     radio_seed_type: Some(RadioSeedKind::Artist),
                     radio_seed_id: Some(seed_mbid),
                 };

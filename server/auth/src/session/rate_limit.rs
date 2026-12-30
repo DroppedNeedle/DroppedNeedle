@@ -220,6 +220,12 @@ pub enum PathMatch {
     Exact(&'static str),
     /// The path is this one or continues it after a `/`.
     Prefix(&'static str),
+    /// The path starts with `prefix`, ends with `suffix`, and has one non-empty
+    /// path segment (no `/`) between them.
+    SegmentSuffix {
+        prefix: &'static str,
+        suffix: &'static str,
+    },
 }
 
 impl PathMatch {
@@ -229,6 +235,10 @@ impl PathMatch {
             Self::Prefix(prefix) => path
                 .strip_prefix(prefix)
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('/')),
+            Self::SegmentSuffix { prefix, suffix } => path
+                .strip_prefix(prefix)
+                .and_then(|rest| rest.strip_suffix(suffix))
+                .is_some_and(|seg| !seg.is_empty() && !seg.contains('/')),
         }
     }
 }
@@ -247,6 +257,8 @@ pub const LOGIN_USERNAME_CLASS: RateClass = class("login-username", 10.0, 50);
 pub const AUTH_FAILURE_CLASS: RateClass = class("auth-failure", 1.0, 20);
 /// Outbound notification test sends (user, admin target, and settings ntfy probe).
 pub const NOTIFICATIONS_TEST_CLASS: RateClass = class("notifications-test", 1.0 / 15.0, 2);
+/// Cover and library artwork images (scroll grids burst many images at once).
+pub const COVERS_CLASS: RateClass = class("covers", 30.0, 120);
 
 const fn class(name: &'static str, rate_per_sec: f64, capacity: u32) -> RateClass {
     RateClass {
@@ -316,9 +328,20 @@ pub const RATE_CLASSES: &[(PathMatch, RateClass)] = &[
         PathMatch::Prefix("/api/v3/discover"),
         class("discover", 10.0, 20),
     ),
+    (PathMatch::Prefix("/api/v3/covers"), COVERS_CLASS),
     (
-        PathMatch::Prefix("/api/v3/covers"),
-        class("covers", 30.0, 120),
+        PathMatch::SegmentSuffix {
+            prefix: "/api/v3/library/albums/",
+            suffix: "/artwork",
+        },
+        COVERS_CLASS,
+    ),
+    (
+        PathMatch::SegmentSuffix {
+            prefix: "/api/v3/library/artists/",
+            suffix: "/artwork",
+        },
+        COVERS_CLASS,
     ),
     (
         PathMatch::Prefix("/api/v3/stream"),
@@ -804,6 +827,30 @@ mod tests {
             "/api/v3/admin/notifications/0194-abc",
         ] {
             assert_eq!(classify(normal).name, DEFAULT_CLASS.name, "{normal}");
+        }
+    }
+
+    #[test]
+    fn library_artwork_routes_classify_as_covers() {
+        for path in [
+            "/api/v3/covers/release-group/abc",
+            "/api/v3/library/albums/abc/artwork",
+            "/api/v3/library/artists/xyz/artwork",
+        ] {
+            let found = classify(path);
+            assert_eq!(found.name, "covers", "{path}");
+            assert_eq!(found.capacity, 120, "{path}");
+            assert!((found.rate_per_sec - 30.0).abs() < f64::EPSILON, "{path}");
+        }
+        for other in [
+            "/api/v3/library/albums/abc",
+            "/api/v3/library/artists/xyz",
+            "/api/v3/library/albums//artwork",
+            "/api/v3/library/artists//artwork",
+            "/api/v3/library/albums/a/b/artwork",
+            "/api/v3/library/albums/abc/artwork/extra",
+        ] {
+            assert_eq!(classify(other).name, DEFAULT_CLASS.name, "{other}");
         }
     }
 }

@@ -1,5 +1,5 @@
 <!--
-	One plain user's playlist press, or their asks to add albums the server
+	One plain user's playlist press, or their asks to add albums or songs the server
 	holds ("Add from the server"), waiting for approval as one card. Closed
 	it is a row with the first covers, the playlist's name and who asked,
 	and Approve all / Reject all. Opened it lists every waiting album with a
@@ -49,7 +49,9 @@
 					id: item.album_id,
 					albumId: item.album_id,
 					mbid: undefined,
-					title: item.title,
+					title: item.songs
+						? `${item.songs} ${item.songs === 1 ? 'song' : 'songs'} of ${item.title}`
+						: item.title,
 					album_title: null,
 					artist_name: item.artist_name,
 					cover_url: item.cover_url,
@@ -126,7 +128,7 @@
 		<div class="ab-body">
 			<div class="flex min-w-0 items-center gap-2.5">
 				<span class="rq-pill rq-pill--neutral rq-pill--outline">
-					{fromServer ? 'From the server' : 'Playlist'}
+					{'user_id' in card ? 'From the server' : card.source === 'import' ? 'Import' : 'Playlist'}
 				</span>
 				<p class="rq-title">{'name' in card ? card.name : 'Add from the server'}</p>
 			</div>

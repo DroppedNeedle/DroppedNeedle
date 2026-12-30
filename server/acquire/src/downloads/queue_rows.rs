@@ -19,19 +19,21 @@ use super::plan::TaskPlan;
 use super::sql;
 use super::state::TaskStatus;
 use super::store::{DownloadStore, NewTask, StoreError, TaskRow};
+use super::watchdog::RetryPolicy;
 use crate::db::{ms_from_secs_f64 as ms, secs_f64_from_ms};
 use crate::dispatch::DispatchOrigin;
 use crate::edition::EditionMode;
 use crate::held::store::{FileState, HeldRows};
 use crate::reason::Reason;
 use crate::requests::settle::{
-    clear_request_release, land_library_copy, push_asked_events, relink,
+    clear_request_release, copy_is_short, land_library_copy, push_asked_events, relink,
 };
 use crate::requests::waits;
 
-/// Tasks asked about held files per statement while clearing, well under
-/// SQLite's limit on bound values.
-const HELD_CHECK_CHUNK: usize = 500;
+/// Tasks asked about held files or hidden per writer turn while clearing,
+/// well under SQLite's limit on bound values and within the 500-row writer
+/// chunk budget.
+pub(super) const HELD_CHECK_CHUNK: usize = 500;
 
 /// Why a failed task's retries stopped by themselves.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,9 +100,58 @@ pub struct AlbumPurge {
 }
 
 impl DownloadStore<'_> {
+    /// Failed and short task ids of an album made at or before `removed_at`
+    /// (unix seconds), read on the long pool before cancelling them by key.
+    pub fn purge_album_task_ids(
+        &self,
+        release_group_mbid: &str,
+        removed_at: f64,
+    ) -> Result<Vec<String>, StoreError> {
+        let mut stmt = self.conn.prepare_cached(sql::PURGE_ALBUM_TASK_IDS.text())?;
+        let ids = stmt
+            .query_map(params![release_group_mbid, ms(removed_at)], |row| {
+                row.get(0)
+            })?
+            .collect::<Result<Vec<String>, _>>()?;
+        Ok(ids)
+    }
+
+    /// Stop retrying each candidate in `task_ids` that is still failed or
+    /// partial and made at or before `removed_at`, releasing kept files only
+    /// for tasks this call transitioned to `cancelled`.
+    pub fn cancel_purged_tasks(
+        &self,
+        task_ids: &[String],
+        removed_at: f64,
+        now: f64,
+    ) -> Result<usize, StoreError> {
+        if task_ids.is_empty() {
+            return Ok(0);
+        }
+        let now_ms = ms(now);
+        let removed_ms = ms(removed_at);
+        let mut cancelled = Vec::new();
+        {
+            let mut cancel = self
+                .conn
+                .prepare_cached(sql::PURGE_ALBUM_TASK_BY_ID.text())?;
+            for task_id in task_ids {
+                if cancel.execute(params![task_id, now_ms, removed_ms])? > 0 {
+                    cancelled.push(task_id.as_str());
+                }
+            }
+        }
+        // Files kept for "Retry import" go with the tasks that kept them.
+        for task_id in &cancelled {
+            self.release_task_kept(task_id, now)?;
+        }
+        Ok(cancelled.len())
+    }
+
     /// Download-side cleanup after an album left the library at
-    /// `removed_at` (unix seconds): its failed or short tasks stop
-    /// retrying, the held files `gone` names (their copies already
+    /// `removed_at` (unix seconds): its failed or short tasks in `task_ids`
+    /// (pre-read via [`Self::purge_album_task_ids`] and bounded to a single
+    /// chunk) stop retrying, the held files `gone` names (their copies already
     /// removed) are discarded, the entries in `claimed` are given
     /// back, and its blocklist entries go. Only rows made at or before the
     /// removal are touched, so a request made since keeps its own. Live
@@ -112,23 +163,12 @@ impl DownloadStore<'_> {
         &self,
         release_group_mbid: &str,
         removed_at: f64,
+        task_ids: &[String],
         gone: &[i64],
         claimed: &[i64],
         now: f64,
     ) -> Result<AlbumPurge, StoreError> {
-        let cancelled: Vec<String> = self
-            .conn
-            .prepare(sql::PURGE_ALBUM_TASKS.text())?
-            .query_map(
-                params![release_group_mbid, ms(now), ms(removed_at)],
-                |row| row.get(0),
-            )?
-            .collect::<Result<_, _>>()?;
-        // Files kept for "Retry import" go with the tasks that kept them.
-        for task_id in &cancelled {
-            self.release_task_kept(task_id, now)?;
-        }
-        let retries_cancelled = cancelled.len();
+        let retries_cancelled = self.cancel_purged_tasks(task_ids, removed_at, now)?;
         let rows = HeldRows::new(self.conn);
         let now_ms = ms(now);
         let mut held_removed = 0;
@@ -221,6 +261,17 @@ impl DownloadStore<'_> {
                     sql::STOP_WATCH.text(),
                     params![task.release_group_mbid, task.user_id],
                 )?;
+                if task.download_type == "album"
+                    && !matches!(
+                        task.origin,
+                        DispatchOrigin::Upgrade | DispatchOrigin::Edition
+                    )
+                {
+                    self.conn.execute(
+                        sql::NOTE_WATCH_REMOVED.text(),
+                        params![task.release_group_mbid],
+                    )?;
+                }
             }
         }
         Ok(outcome)
@@ -259,10 +310,12 @@ impl DownloadStore<'_> {
         if landed_short {
             return Ok(false);
         }
-        Ok(droppedneedle_library::identity::reads::group_owned(
-            self.conn,
-            task.release_group_mbid.trim(),
-        )?)
+        // A copy holding only some songs of the album is not what it asks for.
+        let group = task.release_group_mbid.trim();
+        Ok(
+            droppedneedle_library::identity::reads::group_owned(self.conn, group)?
+                && !copy_is_short(self.conn, group)?,
+        )
     }
 
     /// Stop the retries of a failed or short task by itself because
@@ -362,27 +415,13 @@ impl DownloadStore<'_> {
         Ok(true)
     }
 
-    /// Hide at `now` the settled tasks Downloads > History shows that will
-    /// not run again, for one owner or, with `None`, for everyone, and
-    /// optionally narrowed to one album (`release_group_mbid`). Answers how
-    /// many were hidden.
-    ///
-    /// Completed, cancelled, partial and failed tasks are hidden, upgrades
-    /// included, except a task waiting on a held file (its own, or for a
-    /// failure its ask's) and a task the retry pass will pick up again
-    /// (listed by [`Self::list_retryable`] under `retry_max` and passing
-    /// `retries`). Nothing is deleted: the rows stay for what reads them as
-    /// memory (copies a landing turned down, the storage quota, the upgrade
-    /// sweep's spacing, the retry pass's newest task per ask), and their
-    /// attempts and kept files are left alone.
-    pub fn clear_history(
+    /// Settled tasks currently shown on the Downloads page for one owner (or
+    /// everyone when `owner` is `None`), optionally narrowed to one album.
+    pub fn shown_settled_task_ids(
         &self,
         owner: Option<&str>,
         release_group_mbid: Option<&str>,
-        retry_max: i64,
-        retries: impl Fn(&TaskRow) -> bool,
-        now: f64,
-    ) -> Result<i64, StoreError> {
+    ) -> Result<Vec<String>, StoreError> {
         let shown: Vec<String> = match release_group_mbid {
             Some(mbid) => self
                 .conn
@@ -395,33 +434,111 @@ impl DownloadStore<'_> {
                 .query_map(params![owner], |row| row.get(0))?
                 .collect::<Result<_, _>>()?,
         };
+        Ok(shown)
+    }
+
+    /// Subset of `task_ids` that will still auto-retry under `policy`,
+    /// checked by primary key without scanning `download_tasks`.
+    fn auto_retrying_in(
+        &self,
+        task_ids: &[String],
+        policy: &RetryPolicy,
+    ) -> Result<HashSet<String>, StoreError> {
+        let retry_max = i64::from(policy.auto_retry_max());
+        if retry_max <= 0 || task_ids.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let ids_json = serde_json::to_string(task_ids)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        let mut stmt = self.conn.prepare_cached(sql::RETRYABLE_IN.text())?;
+        let rows = stmt
+            .query_map(params![ids_json, retry_max], sql::RetryableCandidate::read)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows
+            .into_iter()
+            .filter(|row| {
+                let anchor = row
+                    .completed_at
+                    .map_or_else(|| secs_f64_from_ms(row.updated_at), secs_f64_from_ms);
+                let retries = u32::try_from(row.retry_count.max(0)).unwrap_or(u32::MAX);
+                let outcome = row.outcome_code.as_deref().map(Reason::from_stored);
+                let origin = DispatchOrigin::parse(&row.origin).unwrap_or(DispatchOrigin::User);
+                policy
+                    .next_retry_at(retries, anchor, &row.status, outcome, origin)
+                    .is_some()
+            })
+            .map(|row| row.id)
+            .collect())
+    }
+
+    /// Read-phase candidate selection for Clear history (run on `read_long`
+    /// before taking the writer lane): shown settled tasks for `owner` and
+    /// optional `release_group_mbid`, pre-filtered to drop tasks currently
+    /// waiting on a held file or scheduled to auto-retry under `policy`.
+    pub fn clear_history_candidates(
+        &self,
+        owner: Option<&str>,
+        release_group_mbid: Option<&str>,
+        policy: &RetryPolicy,
+    ) -> Result<Vec<String>, StoreError> {
+        let shown = self.shown_settled_task_ids(owner, release_group_mbid)?;
         if shown.is_empty() {
-            return Ok(0);
+            return Ok(Vec::new());
         }
         let rows = HeldRows::new(self.conn);
         let mut stays = HashSet::new();
         for chunk in shown.chunks(HELD_CHECK_CHUNK) {
             stays.extend(rows.asks_holding(chunk)?);
+            stays.extend(self.auto_retrying_in(chunk, policy)?);
         }
-        if retry_max > 0 {
-            stays.extend(
-                self.list_retryable(retry_max)?
-                    .into_iter()
-                    .filter(|task| retries(task))
-                    .map(|task| task.id),
-            );
+        Ok(shown.into_iter().filter(|id| !stays.contains(id)).collect())
+    }
+
+    /// Write-phase hiding for Clear history: re-checks each candidate in
+    /// `candidates` by primary key against held files and `policy` (catching
+    /// any held file or retry state change between the read phase and this
+    /// write turn) and hides surviving settled tasks at `now` in set-based
+    /// `json_each` batches. Nothing is deleted: `HIDE_TASKS_BATCH` stamps
+    /// `cleared_at` only while `cleared_at IS NULL` and the status is still
+    /// settled.
+    pub fn hide_cleared_candidates(
+        &self,
+        candidates: &[String],
+        policy: &RetryPolicy,
+        now: f64,
+    ) -> Result<i64, StoreError> {
+        if candidates.is_empty() {
+            return Ok(0);
         }
-        let mut hide = self.conn.prepare_cached(sql::HIDE_TASK.text())?;
-        let mut hidden = 0;
-        for task_id in shown.iter().filter(|id| !stays.contains(*id)) {
-            hidden += hide.execute(params![task_id, ms(now)])? as i64;
+        let rows = HeldRows::new(self.conn);
+        let mut stays = HashSet::new();
+        for chunk in candidates.chunks(HELD_CHECK_CHUNK) {
+            stays.extend(rows.asks_holding(chunk)?);
+            stays.extend(self.auto_retrying_in(chunk, policy)?);
+        }
+        let hide_ids: Vec<&str> = candidates
+            .iter()
+            .filter(|id| !stays.contains(*id))
+            .map(String::as_str)
+            .collect();
+        if hide_ids.is_empty() {
+            return Ok(0);
+        }
+        let mut hide = self.conn.prepare_cached(sql::HIDE_TASKS_BATCH.text())?;
+        let now_ms = ms(now);
+        let mut hidden = 0i64;
+        for chunk in hide_ids.chunks(HELD_CHECK_CHUNK) {
+            let ids_json = serde_json::to_string(chunk)
+                .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+            hidden += hide.execute(params![ids_json, now_ms])? as i64;
         }
         Ok(hidden)
     }
 
-    /// Remove every quarantine row in the group of `id` (older rows included),
-    /// so the whole blocked copy may be tried again. Answers false when no row
-    /// with `id` exists.
+    /// Remove every quarantine row in the group of `id` (older rows included)
+    /// and clear matching rejected `download_import_decisions` rows so the
+    /// whole blocked copy may be tried again. Answers false when no row with
+    /// `id` exists.
     pub fn delete_quarantine(&self, id: i64) -> Result<bool, StoreError> {
         let Some(key) = self
             .conn
@@ -434,32 +551,143 @@ impl DownloadStore<'_> {
         else {
             return Ok(false);
         };
-        let removed = if key.group_key.starts_with("row:") {
-            self.conn
-                .execute(sql::DELETE_QUARANTINE_BY_ID.text(), params![id])?
+        let deleted = if key.group_key.starts_with("row:") {
+            let mut stmt = self
+                .conn
+                .prepare_cached(sql::DELETE_QUARANTINE_BY_ID.text())?;
+            stmt.query_map(params![id], sql::DeletedQuarantineRow::read)?
+                .collect::<rusqlite::Result<Vec<_>>>()?
         } else if let Some(rg) = key
             .release_group_mbid
             .as_deref()
             .filter(|value| !value.is_empty())
         {
-            self.conn.execute(
-                sql::DELETE_QUARANTINE_GROUP_BY_RG.text(),
-                params![rg, key.group_key],
-            )?
+            let mut stmt = self
+                .conn
+                .prepare_cached(sql::DELETE_QUARANTINE_GROUP_BY_RG.text())?;
+            stmt.query_map(params![rg, key.group_key], sql::DeletedQuarantineRow::read)?
+                .collect::<rusqlite::Result<Vec<_>>>()?
         } else {
-            self.conn.execute(
-                sql::DELETE_QUARANTINE_GROUP_NO_RG.text(),
-                params![key.group_key],
-            )?
+            let mut stmt = self
+                .conn
+                .prepare_cached(sql::DELETE_QUARANTINE_GROUP_NO_RG.text())?;
+            stmt.query_map(params![key.group_key], sql::DeletedQuarantineRow::read)?
+                .collect::<rusqlite::Result<Vec<_>>>()?
         };
-        Ok(removed > 0)
+        if !deleted.is_empty() {
+            self.clear_rejected_decisions_for(&deleted)?;
+        }
+        Ok(!deleted.is_empty())
     }
 
-    /// Remove every quarantine entry, so every blocked release may be
-    /// tried again. Answers the entries removed.
+    /// Remove every quarantine entry and clear matching rejected
+    /// `download_import_decisions` rows so every blocked release may be tried
+    /// again. Answers the quarantine entries removed.
     pub fn clear_quarantine(&self) -> Result<i64, StoreError> {
-        let removed = self.conn.execute(sql::CLEAR_QUARANTINE.text(), [])?;
-        Ok(removed as i64)
+        let deleted = {
+            let mut stmt = self.conn.prepare_cached(sql::CLEAR_QUARANTINE.text())?;
+            stmt.query_map([], sql::DeletedQuarantineRow::read)?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        if !deleted.is_empty() {
+            self.clear_rejected_decisions_for(&deleted)?;
+        }
+        Ok(deleted.len() as i64)
+    }
+
+    /// Clear `download_import_decisions` rejection rows whose album and source
+    /// identity match any of `deleted`. Never deletes `download_tasks` rows.
+    fn clear_rejected_decisions_for(
+        &self,
+        deleted: &[sql::DeletedQuarantineRow],
+    ) -> Result<(), StoreError> {
+        use std::collections::{BTreeMap, HashSet};
+
+        use super::quarantine::{
+            canonical_soulseek_identity, failover_identities, soulseek_display,
+        };
+        use super::source_tag::SourceTag;
+        use super::sources::SourceHandle;
+
+        struct AlbumDeleted {
+            identities: HashSet<(String, String)>,
+            soulseek_users: HashSet<String>,
+        }
+
+        let mut by_album: BTreeMap<&str, AlbumDeleted> = BTreeMap::new();
+        for row in deleted {
+            let Some(rg) = row
+                .release_group_mbid
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            else {
+                continue;
+            };
+            let entry = by_album.entry(rg).or_insert_with(|| AlbumDeleted {
+                identities: HashSet::new(),
+                soulseek_users: HashSet::new(),
+            });
+            if SourceTag::Soulseek == row.source {
+                entry.identities.insert((
+                    row.source.clone(),
+                    canonical_soulseek_identity(&row.identity),
+                ));
+                if let (Some(user), _) = soulseek_display(&row.identity) {
+                    entry.soulseek_users.insert(user.to_lowercase());
+                }
+            } else {
+                entry
+                    .identities
+                    .insert((row.source.clone(), row.identity.clone()));
+            }
+        }
+        if by_album.is_empty() {
+            return Ok(());
+        }
+
+        let mut find = self
+            .conn
+            .prepare_cached(sql::REJECTED_DECISIONS_FOR_ALBUM.text())?;
+        let mut drop_decision = self
+            .conn
+            .prepare_cached(sql::DELETE_IMPORT_DECISION_BY_ID.text())?;
+        for (rg, targets) in by_album {
+            let rg_lower = rg.to_ascii_lowercase();
+            let rg_upper = rg.to_ascii_uppercase();
+            let candidates = find
+                .query_map(
+                    params![rg, rg_lower, rg_upper],
+                    sql::RejectedDecisionRow::read,
+                )?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for decision in candidates {
+                let handle = match serde_json::from_str::<SourceHandle>(&decision.handle_json) {
+                    Ok(handle) => handle,
+                    Err(error) => {
+                        tracing::warn!(
+                            decision_id = decision.id,
+                            %error,
+                            "rejected import decision handle did not decode while clearing quarantine"
+                        );
+                        continue;
+                    }
+                };
+                let source = handle.source.to_string();
+                let matches_identity = failover_identities(&handle)
+                    .into_iter()
+                    .any(|identity| targets.identities.contains(&(source.clone(), identity)));
+                let matches_slsk_user = handle.source == SourceTag::Soulseek
+                    && !handle.username.trim().is_empty()
+                    && targets
+                        .soulseek_users
+                        .contains(&handle.username.trim().to_lowercase());
+                if matches_identity || matches_slsk_user {
+                    drop_decision.execute(params![decision.id])?;
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -482,7 +710,6 @@ pub struct TaskExtras {
     pub quality_bit_depth: Option<i64>,
     pub quality_sample_rate: Option<i64>,
     pub advertised_queue_depth: Option<i64>,
-    pub final_path: Option<String>,
     pub wrong_product_verdict_at: Option<f64>,
     pub wrong_product_detail: Option<String>,
 }
@@ -552,7 +779,6 @@ impl QueueTask {
                 quality_bit_depth: row.get("quality_bit_depth")?,
                 quality_sample_rate: row.get("quality_sample_rate")?,
                 advertised_queue_depth: row.get("advertised_queue_depth")?,
-                final_path: row.get("final_path")?,
                 wrong_product_verdict_at: row
                     .get::<_, Option<i64>>("wrong_product_verdict_at")?
                     .map(secs_f64_from_ms),
@@ -753,9 +979,18 @@ impl DownloadStore<'_> {
         // owner-less import-folder ones) for an admin, or the viewer's own.
         let held_count = HeldRows::new(self.conn).count_open(owner, viewer.admin)?;
         let mut stmt = self.conn.prepare_cached(sql::LANDED_ALBUMS.text())?;
-        let landed = stmt
-            .query_map(params![owner], |row| row.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut rows = stmt.query(params![owner])?;
+        let mut seen = std::collections::HashSet::with_capacity(20);
+        let mut landed = Vec::with_capacity(20);
+        while let Some(row) = rows.next()? {
+            let mbid: String = row.get(0)?;
+            if seen.insert(mbid.clone()) {
+                landed.push(mbid);
+                if landed.len() == 20 {
+                    break;
+                }
+            }
+        }
         Ok(ActivitySummary {
             revision: revision.unwrap_or(0),
             active_count,

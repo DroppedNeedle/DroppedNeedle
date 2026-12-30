@@ -9,7 +9,7 @@ use crate::downloads::orphans::{
     ORPHAN_MIN_AGE_SECONDS, OrphanDecision, OrphanEvidence, evaluate_orphan, job_name_parts,
 };
 use crate::downloads::source_tag::SourceTag;
-use crate::downloads::sources::{LeftoverCheck, OrphanOwnership, SourceHandle};
+use crate::downloads::sources::{LeftoverCheck, SourceHandle};
 use crate::landing::confine::{self, DownloadsFolder, Place};
 
 /// Deepest subfolder below a complete-dir root that the orphan sweep enters

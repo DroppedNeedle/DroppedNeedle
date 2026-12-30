@@ -181,6 +181,46 @@ pub struct RotationPinBody {
     pub pinned: bool,
 }
 
+/// Why an owner's enabled playlist sync needs attention on the playlists list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaylistSyncAttentionKind {
+    /// The playlist's sync source is turned off on this server.
+    SourceOff,
+    /// No link, a link that no longer opens, or a credential the source refused.
+    NotLinked,
+    /// Liked Songs without the permission to read them.
+    NeedsReconnect,
+    /// The source no longer has the playlist, or no longer gives its songs.
+    PlaylistGone,
+    /// The source could not be reached, failed, or answered something unreadable.
+    Unavailable,
+    /// The source asked to slow down.
+    RateLimited,
+    /// New songs could not be saved.
+    SaveFailed,
+    /// An admin turned down requests for this playlist.
+    GrantRejected,
+    /// An admin took back requests for this playlist.
+    GrantRevoked,
+    /// The owner's request limit is full.
+    HoldQuota,
+    /// Storage is full.
+    HoldStorage,
+}
+
+/// Summary attention badge for an owner's enabled playlist sync.
+/// Strictly owner-only; omitted when sync is off, healthy, or the caller does
+/// not own the playlist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PlaylistSyncAttention {
+    /// Most pressing reason the sync needs attention.
+    pub kind: PlaylistSyncAttentionKind,
+    /// True when syncing itself stopped (`source_off` or a pass failure),
+    /// false when only requests are held (`grant` or `hold`).
+    pub stopped: bool,
+}
+
 /// Playlist summary for lists and visibility answers.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct PlaylistSummary {
@@ -224,6 +264,10 @@ pub struct PlaylistSummary {
     pub kind: PlaylistKind,
     /// The list on rotation it is, when it is one.
     pub rotation: Option<RotationInfo>,
+    /// Why an enabled sync on this playlist needs attention, when it does.
+    /// Strictly owner-only; omitted for non-owners and healthy/off syncs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_attention: Option<PlaylistSyncAttention>,
 }
 
 /// Full playlist detail: summary fields plus tracks.
@@ -844,17 +888,31 @@ pub struct NewReleaseItem {
     pub local_album_id: Option<String>,
 }
 
+/// Which release-date window the followed-artist release log reads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReleaseWindow {
+    /// Releases already out within the `days` lookback (default).
+    #[default]
+    Recent,
+    /// Strictly future releases (`first_release_date > today`), soonest first.
+    Upcoming,
+}
+
 /// Release log window: `days` 1-365 (default 30), `limit` 1-500
-/// (default 8), `include_owned` (default true).
+/// (default 8), `include_owned` (default true), `window` (`recent` default
+/// or `upcoming`).
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct RecentReleasesQuery {
-    /// Window in days, 1-365 (default 30).
+    /// Window in days, 1-365 (default 30; ignored when `window = upcoming`).
     pub days: Option<u32>,
     /// Most rows returned, 1-500 (default 8).
     pub limit: Option<usize>,
     /// Keep albums the library already holds (default true).
     pub include_owned: Option<bool>,
+    /// `recent` (default) or `upcoming`.
+    pub window: Option<ReleaseWindow>,
 }
 
 /// New-release list answer.

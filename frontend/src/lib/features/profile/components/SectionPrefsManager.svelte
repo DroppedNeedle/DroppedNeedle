@@ -7,7 +7,7 @@
 -->
 <script lang="ts">
 	import { onDestroy } from 'svelte';
-	import { SvelteMap } from 'svelte/reactivity';
+	import { readonlyMap } from '$lib/utils/collections';
 	import { ExternalLink } from 'lucide-svelte';
 	import type {
 		SectionPage,
@@ -33,7 +33,7 @@
 
 	// local working copy so toggles apply instantly; server state re-syncs it
 	let sections = $state<SectionPrefItem[]>([]);
-	let loadedFor = $state('');
+	let loadedFor = '';
 	let saveTimer: ReturnType<typeof setTimeout> | null = null;
 	let saving = $state(false);
 	let savedFlash = $state(false);
@@ -52,7 +52,7 @@
 		// group across the WHOLE list (not consecutive runs): a zone appearing twice
 		// would duplicate the {#each} key and crash the page
 		const grouped: { zone: string; items: SectionPrefItem[] }[] = [];
-		const byZone = new SvelteMap<string, { zone: string; items: SectionPrefItem[] }>();
+		const byZone = readonlyMap<string, { zone: string; items: SectionPrefItem[] }>();
 		for (const s of sections) {
 			let group = byZone.get(s.zone);
 			if (!group) {
@@ -86,8 +86,8 @@
 			savedFlash = true;
 			if (savedFlashTimer) clearTimeout(savedFlashTimer);
 			savedFlashTimer = setTimeout(() => (savedFlash = false), 1500);
-		} catch {
-			toastStore.show({ message: "Couldn't save your section settings", type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't save your section settings");
 			// revert to server truth
 			loadedFor = '';
 			await prefsQuery.refetch();
@@ -137,7 +137,12 @@
 <div class="flex flex-col gap-3">
 	<p class="sr-only" role="status">{saving ? 'Saving' : savedFlash ? 'Saved' : ''}</p>
 	{#if prefsQuery.isLoading && sections.length === 0}
-		<div class="skeleton h-40 w-full rounded-box" aria-label="Loading"></div>
+		<div
+			class="skeleton h-40 w-full rounded-box"
+			role="status"
+			aria-busy="true"
+			aria-label="Loading"
+		></div>
 	{:else if prefsQuery.isError && sections.length === 0}
 		<div class="alert alert-error mt-4">
 			<span>Couldn't load your section settings.</span>
@@ -160,23 +165,25 @@
 					<h3 class="mb-1 px-1 text-xs font-semibold uppercase tracking-widest text-muted">
 						{group.zone}
 					</h3>
-					<div class="divide-y divide-base-content/5 rounded-xl bg-base-100/40">
+					<div class="divide-y divide-line border-t border-line">
 						{#each group.items as section (section.key)}
-							<div class="px-4 py-3 {section.available ? '' : 'opacity-55'}">
-								<ToggleRow
-									label={section.title}
-									description={page === 'sidebar' ? undefined : section.description}
-									bind:checked={() => section.enabled, () => toggleSection(section.key)}
-									disabled={!section.available}
-								/>
+							<div class="py-3">
+								<div class={section.available ? undefined : 'text-muted'}>
+									<ToggleRow
+										label={section.title}
+										description={page === 'sidebar' ? undefined : section.description}
+										bind:checked={() => section.enabled, () => toggleSection(section.key)}
+										disabled={!section.available}
+									/>
+								</div>
 								{#if !section.available && section.turned_off}
 									{@const href = authStore.isAdmin ? settingsFor(section.requires) : null}
 									<p class="mt-1 text-xs text-muted">
 										Turned off.
 										{#if href}
-											<a {href} class="link inline-flex items-center gap-1 text-primary/80">
+											<a {href} class="link link-primary inline-flex items-center gap-1">
 												Settings
-												<ExternalLink class="h-3 w-3" />
+												<ExternalLink class="h-3 w-3" aria-hidden="true" />
 											</a>
 										{/if}
 									</p>
@@ -185,10 +192,10 @@
 									{#if link}
 										<a
 											href={link.href}
-											class="link mt-1 inline-flex items-center gap-1 text-xs text-primary/80"
+											class="link link-primary mt-1 inline-flex items-center gap-1 text-xs"
 										>
 											{link.label}
-											<ExternalLink class="h-3 w-3" />
+											<ExternalLink class="h-3 w-3" aria-hidden="true" />
 										</a>
 									{:else}
 										<p class="mt-1 text-xs text-muted">Ask an admin to set this up.</p>

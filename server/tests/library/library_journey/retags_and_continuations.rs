@@ -9,7 +9,8 @@ use super::helpers::*;
 /// Returns where it is now.
 fn retag_outside(music: &Path, number: usize, title: &str, keep_ids: bool, rename: bool) -> String {
     use droppedneedle_library::tags::TagField;
-    use droppedneedle_library::tags::save::{TagEdit, save_tags};
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::test_support::save_tags;
 
     let from = format!("album/{number:02}.flac");
     let mut edits = vec![TagEdit::verbatim(TagField::Album, vec![title.to_owned()])];
@@ -2040,17 +2041,20 @@ async fn an_import_during_a_scan_is_not_judged_gone() {
         scan_held_while(&library.clone(), &music, move || {
             let done = library
                 .imports
-                .import_download(&DownloadImport {
-                    task_id: "task".to_owned(),
-                    origin: ImportOrigin::Download,
-                    staging: None,
-                    release,
-                    files,
-                    extras: Vec::new(),
-                    actor: None,
-                    holders: Vec::new(),
-                    require_tag_write: false,
-                })
+                .import_download_joined(
+                    &DownloadImport {
+                        task_id: "task".to_owned(),
+                        origin: ImportOrigin::Download,
+                        staging: None,
+                        release,
+                        files,
+                        extras: Vec::new(),
+                        actor: None,
+                        holders: Vec::new(),
+                        require_tag_write: false,
+                    },
+                    None,
+                )
                 .expect("imported");
             *imported.lock().expect("lock") = Some(done);
         })
@@ -2636,17 +2640,20 @@ async fn an_imported_track_takes_the_history_of_the_one_it_replaces() {
             .collect();
         library
             .imports
-            .import_download(&DownloadImport {
-                task_id: task.to_owned(),
-                origin: ImportOrigin::Download,
-                staging: None,
-                release: release.clone(),
-                files,
-                extras: Vec::new(),
-                actor: None,
-                holders: Vec::new(),
-                require_tag_write: false,
-            })
+            .import_download_joined(
+                &DownloadImport {
+                    task_id: task.to_owned(),
+                    origin: ImportOrigin::Download,
+                    staging: None,
+                    release: release.clone(),
+                    files,
+                    extras: Vec::new(),
+                    actor: None,
+                    holders: Vec::new(),
+                    require_tag_write: false,
+                },
+                None,
+            )
             .expect("imported")
     };
     let first = import("task-1", &[0, 1, 2], "flac_full_02.flac");

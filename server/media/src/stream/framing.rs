@@ -83,20 +83,27 @@ pub fn range_header(headers: &HeaderMap) -> Option<&str> {
         .map(|value| value.to_str().unwrap_or(""))
 }
 
-/// The `If-Match` header(s) as text, joining multiple `If-Match` header lines
-/// per RFC 9110 Section 5.3. Any non-ASCII value fails closed to an empty
-/// string, which never matches a strong entity-tag (412).
-pub fn if_match_header(headers: &HeaderMap) -> Option<Cow<'_, str>> {
-    let mut values = headers.get_all(header::IF_MATCH).iter();
+/// Cache policy for direct (untranscoded) authenticated audio responses.
+pub const DIRECT_CACHE_CONTROL: &str = "private, no-cache";
+
+/// Join all values of `name` per RFC 9110 Section 5.3. When `fail_closed_empty`
+/// is true, any non-ASCII value collapses to `Some("")` (failing `If-Match` to
+/// 412); when false, non-ASCII drops the header (preventing false `304`).
+fn joined_header<'a>(
+    headers: &'a HeaderMap,
+    name: header::HeaderName,
+    fail_closed_empty: bool,
+) -> Option<Cow<'a, str>> {
+    let mut values = headers.get_all(name).iter();
     let first = values.next()?;
     let Ok(first_str) = first.to_str() else {
-        return Some(Cow::Borrowed(""));
+        return fail_closed_empty.then_some(Cow::Borrowed(""));
     };
     let Some(second) = values.next() else {
         return Some(Cow::Borrowed(first_str));
     };
     let Ok(second_str) = second.to_str() else {
-        return Some(Cow::Borrowed(""));
+        return fail_closed_empty.then_some(Cow::Borrowed(""));
     };
     let mut joined = String::with_capacity(first_str.len() + 2 + second_str.len());
     joined.push_str(first_str);
@@ -104,12 +111,26 @@ pub fn if_match_header(headers: &HeaderMap) -> Option<Cow<'_, str>> {
     joined.push_str(second_str);
     for value in values {
         let Ok(text) = value.to_str() else {
-            return Some(Cow::Borrowed(""));
+            return fail_closed_empty.then_some(Cow::Borrowed(""));
         };
         joined.push_str(", ");
         joined.push_str(text);
     }
     Some(Cow::Owned(joined))
+}
+
+/// The `If-Match` header(s) as text, joining multiple `If-Match` header lines
+/// per RFC 9110 Section 5.3. Any non-ASCII value fails closed to an empty
+/// string, which never matches a strong entity-tag (412).
+pub fn if_match_header(headers: &HeaderMap) -> Option<Cow<'_, str>> {
+    joined_header(headers, header::IF_MATCH, true)
+}
+
+/// The `If-None-Match` header(s) as text, joining multiple header lines per
+/// RFC 9110 Section 5.3. Any non-ASCII value is ignored so it never falsely
+/// triggers `304 Not Modified`.
+pub fn if_none_match_header(headers: &HeaderMap) -> Option<Cow<'_, str>> {
+    joined_header(headers, header::IF_NONE_MATCH, false)
 }
 
 /// The `If-Range` header as text. Non-ASCII bytes read as an empty string,
@@ -127,16 +148,20 @@ pub struct StreamConditions<'a> {
     pub range: Option<&'a str>,
     /// `If-Match` header(s), joined per RFC 9110 Section 5.3 if present.
     pub if_match: Option<Cow<'a, str>>,
+    /// `If-None-Match` header(s), joined per RFC 9110 Section 5.3 if present.
+    pub if_none_match: Option<Cow<'a, str>>,
     /// `If-Range` header, if present.
     pub if_range: Option<&'a str>,
 }
 
 impl<'a> StreamConditions<'a> {
-    /// Extract `Range`, `If-Match`, and `If-Range` from HTTP request headers.
+    /// Extract `Range`, `If-Match`, `If-None-Match`, and `If-Range` from HTTP
+    /// request headers.
     pub fn from_headers(headers: &'a HeaderMap) -> Self {
         Self {
             range: range_header(headers),
             if_match: if_match_header(headers),
+            if_none_match: if_none_match_header(headers),
             if_range: if_range_header(headers),
         }
     }
@@ -174,19 +199,15 @@ fn is_strong_etag(tag: &str) -> bool {
         && !tag[1..tag.len() - 1].contains('"')
 }
 
-/// Evaluate RFC 9110 Section 13.1.1 `If-Match` using strong comparison.
-/// Returns `true` when the request may proceed, `false` when it must answer 412.
-pub fn if_match_satisfied(header: Option<&str>, current_etag: Option<&str>) -> bool {
-    let Some(raw) = header else {
-        return true;
-    };
-    let trimmed = raw.trim();
-    if trimmed == "*" {
-        return true;
-    }
-    let Some(current) = current_etag.filter(|tag| is_strong_etag(tag)) else {
-        return false;
-    };
+/// Quoted opaque-tag for weak comparison (RFC 9110 Section 8.8.3.2): accepts a
+/// strong `"..."` tag or a weak `W/"..."` tag (exact uppercase `W/` prefix).
+fn opaque_etag(tag: &str) -> Option<&str> {
+    let rest = tag.strip_prefix("W/").unwrap_or(tag);
+    is_strong_etag(rest).then_some(rest)
+}
+
+/// Scan a comma-separated list of entity-tags respecting quoted strings.
+fn any_etag_in_list(trimmed: &str, mut predicate: impl FnMut(&str) -> bool) -> bool {
     let bytes = trimmed.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -208,12 +229,43 @@ pub fn if_match_satisfied(header: Option<&str>, current_etag: Option<&str>) -> b
                 _ => i += 1,
             }
         }
-        let item = trimmed[start..i].trim();
-        if is_strong_etag(item) && item == current {
+        if predicate(trimmed[start..i].trim()) {
             return true;
         }
     }
     false
+}
+
+/// Evaluate RFC 9110 Section 13.1.1 `If-Match` using strong comparison.
+/// Returns `true` when the request may proceed, `false` when it must answer 412.
+pub fn if_match_satisfied(header: Option<&str>, current_etag: Option<&str>) -> bool {
+    let Some(raw) = header else {
+        return true;
+    };
+    let trimmed = raw.trim();
+    if trimmed == "*" {
+        return true;
+    }
+    let Some(current) = current_etag.filter(|tag| is_strong_etag(tag)) else {
+        return false;
+    };
+    any_etag_in_list(trimmed, |item| is_strong_etag(item) && item == current)
+}
+
+/// Evaluate RFC 9110 Section 13.1.2 `If-None-Match` using weak comparison.
+/// Returns `true` when the representation is unmodified (answer `304 Not Modified`).
+pub fn if_none_match_matches(header: Option<&str>, current_etag: Option<&str>) -> bool {
+    let Some(raw) = header else {
+        return false;
+    };
+    let Some(current) = current_etag.and_then(opaque_etag) else {
+        return false;
+    };
+    let trimmed = raw.trim();
+    if trimmed == "*" {
+        return true;
+    }
+    any_etag_in_list(trimmed, |item| opaque_etag(item) == Some(current))
 }
 
 /// Evaluate RFC 9110 Section 13.1.5 `If-Range` using strong comparison.
@@ -278,18 +330,18 @@ pub fn frame(
     media: StreamMedia,
     conditions: StreamConditions<'_>,
     head_only: bool,
-    want_estimate: bool,
+    _want_estimate: bool,
 ) -> Result<Framed, StreamError> {
     let StreamMedia {
         content_type,
         total_len,
         transcoded,
-        estimated_len,
+        estimated_len: _,
         etag,
         body,
         lease,
     } = media;
-    // RFC 9110 Section 13.1.1: evaluate `If-Match` before `Range`/`If-Range`.
+    // RFC 9110 Section 13.1.1: evaluate `If-Match` before `If-None-Match` and `Range`.
     if !if_match_satisfied(conditions.if_match.as_deref(), etag.as_deref()) {
         return Err(StreamError::PreconditionFailed);
     }
@@ -298,28 +350,23 @@ pub fn frame(
         None => chunks,
     };
     let mut headers = HeaderMap::new();
-    headers.insert(header::CONTENT_TYPE, upstream_content_type(&content_type));
     // No Content-Encoding: Firefox would not seek an encoded body. The
     // compression layer leaves every framed answer alone, since each one
     // carries Accept-Ranges.
     if transcoded {
+        headers.insert(header::CONTENT_TYPE, upstream_content_type(&content_type));
         headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("none"));
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        let estimated = estimated_len.filter(|_| want_estimate);
-        if let Some(len) = estimated {
-            headers.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
-        } else if let (true, MediaBody::Bytes(bytes)) = (head_only, &body) {
-            // An in-memory body knows its length: pin it on HEAD so HEAD matches
-            // GET, whose buffered body gets it stamped.
-            headers.insert(header::CONTENT_LENGTH, HeaderValue::from(bytes.len()));
-        }
-        // A live transcode has no known size, so GET without an estimate
-        // carries no Content-Length and streams chunked.
+        // Live transcodes never emit Content-Length (RFC 9110 Section 8.6):
+        // framing as a stream keeps chunked transfer encoding even for canned
+        // test bodies and omits Content-Length on HEAD.
         let body = if head_only {
             FramedBody::Empty
         } else {
             match body {
-                MediaBody::Bytes(bytes) => FramedBody::Bytes(bytes),
+                MediaBody::Bytes(bytes) => FramedBody::Stream(hold(
+                    futures_util::stream::once(async move { Ok(bytes) }).boxed(),
+                )),
                 MediaBody::Chunks(chunks) => FramedBody::Stream(hold(chunks)),
                 MediaBody::OpenFile(file) => {
                     FramedBody::Stream(hold(open_file_range(file, 0, total_len)))
@@ -334,6 +381,29 @@ pub fn frame(
             body,
         });
     }
+    // RFC 9110 Section 13.1.2: weak-compare `If-None-Match` on non-ranged direct
+    // requests; release the lease immediately and omit entity framing headers.
+    if conditions.range.is_none()
+        && if_none_match_matches(conditions.if_none_match.as_deref(), etag.as_deref())
+    {
+        drop(hold);
+        drop(body);
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static(DIRECT_CACHE_CONTROL),
+        );
+        if let Some(ref tag) = etag
+            && let Ok(value) = HeaderValue::from_str(tag)
+        {
+            headers.insert(header::ETAG, value);
+        }
+        return Ok(Framed {
+            status: StatusCode::NOT_MODIFIED,
+            headers,
+            body: FramedBody::Empty,
+        });
+    }
+    headers.insert(header::CONTENT_TYPE, upstream_content_type(&content_type));
     // RFC 9110 Section 13.1.5: an `If-Range` mismatch ignores `Range` and
     // returns the full 200 representation even if `Range` would be 416.
     let effective_range = if if_range_matches(conditions.if_range, etag.as_deref()) {
@@ -344,6 +414,10 @@ pub fn frame(
     let span = DirectSpan::for_request(effective_range, total_len)
         .ok_or(StreamError::Unsatisfiable { total_len })?;
     span.write_headers(&mut headers);
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(DIRECT_CACHE_CONTROL),
+    );
     if let Some(ref tag) = etag
         && let Ok(value) = HeaderValue::from_str(tag)
     {
@@ -463,6 +537,7 @@ fn direct_body(
             Ok(FramedBody::Stream(hold(open_file_range(file, start, len))))
         }
         MediaBody::Spans(open) => Ok(FramedBody::Stream(hold(open(start, len)))),
+        MediaBody::Empty if len == 0 => Ok(FramedBody::Empty),
         MediaBody::Chunks(_) | MediaBody::Empty => {
             Err(StreamError::internal("engine returned no direct body"))
         }
@@ -603,21 +678,69 @@ mod tests {
     }
 
     #[test]
-    fn transcode_sets_length_only_with_estimate() {
-        let estimated =
-            frame(transcode_media(), StreamConditions::default(), false, true).expect("frames");
-        assert_eq!(
-            estimated.headers.get(header::CONTENT_LENGTH),
-            Some(&HeaderValue::from_static("25"))
-        );
+    fn transcode_omits_content_length_even_with_estimate() {
+        for want_estimate in [true, false] {
+            let framed = frame(
+                transcode_media(),
+                StreamConditions::default(),
+                false,
+                want_estimate,
+            )
+            .expect("frames");
+            assert_eq!(framed.headers.get(header::CONTENT_LENGTH), None);
+            assert_eq!(
+                framed.headers.get(header::ACCEPT_RANGES),
+                Some(&HeaderValue::from_static("none"))
+            );
+            assert_eq!(
+                framed.headers.get(header::CACHE_CONTROL),
+                Some(&HeaderValue::from_static("no-store"))
+            );
+            assert!(matches!(framed.body, FramedBody::Stream(_)));
+        }
 
-        let plain =
-            frame(transcode_media(), StreamConditions::default(), false, false).expect("frames");
-        assert_eq!(plain.headers.get(header::CONTENT_LENGTH), None);
+        let head =
+            frame(transcode_media(), StreamConditions::default(), true, true).expect("frames");
+        assert_eq!(head.headers.get(header::CONTENT_LENGTH), None);
+        assert!(matches!(head.body, FramedBody::Empty));
+    }
+
+    #[tokio::test]
+    async fn direct_if_none_match_returns_304_and_releases_lease() {
+        let gate = Arc::new(super::super::leases::DirectGate::new());
+        let lease = gate.acquire_owned("u1").await.expect("slot");
+        let media = StreamMedia {
+            content_type: "audio/mpeg".to_owned(),
+            total_len: 5,
+            transcoded: false,
+            estimated_len: None,
+            etag: Some("\"abc-5-1\"".to_owned()),
+            body: MediaBody::Bytes(b"hello".to_vec()),
+            lease: Some(lease),
+        };
+        let framed = frame(
+            media,
+            StreamConditions {
+                if_none_match: Some(Cow::Borrowed("W/\"abc-5-1\"")),
+                ..StreamConditions::default()
+            },
+            false,
+            false,
+        )
+        .expect("304 frames");
+        assert_eq!(framed.status, StatusCode::NOT_MODIFIED);
+        assert_eq!(framed.headers.get(header::CONTENT_LENGTH), None);
+        assert_eq!(framed.headers.get(header::CONTENT_TYPE), None);
         assert_eq!(
-            plain.headers.get(header::ACCEPT_RANGES),
-            Some(&HeaderValue::from_static("none"))
+            framed.headers.get(header::ETAG),
+            Some(&HeaderValue::from_static("\"abc-5-1\""))
         );
+        assert_eq!(
+            framed.headers.get(header::CACHE_CONTROL),
+            Some(&HeaderValue::from_static(DIRECT_CACHE_CONTROL))
+        );
+        assert!(matches!(framed.body, FramedBody::Empty));
+        assert_eq!(gate.active(), 0, "304 must release lease immediately");
     }
 
     #[tokio::test]

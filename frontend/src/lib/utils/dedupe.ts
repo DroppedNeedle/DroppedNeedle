@@ -7,11 +7,11 @@
  * a duplicate (or `null`/`undefined`) key throws svelte's `each_key_duplicate`
  * and blanks the whole page, so callers should dedupe before rendering.
  */
-export function dedupeById<T extends { id?: string | null }>(items: T[]): T[] {
-	const seen = new Set<string>();
+export function dedupeById<T extends { id?: string | number | null }>(items: T[]): T[] {
+	const seen = new Set<string | number>();
 	const result: T[] = [];
 	for (const item of items) {
-		if (!item.id || seen.has(item.id)) continue;
+		if (item.id == null || item.id === '' || seen.has(item.id)) continue;
 		seen.add(item.id);
 		result.push(item);
 	}

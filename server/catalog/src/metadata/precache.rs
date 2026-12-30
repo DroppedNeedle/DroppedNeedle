@@ -19,11 +19,16 @@ use droppedneedle_kernel::runtime_config::secret_sections::AdvancedSettings;
 use droppedneedle_kernel::runtime_config::sections::ListenSource;
 
 use super::Catalog;
-use super::artist::ArtistDetail;
+use super::album::GroupDetail;
 use super::discovery::Section;
 use super::error::CatalogError;
+use super::mapping;
 use crate::discover::facts::WantOrder;
 use crate::discover::listening::similar;
+use droppedneedle_providers::musicbrainz::{
+    MbArtist, MbReleaseGroup,
+    cache::{CachedArtistReleaseGroups, CachedLookup},
+};
 
 /// Discovery section sizes the precache warms: the page defaults, so the
 /// cached answers are the ones an artist page asks for.
@@ -105,10 +110,10 @@ impl Catalog {
             .collect();
         let cache = self.upstream().cache();
         let details = cache
-            .peek_many::<super::artist::ArtistDetail>(&detail_keys)
+            .peek_many::<CachedLookup<MbArtist>>(&detail_keys)
             .await;
         let groups = cache
-            .peek_many::<super::artist::ReleaseGroupList>(&group_keys)
+            .peek_many::<CachedArtistReleaseGroups>(&group_keys)
             .await;
         details
             .into_iter()
@@ -126,7 +131,7 @@ impl Catalog {
             .collect();
         self.upstream()
             .cache()
-            .peek_many::<super::album::GroupDetail>(&keys)
+            .peek_many::<CachedLookup<MbReleaseGroup>>(&keys)
             .await
             .into_iter()
             .map(|entry| entry.is_some())
@@ -153,10 +158,10 @@ impl Catalog {
     /// a visit refreshes a stale page, so the precache fills only what is
     /// missing.
     async fn artist_page_cached(&self, mbid: &str) -> bool {
-        self.held::<super::artist::ArtistDetail>(&self.artist_detail_key(mbid))
+        self.held::<CachedLookup<MbArtist>>(&self.artist_detail_key(mbid))
             .await
             && self
-                .held::<super::artist::ReleaseGroupList>(&self.release_groups_key(mbid))
+                .held::<CachedArtistReleaseGroups>(&self.release_groups_key(mbid))
                 .await
     }
 
@@ -225,7 +230,7 @@ impl Catalog {
 
     /// Whether the album page's MusicBrainz data is held, fresh or stale.
     async fn album_page_cached(&self, mbid: &str) -> bool {
-        self.held::<super::album::GroupDetail>(&self.group_key(mbid))
+        self.held::<CachedLookup<MbReleaseGroup>>(&self.group_key(mbid))
             .await
     }
 
@@ -240,9 +245,13 @@ impl Catalog {
     /// has none, `None` when the answer is not settled.
     async fn album_audiodb_thumb(&self, mbid: &str) -> Option<Option<String>> {
         // A held group, stale or not, names the album well enough.
-        let held = self.upstream().cache().peek(&self.group_key(mbid)).await;
+        let held = self
+            .upstream()
+            .cache()
+            .peek::<CachedLookup<MbReleaseGroup>>(&self.group_key(mbid))
+            .await;
         let found = match held {
-            Some(group) => Ok(group),
+            Some(group) => Ok(group.map(|lookup| GroupDetail::from_wire(lookup.entity))),
             None => self.group_detail_at(mbid, BACKGROUND).await,
         };
         let group = match found {
@@ -364,13 +373,13 @@ impl Catalog {
         let cached_qid = self
             .upstream()
             .cache()
-            .peek::<ArtistDetail>(&self.artist_detail_key(mbid))
+            .peek::<CachedLookup<MbArtist>>(&self.artist_detail_key(mbid))
             .await
             .flatten()
-            .and_then(|detail| {
-                detail.wikidata_id.or_else(|| {
-                    detail
-                        .wiki_url
+            .and_then(|lookup| {
+                let (wikidata_id, wiki_url) = mapping::wiki_info(&lookup.entity.relations);
+                wikidata_id.or_else(|| {
+                    wiki_url
                         .as_deref()
                         .and_then(droppedneedle_providers::wikidata::extract_wikidata_id)
                 })
@@ -688,8 +697,73 @@ impl PrecacheSources for CatalogPrecache {
         })
     }
 
-    fn audiodb_album_cached<'a>(&'a self, album: &'a LibraryAlbum) -> BoxFuture<'a, bool> {
-        Box::pin(self.artwork.audiodb_cover_cached(&album.release_group_mbid))
+    fn uncached_audiodb_albums<'a>(
+        &'a self,
+        albums: &'a [LibraryAlbum],
+    ) -> BoxFuture<'a, Vec<usize>> {
+        Box::pin(async move {
+            if albums.is_empty() {
+                return Vec::new();
+            }
+            let mbids: Vec<&str> = albums
+                .iter()
+                .map(|album| album.release_group_mbid.as_str())
+                .collect();
+            let settled = self.artwork.audiodb_albums_settled(&mbids).await;
+            let mut remaining: Vec<usize> = settled
+                .into_iter()
+                .enumerate()
+                .filter_map(|(index, is_settled)| (!is_settled).then_some(index))
+                .collect();
+            if remaining.is_empty() {
+                return Vec::new();
+            }
+            let meta_keys: Vec<_> = remaining
+                .iter()
+                .map(|&index| {
+                    self.catalog
+                        .audiodb_album_key(&albums[index].release_group_mbid)
+                })
+                .collect();
+            let meta_rows = self
+                .catalog
+                .upstream()
+                .cache()
+                .peek_many::<super::models::AlbumImages>(&meta_keys)
+                .await;
+            remaining = remaining
+                .into_iter()
+                .zip(meta_rows)
+                .filter_map(|(index, entry)| match entry {
+                    // Miss or found without a thumbnail: AudioDB has no cover.
+                    Some(None) => None,
+                    Some(Some(img)) if img.album_thumb_url.is_none() => None,
+                    _ => Some(index),
+                })
+                .collect();
+            if remaining.is_empty() {
+                return Vec::new();
+            }
+            let check_mbids: Vec<String> = remaining
+                .iter()
+                .map(|&index| albums[index].release_group_mbid.clone())
+                .collect();
+            let local_with_art: std::collections::HashSet<String> = self
+                .catalog
+                .local()
+                .release_groups_with_art(&check_mbids)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .map(|mbid| mbid.to_ascii_lowercase())
+                .collect();
+            remaining
+                .into_iter()
+                .filter(|&index| {
+                    !local_with_art.contains(&albums[index].release_group_mbid.to_ascii_lowercase())
+                })
+                .collect()
+        })
     }
 
     fn warm_audiodb_album<'a>(&'a self, album: &'a LibraryAlbum) -> BoxFuture<'a, ()> {

@@ -102,6 +102,7 @@ impl GenrePages {
                 local_id: None,
                 image_url: None,
                 listen_count: None,
+                album_count: None,
                 in_library: false,
                 place: LibraryPlace::NotHeld,
             })

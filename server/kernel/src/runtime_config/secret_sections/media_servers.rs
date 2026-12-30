@@ -59,8 +59,13 @@ impl Section for JellyfinConnection {
 impl SecretSection for JellyfinConnection {
     fn secret_fields(&mut self) -> Vec<SecretField<'_>> {
         vec![SecretField {
+            field: "api_key",
             value: &mut self.api_key,
             strip: false,
+            binding: SecretBinding::Origin {
+                url: &self.jellyfin_url,
+                url_field: "jellyfin_url",
+            },
         }]
     }
 }
@@ -123,8 +128,13 @@ impl Section for NavidromeConnection {
 impl SecretSection for NavidromeConnection {
     fn secret_fields(&mut self) -> Vec<SecretField<'_>> {
         vec![SecretField {
+            field: "password",
             value: &mut self.password,
             strip: false,
+            binding: SecretBinding::Origin {
+                url: &self.navidrome_url,
+                url_field: "navidrome_url",
+            },
         }]
     }
 }
@@ -217,8 +227,13 @@ impl Section for PlexConnection {
 impl SecretSection for PlexConnection {
     fn secret_fields(&mut self) -> Vec<SecretField<'_>> {
         vec![SecretField {
+            field: "plex_token",
             value: &mut self.plex_token,
             strip: false,
+            binding: SecretBinding::Origin {
+                url: &self.plex_url,
+                url_field: "plex_url",
+            },
         }]
     }
 

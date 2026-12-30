@@ -168,6 +168,9 @@ pub struct EntryRequestState {
     /// The album Spotify lists the song on, when a sync asks for it on the
     /// artist's own album instead.
     pub listed_on: Option<String>,
+    /// The Spotify album id of a song with no album found yet, for a
+    /// person to add that album to MusicBrainz.
+    pub spotify_album_id: Option<String>,
 }
 
 /// What a playlist's missing songs wait for. Songs with a file or a

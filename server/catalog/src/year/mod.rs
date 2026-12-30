@@ -101,6 +101,21 @@ impl ServerZone {
     pub fn new(zone: TimeZone, name: String) -> Self {
         Self { zone, name }
     }
+
+    /// UTC server zone.
+    pub fn utc() -> Self {
+        Self::new(TimeZone::UTC, "UTC".to_owned())
+    }
+
+    /// The resolved `jiff` time zone.
+    pub fn zone(&self) -> &TimeZone {
+        &self.zone
+    }
+
+    /// The IANA name (or `"UTC"`) reported for this zone.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
 }
 
 /// The year in review over the plays, built once.
@@ -174,10 +189,12 @@ impl YearReviews {
         let mut years: Vec<YearReviewYear> = read
             .years
             .into_iter()
-            .map(|(year, plays, artists)| YearReviewYear {
-                year,
-                plays,
-                state: review::state(plays, artists, year == current),
+            .map(|entry| YearReviewYear {
+                year: entry.year,
+                plays: entry.plays,
+                state: review::state(entry.plays, entry.artists, entry.year == current),
+                listened_ms: entry.listened_ms,
+                includes_listens: entry.includes_listens,
             })
             .collect();
         if years.first().is_none_or(|first| first.year != current) {
@@ -187,6 +204,8 @@ impl YearReviews {
                     year: current,
                     plays: 0,
                     state: YearReviewState::TooFewPlays,
+                    listened_ms: 0,
+                    includes_listens: false,
                 },
             );
         }

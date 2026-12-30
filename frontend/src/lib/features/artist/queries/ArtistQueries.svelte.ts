@@ -30,8 +30,17 @@ const getBasicArtistQueryOptions = (userId: string | undefined, artistId: string
 		}
 	});
 
-export const getBasicArtistQuery = (getArtistId: Getter<string>) =>
-	createQuery(() => getBasicArtistQueryOptions(authStore.user?.id, getArtistId()));
+export const getBasicArtistQuery = (
+	getArtistId: Getter<string>,
+	getEnabled: Getter<boolean> = () => true
+) =>
+	createQuery(() => {
+		const artistId = getArtistId();
+		return {
+			...getBasicArtistQueryOptions(authStore.user?.id, artistId),
+			enabled: getEnabled() && Boolean(artistId)
+		};
+	});
 
 const getExtendedArtistQueryOptions = (artistId: string) =>
 	queryOptions({

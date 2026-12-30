@@ -7,13 +7,36 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
 
 use droppedneedle_kernel::db::DbError;
-use droppedneedle_library::identify::sources::{HeardFiles, ReleaseHit, SourceError};
+use droppedneedle_kernel::jobs::CancellationToken;
+use droppedneedle_library::identify::sources::{
+    AcoustIdKeyState, HeardAudio, HeardFiles, HeardFilesDetailed, HeardFilesFull, ReleaseHit,
+    SourceError, StopCheck,
+};
+use droppedneedle_library::loudness::{LoudnessError, LoudnessOutcome, MeasuredTrackSummary};
 use droppedneedle_library::matching::Release;
+use droppedneedle_library::tags::forensics::{
+    FlacMd5Status, LandingAnalysis, LandingAnalysisOptions, analyse_for_landing,
+};
+use droppedneedle_library::tags::loudness::Unanalysed;
+use droppedneedle_library::tags::{Fingerprint, TrackFile};
 use droppedneedle_providers::RequestPriority;
+
+/// One live accepted library album matching a loose-song chunk's AcoustID
+/// releases or recordings, loaded from local SQLite before any MusicBrainz call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnedAlbumHit {
+    /// Sealed release MBID, lowercase.
+    pub release_mbid: String,
+    /// Release-group MBID, lowercase.
+    pub release_group_mbid: String,
+    /// Manual (person/legacy choice) vs automatic best fit.
+    pub basis: crate::edition::EditionBasis,
+}
 
 /// Tracks the library already holds for one release group.
 #[derive(Debug, Clone, Default)]
@@ -56,6 +79,14 @@ pub struct OwnedCopy {
     /// Automatic work leaves it where it is: its album carries a match flag
     /// tagging would refuse, or its files' tags disagree.
     pub replace_refused: bool,
+    /// Cached v3 dynamic range score for the current file revision, when measured.
+    pub dr_score: Option<f64>,
+    /// Current-revision loudness outcome, if already measured or unmeasurable.
+    pub loudness_outcome: Option<LoudnessOutcome>,
+    /// Current-revision FLAC STREAMINFO MD5 verification status, when measured.
+    pub flac_md5_status: Option<FlacMd5Status>,
+    /// True when the stored measurement row is already at v3+ for this revision.
+    pub has_v3_forensics: bool,
 }
 
 /// A library track a landed file may replace as another version of a
@@ -80,6 +111,14 @@ pub struct VersionRow {
     /// Quality tier from the format, bit rate and depth on its row, which
     /// stay after its file is gone.
     pub tier: &'static str,
+    /// Cached v3 dynamic range score for the current file revision, when measured.
+    pub dr_score: Option<f64>,
+    /// Current-revision loudness outcome, if already measured or unmeasurable.
+    pub loudness_outcome: Option<LoudnessOutcome>,
+    /// Current-revision FLAC STREAMINFO MD5 verification status, when measured.
+    pub flac_md5_status: Option<FlacMd5Status>,
+    /// True when the stored measurement row is already at v3+ for this revision.
+    pub has_v3_forensics: bool,
 }
 
 /// A verified download to publish into the library.
@@ -177,6 +216,30 @@ pub enum ImportFailure {
     ReadOnlyTags(String),
 }
 
+/// Why reading the publish journal for an import's staging folder failed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum JournalReadError {
+    /// The database was too busy to answer; try again briefly.
+    #[error("publish journal busy: {0}")]
+    Busy(String),
+    /// The publish journal could not be read.
+    #[error("publish journal unreadable: {0}")]
+    Failed(String),
+}
+
+/// Confinement root(s) used when opening landed audio files for forensic
+/// analysis. Missing or empty roots always fail closed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ForensicConfinement {
+    /// Canonical real folders (client downloads folders or the import folder):
+    /// no symlink is followed anywhere, including in the root prefix.
+    Real(Vec<PathBuf>),
+    /// App-owned folder (`held` or `drop`): the folder itself may sit under
+    /// a symlinked data directory, while every component below it refuses
+    /// symlinks (`O_NOFOLLOW`).
+    AppOwned(PathBuf),
+}
+
 /// The library as the landing sees it. MusicBrainz is asked at the
 /// caller's `priority`: user priority when a person waits on the answer,
 /// background for the landing and other work nobody watches.
@@ -249,6 +312,18 @@ pub trait LandingLibrary: Send + Sync {
         album: Option<&'a str>,
     ) -> BoxFuture<'a, Option<String>>;
 
+    /// True when any indexed track the library holds for `release_group_mbid`
+    /// (scoped to `album` when given) has a failed FLAC MD5 or unmeasurable
+    /// current-revision measurement, allowing an equal-tier clean lossless
+    /// replacement to pass the upgrade floor.
+    fn has_corrupt_owned<'a>(
+        &'a self,
+        _release_group_mbid: &'a str,
+        _album: Option<&'a str>,
+    ) -> BoxFuture<'a, bool> {
+        Box::pin(async { false })
+    }
+
     /// The copies an upgrade of one release track would replace: in the
     /// local album of `release_mbid` only (with `album`, in that album
     /// only), matched by release track, else by recording when no copy of
@@ -283,6 +358,31 @@ pub trait LandingLibrary: Send + Sync {
         priority: RequestPriority,
     ) -> BoxFuture<'_, HeardFiles>;
 
+    /// Like [`Self::fingerprints`], also carrying the top match's title,
+    /// artist, and score from the same AcoustID response for held-file triage.
+    fn fingerprints_detailed(
+        &self,
+        files: Vec<(String, PathBuf)>,
+        priority: RequestPriority,
+    ) -> BoxFuture<'_, HeardFilesDetailed> {
+        Box::pin(async move {
+            Ok(self
+                .fingerprints(files, priority)
+                .await?
+                .into_iter()
+                .map(|(id, recording_ids)| {
+                    (
+                        id,
+                        HeardAudio {
+                            recording_ids,
+                            top_evidence: None,
+                        },
+                    )
+                })
+                .collect())
+        })
+    }
+
     /// Releases of one release group, best known first, for matching
     /// files a person assigned to that album by hand. Empty when the
     /// source cannot list them.
@@ -302,6 +402,132 @@ pub trait LandingLibrary: Send + Sync {
         _priority: RequestPriority,
     ) -> BoxFuture<'_, HeardFiles> {
         Box::pin(async { Ok(HashMap::new()) })
+    }
+
+    /// True when an AcoustID API key is configured so landing forensics can
+    /// tee a single-pass Chromaprint alongside forensic analysis.
+    fn acoustid_configured(&self) -> bool {
+        false
+    }
+
+    /// Tri-state AcoustID readiness: `Ready`, `NoKey`, or `Wait` (when resting
+    /// after failures or settings are unreadable).
+    fn acoustid_key_state(&self) -> AcoustIdKeyState {
+        if self.acoustid_configured() {
+            AcoustIdKeyState::Ready
+        } else {
+            AcoustIdKeyState::NoKey
+        }
+    }
+
+    /// Print and look up files returning full AcoustID [`BatchMatch`] answers
+    /// (per-recording scores, metadata, release IDs), yielding cleanly when
+    /// `cancel` or blocking `stop` triggers.
+    fn fingerprints_full(
+        &self,
+        files: Vec<(String, PathBuf)>,
+        priority: RequestPriority,
+        _cancel: CancellationToken,
+        _stop: StopCheck,
+    ) -> BoxFuture<'_, HeardFilesFull> {
+        Box::pin(async move {
+            Ok(self
+                .fingerprints_detailed(files, priority)
+                .await?
+                .into_iter()
+                .map(|(id, heard)| {
+                    (
+                        id,
+                        droppedneedle_providers::acoustid::BatchMatch {
+                            recording_ids: heard.recording_ids,
+                            release_ids: Vec::new(),
+                            top_evidence: heard.top_evidence,
+                            recordings: Vec::new(),
+                        },
+                    )
+                })
+                .collect())
+        })
+    }
+
+    /// Batched local-SQLite lookup of live accepted library albums whose sealed
+    /// release is in `release_mbids` or whose verified tracks carry any
+    /// recording in `recording_mbids`.
+    fn owned_albums_for<'a>(
+        &'a self,
+        _release_mbids: &'a [String],
+        _recording_mbids: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<OwnedAlbumHit>, DbError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// Stored release document from `library_management_metadata_snapshots` for
+    /// `release_mbid` (0 MusicBrainz calls when present).
+    fn stored_release<'a>(
+        &'a self,
+        _release_mbid: &'a str,
+    ) -> BoxFuture<'a, Result<Option<Release>, DbError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Look up pre-computed Chromaprint fingerprints on AcoustID without
+    /// re-decoding their audio files.
+    fn lookup_fingerprints_detailed(
+        &self,
+        _prints: Vec<(String, Fingerprint)>,
+        _priority: RequestPriority,
+    ) -> BoxFuture<'_, HeardFilesDetailed> {
+        Box::pin(async { Ok(HashMap::new()) })
+    }
+
+    /// Measure an indexed owned library track on the fly and persist its v3
+    /// loudness/forensics row (off the writer lane) for the DR upgrade guard.
+    fn measure_owned_track<'a>(
+        &'a self,
+        _track_id: &'a str,
+        _timeout: Duration,
+    ) -> BoxFuture<'a, Result<Option<MeasuredTrackSummary>, LoudnessError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Decode one landed audio file once to collect requested forensic
+    /// measurements and optional first-120s Chromaprint fingerprint.
+    /// Fails closed when `confinement` is absent, empty, or does not contain
+    /// `path`.
+    fn analyse_landing_file(
+        &self,
+        path: PathBuf,
+        confinement: Option<ForensicConfinement>,
+        options: LandingAnalysisOptions,
+        timeout: Duration,
+    ) -> BoxFuture<'_, Result<LandingAnalysis, Unanalysed>> {
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let file = match &confinement {
+                    Some(ForensicConfinement::Real(folders)) => {
+                        let Some(root) = folders.iter().find(|folder| path.starts_with(folder))
+                        else {
+                            return Err(Unanalysed::Unreadable);
+                        };
+                        TrackFile::beneath_real(root, &path)
+                    }
+                    Some(ForensicConfinement::AppOwned(root)) => {
+                        if !path.starts_with(root) {
+                            return Err(Unanalysed::Unreadable);
+                        }
+                        TrackFile::new(root, &path)
+                    }
+                    None => return Err(Unanalysed::Unreadable),
+                };
+                let deadline = Instant::now() + timeout;
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    analyse_for_landing(file, options, deadline)
+                }))
+                .unwrap_or(Err(Unanalysed::Undecodable))
+            })
+            .await
+            .unwrap_or(Err(Unanalysed::Unreadable))
+        })
     }
 
     /// The library root folders; landed paths inside them are refused.
@@ -369,5 +595,5 @@ pub trait LandingLibrary: Send + Sync {
     fn placed_sources<'a>(
         &'a self,
         staging: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, String>>;
+    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, JournalReadError>>;
 }

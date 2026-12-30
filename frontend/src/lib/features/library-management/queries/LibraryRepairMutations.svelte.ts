@@ -33,8 +33,7 @@ export function createLibraryRepairMutation() {
 		onSuccess: () => {
 			toastStore.show({ message: 'Identity recheck started', type: 'success' });
 		},
-		onError: () =>
-			toastStore.show({ message: 'Could not start the identity recheck', type: 'error' })
+		errorFallback: 'Could not start the identity recheck'
 	}));
 }
 
@@ -49,6 +48,6 @@ export function createApplyLibraryRepairMutation() {
 				}
 			),
 		effects: () => repairs(true),
-		onError: () => toastStore.show({ message: 'Could not apply the repair', type: 'error' })
+		errorFallback: 'Could not apply the repair'
 	}));
 }

@@ -19,7 +19,6 @@
 	} from '$lib/features/settings/queries/cardFeeds.svelte';
 	import { toastStore } from '$lib/stores/toast';
 	import Button from '$lib/ui/Button.svelte';
-	import Card from '$lib/ui/Card.svelte';
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
@@ -89,7 +88,7 @@
 	/>
 {/snippet}
 
-<Card variant="bordered" padding="md">
+<section class="border-t border-line pt-4">
 	<div class="dn-feeds__head">
 		<h4 class="dn-set-kicker">Named feeds</h4>
 		{#if feeds.data}
@@ -119,9 +118,13 @@
 										<span class="dn-feeds__cell">
 											{@render name(feed)}
 											<span class="dn-feeds__facts">
-												{feed.format.toUpperCase()} · {cacheText(feed.cache_ttl_seconds)} · {feed.allow_members
-													? 'Everyone'
-													: 'Admins'} · {usedByText(feed.used_by_cards)}
+												{feed.format.toUpperCase()}<span aria-hidden="true">
+													&nbsp;·&nbsp;
+												</span>{cacheText(feed.cache_ttl_seconds)}<span aria-hidden="true">
+													&nbsp;·&nbsp;
+												</span>{feed.allow_members ? 'Everyone' : 'Admins'}<span aria-hidden="true">
+													&nbsp;·&nbsp;
+												</span>{usedByText(feed.used_by_cards)}
 											</span>
 											<span>{@render health(feed)}</span>
 										</span>
@@ -204,7 +207,7 @@
 			</div>
 		{/snippet}
 	</QueryBoundary>
-</Card>
+</section>
 
 <ConfirmDialog
 	bind:open={
@@ -254,7 +257,7 @@
 		padding: 0.375rem 0.5rem;
 		border-bottom: 1px solid var(--dn-line);
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-weight: 700;
 		letter-spacing: 0.1em;
 		text-align: left;
@@ -314,7 +317,7 @@
 	}
 	.dn-feeds__facts {
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		letter-spacing: 0.04em;
 		color: var(--dn-muted);
 	}

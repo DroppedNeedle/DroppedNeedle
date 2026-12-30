@@ -96,6 +96,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/acquire/listenbrainz/playlists": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The caller's own ListenBrainz playlists, each with the playlist here it
+         *     was imported to. `GET /api/v3/acquire/listenbrainz/playlists`.
+         */
+        get: operations["listenbrainz_playlists_handler"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/acquire/listenbrainz/playlists/{id}/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import or re-import one of the caller's ListenBrainz playlists in place;
+         *     an already-imported playlist keeps its id, custom name, folder placement,
+         *     sharing, and cover while replacing its entries.
+         *     `POST /api/v3/acquire/listenbrainz/playlists/{id}/import`.
+         */
+        post: operations["import_listenbrainz_playlist_handler"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/acquire/nzbget/status": {
         parameters: {
             query?: never;
@@ -155,9 +197,9 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Spotify OAuth callback. State-identified, so it sits outside the
-         *     session gate: every outcome redirects to the profile page with
-         *     `spotify=connected` or `spotify=error` with an optional `reason`.
+         * Spotify OAuth callback. Browser-bound via `SPOTIFY_STATE_COOKIE`, so it
+         *     sits outside the session gate and every outcome redirects to the profile
+         *     page with `spotify=connected` or `spotify=error` and an optional `reason`.
          */
         get: operations["spotify_callback"];
         put?: never;
@@ -175,13 +217,38 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        get?: never;
+        put?: never;
         /**
          * Authorize URL for the caller's Spotify link flow. Requires the admin
-         *     app to be enabled and complete.
+         *     app to be enabled and complete, and binds the state to this browser with
+         *     an `HttpOnly` cookie.
          */
-        get: operations["get_spotify_auth_url"];
+        post: operations["get_spotify_auth_url"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/acquire/spotify/followed-artists/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
         put?: never;
-        post?: never;
+        /**
+         * Follow the artists the caller follows on Spotify: queue the import
+         *     unless one is queued or running, and answer at once. The import follows
+         *     each artist MusicBrainz links to its Spotify page, with auto-download
+         *     off, then tells the caller's open tabs what it did
+         *     (`followed_artists_imported`). A link made before followed artists
+         *     could be read is refused until the caller reconnects.
+         */
+        post: operations["import_followed_artists"];
         delete?: never;
         options?: never;
         head?: never;
@@ -239,7 +306,8 @@ export interface paths {
         };
         /**
          * The caller's owned Spotify playlists. Unlinked reads as a 400,
-         *     upstream failures as a 502.
+         *     upstream permission/missing refusals as 403/404, and other upstream
+         *     failures as a 502.
          */
         get: operations["list_spotify_playlists"];
         put?: never;
@@ -282,6 +350,30 @@ export interface paths {
         get: operations["get_spotify_redirect_uri"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/acquire/spotify/saved-albums/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import the caller's saved albums: queue the import unless one is
+         *     queued or running, and answer at once. The import favorites the albums
+         *     the library has and asks for the others it can prove, then tells the
+         *     caller's open tabs what it did (`saved_albums_imported`). A link made
+         *     before saved albums could be read is refused until the caller
+         *     reconnects.
+         */
+        post: operations["import_saved_albums"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1961,7 +2053,7 @@ export interface paths {
         put?: never;
         /**
          * Plex settings completion: polls the PIN and returns the raw auth token
-         *     untouched. Requires a session (the token is an account credential).
+         *     untouched. Requires an admin session (the token is an account credential).
          */
         post: operations["plex_poll_connect_handler"];
         delete?: never;
@@ -3808,10 +3900,32 @@ export interface paths {
         put?: never;
         /**
          * Import or discard many entries (at most 25 a call). Import takes only
-         *     the files offering Import, Retry or "Use this file".
+         *     the files offering Import or Retry, and those no better than yours.
+         *     Batches of 6 to 25 imports queue onto the durable job queue and return
+         *     `202 Accepted`.
          *     `POST /api/v3/held/bulk`.
          */
         post: operations["bulk_handler"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/held/bulk/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Live status and per-entry outcomes for a queued held bulk job.
+         *     `GET /api/v3/held/bulk/{job_id}`.
+         */
+        get: operations["bulk_job_status_handler"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3838,6 +3952,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/held/files/{file_id}/spectrogram": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * On-demand pure-Rust time-frequency spectrogram for a held audio file.
+         *     `GET /api/v3/held/files/{file_id}/spectrogram`.
+         */
+        get: operations["spectrogram_handler"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/held/recheck": {
         parameters: {
             query?: never;
@@ -3852,6 +3986,26 @@ export interface paths {
          *     `POST /api/v3/held/recheck`.
          */
         post: operations["recheck_all_handler"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/held/resolve-mbid": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Resolve a MusicBrainz release/release-group URL or raw UUID for instant
+         *     curator Match picking. `GET /api/v3/held/resolve-mbid`.
+         */
+        get: operations["resolve_mbid_handler"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3890,8 +4044,10 @@ export interface paths {
         /**
          * Import an entry's held files (all, or those named), skipping the check
          *     that held each. A file no better than your copy stays held until "Use
-         *     this file"; a lower-quality version replaces yours only by "Use this
-         *     version", and yours goes to the recycle bin.
+         *     this file"; a file that would replace a copy needs AcoustID to confirm
+         *     its recording unless "Use this file" is pressed for it; a lower-quality
+         *     version replaces yours only by "Use this version", and yours goes to the
+         *     recycle bin.
          *     `POST /api/v3/held/{entry_id}/import`.
          */
         post: operations["import_handler"];
@@ -5032,6 +5188,90 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/library/albums/{id}/cover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Pin a chosen embedded, folder, or Cover Art Archive candidate as the
+         *     album's manual cover (`ArtworkSource::Manual`).
+         */
+        put: operations["set_album_cover"];
+        post?: never;
+        /**
+         * Remove a manual cover override and immediately restore automatic local or
+         *     archive artwork precedence with a bumped version.
+         */
+        delete: operations["reset_album_cover"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/library/albums/{id}/cover-candidates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List available cover candidates (embedded, album folder, and optionally
+         *     Cover Art Archive) alongside the active cover summary.
+         */
+        get: operations["list_album_cover_candidates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/library/albums/{id}/cover-candidates/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Preview raw image bytes of one validated local cover candidate (`embedded`
+         *     or `folder`).
+         */
+        get: operations["preview_album_cover_candidate"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/library/albums/{id}/cover/upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload a custom JPEG, PNG, or WebP cover image (max 10 MiB) and pin it as
+         *     the album's manual cover (`ArtworkSource::Manual`).
+         */
+        post: operations["upload_album_cover"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/library/albums/{id}/forget": {
         parameters: {
             query?: never;
@@ -5048,6 +5288,23 @@ export interface paths {
          *     edition still reference it.
          */
         post: operations["forget_album"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/library/albums/{id}/similar-by-ear": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Acoustically similar albums by ear (works for matched and unmatched local albums). */
+        get: operations["get_similar_albums_by_ear"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -5401,6 +5658,27 @@ export interface paths {
          *     of its name.
          */
         delete: operations["clear_artist_link"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/library/audio-health/dismissals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Dismiss a track or album Audio Health finding (known lo-fi / accepted
+         *     master) or clear recorded playback failures up to now.
+         */
+        post: operations["create_audio_health_dismissal"];
+        /** Restore a previously dismissed track or album Audio Health finding. */
+        delete: operations["delete_audio_health_dismissal"];
         options?: never;
         head?: never;
         patch?: never;
@@ -5863,6 +6141,46 @@ export interface paths {
          *     one local album at user-initiated priority.
          */
         post: operations["fetch_album_genre_suggestions"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/library/management/audio-health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read-only admin Audio Health report: v3 measurement backfill progress,
+         *     distinct category counts, and keyset-paged track findings (or album groups).
+         */
+        get: operations["get_audio_health"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/library/management/audio-health/remeasure": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Clear stored loudness/forensics measurements for selected tracks or all
+         *     unmeasurable tracks and wake the background worker to re-measure them.
+         */
+        post: operations["remeasure_audio_health"];
         delete?: never;
         options?: never;
         head?: never;
@@ -7329,7 +7647,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** One playable track, as the track list answers it. */
+        get: operations["get_track"];
         put?: never;
         post?: never;
         /**
@@ -7369,10 +7688,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * A track's gains and peaks for evening out volume, measured first and
-         *     the file's tags second, and where its sound starts, fades out and ends.
-         */
+        /** A track's gains, peaks, sound edges, and mastering forensics. */
         get: operations["get_track_loudness"];
         put?: never;
         post?: never;
@@ -7425,6 +7741,23 @@ export interface paths {
         };
         /** A track's 200 stored sound measures, as stored. */
         get: operations["get_track_sound"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/library/tracks/{id}/spectrogram": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** On-demand pure-Rust time-frequency spectrogram for an indexed library track. */
+        get: operations["get_track_spectrogram"];
         put?: never;
         post?: never;
         delete?: never;
@@ -7559,6 +7892,28 @@ export interface paths {
          *     yours folds to.
          */
         post: operations["create_my_css_theme"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/me/appearance/css-themes/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import a portable CSS theme package as a new private theme of yours.
+         *     The package's version, source id, revision and content hash are checked
+         *     first; the name, sheet, site switch and theme limit then answer as for
+         *     saving a new theme, and no existing theme changes.
+         */
+        post: operations["import_my_css_theme"];
         delete?: never;
         options?: never;
         head?: never;
@@ -7895,6 +8250,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/me/layouts/stat-metrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Sound and mastering figures for Home board `stat_ticket` metrics, scoped to caller's view. */
+        get: operations["get_layout_stat_metrics"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/me/layouts/{page}": {
         parameters: {
             query?: never;
@@ -7962,7 +8334,8 @@ export interface paths {
          *     `DELETE /api/v3/me/library/albums`. 1-100 album ids. Files never move:
          *     the albums stay on the server, and Add brings them back. An ask still
          *     waiting for an admin is cancelled. Ids the server holds nothing of are
-         *     left out.
+         *     left out. Answers what the caller had of each album, which
+         *     `POST /api/v3/me/library/restore` puts back.
          */
         delete: operations["remove_from_library_handler"];
         options?: never;
@@ -7988,6 +8361,59 @@ export interface paths {
          */
         post: operations["add_my_library_from_view"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/me/library/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Undo taking albums out of the caller's library.
+         *     `POST /api/v3/me/library/restore`. The entries
+         *     `DELETE /api/v3/me/library/albums` answered, 1-100: a whole album comes
+         *     back without the songs the caller had taken out of it, a part with the
+         *     songs it had. Nothing downloads. It waits for an admin when the
+         *     caller's adds need approval.
+         */
+        post: operations["restore_to_library_handler"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/me/library/tracks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add songs the server holds to the caller's library.
+         *     `POST /api/v3/me/library/tracks`. 1-500 track ids. Only those songs
+         *     join: an album the caller had nothing of shows with them alone, and
+         *     songs that reach it later stay out. Nothing downloads. They wait for an
+         *     admin when the caller's adds need approval.
+         */
+        post: operations["add_tracks_to_library_handler"];
+        /**
+         * Take songs out of the caller's library.
+         *     `DELETE /api/v3/me/library/tracks`. 1-500 track ids. Files never move
+         *     and nobody else's library changes; the rest of the album stays. Adding
+         *     the songs, or the whole album, brings them back.
+         */
+        delete: operations["remove_tracks_from_library_handler"];
         options?: never;
         head?: never;
         patch?: never;
@@ -8863,12 +9289,12 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * A playlist's Spotify sync: whether it is on, whether its songs are
+         * A playlist's sync: whether it is on, whether its songs are
          *     requested by themselves, and how far it has got.
          */
         get: operations["get_sync_handler"];
         /**
-         * Turn a playlist's Spotify sync on or off, for its owner. Turning it on
+         * Turn a playlist's sync on or off, for its owner. Turning it on
          *     as a plain user asks an admin to approve its requests.
          */
         put: operations["put_sync_handler"];
@@ -9851,6 +10277,28 @@ export interface paths {
          *     Co-requesters detach with the shared row continuing; owners cancel.
          */
         delete: operations["cancel_one_handler"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/requests/active/{musicbrainz_id}/dispatch-now": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Search now for one scheduled album request.
+         *     `POST /api/v3/requests/active/{musicbrainz_id}/dispatch-now`.
+         *     Overrides release-day holding and dispatches immediately. Only the request
+         *     owner or an admin may override; non-members receive 404.
+         */
+        post: operations["dispatch_now_handler"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -11415,6 +11863,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/settings/library-management/classify-drift": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Classify per-root automatic write-scope drift for an unsaved candidate
+         *     without probing library folders on disk or saving anything.
+         */
+        post: operations["classify_library_management_drift"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/settings/library-management/impact": {
         parameters: {
             query?: never;
@@ -12127,8 +12595,9 @@ export interface paths {
         get: operations["get_notification_settings"];
         /**
          * Save instance-wide notification settings with fail-closed `ntfy_server`
-         *     host-change handling (pauses user ntfy targets, clears masked token,
-         *     deletes pending ntfy outbox rows, and cancels queued ntfy jobs).
+         *     host-change handling (refuses masked tokens on origin change before mutating
+         *     state; on explicit token clear/replacement, pauses user ntfy targets, deletes
+         *     pending ntfy outbox rows, and cancels queued ntfy jobs).
          */
         put: operations["put_notification_settings"];
         post?: never;
@@ -12340,6 +12809,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/settings/retention/unheld-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read-only dry-run preview of songs nobody holds anymore, for the Retention
+         *     settings card and its confirmation dialog before enabling or shortening the
+         *     grace period.
+         */
+        get: operations["preview_unheld_songs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/settings/security": {
         parameters: {
             query?: never;
@@ -12514,6 +13004,244 @@ export interface paths {
         };
         /** Page through the current matching library tracks in the playlist's saved order. */
         get: operations["smart_playlist_tracks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/sound/alchemy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 3-slot Sound Alchemy vector mixer (`A + w_b*B - w_c*C`) with novelty steering. */
+        post: operations["post_sound_alchemy"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/sound/clock": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Caller's strictly private Listening Clock and Time-of-Day mixes (read-only). */
+        get: operations["get_sound_clock"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/sound/clock/drift": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Strictly private quarterly taste-drift eras projected onto the caller's 2D Sound Map. */
+        get: operations["get_sound_clock_drift"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/sound/clock/right-now": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Continuous "Play for Right Now" circadian radio centered on the caller's exact current local hour. */
+        post: operations["post_sound_clock_right_now"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/sound/dj/picks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stateless Queue DJ picks for bridge, freeze, deep_cut, lineage, or scout (zero outbound HTTP). */
+        post: operations["post_sound_dj_picks"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/sound/journey": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Build an A-to-B sonic journey between two analysed tracks. */
+        post: operations["create_sound_journey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/sound/journey/reroll-hop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Instant single-hop reroll finding the best alternative bridge between two neighbouring steps. */
+        post: operations["reroll_sound_journey_hop"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/sound/map": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** In-memory 2D Sound Map projection scoped to the caller's library or whole server. */
+        get: operations["get_sound_map"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/sound/map/album/{id}/tracks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Expand one album's tracks in local 2D acoustic space around its sleeve for Needle-Drop audition. */
+        get: operations["get_sound_map_album_tracks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/sound/map/inspect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Inspect metadata for 1 to 20 albums on the 2D Sound Map. */
+        post: operations["inspect_sound_map"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/sound/map/tracks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Gather playable, skip-filtered tracks spread across 1 to 500 selected map albums. */
+        post: operations["sound_map_tracks"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/sound/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Sound engine status for signed-in users (no admin paths, error traces, or private counts). */
+        get: operations["get_sound_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/sound/tags": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Live co-occurrence counts across the 14 curated sound tags. */
+        get: operations["get_sound_tags"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/sound/tags/tracks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Playable tracks matching 1 to 3 curated sound tags, ranked by calibrated lift. */
+        get: operations["get_sound_tag_tracks"];
         put?: never;
         post?: never;
         delete?: never;
@@ -13086,6 +13814,7 @@ export interface components {
             blockers: string[];
             bucket: components["schemas"]["AlbumBucket"];
             local_album_id: string;
+            lyrics_files_count: number;
             path_change_count: number;
             risk: components["schemas"]["AlbumRiskTier"];
             sample_paths: components["schemas"]["SamplePathChangeView"][];
@@ -13124,6 +13853,27 @@ export interface components {
              * @description Row count.
              */
             count: number;
+        };
+        /**
+         * @description Which artwork source currently provides an album's cover.
+         * @enum {string}
+         */
+        ActiveCoverSourceView: "manual" | "folder" | "embedded" | "remote" | "none";
+        /** @description Current active cover summary returned by `cover-candidates`. */
+        ActiveCoverView: {
+            /** Format: int64 */
+            byte_size?: number | null;
+            content_hash?: string | null;
+            /** Format: int64 */
+            cover_version?: number | null;
+            format?: string | null;
+            /** Format: int32 */
+            height?: number | null;
+            is_manual: boolean;
+            locator_label?: string | null;
+            source: components["schemas"]["ActiveCoverSourceView"];
+            /** Format: int32 */
+            width?: number | null;
         };
         /** @description Active-requests list. */
         ActiveRequestsResponse: {
@@ -13472,6 +14222,18 @@ export interface components {
              * @default 6
              */
             store_prune_interval_hours: number;
+            /**
+             * @description Opt-in switch: move songs nobody holds anymore into the recycle bin after
+             *     `unheld_songs_retention_days` days. Off by default.
+             * @default false
+             */
+            unheld_songs_auto_recycle_enabled: boolean;
+            /**
+             * Format: int64
+             * @description Grace period in days before unheld songs move to the recycle bin (1..=3650).
+             * @default 30
+             */
+            unheld_songs_retention_days: number;
         };
         /**
          * @description Which roots a scan run covers.
@@ -13533,6 +14295,15 @@ export interface components {
          * @enum {string}
          */
         AlbumBucket: "ready" | "needs_call" | "organized";
+        /** @description Response for cover set, upload, and reset mutations. */
+        AlbumCoverMutationResponse: {
+            album_id: string;
+            content_hash?: string | null;
+            /** Format: int64 */
+            cover_version?: number | null;
+            is_manual: boolean;
+            source: components["schemas"]["ActiveCoverSourceView"];
+        };
         /** @description One catalog album with what its own page shows. */
         AlbumDetailView: components["schemas"]["AlbumView"] & {
             /** @description True when the album has no files and can be forgotten by an admin. */
@@ -13775,17 +14546,33 @@ export interface components {
             /** @description Release-group MBID. */
             musicbrainz_id: string;
             /**
+             * @description Release date (`YYYY-MM-DD` or `YYYY-MM`) from the catalog page, when known.
+             *     A strictly future date holds the request until release day unless
+             *     `search_now` is set.
+             */
+            release_date?: string | null;
+            /**
              * @description The edition (release MBID) the page showed. An album the library
              *     holds is always fetched in its chosen edition; this fills in for
              *     one it does not hold.
              */
             release_mbid?: string | null;
+            /** @description Skip release-day holding and search immediately. */
+            search_now?: boolean;
             /**
              * Format: int32
              * @description Release year.
              */
             year?: number | null;
         };
+        /**
+         * @description Compact album-level mastering integrity badge.
+         *
+         *     Precedence: `Corrupt > Suspect > Padded > Verified`. Lossy-only or
+         *     unmeasured lossless albums return `None` (never `Verified`).
+         * @enum {string}
+         */
+        AlbumIntegrityStatus: "corrupt" | "suspect" | "padded" | "verified";
         /**
          * @description How the album list is sorted.
          * @enum {string}
@@ -14157,15 +14944,35 @@ export interface components {
              */
             contribution_state?: string | null;
             /**
-             * @description True when the album has art of its own: a folder image or an
-             *     embedded picture.
+             * @description True when the album has art of its own: a manual, folder, or embedded
+             *     picture.
              */
             cover_available: boolean;
+            /**
+             * Format: int64
+             * @description Local artwork version when the album has local or manual art (`?v=` cache key).
+             */
+            cover_version?: number | null;
             /**
              * Format: double
              * @description Import time, unix seconds.
              */
             date_added?: number | null;
+            /**
+             * Format: double
+             * @description Maximum track DR14 score across v3-measured indexed tracks.
+             */
+            dr_max?: number | null;
+            /**
+             * Format: double
+             * @description Minimum track DR14 score across v3-measured indexed tracks.
+             */
+            dr_min?: number | null;
+            /**
+             * Format: double
+             * @description Mean DR14 dynamic range score across v3-measured indexed tracks.
+             */
+            dr_score?: number | null;
             /**
              * @description Short edition summary (year, country, format, disambiguation) read from
              *     locally cached release metadata when present; set on album detail and
@@ -14200,8 +15007,17 @@ export interface components {
             id: string;
             /** @description `local_only` or `linked`. */
             identity_state: string;
+            /** @description Compact album mastering integrity status (`corrupt | suspect | padded | verified`). */
+            integrity_status?: null | components["schemas"]["AlbumIntegrityStatus"];
             /** @description True for compilations and various-artists sets. */
             is_compilation: boolean;
+            /**
+             * Format: int64
+             * @description How many of them the caller's library holds, when that is fewer though
+             *     the album is `yours`: they have only some of its songs, or took some
+             *     out.
+             */
+            mine_track_count?: number | null;
             /**
              * @description Where the album stands in the caller's library; `not_held` for one
              *     with no streamable track.
@@ -14243,6 +15059,55 @@ export interface components {
              * @description Release year, when known.
              */
             year?: number | null;
+        };
+        /**
+         * @description Novelty steering for the 3-slot Sound Alchemy vector mixer.
+         * @enum {string}
+         */
+        AlchemyNovelty: "familiar" | "balanced" | "deep_cuts";
+        /** @description Request body for `POST /api/v3/sound/alchemy`. */
+        AlchemyRequest: {
+            /** @description Optional subtraction local track id (`-C`). */
+            avoid_c_track_id?: string | null;
+            /**
+             * Format: float
+             * @description Subtraction weight for `C` (`0.0..=1.5`, default `0.6`).
+             */
+            avoid_c_weight?: number | null;
+            /** @description Maximum tracks returned (`1..=50`, default `20`). */
+            limit?: number | null;
+            /** @description Familiarity/novelty bias (`familiar`, `balanced`, or `deep_cuts`). */
+            novelty?: null | components["schemas"]["AlchemyNovelty"];
+            /** @description Primary anchor local track id (`A`, weight `1.0`). */
+            seed_a_track_id: string;
+            /** @description Optional blend local track id (`+B`). */
+            seed_b_track_id?: string | null;
+            /**
+             * Format: float
+             * @description Blend weight for `B` (`0.0..=2.0`, default `0.7`).
+             */
+            seed_b_weight?: number | null;
+            /** @description Library scope (`mine` default, or `server`). */
+            view?: null | components["schemas"]["SoundViewScope"];
+        };
+        /** @description Response for `POST /api/v3/sound/alchemy`. */
+        AlchemyResponse: {
+            /** @description Top curated sound tags characterizing the resulting blend. */
+            top_tags: components["schemas"]["CuratedSoundTag"][];
+            /** @description Ranked tracks matching `A + w_b*B - w_c*C`. */
+            tracks: components["schemas"]["AlchemyTrackItem"][];
+        };
+        /** @description One ranked track returned by `POST /api/v3/sound/alchemy`. */
+        AlchemyTrackItem: components["schemas"]["SoundTrackItem"] & {
+            /** @description Acoustic closeness word. */
+            closeness: components["schemas"]["Closeness"];
+            /**
+             * Format: float
+             * @description Raw cosine distance to the blended Alchemy vector.
+             */
+            distance: number;
+            /** @description Strong tags shared with `seed_a`. */
+            shared_tags: string[];
         };
         /**
          * @description Track alignment classes from Discogs selection.
@@ -14692,6 +15557,14 @@ export interface components {
             /** @description One card per person with asks to add albums from the server. */
             library_adds: components["schemas"]["LibraryAddsCard"][];
         };
+        /**
+         * @description `approvals.changed`: an admin approval queue item was created, withdrawn,
+         *     or decided. Sent only to admin streams.
+         */
+        ApprovalsChanged: {
+            /** @description Id for de-duplication. */
+            event_id: string;
+        };
         /** @description Approve a review with the curator's chosen candidate. */
         ApproveBody: {
             /** @description Candidate key from the review. */
@@ -14702,6 +15575,31 @@ export interface components {
              */
             expected_revision: number;
         };
+        /**
+         * @description Energy/loudness ramp direction for `QueueDjMode::Arc`.
+         * @enum {string}
+         */
+        ArcDirection: "rise" | "wind_down";
+        /**
+         * @description Status of Cover Art Archive candidate loading.
+         * @enum {string}
+         */
+        ArchiveCandidateStatusView: "loaded" | "empty" | "unlinked" | "unavailable" | "skipped";
+        /** @description One Cover Art Archive image candidate. */
+        ArchiveCoverCandidateView: {
+            back: boolean;
+            comment: string;
+            entity: components["schemas"]["ArchiveEntityKindView"];
+            front: boolean;
+            image_id: string;
+            thumbnail_url: string;
+            types: string[];
+        };
+        /**
+         * @description MusicBrainz entity kind for a Cover Art Archive candidate.
+         * @enum {string}
+         */
+        ArchiveEntityKindView: "release" | "release_group";
         /** @description A MusicBrainz credit proof behind one record's credit. */
         ArtistCreditEvidence: {
             /** Format: int64 */
@@ -15203,6 +16101,11 @@ export interface components {
          *     catalog's similar artists share it. Absent means unknown.
          */
         ArtistRef: {
+            /**
+             * Format: int64
+             * @description Number of owned albums in the library behind the row, when known.
+             */
+            album_count?: number | null;
             /** @description Image URL, when known. */
             image_url?: string | null;
             /** @description True when the library holds this artist. */
@@ -15445,6 +16348,143 @@ export interface components {
          * @enum {string}
          */
         AudioFormat: "flac" | "mp3" | "opus";
+        /** @description Album-grouped summary of Audio Health findings (`group_by=album`). */
+        AudioHealthAlbumGroup: {
+            album_id: string;
+            album_title: string;
+            artist_name: string;
+            /** @description Highest-severity category present on this album. */
+            category: components["schemas"]["AudioHealthCategory"];
+            /** Format: int64 */
+            latest_event_at: number;
+            /** Format: double */
+            median_confidence?: number | null;
+            /** Format: int64 */
+            median_cutoff_hz?: number | null;
+            /** Format: int64 */
+            track_count: number;
+            tracks: components["schemas"]["AudioHealthItem"][];
+        };
+        /**
+         * @description Filter category for the admin Audio Health list.
+         * @enum {string}
+         */
+        AudioHealthCategory: "all" | "corrupt_md5" | "unmeasurable" | "playback_failed" | "suspect_transcode" | "padded_bit_depth" | "upsampled_hires";
+        /** @description Per-category finding counts across indexed library tracks. */
+        AudioHealthCounts: {
+            /**
+             * Format: int64
+             * @description Distinct track count requiring attention (`corrupt_md5 ∪ unmeasurable ∪ playback_failed`).
+             */
+            attention_count: number;
+            /** Format: int64 */
+            corrupt_md5: number;
+            /** Format: int64 */
+            padded_bit_depth: number;
+            /** Format: int64 */
+            playback_failed: number;
+            /** Format: int64 */
+            suspect_transcode: number;
+            /**
+             * Format: int64
+             * @description Distinct track count across all active non-dismissed findings.
+             */
+            total_findings: number;
+            /** Format: int64 */
+            unmeasurable: number;
+            /**
+             * Format: int64
+             * @description Informational count of upsampled hi-res tracks (never increments `attention_count`).
+             */
+            upsampled_hires: number;
+        };
+        /**
+         * @description Categories an administrator may dismiss ("Known lo-fi / accepted master")
+         *     or clear (`playback_failed` clears failures recorded before `dismissed_at`).
+         * @enum {string}
+         */
+        AudioHealthDismissalCategory: "suspect_transcode" | "padded_bit_depth" | "upsampled_hires" | "playback_failed";
+        /** @description Response body for `DELETE /api/v3/library/audio-health/dismissals`. */
+        AudioHealthDismissalDeleteResponse: {
+            /** @description True when an existing dismissal was removed. */
+            removed: boolean;
+        };
+        /** @description Request body for `POST /api/v3/library/audio-health/dismissals`. */
+        AudioHealthDismissalRequest: {
+            /** @description Local album id to dismiss (mutually exclusive with `track_id`). */
+            album_id?: string | null;
+            /** @description Finding category to dismiss or clear. */
+            category: components["schemas"]["AudioHealthDismissalCategory"];
+            /** @description Local track id to dismiss (mutually exclusive with `album_id`). */
+            track_id?: string | null;
+        };
+        /** @description Response body for `POST /api/v3/library/audio-health/dismissals`. */
+        AudioHealthDismissalResponse: {
+            /**
+             * Format: int64
+             * @description Unix milliseconds when the dismissal was recorded.
+             */
+            dismissed_at: number;
+        };
+        /**
+         * @description Grouping mode for `GET /api/v3/library/management/audio-health`.
+         * @enum {string}
+         */
+        AudioHealthGroupBy: "track" | "album";
+        /** @description One track finding shown in the admin Audio Health list. */
+        AudioHealthItem: {
+            album_id: string;
+            album_title: string;
+            artist_name: string;
+            /** Format: int64 */
+            bit_depth?: number | null;
+            category: components["schemas"]["AudioHealthCategory"];
+            /** Format: double */
+            dr_score?: number | null;
+            /** Format: int32 */
+            effective_bit_depth?: number | null;
+            /**
+             * Format: int64
+             * @description Timestamp (ms for measurements; playback event timestamp for failures).
+             */
+            event_at: number;
+            file_format?: string | null;
+            flac_md5_status?: null | components["schemas"]["FlacMd5Status"];
+            /** Format: int64 */
+            playback_fail_count?: number | null;
+            relative_path: string;
+            /** Format: int64 */
+            sample_rate?: number | null;
+            /** Format: int64 */
+            spectral_cutoff_hz?: number | null;
+            track_id: string;
+            track_title: string;
+            /** Format: double */
+            transcode_confidence?: number | null;
+            transcode_verdict?: null | components["schemas"]["TranscodeVerdict"];
+            unmeasurable_reason?: null | components["schemas"]["UnmeasurableReason"];
+        };
+        /** @description Backfill progress for v3 loudness & forensics measurement. */
+        AudioHealthProgress: {
+            /** Format: int64 */
+            measured_v3: number;
+            /** Format: int64 */
+            total_indexed: number;
+            /** Format: int64 */
+            unmeasurable_count: number;
+        };
+        /** @description One page of Audio Health findings plus backfill progress and category counts. */
+        AudioHealthResponse: components["schemas"]["Page_AudioHealthItem"] & {
+            /** @description Album-grouped view when `group_by=album`. */
+            albums?: components["schemas"]["AudioHealthAlbumGroup"][] | null;
+            counts: components["schemas"]["AudioHealthCounts"];
+            progress: components["schemas"]["AudioHealthProgress"];
+        };
+        /**
+         * @description Audio health classification for mastering smart playlist rules.
+         * @enum {string}
+         */
+        AudioHealthRuleValue: "verified_lossless" | "clean" | "suspect_transcode" | "corrupt_md5" | "padded_bit_depth";
         /** @description Sign-in methods the login page offers (v2 `AuthProvidersResponse`). */
         AuthProvidersBody: {
             /**
@@ -15566,7 +16606,7 @@ export interface components {
             title: string;
             track_ids: string[];
         };
-        /** @description Avatar upload payload (parsed manually so the body cap applies). */
+        /** @description Avatar upload payload (mounted with an explicit 8 MiB route body cap). */
         AvatarUploadBody: {
             /** @description Image content type. */
             content_type: string;
@@ -15779,12 +16819,14 @@ export interface components {
          * @description Where a request batch came from.
          * @enum {string}
          */
-        BatchSource: "discover" | "playlist";
+        BatchSource: "discover" | "playlist" | "import";
         /** @description A library track on the sound bench. */
         BenchTrack: {
             /** @description The local album id. */
             album_id: string;
             album_title?: string | null;
+            /** @description True when the owning album is known to have no cover art. */
+            art_missing?: boolean;
             artist_name: string;
             /**
              * Format: int64
@@ -15957,13 +16999,28 @@ export interface components {
             verified: boolean;
         };
         /**
-         * @description Built-in Home board widgets (4 entry cards and 13 catalog shelves).
+         * @description Built-in Home board widgets (5 entry cards and 13 catalog shelves).
          *
          *     `year_in_review_card` is a seasonal header ticket controlled by
          *     [`PageLayoutDocument::show_year_in_review`] rather than a board tile.
          * @enum {string}
          */
-        BuiltinHomeWidget: "your_music_card" | "import_card" | "now_playing_card" | "popular_albums" | "trending_artists" | "discover_preview_card" | "weekly_exploration" | "your_top_albums" | "recently_played" | "recently_added" | "new_from_your_artists" | "genre_list" | "favorite_artists" | "library_artists" | "library_albums" | "latest_releases" | "anniversaries";
+        BuiltinHomeWidget: "your_music_card" | "import_card" | "now_playing_card" | "listening_clock" | "popular_albums" | "trending_artists" | "discover_preview_card" | "weekly_exploration" | "your_top_albums" | "recently_played" | "recently_added" | "new_from_your_artists" | "genre_list" | "favorite_artists" | "library_artists" | "library_albums" | "latest_releases" | "anniversaries";
+        /** @description One canonical built-in Library Management preset exposed to the UI. */
+        BuiltinPresetView: {
+            /** @description Display label shown on preset cards and status badges. */
+            label: string;
+            /** @description Retained legacy preset origin (not shown in the active 4-card picker). */
+            legacy: boolean;
+            /** @description Stable preset origin key (e.g. `names_folders_and_missing_tags`). */
+            origin: string;
+            /** @description Canonical backend preset profile with exact defaults and fields. */
+            profile: components["schemas"]["LibraryManagementProfile"];
+            /** @description Whether this preset is the recommended default for new installs. */
+            recommended: boolean;
+            /** @description Concise one-line summary shown on the Rules preset selector cards. */
+            summary: string;
+        };
         /**
          * @description External or local service required for a built-in widget to populate.
          * @enum {string}
@@ -16782,6 +17839,11 @@ export interface components {
             has_more: boolean;
             /** @description Ranked rows for the page. */
             items: {
+                /**
+                 * Format: int64
+                 * @description Number of owned albums in the library behind the row, when known.
+                 */
+                album_count?: number | null;
                 /** @description Image URL, when known. */
                 image_url?: string | null;
                 /** @description True when the library holds this artist. */
@@ -16820,8 +17882,6 @@ export interface components {
         };
         /** @description A titled shelf of rows: the unit both home and discover render. */
         ChartSection: {
-            /** @description Service the user must connect for the full shelf, when gated. */
-            connect_service?: null | components["schemas"]["ShelfSource"];
             /** @description Explanation shown in place of rows when the shelf could not fill. */
             fallback_message?: string | null;
             /** @description Shelf rows. */
@@ -16956,8 +18016,78 @@ export interface components {
              */
             cleared: number;
         };
+        /** @description One hydrated track inside a Time-of-Day mix on `GET /api/v3/sound/clock`. */
+        ClockMixTrackView: components["schemas"]["SoundTrackItem"] & {
+            /** @description Whether this track came from slot play history or sound proximity. */
+            kind: components["schemas"]["TimeMixTrackKind"];
+        };
+        /** @description Request body for `POST /api/v3/sound/clock/right-now`. */
+        ClockRightNowRequest: {
+            /** @description Maximum tracks to return (`10..=50`, default `25`). */
+            limit?: number | null;
+            /** @description Optional IANA timezone override (e.g. `America/New_York`). */
+            tz?: string | null;
+        };
         /**
-         * @description How close a track sounds to the seed, in words.
+         * @description Response for `POST /api/v3/sound/clock/right-now`: continuous von Mises
+         *     circadian mix centered on the caller's exact current local hour (`S2-5`).
+         */
+        ClockRightNowResponse: {
+            /** @description Current discrete circadian slot. */
+            current_slot: components["schemas"]["TimeSlot"];
+            /**
+             * Format: int32
+             * @description Current local hour (`0..24`).
+             */
+            local_hour: number;
+            /** @description Effective IANA timezone name. */
+            timezone: string;
+            /** @description Top descriptive sound tags for this exact time of day. */
+            top_tags: string[];
+            /** @description Playable tracks anchored on the caller's current-hour centroid. */
+            tracks: components["schemas"]["ClockMixTrackView"][];
+        };
+        /** @description Honest 3-state Listening Clock readiness status. */
+        ClockStatus: {
+            /** Format: int32 */
+            active_slots: number;
+            /** Format: int32 */
+            analysed_plays: number;
+            /** Format: int32 */
+            needed_plays: number;
+            /** Format: int32 */
+            needed_slots: number;
+            /** @enum {string} */
+            state: "collecting";
+        } | {
+            /** Format: int32 */
+            active_slots: number;
+            /** Format: int32 */
+            analysed_plays: number;
+            /** @enum {string} */
+            state: "steady";
+        } | {
+            shift_summary?: string | null;
+            /** @enum {string} */
+            state: "ready";
+        };
+        /** @description One hydrated Time-of-Day mix returned by `GET /api/v3/sound/clock`. */
+        ClockTimeMixView: {
+            /** @description Local calendar day (`YYYY-MM-DD`). */
+            day: string;
+            /** @description Deterministic mix id (`<user_id>:time:<slot>`). */
+            id: string;
+            /** @description Display name. */
+            name: string;
+            /** @description Circadian window. */
+            slot: components["schemas"]["TimeSlot"];
+            /** @description Top descriptive sound tags for this window. */
+            top_tags: string[];
+            /** @description Hydrated playable tracks in energy-arc order. */
+            tracks: components["schemas"]["ClockMixTrackView"][];
+        };
+        /**
+         * @description How close a track or album sounds to the seed, in words.
          * @enum {string}
          */
         Closeness: "very_close" | "close" | "further";
@@ -17060,6 +18190,12 @@ export interface components {
              * @default 365
              */
             share_max_days: number;
+            /**
+             * @description Offer "Save to" buttons on album and playlist share pages, which send
+             *     the songs' titles, artists, albums and ISRCs to Soundiiz. Off by default.
+             * @default false
+             */
+            share_saves_enabled: boolean;
             /**
              * @description Let admins and trusted users make share links that anyone can open.
              * @default false
@@ -17344,6 +18480,15 @@ export interface components {
              */
             unchanged_count: number;
         };
+        /** @description Response for `GET /api/v3/library/albums/{id}/cover-candidates`. */
+        CoverCandidatesResponse: {
+            active: components["schemas"]["ActiveCoverView"];
+            album_id: string;
+            archive: components["schemas"]["ArchiveCoverCandidateView"][];
+            archive_status: components["schemas"]["ArchiveCandidateStatusView"];
+            embedded: components["schemas"]["LocalCoverCandidateView"][];
+            folder: components["schemas"]["LocalCoverCandidateView"][];
+        };
         /**
          * @description Outcome of refreshing one album's cover from Cover Art Archive.
          * @enum {string}
@@ -17355,6 +18500,14 @@ export interface components {
             content_type: string;
             /** @description Base64-encoded image bytes (png, jpeg, or webp, max 5 MiB decoded). */
             image_base64: string;
+        };
+        /** @description Multipart upload schema for `POST /api/v3/library/albums/{id}/cover/upload`. */
+        CoverUploadForm: {
+            /**
+             * Format: binary
+             * @description Image file (`JPEG`, `PNG`, or `WebP`, up to 10 MiB).
+             */
+            file: string;
         };
         /** @description Cover-upload answer. */
         CoverUploadResponse: {
@@ -17534,6 +18687,37 @@ export interface components {
             /** @description The new theme's name; surrounding whitespace is trimmed. */
             name?: string;
         };
+        /**
+         * @description A portable CSS theme package (schema v1): one exact snapshot plus its
+         *     source identity. Import validates the version, source id, revision and
+         *     content hash, then creates a new private local theme; unknown extra
+         *     fields are ignored and never stored. The package carries no visibility,
+         *     disabled state or other metadata.
+         */
+        CssThemePackage: {
+            /** @description The lower-case SHA-256 of the exact `css` sheet. */
+            content_hash: string;
+            /** @description The sheet the package holds. */
+            css: string;
+            /**
+             * @description The source theme's id, kept for provenance checks only: an import
+             *     never reuses it as a local theme id.
+             */
+            id: string;
+            /** @description The theme's name; an import may edit it before submitting. */
+            name: string;
+            /**
+             * Format: int64
+             * @description The source theme's revision at export; validated, never kept as the
+             *     local theme's revision.
+             */
+            revision: number;
+            /**
+             * Format: int64
+             * @description The package schema version; only 1 is understood.
+             */
+            schema_version: number;
+        };
         /** @description One theme in a list: never the sheet itself. */
         CssThemeSummary: {
             /** @description True while an admin has disabled this shared theme. */
@@ -17580,6 +18764,14 @@ export interface components {
          * @enum {string}
          */
         CssThemeVisibility: "private" | "shared";
+        /**
+         * @description The 14 clean mood, vocal, texture and instrument tags exposed in Smart
+         *     Playlists (`library_track_sound_tags.tag_slug`) and the `/sound` Tags
+         *     explorer. Deliberately excludes broad genre labels to avoid duplicating
+         *     Smart Playlist Genre rules.
+         * @enum {string}
+         */
+        CuratedSoundTag: "mellow" | "chill" | "ambient" | "sad" | "happy" | "party" | "dance" | "experimental" | "acoustic" | "instrumental" | "guitar" | "electronic" | "female_vocals" | "male_vocals";
         /** @description Sealed HTML/CSS/JS payload and declared capabilities for a visual `custom` block. */
         CustomBlockCode: {
             /** @description Declared click-gated bridge actions. */
@@ -18320,6 +19512,14 @@ export interface components {
             /** @description MusicBrainz release-group id of the pick. */
             release_group_mbid: string;
         };
+        /**
+         * @description `discover.pool_ready`: a user's Discover pool or weekly set finished
+         *     building. Sent to that user only.
+         */
+        DiscoverPoolReady: {
+            /** @description Id for de-duplication. */
+            event_id: string;
+        };
         /** @description How the person's weekly set is made. */
         DiscoverPrefs: {
             /**
@@ -18370,12 +19570,6 @@ export interface components {
              * @description Build timestamp (unix seconds), when built.
              */
             generated_at?: number | null;
-            /** @description Mosaic art keyed by genre name. */
-            genre_artwork: {
-                [key: string]: components["schemas"]["GenreArtwork"];
-            };
-            /** @description Genre artwork schema version. */
-            genre_artwork_schema_version: string;
             /** @description Integration availability behind the shelves. */
             integration_status?: null | components["schemas"]["IntegrationStatus"];
             /**
@@ -18645,6 +19839,93 @@ export interface components {
             /** @description New display name, 1-64 chars after trimming. */
             display_name: string;
         };
+        /** @description Metadata for an unowned Discover pick (`DiscoverYoutube` / `DiscoverPreview`). */
+        DjDiscoverTrack: {
+            /** @description Album title, when known. */
+            album_title?: string | null;
+            /** @description MusicBrainz artist id, when known. */
+            artist_mbid?: string | null;
+            /** @description Artist display name. */
+            artist_name: string;
+            /** @description Cover URL (internal `/api/v3/covers/...` route), when known. */
+            cover_url?: string | null;
+            /**
+             * Format: double
+             * @description Track duration in seconds, when known.
+             */
+            duration_seconds?: number | null;
+            /** @description MusicBrainz release-group id, when known. */
+            release_group_mbid?: string | null;
+            /** @description Track or release title. */
+            title: string;
+        };
+        /**
+         * @description Acoustic radius dial for Steerable Queue DJs.
+         * @enum {string}
+         */
+        DjDrift: "tight" | "balanced" | "adventurous";
+        /**
+         * @description Familiarity steering for Steerable Queue DJs.
+         * @enum {string}
+         */
+        DjFamiliarity: "favorites" | "mixed" | "deep_cuts";
+        /** @description One Queue DJ pick with its evidence-backed trace. */
+        DjPick: {
+            /** @description Discover track metadata for `discover_youtube` / `discover_preview` picks. */
+            discover?: null | components["schemas"]["DjDiscoverTrack"];
+            /** @description Playback tier (`local`, `server_track`, `discover_youtube`, or `discover_preview`). */
+            kind: components["schemas"]["DjPickKind"];
+            /** @description Short evidence-backed trace (`<= 48` chars). */
+            trace: string;
+            /** @description Hydrated library track for `local` / `server_track` picks. */
+            track?: null | components["schemas"]["SoundTrackItem"];
+        };
+        /**
+         * @description Playback tier of one Queue DJ pick.
+         * @enum {string}
+         */
+        DjPickKind: "local" | "server_track" | "discover_youtube" | "discover_preview";
+        /** @description Request body for `POST /api/v3/sound/dj/picks`. */
+        DjPicksRequest: {
+            /** @description Optional locked anchor track id for `freeze`. */
+            anchor_track_id?: string | null;
+            /** @description Optional ramp direction for `arc` mode (`rise` default, or `wind_down`). */
+            arc_direction?: null | components["schemas"]["ArcDirection"];
+            /** @description Local track id currently playing (or tail before the album boundary). */
+            current_track_id: string;
+            /** @description Optional acoustic exploration radius (`tight`, `balanced`, `adventurous`). */
+            drift?: null | components["schemas"]["DjDrift"];
+            /** @description Track or release-group ids already played/queued to exclude (`<= 200`). */
+            exclude_track_ids?: string[];
+            /** @description Optional familiarity bias (`favorites`, `mixed`, `deep_cuts`). */
+            familiarity?: null | components["schemas"]["DjFamiliarity"];
+            /** @description Whether `scout` may return 30-second preview picks when YouTube is off (default `true`). */
+            include_previews?: boolean | null;
+            /** @description Maximum picks to return (`1..=5`, default `2`; `bridge` chooses 0..=3 adaptively unless capped). */
+            limit?: number | null;
+            /**
+             * Format: int32
+             * @description Optional minimum star rating (`1..=5`): tracks rated strictly below this are excluded.
+             */
+            min_rating?: number | null;
+            /** @description Active Queue DJ personality. */
+            mode: components["schemas"]["QueueDjMode"];
+            /** @description Optional upcoming track id across the album boundary for `bridge`. */
+            next_track_id?: string | null;
+            /** @description Whether unrated tracks may be picked when `min_rating` is set (default `true`). */
+            play_unrated?: boolean | null;
+            /** @description Library scope (`mine` default, or `server`). */
+            view?: null | components["schemas"]["SoundViewScope"];
+        };
+        /** @description Response for `POST /api/v3/sound/dj/picks`. */
+        DjPicksResponse: {
+            /** @description Echoed DJ mode. */
+            mode: components["schemas"]["QueueDjMode"];
+            /** @description Selected picks in queue insertion order. */
+            picks: components["schemas"]["DjPick"][];
+            /** @description Honest human-readable note when 0 picks were needed or available. */
+            status_note?: string | null;
+        };
         /**
          * @description Who may download library files. `trusted` admits trusted and admin.
          * @enum {string}
@@ -18699,6 +19980,8 @@ export interface components {
             page: number;
             /** Format: int64 */
             page_size: number;
+            /** @description The whole retry backoff schedule in minutes. */
+            retry_ladder_minutes: number[];
             /** @description True when every enabled download source is blocked. */
             sources_paused?: boolean;
             /**
@@ -18777,10 +20060,27 @@ export interface components {
              */
             download_stall_timeout_minutes: number;
             /**
+             * Format: int64
+             * @description Minimum dynamic range drop (in DR points, 1 to 10) required to trigger
+             *     `protect_dynamic_range`.
+             * @default 3
+             */
+            dynamic_range_drop_threshold: number;
+            /**
+             * @description Action when incoming FLAC files fail their STREAMINFO MD5 checksum.
+             * @default off
+             */
+            flac_md5_check: components["schemas"]["ForensicGateMode"];
+            /**
              * @description Terms that reject a candidate.
              * @default []
              */
             ignored_terms: string[];
+            /**
+             * @description Action when lossless incoming downloads show a sharp lossy transcode cutoff.
+             * @default off
+             */
+            lossless_transcode_check: components["schemas"]["ForensicGateMode"];
             /**
              * Format: int64
              * @description Concurrent downloads.
@@ -18823,6 +20123,12 @@ export interface components {
              * @default 0.5
              */
             preflight_score_manual_min: number;
+            /**
+             * @description Action when an automatic upgrade or version replacement has lower dynamic range
+             *     than the existing library copy.
+             * @default off
+             */
+            protect_dynamic_range: components["schemas"]["ForensicGateMode"];
             /**
              * @description Stop-upgrading tier label.
              * @default lossless
@@ -19012,7 +20318,6 @@ export interface components {
             files_failed: number;
             /** Format: int64 */
             files_total: number;
-            final_path?: string | null;
             /** @description Whether another source may still be tried. */
             has_next_source: boolean;
             /**
@@ -19058,8 +20363,6 @@ export interface components {
             remote_queued: boolean;
             /** Format: int64 */
             retry_count: number;
-            /** @description The whole retry backoff schedule in minutes. */
-            retry_ladder_minutes: number[];
             /**
              * Format: int64
              * @description Automatic retries allowed in all (0 when auto-retry is off).
@@ -19107,6 +20410,11 @@ export interface components {
             path: string;
             reason: components["schemas"]["MountReason"];
         };
+        /**
+         * @description How a settings change affects file-writing scope for an active root.
+         * @enum {string}
+         */
+        DriftKind: "harmless" | "narrowing" | "widening";
         /**
          * @description One album-shaped folder of an upload. Staged paths never leave the
          *     server.
@@ -19239,12 +20547,29 @@ export interface components {
             /** @description Its match is a guess its files contradict. */
             doubted: boolean;
             /**
+             * Format: double
+             * @description Maximum track DR14 score across v3-measured tracks (`null` on `recordings`).
+             */
+            dr_max?: number | null;
+            /**
+             * Format: double
+             * @description Minimum track DR14 score across v3-measured tracks (`null` on `recordings`).
+             */
+            dr_min?: number | null;
+            /**
+             * Format: double
+             * @description Mean DR14 dynamic range score across v3-measured tracks (or the recording's own DR on `recordings`).
+             */
+            dr_score?: number | null;
+            /**
              * @description How the copy names its group: its match row, its files' tags, its
              *     title and album artist, or a verified recording.
              */
             evidence: components["schemas"]["DuplicateEvidence"];
             /** @description The distinct file formats of its indexed tracks, sorted. */
             formats: string[];
+            /** @description Compact album mastering integrity status (`corrupt | suspect | padded | verified`). */
+            integrity_status?: null | components["schemas"]["AlbumIntegrityStatus"];
             /** @description The release group its match row names, when it matches this group. */
             release_group_mbid?: string | null;
             /** @description The release its match row names, when the row names this group. */
@@ -19728,6 +21053,11 @@ export interface components {
         /** @description Where one album's edition stands. */
         EditionStatusView: {
             album_id: string;
+            /**
+             * @description Revisions to echo when undoing the album's last automatic edition
+             *     acceptance; populated for admins only while the undo still applies.
+             */
+            automatic_undo?: null | components["schemas"]["AutomaticEditionUndoInfoView"];
             /** @description The closest candidates, best first (for a guess or no match). */
             candidates: components["schemas"]["EditionCandidateView"][];
             /**
@@ -19917,6 +21247,24 @@ export interface components {
          * @enum {string}
          */
         EffectivePolicy: "local_metadata" | "automatic" | "excluded";
+        /** @description Effective server-side transcode bitrates when conversion is enabled. */
+        EffectiveTranscodeBitrates: {
+            /**
+             * Format: int64
+             * @description Configured server-wide transcode bitrate ceiling in kbps.
+             */
+            max_bitrate_kbps: number;
+            /**
+             * Format: int64
+             * @description Effective MP3 output bitrate in kbps (`out_bitrate_kbps("mp3", ...)`).
+             */
+            mp3_kbps: number;
+            /**
+             * Format: int64
+             * @description Effective Opus output bitrate in kbps (`out_bitrate_kbps("opus", ...)`).
+             */
+            opus_kbps: number;
+        };
         /**
          * @description Whether a planned file will be written.
          * @enum {string}
@@ -20039,6 +21387,11 @@ export interface components {
              *     artist's own album instead.
              */
             listed_on?: string | null;
+            /**
+             * @description The Spotify album id of a song with no album found yet, for a
+             *     person to add that album to MusicBrainz.
+             */
+            spotify_album_id?: string | null;
             /** @description What it waits for. */
             state: components["schemas"]["PlaylistEntryState"];
         };
@@ -20403,6 +21756,11 @@ export interface components {
          */
         FindingState: "open" | "applied" | "skipped" | "stale";
         /**
+         * @description Stored FLAC `STREAMINFO` MD5 verification verdict.
+         * @enum {string}
+         */
+        FlacMd5Status: "pass" | "fail" | "unset";
+        /**
          * @description How a folder look went.
          * @enum {string}
          */
@@ -20469,6 +21827,36 @@ export interface components {
             /** @description Followed artists. */
             artists: components["schemas"]["FollowedArtist"][];
         };
+        /**
+         * @description `followed_artists_imported`: a Spotify followed-artists import
+         *     finished, with what it did.
+         */
+        FollowedArtistsImported: {
+            /**
+             * Format: int32
+             * @description Artists followed before.
+             */
+            already_following: number;
+            /** @description Id for de-duplication. */
+            event_id: string;
+            /**
+             * Format: int32
+             * @description Artists followed now.
+             */
+            followed: number;
+            /** @description Up to three names of artists MusicBrainz didn't link. */
+            not_found: string[];
+            /**
+             * Format: int32
+             * @description Total artists MusicBrainz didn't link.
+             */
+            not_found_count: number;
+        };
+        /**
+         * @description How an incoming audio verification check acts when it trips.
+         * @enum {string}
+         */
+        ForensicGateMode: "off" | "hold" | "reject";
         /** @description Request body to forget an empty album: the revisions the page showed. */
         ForgetAlbumBody: {
             /**
@@ -21060,13 +22448,36 @@ export interface components {
             message?: string | null;
             status: components["schemas"]["HeldBulkStatus"];
         };
+        /**
+         * @description Lifecycle state of an asynchronous bulk held job.
+         * @enum {string}
+         */
+        HeldBulkJobState: "queued" | "running" | "done" | "failed";
+        /** @description Live status and per-entry outcomes for an asynchronous bulk held job. */
+        HeldBulkJobStatusResponse: {
+            action: components["schemas"]["HeldBulkAction"];
+            job_id: string;
+            /** @description Fixed user-safe sentence when `state == failed`. */
+            message?: string | null;
+            processed: number;
+            results: components["schemas"]["HeldBulkItem"][];
+            state: components["schemas"]["HeldBulkJobState"];
+            total: number;
+        };
         /** @description Bulk import or discard: these entries, at most 25. */
         HeldBulkRequest: {
             action: components["schemas"]["HeldBulkAction"];
             entry_ids: number[];
         };
-        /** @description A bulk action's results, in the order asked. */
+        /**
+         * @description A bulk action's results, in the order asked, or queued job details when
+         *     handled asynchronously on the job queue.
+         */
         HeldBulkResponse: {
+            /** @description Durable job id when queued asynchronously (`202 Accepted`). */
+            job_id?: string | null;
+            /** @description Number of entries queued when handled asynchronously (`202 Accepted`). */
+            queued?: number | null;
             results: components["schemas"]["HeldBulkItem"][];
         };
         /**
@@ -21089,6 +22500,12 @@ export interface components {
             album_title?: string | null;
             artist_name?: string | null;
             /**
+             * @description True when at least one file in this entry is eligible for bulk Import
+             *     (matches `imports_in_bulk`; forensic/DR holds and files AcoustID could
+             *     not confirm require explicit review).
+             */
+            bulk_importable: boolean;
+            /**
              * @description The library album whose match a person should check before the
              *     better copy held here can go in: its "Check this album" target.
              */
@@ -21110,8 +22527,15 @@ export interface components {
              */
             expires_at?: number | null;
             files: components["schemas"]["HeldFileResponse"][];
+            /**
+             * @description Album-level forensic rollup across the entry's files, when any file
+             *     carries forensic/DR holds or evidence.
+             */
+            forensic_summary?: null | components["schemas"]["HeldForensicSummary"];
             /** Format: int64 */
             id: number;
+            /** @description True when this entry came from a drop upload's loose-tracks unit. */
+            is_loose_unit: boolean;
             /**
              * Format: int64
              * @description When DroppedNeedle next retries the files offering Retry by itself,
@@ -21125,6 +22549,13 @@ export interface components {
             release_group_mbid?: string | null;
             /** @description `held` while it waits, `placing` while an action runs on it. */
             state: components["schemas"]["EntryState"];
+            /** @description The account that owns the held files; `None` for import-folder work. */
+            user_id?: string | null;
+            /**
+             * @description The owner's display name as other users see it; `None` for
+             *     import-folder work.
+             */
+            user_name?: string | null;
         };
         /**
          * @description What a person can do with one held file, besides listening and
@@ -21152,6 +22583,8 @@ export interface components {
             created_at: number;
             /** Format: int64 */
             disc_number?: number | null;
+            /** @description Clean name for display (strips top-level upload staging prefixes only). */
+            display_name: string;
             /** Format: double */
             duration_seconds?: number | null;
             evidence_artist?: string | null;
@@ -21165,6 +22598,30 @@ export interface components {
             /** Format: double */
             expected_duration_seconds?: number | null;
             file_format?: string | null;
+            /**
+             * Format: double
+             * @description Spectral transcode detector confidence in `[0.0, 1.0]`.
+             */
+            forensic_confidence?: number | null;
+            /**
+             * Format: int64
+             * @description Detected spectral cutoff frequency in Hz, when flagged as a suspect transcode.
+             */
+            forensic_cutoff_hz?: number | null;
+            /**
+             * Format: double
+             * @description Incoming file dynamic range score (DR14), when captured by the landing guard.
+             */
+            forensic_dr_score?: number | null;
+            /**
+             * Format: double
+             * @description Existing library copy dynamic range score (DR14), when captured by the landing guard.
+             */
+            forensic_existing_dr_score?: number | null;
+            /** @description True when FLAC STREAMINFO MD5 verification failed on this file. */
+            forensic_md5_mismatch?: boolean | null;
+            /** @description Quantized 68-band 85th-percentile measured frequency profile (`-120..=0 dBFS` -> `0..=255`). */
+            forensic_spectral_profile?: number[] | null;
             /** Format: int64 */
             id: number;
             /** @description Its name (and folder) as it came. */
@@ -21200,14 +22657,54 @@ export interface components {
         HeldFilesRequest: {
             file_ids?: number[] | null;
         };
-        /** @description Entries waiting for a decision, newest first. */
-        HeldListResponse: {
-            entries: components["schemas"]["HeldEntryResponse"][];
+        /**
+         * @description Album-level forensic rollup across a held entry's files so UI review slips
+         *     never rely on `files[0]` (which may be an inconclusive intro track).
+         */
+        HeldForensicSummary: {
+            /** Format: int64 */
+            decided_count: number;
+            /** Format: int64 */
+            flagged_count: number;
+            /** Format: double */
+            median_confidence?: number | null;
+            /** Format: int64 */
+            median_cutoff_hz?: number | null;
+            /** Format: double */
+            median_dr_existing?: number | null;
+            /** Format: double */
+            median_dr_incoming?: number | null;
+            /**
+             * @description Representative 68-band measured spectral profile from the highest-confidence
+             *     flagged track (falling back to the first file with a stored profile).
+             */
+            spectral_profile?: number[] | null;
         };
         /** @description The album a curator picked, and the files it takes (all when left out). */
         HeldMatchRequest: {
             file_ids?: number[] | null;
             release_group_mbid: string;
+        };
+        /** @description Resolved MusicBrainz release or release-group target for instant Match picking. */
+        HeldMatchResolveResponse: {
+            album_type?: string | null;
+            artist?: string | null;
+            disambiguation?: string | null;
+            /** @description Unique media formats reported across editions. */
+            formats: string[];
+            in_library: boolean;
+            /**
+             * Format: int32
+             * @description Exact audio track count when resolved from a specific MusicBrainz release.
+             */
+            matched_release_track_count?: number | null;
+            release_group_mbid: string;
+            release_mbid?: string | null;
+            title: string;
+            /** @description Distinct audio track counts across editions of this release group (sorted ascending). */
+            track_counts: number[];
+            /** Format: int32 */
+            year?: number | null;
         };
         /** @description Bulk re-check: these entries, in order, or every entry. */
         HeldRecheckAllRequest: {
@@ -21334,12 +22831,6 @@ export interface components {
              *     last one is answered.
              */
             discover_preview?: null | components["schemas"]["DiscoverPreview"];
-            /** @description Mosaic art keyed by genre name. */
-            genre_artwork: {
-                [key: string]: components["schemas"]["GenreArtwork"];
-            };
-            /** @description Genre artwork schema version. */
-            genre_artwork_schema_version: string;
             /** @description Integration availability behind the shelves. */
             integration_status?: null | components["schemas"]["IntegrationStatus"];
             /** @description True while a fuller build runs in the background (the UI polls). */
@@ -21450,7 +22941,7 @@ export interface components {
             /** Format: int64 */
             files_total: number;
             /** @description `imported`, `partial`, `held`, `rejected` or `deferred`. */
-            outcome: string;
+            outcome: components["schemas"]["ImportOutcome"];
             /** @description What to do about it. */
             reason_action?: string | null;
             /** @description Why, when the landing was not a clean import. */
@@ -21504,6 +22995,11 @@ export interface components {
          * @enum {string}
          */
         ImportFormat: "m3u8" | "csv";
+        /**
+         * @description What one landing did with the download.
+         * @enum {string}
+         */
+        ImportOutcome: "imported" | "partial" | "held" | "rejected" | "deferred";
         /** @description Playlist import body. `content` is capped at 2 MB. */
         ImportPlaylistBody: {
             /** @description The file's text. */
@@ -21663,6 +23159,8 @@ export interface components {
              *     the ask downloads.
              */
             place?: null | components["schemas"]["LibraryPlace"];
+            /** @description Release date (`YYYY-MM-DD`, UTC) when the request is held until release day. */
+            scheduled_for?: string | null;
             /**
              * @description Row status after this call: `imported` or `awaiting_approval` when
              *     the server already held the album and it joined the caller's library
@@ -21695,6 +23193,8 @@ export interface components {
             navidrome: boolean;
             /** @description A Plex source is connected. */
             plex: boolean;
+            /** @description Sound analysis is switched on for this server. */
+            sound_analysis: boolean;
             /** @description YouTube playback is configured. */
             youtube: boolean;
             /** @description The YouTube data API (quota'd) is configured. */
@@ -22101,6 +23601,62 @@ export interface components {
             /** @description Liveness now. */
             state: components["schemas"]["LoopState"];
         };
+        /**
+         * @description Directional / novelty bias steering Sculptable Journeys.
+         * @enum {string}
+         */
+        JourneyBias: "smoothest" | "unplayed" | "energy_rise" | "wind_down";
+        /** @description Request body for `POST /api/v3/sound/journey`. */
+        JourneyRequest: {
+            /** @description Optional track ids excluded from all interior hops (`<= 200`). */
+            banned_track_ids?: string[];
+            /** @description Optional journey steering bias (`smoothest`, `unplayed`, `energy_rise`, `wind_down`). */
+            bias?: null | components["schemas"]["JourneyBias"];
+            /** @description Starting local track id. */
+            from_track_id: string;
+            /** @description Optional pinned interior hops (`index` in `1..steps-1`). */
+            locked_hops?: components["schemas"]["LockedJourneyHop"][];
+            /** @description Total steps including start and end (`3..=30`, default 7). */
+            steps?: number | null;
+            /** @description Destination local track id. */
+            to_track_id: string;
+            /** @description Optional midpoint track id (`from -> via -> to`). */
+            via_track_id?: string | null;
+            /** @description Library scope (`mine` default, or `server`). */
+            view?: null | components["schemas"]["SoundViewScope"];
+        };
+        /** @description Complete A-to-B sonic journey response. */
+        JourneyResponse: {
+            /**
+             * Format: int32
+             * @description Mean transition smoothness across all hops, when `steps.len() >= 2`.
+             */
+            avg_smoothness_pct?: number | null;
+            /**
+             * Format: float
+             * @description Largest cosine hop distance along the path, when `steps.len() >= 2`.
+             */
+            max_hop_distance?: number | null;
+            /** @description Requested step count. */
+            requested_steps: number;
+            /** @description Ordered steps from `from_track_id` to `to_track_id`. */
+            steps: components["schemas"]["JourneyStepItem"][];
+            /** @description Index (`1..steps.len()`) of the largest acoustic jump, when `steps.len() >= 2`. */
+            weakest_hop_index?: number | null;
+        };
+        /** @description One step along an A-to-B sonic journey. */
+        JourneyStepItem: components["schemas"]["SoundTrackItem"] & {
+            /**
+             * Format: float
+             * @description Cosine distance from the previous step (`None` on step 0).
+             */
+            hop_distance?: number | null;
+            /**
+             * Format: int32
+             * @description Transition smoothness percentage (`5..=100`, `None` on step 0).
+             */
+            smoothness_pct?: number | null;
+        };
         /** @description A copy a run kept. */
         KeptName: {
             /** @description The file's name. */
@@ -22225,6 +23781,32 @@ export interface components {
          * @enum {string}
          */
         LayoutSource: "own" | "house" | "default";
+        /**
+         * @description Additional sound and mastering figures backing the Home board `stat_ticket`
+         *     metrics (`GET /api/v3/me/layouts/stat-metrics`), scoped to caller's view.
+         */
+        LayoutStatMetricsResponse: {
+            /**
+             * Format: int64
+             * @description Tracks flagged by audio health checks (corrupt MD5, unmeasurable, suspect transcode, or padded bit depth).
+             */
+            audio_health_issues: number;
+            /**
+             * Format: double
+             * @description Mean measured Dynamic Range (DR) score across measured tracks, rounded to 0.1.
+             */
+            mean_dr?: number | null;
+            /**
+             * Format: int64
+             * @description Tracks with current-version acoustic embeddings in `library_sound_analyses`.
+             */
+            sound_analysed: number;
+            /**
+             * Format: int64
+             * @description Lossless tracks verified clean (measured, not suspect transcode, not MD5-failed, not bit-depth padded).
+             */
+            verified_lossless: number;
+        };
         /** @description Leave the album unmanaged. */
         LeaveUnmanagedBody: {
             /**
@@ -22331,6 +23913,12 @@ export interface components {
             asked_at: string;
             /** @description The album's cover route. */
             cover_url: string;
+            /**
+             * Format: int32
+             * @description How many single songs of it they asked for; absent for the whole
+             *     album.
+             */
+            songs?: number | null;
             /** @description Album title. */
             title: string;
         };
@@ -22468,6 +24056,17 @@ export interface components {
             reasons: string[];
             /** @description The caller's revision was already stale. */
             stale: boolean;
+        };
+        /** @description Authoritative per-root drift classification for an unsaved candidate. */
+        LibraryManagementDriftResponse: {
+            /** @description Current stored settings revision. */
+            current_settings_revision: string;
+            /** @description Per-root drift breakdown in sorted root-id order. */
+            roots: components["schemas"]["RootDriftEntry"][];
+            /** @description Whether the caller's expected revision is behind the stored one. */
+            stale: boolean;
+            /** @description Active automatic root ids whose write scope widens and needs Sample Check. */
+            widened_root_ids: string[];
         };
         /**
          * @description Group-level preset drift: which top-level profile groups differ from
@@ -23029,6 +24628,8 @@ export interface components {
              *     during activation confirmation.
              */
             organize_job_id?: string | null;
+            /** @description Canonical built-in presets (4 active + 2 legacy), in selector order. */
+            presets?: components["schemas"]["BuiltinPresetView"][];
             /**
              * @description Why the recycle bin path is not used, when it is not: each library
              *     folder's `.recycle` takes its place, or files wait for a folder
@@ -23208,6 +24809,11 @@ export interface components {
             /** @description Non-blocking warnings. */
             warnings: string[];
         };
+        /** @description What a Remove took out: the albums that were in the caller's library. */
+        LibraryRemoveResponse: {
+            /** @description Each as it was, to undo the Remove with. */
+            removed: components["schemas"]["RemovedAlbum"][];
+        };
         /** @description A removed library root that still has indexed tracks in the catalog. */
         LibraryRemovedRoot: {
             /**
@@ -23252,6 +24858,11 @@ export interface components {
             policy_revision: string;
             /** @description Restorable roots, sorted by id. */
             restorable_roots: components["schemas"]["LibraryRestorableRoot"][];
+        };
+        /** @description Albums to put back as a Remove answered them, 1-100. */
+        LibraryRestore: {
+            /** @description The `removed` entries of the Remove to undo. */
+            albums: components["schemas"]["RemovedAlbum"][];
         };
         /** @description Restore request: put every removed root back. */
         LibraryRestoreRootsRequest: {
@@ -23433,6 +25044,19 @@ export interface components {
              */
             current_tier: string;
         };
+        /** @description Songs to add to or take out of the caller's library, 1-500. */
+        LibraryTrackIds: {
+            /** @description Local track ids, 1-500. */
+            track_ids: string[];
+        };
+        /**
+         * @description What adding or taking out songs did, one entry per song named, in the
+         *     order given.
+         */
+        LibraryTracksResponse: {
+            /** @description Each song and where it stands now. */
+            tracks: components["schemas"]["TrackPlace"][];
+        };
         /**
          * @description Which part of the server's albums a list shows.
          * @enum {string}
@@ -23522,11 +25146,6 @@ export interface components {
             ended?: boolean | null;
         };
         /**
-         * @description Whether a Spotify link may read Liked Songs.
-         * @enum {string}
-         */
-        LikedSongsAccess: "ready" | "needs_reconnect";
-        /**
          * @description The caller's own link to one server.
          * @enum {string}
          */
@@ -23577,6 +25196,28 @@ export interface components {
             user_token: string;
             /** @description ListenBrainz username. */
             username?: string;
+        };
+        /** @description The playlist a ListenBrainz import created or updated. */
+        ListenBrainzImportResponse: {
+            playlist_id: string;
+        };
+        /** @description One ListenBrainz playlist, without its songs. */
+        ListenBrainzPlaylist: {
+            /** @description The ListenBrainz user who made it. */
+            creator: string;
+            /** @description Its ListenBrainz id, an MBID. */
+            id: string;
+            /** @description The playlist here it was imported to, when it was. */
+            imported_as?: string | null;
+            /** @description Its title, empty when it has none. */
+            title: string;
+        };
+        /**
+         * @description The caller's own ListenBrainz playlists: the ones they made, then the
+         *     ones they edit.
+         */
+        ListenBrainzPlaylistsResponse: {
+            playlists: components["schemas"]["ListenBrainzPlaylist"][];
         };
         /** @description ListenBrainz settings: the switch for the app's ListenBrainz reads. */
         ListenBrainzSettings: {
@@ -23650,6 +25291,21 @@ export interface components {
             /** @description Linked username. */
             username?: string;
         };
+        /** @description One local cover candidate (embedded picture or unshared album folder image). */
+        LocalCoverCandidateView: {
+            /** Format: int64 */
+            byte_size: number;
+            content_hash: string;
+            format: string;
+            /** Format: int32 */
+            height: number;
+            id: string;
+            is_active: boolean;
+            label: string;
+            track_count: number;
+            /** Format: int32 */
+            width: number;
+        };
         /** @description Set the first local password on an account without one. */
         LocalPasswordSet: {
             /** @description New password (meets the configured minimum length). */
@@ -23677,6 +25333,13 @@ export interface components {
             /** Format: int32 */
             year: number | null;
         };
+        /** @description Pinned interior step for a sculpted sonic journey. */
+        LockedJourneyHop: {
+            /** @description Interior step index (`1..steps-1`). */
+            index: number;
+            /** @description Local track id pinned at `index`. */
+            track_id: string;
+        };
         /** @description Local login body. */
         LoginBody: {
             /** @description Account password. */
@@ -23699,14 +25362,78 @@ export interface components {
          * @enum {string}
          */
         LoopState: "running" | "stopped" | "failed";
+        /**
+         * @description Where the returned ReplayGain numbers came from.
+         * @enum {string}
+         */
+        LoudnessSource: "measured" | "tags";
+        /**
+         * @description What part a lyric agent sings.
+         * @enum {string}
+         */
+        LyricAgentRole: "main" | "voice" | "bg" | "group";
+        /** @description One singer, group, or background-vocal part named by cue lines. */
+        LyricAgentView: {
+            /** @description Agent id, unique within the lyrics track. */
+            id: string;
+            /** @description Singer name, when the source supplies one. */
+            name?: string | null;
+            /** @description What part this agent sings. */
+            role: components["schemas"]["LyricAgentRole"];
+        };
+        /** @description One word-timed part of a lyric line, sung by one agent. */
+        LyricCueLineView: {
+            /** @description Index into `LyricsView::agents`, when the track names agents. */
+            agent?: number | null;
+            /** @description Text of this part. */
+            text: string;
+            /** @description Word and separator segments in order; concatenating them yields `text`. */
+            words: components["schemas"]["LyricWordView"][];
+        };
+        /**
+         * @description What kind of secondary lyric layer a track carries.
+         * @enum {string}
+         */
+        LyricLayerKind: "translation" | "pronunciation";
+        /** @description One translation or pronunciation layer aligned with the main lyrics. */
+        LyricLayerView: {
+            /** @description Whether this layer is a translation or pronunciation guide. */
+            kind: components["schemas"]["LyricLayerKind"];
+            /** @description BCP-47 language tag when named by the source. */
+            lang?: string | null;
+            /** @description Layer lines in time order. */
+            lines: components["schemas"]["LyricLine"][];
+        };
         /** @description One lyric line. */
         LyricLine: {
+            /** @description Word-timed parts of this line, main part first. */
+            cue_lines?: components["schemas"]["LyricCueLineView"][];
+            /**
+             * Format: double
+             * @description Line end, seconds, when the source carries one.
+             */
+            end_seconds?: number | null;
             /**
              * Format: double
              * @description Line start, seconds, for synced lyrics.
              */
             start_seconds?: number | null;
             /** @description Line text. */
+            text: string;
+        };
+        /** @description One word, syllable, or intervening separator segment within a cue line. */
+        LyricWordView: {
+            /**
+             * Format: double
+             * @description Segment end, seconds.
+             */
+            end_seconds: number;
+            /**
+             * Format: double
+             * @description Segment start, seconds.
+             */
+            start_seconds: number;
+            /** @description Segment text, sliced safely on UTF-8 character boundaries. */
             text: string;
         };
         /** @description Lyrics enrichment block. */
@@ -23756,8 +25483,12 @@ export interface components {
         };
         /** @description Stored lyrics for one track. Missing lyrics read as 404, never empty. */
         LyricsView: {
+            /** @description Singers, groups, and background-vocal parts named by `cue_lines`. */
+            agents?: components["schemas"]["LyricAgentView"][];
             /** @description True when lines carry timestamps. */
             is_synced: boolean;
+            /** @description Optional translation and pronunciation layers. */
+            layers?: components["schemas"]["LyricLayerView"][];
             /** @description Lyric lines in order. */
             lines: components["schemas"]["LyricLine"][];
             /** @description Full text, lines joined with newlines. */
@@ -24471,6 +26202,8 @@ export interface components {
             };
             /** Format: int64 */
             item_count: number;
+            /** Format: int64 */
+            lyrics_files_count: number;
             metadata_snapshot_ids: string[];
             /**
              * Format: int64
@@ -26346,6 +28079,48 @@ export interface components {
             total: number | null;
         };
         /** @description One page of a list. */
+        Page_AudioHealthItem: {
+            items: {
+                album_id: string;
+                album_title: string;
+                artist_name: string;
+                /** Format: int64 */
+                bit_depth?: number | null;
+                category: components["schemas"]["AudioHealthCategory"];
+                /** Format: double */
+                dr_score?: number | null;
+                /** Format: int32 */
+                effective_bit_depth?: number | null;
+                /**
+                 * Format: int64
+                 * @description Timestamp (ms for measurements; playback event timestamp for failures).
+                 */
+                event_at: number;
+                file_format?: string | null;
+                flac_md5_status?: null | components["schemas"]["FlacMd5Status"];
+                /** Format: int64 */
+                playback_fail_count?: number | null;
+                relative_path: string;
+                /** Format: int64 */
+                sample_rate?: number | null;
+                /** Format: int64 */
+                spectral_cutoff_hz?: number | null;
+                track_id: string;
+                track_title: string;
+                /** Format: double */
+                transcode_confidence?: number | null;
+                transcode_verdict?: null | components["schemas"]["TranscodeVerdict"];
+                unmeasurable_reason?: null | components["schemas"]["UnmeasurableReason"];
+            }[];
+            /** @description Pass back as `cursor` for the next page; null on the last. */
+            next_cursor: string | null;
+            /**
+             * Format: int64
+             * @description Rows in the whole list, for lists that count them.
+             */
+            total: number | null;
+        };
+        /** @description One page of a list. */
         Page_BinRemovalView: {
             items: {
                 album?: null | components["schemas"]["BinAlbumView"];
@@ -26474,6 +28249,73 @@ export interface components {
                 untagged: boolean;
                 /** Format: int64 */
                 year?: number | null;
+            }[];
+            /** @description Pass back as `cursor` for the next page; null on the last. */
+            next_cursor: string | null;
+            /**
+             * Format: int64
+             * @description Rows in the whole list, for lists that count them.
+             */
+            total: number | null;
+        };
+        /** @description One page of a list. */
+        Page_HeldEntryResponse: {
+            items: {
+                album_title?: string | null;
+                artist_name?: string | null;
+                /**
+                 * @description True when at least one file in this entry is eligible for bulk Import
+                 *     (matches `imports_in_bulk`; forensic/DR holds and files AcoustID could
+                 *     not confirm require explicit review).
+                 */
+                bulk_importable: boolean;
+                /**
+                 * @description The library album whose match a person should check before the
+                 *     better copy held here can go in: its "Check this album" target.
+                 */
+                check_album_id?: string | null;
+                /**
+                 * Format: int64
+                 * @description When it was made, in milliseconds.
+                 */
+                created_at: number;
+                /**
+                 * Format: int64
+                 * @description The upload's drop import item.
+                 */
+                drop_item_id?: number | null;
+                /**
+                 * Format: int64
+                 * @description When its held files are removed, in milliseconds. `None` for files
+                 *     left in the import folder, which stay until a person decides.
+                 */
+                expires_at?: number | null;
+                files: components["schemas"]["HeldFileResponse"][];
+                forensic_summary?: null | components["schemas"]["HeldForensicSummary"];
+                /** Format: int64 */
+                id: number;
+                /** @description True when this entry came from a drop upload's loose-tracks unit. */
+                is_loose_unit: boolean;
+                /**
+                 * Format: int64
+                 * @description When DroppedNeedle next retries the files offering Retry by itself,
+                 *     in milliseconds. `None` when no file offers Retry, or when the next
+                 *     try is at the held loop's next pass (within five minutes).
+                 */
+                next_retry_at?: number | null;
+                origin: components["schemas"]["EntryOrigin"];
+                /** @description The song, for a track download. */
+                recording_mbid?: string | null;
+                release_group_mbid?: string | null;
+                /** @description `held` while it waits, `placing` while an action runs on it. */
+                state: components["schemas"]["EntryState"];
+                /** @description The account that owns the held files; `None` for import-folder work. */
+                user_id?: string | null;
+                /**
+                 * @description The owner's display name as other users see it; `None` for
+                 *     import-folder work.
+                 */
+                user_name?: string | null;
             }[];
             /** @description Pass back as `cursor` for the next page; null on the last. */
             next_cursor: string | null;
@@ -26843,6 +28685,48 @@ export interface components {
             total: number | null;
         };
         /** @description One page of a list. */
+        Page_RemotesAlbumView: {
+            items: {
+                /** @description Opaque remote artist id, when the source links one. */
+                artist_id?: string | null;
+                /** @description Linked MusicBrainz artist id. */
+                artist_mbid?: string | null;
+                /** @description Album artist display name. */
+                artist_name: string;
+                /** @description Genre label, when the source reports one. */
+                genre?: string | null;
+                /** @description Opaque remote id (Jellyfin item id, Subsonic id, Plex rating key). */
+                id: string;
+                /** @description Relative images URL under `/api/v3`, when art exists. */
+                image_url?: string | null;
+                /** @description Linked MusicBrainz release-group id. */
+                release_group_mbid?: string | null;
+                /** @description Linked MusicBrainz release id. */
+                release_mbid?: string | null;
+                /** @description Owning source. */
+                source: components["schemas"]["SourceName"];
+                /** @description Album title. */
+                title: string;
+                /**
+                 * Format: int32
+                 * @description Track count, when the source reports one.
+                 */
+                track_count?: number | null;
+                /**
+                 * Format: int32
+                 * @description Release year, when known.
+                 */
+                year?: number | null;
+            }[];
+            /** @description Pass back as `cursor` for the next page; null on the last. */
+            next_cursor: string | null;
+            /**
+             * Format: int64
+             * @description Rows in the whole list, for lists that count them.
+             */
+            total: number | null;
+        };
+        /** @description One page of a list. */
         Page_RepairFindingView: {
             items: (components["schemas"]["FindingRow"] & {
                 automatic_undo?: null | components["schemas"]["AutomaticEditionUndoInfoView"];
@@ -27074,6 +28958,8 @@ export interface components {
                  * @description Bit depth, when probed (lossless and PCM files).
                  */
                 bit_depth?: number | null;
+                /** @description True when a >=24-bit integer lossless container holds <=16-bit PCM. */
+                bit_depth_padded?: boolean | null;
                 /**
                  * Format: int64
                  * @description Bit rate in kbit/s, when probed.
@@ -27101,9 +28987,19 @@ export interface components {
                 disc_number: number;
                 /**
                  * Format: double
+                 * @description Pleasurize/TT DR14 dynamic range score (v3 measurement).
+                 */
+                dr_score?: number | null;
+                /**
+                 * Format: double
                  * @description Duration, seconds.
                  */
                 duration_seconds?: number | null;
+                /**
+                 * Format: int32
+                 * @description MSB-normalized effective bit depth (v3 measurement).
+                 */
+                effective_bit_depth?: number | null;
                 /** @description True when the caller favorited this track. */
                 favorite: boolean;
                 /**
@@ -27111,14 +29007,28 @@ export interface components {
                  * @description File size, bytes.
                  */
                 file_size_bytes: number;
+                flac_md5_status?: null | components["schemas"]["FlacMd5Status"];
                 /** @description Container or codec label, e.g. `flac`. */
                 format: string;
                 /** @description First genre tag, when tagged. */
                 genre?: string | null;
                 /** @description Local track id. */
                 id: string;
-                /** @description Where the owning album stands in the caller's library. */
+                /**
+                 * Format: double
+                 * @description EBU R128 Loudness Range (LRA) in LU (v3 measurement).
+                 */
+                lra_lu?: number | null;
+                /**
+                 * @description Where the song stands in the caller's library: as its album does, but
+                 *     for a song they took out, lack or wait for.
+                 */
                 place: components["schemas"]["LibraryPlace"];
+                /**
+                 * Format: double
+                 * @description Peak-to-Loudness Ratio (`true_peak_dbtp - integrated_lufs`) in dB (v3 measurement).
+                 */
+                plr_db?: number | null;
                 /** @description Linked MusicBrainz recording, when identified. */
                 recording_mbid?: string | null;
                 /** @description Library-relative file path. Administrators only. */
@@ -27135,6 +29045,11 @@ export interface components {
                  * @description Sample rate, when probed.
                  */
                 sample_rate?: number | null;
+                /**
+                 * Format: int64
+                 * @description Measured upper spectral cutoff in Hz (v3 measurement).
+                 */
+                spectral_cutoff_hz?: number | null;
                 /** @description Track title. */
                 title: string;
                 /**
@@ -27142,6 +29057,12 @@ export interface components {
                  * @description Track number within the disc.
                  */
                 track_number: number;
+                transcode_verdict?: null | components["schemas"]["TranscodeVerdict"];
+                /**
+                 * Format: double
+                 * @description ITU-R BS.1770-4 oversampled true peak in dBTP (v3 measurement).
+                 */
+                true_peak_dbtp?: number | null;
                 /**
                  * Format: int64
                  * @description Release year, when known.
@@ -27569,6 +29490,11 @@ export interface components {
             artist_name: string;
             /**
              * Format: int64
+             * @description Bit depth (lossless and PCM files).
+             */
+            bit_depth?: number | null;
+            /**
+             * Format: int64
              * @description Bit rate, kbps.
              */
             bit_rate?: number | null;
@@ -27643,6 +29569,8 @@ export interface components {
         };
         /** @description Whether the web player's format asks are converted. */
         PlaybackConversion: {
+            /** @description Effective transcode bitrates when `conversion == "on"`, else `null`. */
+            bitrates?: null | components["schemas"]["EffectiveTranscodeBitrates"];
             /** @description On, turned off by an admin, or impossible without ffmpeg. */
             conversion: components["schemas"]["Conversion"];
         };
@@ -28119,6 +30047,11 @@ export interface components {
             /** @description Import provenance (`<source>:<id>`), when the playlist was imported. */
             source_ref?: string | null;
             /**
+             * @description Why an enabled sync on this playlist needs attention, when it does.
+             *     Strictly owner-only; omitted for non-owners and healthy/off syncs.
+             */
+            sync_attention?: null | components["schemas"]["PlaylistSyncAttention"];
+            /**
              * Format: double
              * @description Total duration in seconds, when any track reports one.
              */
@@ -28153,10 +30086,10 @@ export interface components {
              * @description Songs the sync still has to request or look an album up for.
              */
             songs_left: number;
-            /** @description Spotify is turned off on this server. */
-            spotify_off: boolean;
-            /** @description The playlist came from Spotify (a playlist or Liked Songs). */
-            syncable: boolean;
+            /** @description Where the playlist came from; `None` when it cannot be synced. */
+            source?: null | components["schemas"]["SyncSource"];
+            /** @description The source is turned off on this server. */
+            source_off: boolean;
             /** @description New songs are asked for as whole albums. */
             whole_albums: boolean;
         };
@@ -28195,6 +30128,25 @@ export interface components {
             /** @description The asks that wait, oldest first. */
             items: components["schemas"]["PlaylistSyncApprovalItem"][];
         };
+        /**
+         * @description Summary attention badge for an owner's enabled playlist sync.
+         *     Strictly owner-only; omitted when sync is off, healthy, or the caller does
+         *     not own the playlist.
+         */
+        PlaylistSyncAttention: {
+            /** @description Most pressing reason the sync needs attention. */
+            kind: components["schemas"]["PlaylistSyncAttentionKind"];
+            /**
+             * @description True when syncing itself stopped (`source_off` or a pass failure),
+             *     false when only requests are held (`grant` or `hold`).
+             */
+            stopped: boolean;
+        };
+        /**
+         * @description Why an owner's enabled playlist sync needs attention on the playlists list.
+         * @enum {string}
+         */
+        PlaylistSyncAttentionKind: "source_off" | "not_linked" | "needs_reconnect" | "playlist_gone" | "unavailable" | "rate_limited" | "save_failed" | "grant_rejected" | "grant_revoked" | "hold_quota" | "hold_storage";
         /** @description Turn a playlist's sync on or off. */
         PlaylistSyncBody: {
             /** @description Sync on. */
@@ -28203,7 +30155,7 @@ export interface components {
             whole_albums?: boolean;
         };
         /**
-         * @description `playlist_sync_changed`: a synced playlist took new songs from Spotify
+         * @description `playlist_sync_changed`: a synced playlist took new songs from its source
          *     or requested some.
          */
         PlaylistSyncChanged: {
@@ -29006,7 +30958,7 @@ export interface components {
          * @description What is wrong. Each kind has one severity.
          * @enum {string}
          */
-        ProblemKind: "settings_unreadable" | "loop_failing" | "download_client_down" | "download_folder_unusable" | "recycle_bin_unavailable" | "import_folder_unusable" | "publish_needs_attention" | "disk_nearly_full" | "backup_failing" | "jobs_failed" | "download_client_setup" | "download_client_not_signed_in" | "disk_low" | "backup_old" | "database_in_memory" | "provider_degraded" | "could_not_check";
+        ProblemKind: "settings_unreadable" | "loop_failing" | "download_client_down" | "download_folder_unusable" | "recycle_bin_unavailable" | "import_folder_unusable" | "publish_needs_attention" | "disk_nearly_full" | "backup_failing" | "jobs_failed" | "download_client_setup" | "download_client_not_signed_in" | "disk_low" | "backup_old" | "database_in_memory" | "provider_degraded" | "audio_health_attention" | "could_not_check";
         /**
          * @description How much a problem needs the admin.
          * @enum {string}
@@ -29021,6 +30973,17 @@ export interface components {
             checked_at: number;
             /** @description Broken first, then warnings, then information. */
             problems: components["schemas"]["Problem"][];
+        };
+        /**
+         * @description `profile.display_name_changed`: a user's chosen display name changed.
+         *     Sent to everyone so open tabs refresh live presence and shared playlist
+         *     owner labels.
+         */
+        ProfileDisplayNameChanged: {
+            /** @description The new chosen display name. */
+            display_name: string;
+            /** @description The account whose display name changed. */
+            user_id: string;
         };
         /** @description Post-publish notifications. */
         ProfileNotificationSettings: {
@@ -29082,7 +31045,7 @@ export interface components {
          * @description Where a cached answer came from. Every key starts with one.
          * @enum {string}
          */
-        ProviderDataSource: "musicbrainz" | "listenbrainz" | "audiodb" | "wikidata" | "purchase" | "plugins" | "youtube" | "lrclib" | "previews" | "song_links";
+        ProviderDataSource: "musicbrainz" | "listenbrainz" | "audiodb" | "wikidata" | "purchase" | "plugins" | "youtube" | "lrclib" | "previews" | "song_links" | "cover_art_archive" | "acoustid";
         /** @description One provider's limiter posture. */
         ProviderLimiterView: {
             /**
@@ -29329,6 +31292,11 @@ export interface components {
              */
             running: number;
         };
+        /**
+         * @description Tape personality steering automatic queue picks.
+         * @enum {string}
+         */
+        QueueDjMode: "bridge" | "freeze" | "deep_cut" | "lineage" | "scout" | "arc" | "timepiece";
         /** @description Background loops, job queues and the latest checkpoint pass. */
         QueueStatsResponse: {
             /**
@@ -29486,6 +31454,11 @@ export interface components {
             artist_mbid: string;
             /** @description Artist name. */
             artist_name: string;
+            /**
+             * Format: int64
+             * @description Bit depth for owned lossless/PCM rows, when known.
+             */
+            bit_depth?: number | null;
             /**
              * Format: double
              * @description Duration in seconds, when known.
@@ -29647,7 +31620,7 @@ export interface components {
          * @description One reason, stored and sent by its snake_case spelling.
          * @enum {string}
          */
-        Reason: "weak_match" | "no_artist_evidence" | "mostly_unmatched" | "tag_mismatch" | "fingerprint_mismatch" | "fingerprint_unconfirmed" | "album_version_only" | "no_release" | "no_tracks" | "version_lower_quality" | "no_better_than_yours" | "owned_elsewhere" | "owned_on_album" | "album_needs_check" | "no_album_match" | "album_not_found" | "tags_disagree" | "not_chosen_edition" | "samples" | "too_many_files" | "interrupted" | "import_failed" | "held_by_earlier_version" | "format_not_listed" | "target_occupied" | "upgrade_blocked" | "library_changed" | "library_unavailable" | "naming_script_failed" | "library_folder_missing" | "library_off" | "local_fault" | "tags_unsupported" | "files_missing" | "files_unlisted" | "outside_downloads_folder" | "size_mismatch" | "corrupt" | "no_audio" | "sample" | "wrong_edition" | "not_pinned_edition" | "wrong_album" | "quality_rejected" | "not_an_upgrade" | "wrong_track" | "stalled" | "queue_timeout" | "queue_gave_way" | "never_started" | "deadline" | "source_failed" | "no_source" | "source_unanswered" | "download_failed" | "album_lookup_unavailable" | "recording_unknown" | "no_album_for_recording" | "no_album_folder" | "no_album_release" | "album_releases_exhausted" | "track_not_found" | "nothing_allowed" | "account_refused" | "client_dropped" | "no_download_source" | "settings_unreadable" | "journal_unreadable" | "musicbrainz_unavailable" | "acoustid_unavailable" | "held_for_review" | "tracks_missing" | "already_owned" | "cancelled" | "moved_on" | "no_better_copy" | "already_downloading" | "already_in_library";
+        Reason: "weak_match" | "no_artist_evidence" | "mostly_unmatched" | "tag_mismatch" | "fingerprint_mismatch" | "fingerprint_unconfirmed" | "album_version_only" | "no_release" | "no_tracks" | "version_lower_quality" | "no_better_than_yours" | "owned_elsewhere" | "owned_on_album" | "album_needs_check" | "no_album_match" | "album_not_found" | "tags_disagree" | "not_chosen_edition" | "samples" | "too_many_files" | "interrupted" | "import_failed" | "held_by_earlier_version" | "format_not_listed" | "suspect_transcode" | "lower_dynamic_range" | "target_occupied" | "upgrade_blocked" | "library_changed" | "library_unavailable" | "naming_script_failed" | "library_folder_missing" | "library_off" | "local_fault" | "tags_unsupported" | "files_missing" | "files_unlisted" | "outside_downloads_folder" | "size_mismatch" | "corrupt" | "no_audio" | "sample" | "wrong_edition" | "not_pinned_edition" | "wrong_album" | "quality_rejected" | "not_an_upgrade" | "wrong_track" | "stalled" | "queue_timeout" | "queue_gave_way" | "never_started" | "deadline" | "source_failed" | "no_source" | "source_unanswered" | "download_failed" | "album_lookup_unavailable" | "recording_unknown" | "no_album_for_recording" | "no_album_folder" | "no_album_release" | "album_releases_exhausted" | "track_not_found" | "nothing_allowed" | "account_refused" | "client_dropped" | "no_download_source" | "settings_unreadable" | "journal_unreadable" | "musicbrainz_unavailable" | "acoustid_unavailable" | "held_for_review" | "tracks_missing" | "already_owned" | "cancelled" | "moved_on" | "no_better_copy" | "already_downloading" | "already_in_library";
         /** @description How many reviews one reason holds. */
         ReasonCount: {
             /** Format: int64 */
@@ -30046,6 +32019,23 @@ export interface components {
          * @enum {string}
          */
         ReleaseType: "album" | "ep" | "single" | "other";
+        /**
+         * @description Which release-date window the followed-artist release log reads.
+         * @enum {string}
+         */
+        ReleaseWindow: "recent" | "upcoming";
+        /** @description Request body for `POST /api/v3/library/management/audio-health/remeasure`. */
+        RemeasureRequest: {
+            /** @description When true, also clear all rows currently marked `unmeasurable`. */
+            all_unmeasurable?: boolean;
+            /** @description Specific local track ids to clear and re-measure (at most 500 per call). */
+            track_ids?: string[];
+        };
+        /** @description Response body for `POST /api/v3/library/management/audio-health/remeasure`. */
+        RemeasureResponse: {
+            /** @description Number of stored measurement rows cleared for re-measurement. */
+            cleared: number;
+        };
         /** @description One page of albums. */
         RemotesAlbumPage: {
             /** @description Page items. */
@@ -30248,6 +32238,11 @@ export interface components {
             /** @description Track artist display name. */
             artist_name: string;
             /**
+             * Format: int64
+             * @description Bit depth, when the remote server reports it.
+             */
+            bit_depth?: number | null;
+            /**
              * Format: int32
              * @description Disc number.
              */
@@ -30308,6 +32303,11 @@ export interface components {
              * @description The `identity_revision` the edition plan showed.
              */
             expected_identity_revision: number;
+            /**
+             * @description Remove it even when someone else has it in their library. An admin's
+             *     word only: ignored for anyone else, who is refused (OTHERS_HAVE_IT).
+             */
+            for_everyone?: boolean;
             /** @description Local track ids the album's edition plan marks anything but `keep`. */
             track_ids: string[];
         };
@@ -30328,6 +32328,21 @@ export interface components {
             removed: number;
             /** @description Always "ok". */
             status: string;
+        };
+        /** @description What a person had of an album they took out: what an Undo sends back. */
+        RemovedAlbum: {
+            /** @description The album. */
+            album_id: string;
+            /**
+             * @description Of a whole album the songs they had taken out of it, of a part the
+             *     songs they had.
+             */
+            track_ids: string[];
+            /**
+             * @description They had the whole album, so songs that reach it later were theirs
+             *     too; else only a part of it.
+             */
+            whole: boolean;
         };
         /** @description Reorder body. */
         ReorderBody: {
@@ -30532,12 +32547,6 @@ export interface components {
             /** @description Last failure text from the linked task, when failed. */
             error_message?: string | null;
             /**
-             * Format: int64
-             * @description Epoch seconds when the transfer should finish. None: no live ETA
-             *     source exists.
-             */
-            eta?: number | null;
-            /**
              * @description Whether the album is in the library. None: intake has
              *     no library seam; callers treat unknown as present for imported
              *     rows, which only land after the task completes.
@@ -30582,6 +32591,8 @@ export interface components {
             reviewed_at?: number | null;
             /** @description Reviewer display name. */
             reviewed_by_name?: string | null;
+            /** @description Release date (`YYYY-MM-DD`, UTC) when held until release day. */
+            scheduled_for?: string | null;
             /**
              * Format: double
              * @description Total transfer bytes from the linked task, once known.
@@ -30594,11 +32605,6 @@ export interface components {
             size_remaining?: number | null;
             /** @description Row status. */
             status: components["schemas"]["RequestStatus"];
-            /**
-             * @description Task status detail groups behind the card's expander. None until a
-             *     producer exists.
-             */
-            status_messages?: components["schemas"]["RequestStatusMessage"][] | null;
             /** @description Linked download task. */
             task_id?: string | null;
             /**
@@ -30644,16 +32650,6 @@ export interface components {
          */
         RequestStatus: "pending" | "queued" | "downloading" | "awaiting_approval" | "cancelling" | "cancelled" | "failed" | "imported" | "incomplete" | "rejected";
         /**
-         * @description One grouped status detail behind the request card's expander. Intake
-         *     has no producer for these yet, so views answer None until one exists.
-         */
-        RequestStatusMessage: {
-            /** @description Detail lines. */
-            messages: string[];
-            /** @description Group heading, when grouped. */
-            title?: string | null;
-        };
-        /**
          * @description A live download's state as a request card shows it.
          * @enum {string}
          */
@@ -30664,6 +32660,14 @@ export interface components {
          * @enum {string}
          */
         RequestedControl: "none" | "pause" | "stop";
+        /**
+         * @description `requests.changed`: one of a user's single requests was approved or
+         *     rejected by an admin. Sent to that user only.
+         */
+        RequestsChanged: {
+            /** @description Id for de-duplication. */
+            event_id: string;
+        };
         /**
          * @description `requests_decided`: an admin decided one of the user's approval cards,
          *     the albums or songs one playlist press asked for.
@@ -30694,6 +32698,32 @@ export interface components {
          */
         RequestsRefreshResponse: {
             status: components["schemas"]["MixRefreshStatus"];
+        };
+        /** @description Request body for `POST /api/v3/sound/journey/reroll-hop`. */
+        RerollHopRequest: {
+            /** @description Track ids to exclude (e.g. current hop + rest of journey, `<= 200`). */
+            banned_track_ids?: string[];
+            /** @description Next step's local track id. */
+            next_track_id: string;
+            /** @description Previous step's local track id. */
+            prev_track_id: string;
+            /** @description Library scope (`mine` default, or `server`). */
+            view?: null | components["schemas"]["SoundViewScope"];
+        };
+        /** @description Response for `POST /api/v3/sound/journey/reroll-hop`. */
+        RerollHopResponse: {
+            /**
+             * Format: float
+             * @description Cosine distance from the replacement step to `next_track_id`.
+             */
+            next_hop_distance?: number | null;
+            /**
+             * Format: int32
+             * @description Transition smoothness (`5..=100`) from the replacement step to `next_track_id`.
+             */
+            next_smoothness_pct?: number | null;
+            /** @description Replacement step (`None` when no alternative bridges the two neighbours). */
+            step?: null | components["schemas"]["JourneyStepItem"];
         };
         /** @description Answer for `POST /api/v3/admin/layouts/{page}/reset-all`. */
         ResetAllPersonalLayoutsResponse: {
@@ -31276,6 +33306,13 @@ export interface components {
          * @enum {string}
          */
         RootActivationState: "off" | "active" | "stale" | "blocked";
+        /** @description Per-root drift classification entry. */
+        RootDriftEntry: {
+            /** @description Write-scope drift relative to saved settings. */
+            drift: components["schemas"]["DriftKind"];
+            /** @description Library root id. */
+            root_id: string;
+        };
         /**
          * @description One rule a list on rotation is made from: the values of
          *     `catalog_rotation_lists.idea`.
@@ -31489,6 +33526,56 @@ export interface components {
              * @description Must match the current stored revision (`0` when creating the first row).
              */
             expected_revision: number;
+        };
+        /**
+         * @description `saved_albums_imported`: a Spotify saved-albums import finished, with
+         *     what it did.
+         */
+        SavedAlbumsImported: {
+            /** @description Id for de-duplication. */
+            event_id: string;
+            /**
+             * Format: int32
+             * @description Albums the library has that became favorites now.
+             */
+            favorited: number;
+            /**
+             * Format: int32
+             * @description Albums already in the user's library (or added now).
+             */
+            in_library: number;
+            /** @description Up to three `Artist - Album` names of albums MusicBrainz didn't prove. */
+            not_found: string[];
+            /**
+             * Format: int32
+             * @description Total albums MusicBrainz didn't prove.
+             */
+            not_found_count: number;
+            /**
+             * Format: int32
+             * @description Albums left un-asked because the user's request quota is full.
+             */
+            over_quota: number;
+            /**
+             * Format: int32
+             * @description Albums asked for.
+             */
+            requested: number;
+            /**
+             * Format: int32
+             * @description Albums already asked for, or rejected before.
+             */
+            skipped: number;
+            /**
+             * Format: int32
+             * @description Albums left un-asked because storage is full.
+             */
+            storage_full: number;
+            /**
+             * Format: int32
+             * @description Held albums waiting for an admin to approve adding to a restricted library.
+             */
+            waiting_approval: number;
         };
         /** @description A pause, resume or stop request. */
         ScanControlBody: {
@@ -31757,7 +33844,7 @@ export interface components {
             /** @description Release-group MBID, when known. */
             release_group_mbid?: string | null;
             /** @description Playback source. */
-            source?: string | null;
+            source?: null | components["schemas"]["PlaySource"];
             /** @description Track title. */
             track_name: string;
         };
@@ -31780,6 +33867,8 @@ export interface components {
              *     this caller. Set from the same read as the preferences.
              */
             scrobble_to_servers?: boolean;
+            /** @description IANA timezone name for Listening Clock bucketing, or null to use the server timezone. */
+            timezone?: string | null;
             /** @description Opt-in to count imported ListenBrainz listens in Your year. */
             year_review_include_listens?: boolean;
         };
@@ -31810,6 +33899,11 @@ export interface components {
              * @default null
              */
             scrobble_to_listenbrainz: boolean | null;
+            /**
+             * @description New IANA timezone name (`""` clears to server default; absent keeps existing).
+             * @default null
+             */
+            timezone: string | null;
             /**
              * @description New Your year ListenBrainz opt-in switch.
              * @default null
@@ -31925,7 +34019,7 @@ export interface components {
              */
             sent_at_ms?: number | null;
             /** @description Playback source. */
-            source?: string | null;
+            source?: null | components["schemas"]["PlaySource"];
             /**
              * Format: int64
              * @description Play time, unix seconds.
@@ -32260,6 +34354,21 @@ export interface components {
             album_title: string;
             /** @description Library id of the first credited track artist, when credited. */
             artist_id?: string | null;
+            /**
+             * Format: int64
+             * @description Bit depth for lossless files, when probed.
+             */
+            bit_depth?: number | null;
+            /**
+             * Format: int64
+             * @description Bit rate in kbps, when probed.
+             */
+            bit_rate?: number | null;
+            /**
+             * Format: int64
+             * @description Audio channel count, when probed.
+             */
+            channels?: number | null;
             /** @description True when the owning album has artwork. */
             cover_available: boolean;
             /**
@@ -32276,6 +34385,11 @@ export interface components {
             format: string;
             /** @description The album's release group, when identified; covers fall back to it. */
             release_group_mbid?: string | null;
+            /**
+             * Format: int64
+             * @description Sample rate in Hz, when probed.
+             */
+            sample_rate?: number | null;
             /**
              * Format: int64
              * @description Track number within the disc.
@@ -32537,8 +34651,6 @@ export interface components {
         ServiceNote: "sabnzbd_host_not_whitelisted";
         /** @description A card nudging the user to connect a service. */
         ServicePrompt: {
-            /** @description Accent color token. */
-            color: string;
             /** @description Card body. */
             description: string;
             /** @description Feature bullets. */
@@ -32619,6 +34731,21 @@ export interface components {
              * @description Last use time, unix seconds.
              */
             last_seen_at: number;
+        };
+        /** @description Request body for `PUT /api/v3/library/albums/{id}/cover`. */
+        SetAlbumCoverRequest: {
+            /** @enum {string} */
+            kind: "embedded";
+            track_id: string;
+        } | {
+            candidate_id: string;
+            /** @enum {string} */
+            kind: "folder";
+        } | {
+            entity: components["schemas"]["ArchiveEntityKindView"];
+            image_id: string;
+            /** @enum {string} */
+            kind: "archive";
         };
         /** @description Link an artist to a MusicBrainz artist. */
         SetArtistLinkBody: {
@@ -32909,7 +35036,52 @@ export interface components {
          *     custom widget (derived from `navItems.ts` plus `your_year`).
          * @enum {string}
          */
-        ShortcutTarget: "library" | "listening_room" | "discover" | "playlists" | "following" | "requests" | "downloads" | "your_year" | "approvals" | "check_albums" | "library_management" | "recycle_bin" | "settings";
+        ShortcutTarget: "library" | "listening_room" | "discover" | "sound" | "audio_health" | "playlists" | "following" | "requests" | "downloads" | "your_year" | "approvals" | "check_albums" | "library_management" | "recycle_bin" | "settings";
+        /** @description One album sounding acoustically close to the asked album. */
+        SimilarAlbumByEarItem: {
+            /** @description Local album id. */
+            album_id: string;
+            /** @description True when the server knows cover routes for this album answer 404. */
+            art_missing: boolean;
+            /** @description Local album-artist id. */
+            artist_id: string;
+            /** @description Album artist display name. */
+            artist_name: string;
+            /** @description Acoustic closeness word. */
+            closeness: components["schemas"]["Closeness"];
+            /**
+             * Format: int32
+             * @description Calibrated similarity percentage (`5..=100`).
+             */
+            match_pct: number;
+            /** @description Where this album stands in the caller's library. */
+            place: components["schemas"]["LibraryPlace"];
+            /** @description Whether the caller may directly play tracks on this album. */
+            playable: boolean;
+            /** @description Linked release-group MBID, when matched (`None` for local-only albums). */
+            release_group_mbid?: string | null;
+            /** @description Album title. */
+            title: string;
+            /** @description Top curated sound tags for this album. */
+            top_tags: components["schemas"]["CuratedSoundTag"][];
+            /**
+             * Format: int32
+             * @description Indexed track count on this album.
+             */
+            track_count: number;
+            /**
+             * Format: int64
+             * @description Release year, when known.
+             */
+            year?: number | null;
+        };
+        /** @description Response for `GET /api/v3/library/albums/{id}/similar-by-ear`. */
+        SimilarAlbumsByEarResponse: {
+            /** @description Resolved current local album id. */
+            album_id: string;
+            /** @description Nearest albums by ear (works for both matched and local-only albums). */
+            albums: components["schemas"]["SimilarAlbumByEarItem"][];
+        };
         /** @description `GET /albums/{album_id}/similar`. */
         SimilarAlbumsResponse: {
             /** @description Albums by similar artists. */
@@ -32940,14 +35112,38 @@ export interface components {
             /** @description Services that failed, or are switched off, while the list was built. */
             unavailable_sources: components["schemas"]["ListenSource"][];
         };
+        /** @description Hydrated metadata for the seed track asked for on `/similar`. */
+        SimilarSeedView: {
+            /** @description The local album id. */
+            album_id: string;
+            album_title?: string | null;
+            /** @description True when the owning album is known to have no cover art. */
+            art_missing: boolean;
+            artist_name: string;
+            /**
+             * Format: double
+             * @description Track length in seconds, when known.
+             */
+            duration_seconds?: number | null;
+            title: string;
+            /** @description The local track id. */
+            track_id: string;
+        };
         /** @description One library track that sounds like the asked one. */
         SimilarTrackView: {
             /** @description The local album id. */
             album_id: string;
             album_title?: string | null;
+            /** @description True when the owning album is known to have no cover art. */
+            art_missing?: boolean;
             artist_name: string;
             /** @description That distance in words. */
             closeness: components["schemas"]["Closeness"];
+            /**
+             * Format: int64
+             * @description Disc number, when known (> 0).
+             */
+            disc_number?: number | null;
             /**
              * Format: float
              * @description Cosine distance from the asked track: 0 is the same sound. Never
@@ -32956,11 +35152,20 @@ export interface components {
             distance: number;
             /** Format: double */
             duration_seconds?: number | null;
+            /** @description Where the owning album stands in the caller's library. */
+            place: components["schemas"]["LibraryPlace"];
+            /** @description Whether the caller may directly play this track from library lists. */
+            playable: boolean;
             /** @description Tags among both tracks' five strongest, in the asked track's order. */
             shared_tags: string[];
             title: string;
             /** @description The local track id. */
             track_id: string;
+            /**
+             * Format: int64
+             * @description Track number, when known (> 0).
+             */
+            track_number?: number | null;
         };
         /** @description The library tracks that sound like one track. */
         SimilarTracksView: {
@@ -32969,6 +35174,8 @@ export interface components {
              * @description The analysis version the distances were read at.
              */
             analysis_version: number;
+            /** @description Hydrated seed track metadata, when visible in the requested scope. */
+            seed?: null | components["schemas"]["SimilarSeedView"];
             /** @description Nearest first. Short, or empty, when few tracks sound close. */
             tracks: components["schemas"]["SimilarTrackView"][];
         };
@@ -33120,7 +35327,7 @@ export interface components {
          * @description Deterministic track order for a saved smart playlist.
          * @enum {string}
          */
-        SmartPlaylistSort: "title" | "date_added" | "artist" | "album" | "random" | "play_count" | "rating" | "last_played";
+        SmartPlaylistSort: "title" | "date_added" | "artist" | "album" | "random" | "play_count" | "rating" | "last_played" | "dynamic_range";
         /**
          * @description Sound analysis: the library's own files read once in the background to
          *     find songs that sound alike. Off by default.
@@ -33199,6 +35406,190 @@ export interface components {
              */
             seed?: null | components["schemas"]["BenchTrack"];
         };
+        /** @description Strictly private (`S2-5`) Listening Clock response for `GET /api/v3/sound/clock`. */
+        SoundClockResponse: {
+            /** @description Caller's current circadian time slot. */
+            current_slot: components["schemas"]["TimeSlot"];
+            /** @description Caller's 24-hour play counts (index `0..24` in local time). */
+            hourly_plays: number[];
+            /** @description Hydrated Time-of-Day mixes passing the play and distinctiveness gate. */
+            mixes: components["schemas"]["ClockTimeMixView"][];
+            /**
+             * Format: int32
+             * @description Number of library tracks currently rested by caller's private skip learning.
+             */
+            rested_track_count: number;
+            /** @description Metadata summary for each of the four circadian slots. */
+            slots: components["schemas"]["SoundClockSlotView"][];
+            /** @description Honest 3-state circadian readiness status. */
+            status: components["schemas"]["ClockStatus"];
+            /** @description Effective IANA timezone name used to bucket plays. */
+            timezone: string;
+        };
+        /**
+         * @description Metadata summary for one circadian slot on `GET /api/v3/sound/clock`
+         *     (hydrated tracks live solely in top-level `mixes` to avoid duplicating payloads).
+         */
+        SoundClockSlotView: {
+            /** @description Whether this slot cleared the play/distinctiveness gate and has a mix. */
+            active: boolean;
+            /**
+             * Format: int32
+             * @description Distinct analysed tracks played in this discrete slot.
+             */
+            distinct_tracks: number;
+            /**
+             * Format: int32
+             * @description Analysed plays falling in this discrete slot over the last 365 days.
+             */
+            play_count: number;
+            /** @description Circadian time window. */
+            slot: components["schemas"]["TimeSlot"];
+            /** @description Top descriptive sound tags for this window. */
+            top_tags: string[];
+        };
+        /** @description Detailed hover/inspection metadata for one album on the 2D Sound Map. */
+        SoundMapAlbumDetail: {
+            /** @description Local album id. */
+            album_id: string;
+            /**
+             * Format: int32
+             * @description Analysed tracks contributing to this album's centroid.
+             */
+            analysed_count: number;
+            /** @description True when the server knows cover routes for this album answer 404. */
+            art_missing: boolean;
+            /** @description Local album-artist id. */
+            artist_id: string;
+            /** @description Album artist display name. */
+            artist_name: string;
+            /** @description Where this album stands in the caller's library. */
+            place: components["schemas"]["LibraryPlace"];
+            /** @description Whether the caller may directly play tracks on this album. */
+            playable: boolean;
+            /** @description First analysed track on this album for 1-click Play / Pin A / Pin B. */
+            sample_track_id?: string | null;
+            /** @description Album title. */
+            title: string;
+            /** @description Top curated sound tags for this album. */
+            top_tags: components["schemas"]["CuratedSoundTag"][];
+            /**
+             * Format: int32
+             * @description Total indexed tracks on this album.
+             */
+            track_count: number;
+            /**
+             * Format: int64
+             * @description Release year, when known.
+             */
+            year?: number | null;
+        };
+        /** @description One track expanded around an album sleeve on the 2D Sound Map. */
+        SoundMapAlbumTrackPoint: components["schemas"]["SoundTrackItem"] & {
+            /**
+             * Format: float
+             * @description Local X offset around the album center (`-1.0..=1.0`).
+             */
+            dx: number;
+            /**
+             * Format: float
+             * @description Local Y offset around the album center (`-1.0..=1.0`).
+             */
+            dy: number;
+        };
+        /** @description Response for `GET /api/v3/sound/map/album/{id}/tracks`. */
+        SoundMapAlbumTracksResponse: {
+            /** @description Resolved local album id. */
+            album_id: string;
+            /** @description Analysed tracks arranged by local 2D acoustic offset around the album centroid. */
+            tracks: components["schemas"]["SoundMapAlbumTrackPoint"][];
+        };
+        /** @description Request body for `POST /api/v3/sound/map/inspect` (`1..=20` album ids). */
+        SoundMapInspectRequest: {
+            /** @description Local album ids to inspect (`1..=20`). */
+            album_ids: string[];
+            /** @description Library scope (`mine` default, or `server`). */
+            view?: null | components["schemas"]["SoundViewScope"];
+        };
+        /** @description Response for `POST /api/v3/sound/map/inspect`. */
+        SoundMapInspectResponse: {
+            /** @description Visible album details, in request order. */
+            albums: components["schemas"]["SoundMapAlbumDetail"][];
+        };
+        /** @description One organic spatial region label on the 2D Sound Map. */
+        SoundMapRegion: {
+            /**
+             * Format: int32
+             * @description Number of visible albums in this region's cell.
+             */
+            album_count: number;
+            /** @description Human-readable region label. */
+            label: string;
+            /** @description Canonical snake_case slug for styling/filtering. */
+            slug: string;
+            /**
+             * Format: int32
+             * @description Normalized X coordinate (`0..=65535`).
+             */
+            x: number;
+            /**
+             * Format: int32
+             * @description Normalized Y coordinate (`0..=65535`).
+             */
+            y: number;
+        };
+        /**
+         * @description Compact in-memory 2D Sound Map projection (`~160 KB` gzipped @ 10k albums)
+         *     with columnar Atlas lens overlays (Decade Strata, Mastering DR, and strictly
+         *     private caller footprint `S2-5`).
+         */
+        SoundMapResponse: {
+            /** @description Mean measured Dynamic Range score per album (`null` = unmeasured) for Mastering DR lens. */
+            album_dr_scores: (number | null)[];
+            /**
+             * @description Local album ids in parallel with `xs`, `ys`, `primary_tags`, `curated_masks`,
+             *     `artist_groups`, `track_counts`, and lens overlay arrays.
+             */
+            album_ids: string[];
+            /** @description Dense per-caller artist group id for instant Artist Footprint Spotlight. */
+            artist_groups: number[];
+            /** @description 14-bit `CuratedSoundTag` bitmask per album for instant Tag Spotlight. */
+            curated_masks: number[];
+            /** @description Palette index into `tag_labels` (`0..tag_labels.len()`, or `255` = none). */
+            primary_tags: number[];
+            /** @description Organic collision-culled spatial region labels for caller-visible albums. */
+            regions: components["schemas"]["SoundMapRegion"][];
+            /** @description Release year per album (`0` = unknown) for Decade Strata lens. */
+            release_years: number[];
+            /** @description Palette labels matching `primary_tags` indices (`0..26`). */
+            tag_labels: string[];
+            /** @description Analysed track count per album. */
+            track_counts: number[];
+            /** @description Strictly private caller last-played Unix ms per album (`S2-5`, `null` = unplayed). */
+            user_last_played_at: (number | null)[];
+            /** @description Strictly private caller play count per album (`S2-5`) for My Footprint lens. */
+            user_play_counts: number[];
+            /** @description Normalized X coordinates (`0..=65535`). */
+            xs: number[];
+            /** @description Normalized Y coordinates (`0..=65535`). */
+            ys: number[];
+        };
+        /** @description Request body for `POST /api/v3/sound/map/tracks` (`1..=500` album ids). */
+        SoundMapTracksRequest: {
+            /** @description Local album ids from a lasso or map selection (`1..=500`). */
+            album_ids: string[];
+            /** @description Track cap (`1..=100`, default 40). */
+            limit?: number | null;
+            /** @description Shuffle track selection across the selected albums (default false). */
+            shuffle?: boolean | null;
+            /** @description Library scope (`mine` default, or `server`). */
+            view?: null | components["schemas"]["SoundViewScope"];
+        };
+        /** @description Response for `POST /api/v3/sound/map/tracks`. */
+        SoundMapTracksResponse: {
+            /** @description Playable tracks spread across the selected albums, skip-filtered. */
+            tracks: components["schemas"]["SoundTrackItem"][];
+        };
         /** @description The last file sound analysis could not read. */
         SoundNotAnalysedView: {
             /** @description Why: `undecodable`, `too_short` or `over_time`. */
@@ -33225,6 +35616,156 @@ export interface components {
          * @enum {string}
          */
         SoundState: "off" | "starting" | "running" | "waiting" | "paused" | "done";
+        /**
+         * @description Public sound-engine status for signed-in users (no admin paths, error traces,
+         *     or per-user private counts).
+         */
+        SoundStatusResponse: {
+            /**
+             * Format: int64
+             * @description Albums currently mapped on the 2D Sound Map.
+             */
+            albums_mapped: number;
+            /**
+             * Format: int64
+             * @description Number of tracks currently analysed at the serving version.
+             */
+            analysed_count: number;
+            /** @description Whether sound analysis is switched on. */
+            enabled: boolean;
+            /** @description True while enabled, unpaused, and tracks remain to analyse. */
+            is_indexing: boolean;
+            /** @description Human-readable model label (`MSD MusiCNN`). */
+            model_label: string;
+            /** @description True when an admin paused background analysis. */
+            paused: boolean;
+            /**
+             * Format: int64
+             * @description Tracks still remaining to analyse.
+             */
+            remaining_count: number;
+            /** @description Readiness state (`off`, `indexing`, or `ready`). */
+            state: components["schemas"]["SoundStatusState"];
+            /**
+             * Format: int64
+             * @description Total indexed tracks on the server.
+             */
+            total_tracks: number;
+        };
+        /**
+         * @description High-level readiness state shown in the Sound hub (free of admin paths).
+         * @enum {string}
+         */
+        SoundStatusState: "off" | "indexing" | "ready";
+        /** @description One curated sound tag with its live co-occurrence count. */
+        SoundTagSummary: {
+            /**
+             * Format: int32
+             * @description Tracks matching `selected` union this tag under caller's scope.
+             */
+            count: number;
+            /** @description Human-readable label. */
+            label: string;
+            /** @description Wire/DB slug. */
+            slug: string;
+            /** @description Curated sound tag enum value. */
+            tag: components["schemas"]["CuratedSoundTag"];
+        };
+        /** @description Response for `GET /api/v3/sound/tags/tracks`. */
+        SoundTagTracksResponse: {
+            /** @description Queried curated sound tags (`1..=3`). */
+            tags: components["schemas"]["CuratedSoundTag"][];
+            /** @description Matching tracks ranked by calibrated lift geometric mean, artist-spread and skip-filtered. */
+            tracks: components["schemas"]["SoundTaggedTrackItem"][];
+        };
+        /** @description One track matching a curated multi-tag sound query. */
+        SoundTaggedTrackItem: components["schemas"]["SoundTrackItem"] & {
+            /**
+             * Format: int32
+             * @description Tag match strength (`1..=100`).
+             */
+            score_pct: number;
+        };
+        /** @description Response for `GET /api/v3/sound/tags`. */
+        SoundTagsResponse: {
+            /**
+             * Format: int32
+             * @description Tracks matching every tag in `selected`.
+             */
+            matching_tracks: number;
+            /** @description Currently selected tags (`0..=3`). */
+            selected: components["schemas"]["CuratedSoundTag"][];
+            /** @description All 14 curated tags with live co-occurrence counts. */
+            tags: components["schemas"]["SoundTagSummary"][];
+            /**
+             * Format: int32
+             * @description Total analysed tracks visible in the caller's scope.
+             */
+            total_analysed_tracks: number;
+        };
+        /** @description Hydrated playable library track returned across Sound Hub & Queue DJ routes. */
+        SoundTrackItem: {
+            /** @description Owning local album id. */
+            album_id: string;
+            /** @description Album title, when known. */
+            album_title?: string | null;
+            /** @description True when the server knows cover routes for this album answer 404. */
+            art_missing: boolean;
+            /** @description Primary local track-artist id, when credited. */
+            artist_id?: string | null;
+            /** @description Track artist display name. */
+            artist_name: string;
+            /**
+             * Format: int64
+             * @description Bit depth, when probed (lossless and PCM files).
+             */
+            bit_depth?: number | null;
+            /**
+             * Format: int64
+             * @description Audio bitrate in kbps, when known.
+             */
+            bit_rate?: number | null;
+            /**
+             * Format: int64
+             * @description Audio channel count, when known.
+             */
+            channels?: number | null;
+            /**
+             * Format: int64
+             * @description Disc number (> 0), when known.
+             */
+            disc_number?: number | null;
+            /**
+             * Format: double
+             * @description Track length in seconds, when known.
+             */
+            duration_seconds?: number | null;
+            /** @description Lowercase audio codec/container (e.g. `flac`, `mp3`, `alac`, `m4a`). */
+            format: string;
+            /** @description Where the owning album stands in the caller's library. */
+            place: components["schemas"]["LibraryPlace"];
+            /** @description Whether the caller may directly play this track. */
+            playable: boolean;
+            /**
+             * Format: int64
+             * @description Sample rate in Hz, when known.
+             */
+            sample_rate?: number | null;
+            /** @description Track title. */
+            title: string;
+            /** @description Local track id. */
+            track_id: string;
+            /**
+             * Format: int64
+             * @description Track number within the disc (> 0), when known.
+             */
+            track_number?: number | null;
+        };
+        /**
+         * @description Which part of the server's library a sound query reads.
+         * @enum {string}
+         */
+        SoundViewScope: "mine" | "server";
         /**
          * @description Why the loop is waiting. It carries on by itself once the reason goes.
          * @enum {string}
@@ -33271,6 +35812,54 @@ export interface components {
          * @enum {string}
          */
         SourceStatus: "degraded" | "error";
+        /** @description On-demand time-frequency spectrogram response payload. */
+        SpectrogramView: {
+            /**
+             * Format: int64
+             * @description Stored or measured spectral cutoff frequency in Hz, when available.
+             */
+            cutoff_hz?: number | null;
+            /**
+             * @description Standard base64-encoded `width * height` matrix of quantized `u8` dBFS
+             *     intensities, row-major from 0 Hz (row 0) to `nyquist_hz` (row `height - 1`).
+             */
+            data_base64: string;
+            /**
+             * Format: int64
+             * @description Decoded stream duration in milliseconds.
+             */
+            duration_ms: number;
+            /**
+             * Format: int32
+             * @description Number of linear frequency rows (`height`, row 0 = 0 Hz, row `height - 1` = `nyquist_hz`).
+             */
+            height: number;
+            /**
+             * Format: float
+             * @description dBFS value corresponding to byte `255` (`0.0`).
+             */
+            max_db: number;
+            /**
+             * Format: float
+             * @description dBFS value corresponding to byte `0` (`-120.0`).
+             */
+            min_db: number;
+            /**
+             * Format: int32
+             * @description Nyquist frequency (`sample_rate / 2`) in Hz.
+             */
+            nyquist_hz: number;
+            /**
+             * Format: int32
+             * @description Decoded stream sample rate in Hz.
+             */
+            sample_rate: number;
+            /**
+             * Format: int32
+             * @description Number of time columns (`width`).
+             */
+            width: number;
+        };
         /** @description A song put back on the album Spotify lists it on. */
         SpotifyAlbumKept: {
             /**
@@ -33285,6 +35874,20 @@ export interface components {
         SpotifyAuthUrlResponse: {
             /** @description `accounts.spotify.com/authorize` URL with state. */
             auth_url: string;
+        };
+        /** @description The artists the caller follows on Spotify, as the Import page lists them. */
+        SpotifyFollowedArtists: {
+            /** @description Whether the link may read them (`user-follow-read`). */
+            access: components["schemas"]["SpotifyScopeAccess"];
+            /**
+             * Format: int64
+             * @description How many there are, when the link may read them.
+             */
+            artist_count?: number | null;
+            /** @description Why the latest import failed, when it did. */
+            failure?: null | components["schemas"]["ImportFailureReason"];
+            /** @description An import of them is queued or running. */
+            importing: boolean;
         };
         /** @description Import start. */
         SpotifyImportRequest: {
@@ -33302,7 +35905,7 @@ export interface components {
         /** @description The caller's Liked Songs, as the Import page lists them. */
         SpotifyLikedSongs: {
             /** @description Whether the link may read them. */
-            access: components["schemas"]["LikedSongsAccess"];
+            access: components["schemas"]["SpotifyScopeAccess"];
             /** @description Internal playlist id when already imported, else null. */
             imported_playlist_id?: string | null;
             /** @description The imported playlist is kept in sync. */
@@ -33315,8 +35918,10 @@ export interface components {
         };
         /** @description The caller's own Spotify link. */
         SpotifyLink: {
-            /** @description Whether the link may read Liked Songs; null when not linked. */
-            liked_songs?: null | components["schemas"]["LikedSongsAccess"];
+            /** @description Whether the link may read followed artists; null when not linked. */
+            followed_artists?: null | components["schemas"]["SpotifyScopeAccess"];
+            /** @description Whether the link may read Liked Songs and saved albums; null when not linked. */
+            liked_songs?: null | components["schemas"]["SpotifyScopeAccess"];
             /** @description A link is stored. */
             linked: boolean;
             /** @description The Spotify account's display name, when linked. */
@@ -33346,16 +35951,41 @@ export interface components {
         };
         /** @description Owned playlists. */
         SpotifyPlaylistListResponse: {
+            /** @description The artists the caller follows. */
+            followed_artists: components["schemas"]["SpotifyFollowedArtists"];
             /** @description The caller's Liked Songs. */
             liked_songs: components["schemas"]["SpotifyLikedSongs"];
             /** @description Playlists owned by the caller's Spotify account. */
             playlists: components["schemas"]["SpotifyPlaylistItem"][];
+            /** @description The caller's saved albums. */
+            saved_albums: components["schemas"]["SpotifySavedAlbums"];
         };
         /** @description The computed OAuth redirect URI. */
         SpotifyRedirectUri: {
             /** @description Byte-exact URI registered in the Spotify dashboard. */
             redirect_uri: string;
         };
+        /** @description The caller's saved albums, as the Import page lists them. */
+        SpotifySavedAlbums: {
+            /** @description Whether the link may read them: the permission Liked Songs needs. */
+            access: components["schemas"]["SpotifyScopeAccess"];
+            /**
+             * Format: int64
+             * @description How many there are, when the link may read them.
+             */
+            album_count?: number | null;
+            /** @description Why the latest import failed, when it did. */
+            failure?: null | components["schemas"]["ImportFailureReason"];
+            /** @description An import of them is queued or running. */
+            importing: boolean;
+        };
+        /**
+         * @description Whether the caller's Spotify link carries the OAuth scope for an import
+         *     surface. A link made before a scope was added keeps working for other
+         *     surfaces until the user reconnects.
+         * @enum {string}
+         */
+        SpotifyScopeAccess: "ready" | "needs_reconnect";
         /** @description Admin Spotify app settings (issue #298). */
         SpotifySettings: {
             /** @description Spotify app client id, returned unmasked. */
@@ -33372,7 +36002,7 @@ export interface components {
          *     widget.
          * @enum {string}
          */
-        StatMetric: "albums" | "artists" | "tracks" | "library_size" | "lossless_tracks" | "your_plays";
+        StatMetric: "albums" | "artists" | "tracks" | "library_size" | "lossless_tracks" | "your_plays" | "verified_lossless" | "mean_dr" | "sound_analysed" | "audio_health_issues";
         /** @description One artist the caller named as one they love. */
         StatedArtist: {
             /** @description The artist's MusicBrainz id, lowercased. */
@@ -33571,6 +36201,26 @@ export interface components {
             /** @enum {string} */
             event: "layout.shared_changed";
         } | {
+            /** @description To everyone: a user updated their chosen display name. */
+            data: components["schemas"]["ProfileDisplayNameChanged"];
+            /** @enum {string} */
+            event: "profile.display_name_changed";
+        } | {
+            /** @description To admins only: an approval queue item was created, withdrawn, or decided. */
+            data: components["schemas"]["ApprovalsChanged"];
+            /** @enum {string} */
+            event: "approvals.changed";
+        } | {
+            /** @description To one user: their Discover pool or weekly set finished building. */
+            data: components["schemas"]["DiscoverPoolReady"];
+            /** @enum {string} */
+            event: "discover.pool_ready";
+        } | {
+            /** @description To one user: one of their single requests was approved or rejected. */
+            data: components["schemas"]["RequestsChanged"];
+            /** @enum {string} */
+            event: "requests.changed";
+        } | {
             /** @description To one user: the wanted watcher found new candidates. */
             data: components["schemas"]["WantedNotice"];
             /** @enum {string} */
@@ -33605,6 +36255,16 @@ export interface components {
             data: components["schemas"]["PlaylistSyncChanged"];
             /** @enum {string} */
             event: "playlist_sync_changed";
+        } | {
+            /** @description To one user: their Spotify saved-albums import finished. */
+            data: components["schemas"]["SavedAlbumsImported"];
+            /** @enum {string} */
+            event: "saved_albums_imported";
+        } | {
+            /** @description To one user: their Spotify followed-artists import finished. */
+            data: components["schemas"]["FollowedArtistsImported"];
+            /** @enum {string} */
+            event: "followed_artists_imported";
         } | {
             /** @description To one user: their drop-import job moved. */
             data: components["schemas"]["DropImportUpdated"];
@@ -33740,7 +36400,7 @@ export interface components {
          * @description Why a track was suggested: the pool it came from.
          * @enum {string}
          */
-        SuggestionReason: "recent" | "rediscover" | "surprise" | "same_era";
+        SuggestionReason: "recent" | "rediscover" | "surprise" | "same_era" | "by_ear";
         /** @description One suggested track, tagged with why it was picked. */
         SuggestionTrack: {
             /** @description Owning local album id. */
@@ -33756,8 +36416,28 @@ export interface components {
             artist_id?: string | null;
             /** @description Track artist display name. */
             artist_name: string;
+            /**
+             * Format: int64
+             * @description Bit depth for lossless files, when probed.
+             */
+            bit_depth?: number | null;
+            /**
+             * Format: int64
+             * @description Bit rate in kbps, when probed.
+             */
+            bit_rate?: number | null;
+            /**
+             * Format: int64
+             * @description Audio channel count, when probed.
+             */
+            channels?: number | null;
             /** @description True when the owning album has a folder image or an embedded picture. */
             cover_available: boolean;
+            /**
+             * Format: int64
+             * @description Disc number, when known (> 0).
+             */
+            disc_number?: number | null;
             /**
              * Format: double
              * @description Duration, seconds.
@@ -33769,10 +36449,20 @@ export interface components {
             reason: components["schemas"]["SuggestionReason"];
             /** @description Linked release group of the owning album, when identified. */
             release_group_mbid?: string | null;
+            /**
+             * Format: int64
+             * @description Sample rate in Hz, when probed.
+             */
+            sample_rate?: number | null;
             /** @description Track title. */
             title: string;
             /** @description Local track id. */
             track_id: string;
+            /**
+             * Format: int64
+             * @description Track number within the disc, when known (> 0).
+             */
+            track_number?: number | null;
             /**
              * Format: int64
              * @description Release year, when known.
@@ -33837,7 +36527,7 @@ export interface components {
             version: string;
         };
         /**
-         * @description Why the last pass did not reach Spotify or could not save: the values
+         * @description Why the last pass did not reach the source or could not save: the values
          *     of `acquire_playlist_syncs.failure`. The web UI words each one; the
          *     cause goes to the log only.
          * @enum {string}
@@ -33858,6 +36548,11 @@ export interface components {
          * @enum {string}
          */
         SyncProgress: "off" | "starting" | "catching_up" | "caught_up";
+        /**
+         * @description Where a synced playlist gets its songs.
+         * @enum {string}
+         */
+        SyncSource: "spotify" | "listenbrainz";
         /**
          * @description Degraded services, empty when everything is healthy (v2
          *     `SystemHealthResponse`).
@@ -33937,6 +36632,47 @@ export interface components {
             group_label?: string | null;
             /** @description What it is. */
             kind: components["schemas"]["TuningKind"];
+        };
+        /** @description One quarterly/seasonal private taste-drift era projected onto the 2D Sound Map (`S2-5`). */
+        TasteDriftEra: {
+            /**
+             * Format: int64
+             * @description Exclusive era end timestamp (Unix ms).
+             */
+            end_ms: number;
+            /** @description Human-readable era label (e.g. `Q1 2026`, `Spring`, etc.). */
+            label: string;
+            /**
+             * Format: int32
+             * @description Analysed plays recorded in this era.
+             */
+            play_count: number;
+            /** @description Up to 5 representative track ids played during this era. */
+            sample_tracks: components["schemas"]["SoundTrackItem"][];
+            /**
+             * Format: int64
+             * @description Inclusive era start timestamp (Unix ms).
+             */
+            start_ms: number;
+            /** @description Top descriptive non-vocal-gender sound tags for this era. */
+            top_tags: string[];
+            /**
+             * Format: int32
+             * @description Normalized X coordinate (`0..=65535`) on the 2D Sound Map.
+             */
+            x: number;
+            /**
+             * Format: int32
+             * @description Normalized Y coordinate (`0..=65535`) on the 2D Sound Map.
+             */
+            y: number;
+        };
+        /** @description Strictly private (`S2-5`) response for `GET /api/v3/sound/clock/drift`. */
+        TasteDriftResponse: {
+            /** @description Chronologically ordered quarterly/seasonal taste eras (oldest to newest). */
+            eras: components["schemas"]["TasteDriftEra"][];
+            /** @description Effective IANA timezone name. */
+            timezone: string;
         };
         /** @description One of a person's taste groups. */
         TasteGroup: {
@@ -34068,6 +36804,16 @@ export interface components {
          * @enum {string}
          */
         ThemeChoice: "system" | "light" | "dark" | "midnight";
+        /**
+         * @description How a track came to be on a Listening Clock Time-of-Day mix.
+         * @enum {string}
+         */
+        TimeMixTrackKind: "history" | "sound";
+        /**
+         * @description One circadian window of a person's Listening Clock.
+         * @enum {string}
+         */
+        TimeSlot: "morning" | "afternoon" | "evening" | "late_night";
         /**
          * @description What a link's token check found.
          * @enum {string}
@@ -34336,14 +37082,23 @@ export interface components {
          * @enum {string}
          */
         TrackListSort: "server_plays" | "title" | "date_added" | "artist" | "album" | "random";
-        /**
-         * @description A track's levelling numbers, as ReplayGain 2.0 gives them. Each is null
-         *     when neither a measurement nor the file's tags give it. The three sound
-         *     edges, in milliseconds from the start of the file, are all set or all
-         *     null: null until the server has measured the file's current bytes, and
-         *     for a song too short or too quiet to tell.
-         */
+        /** @description A track's levelling numbers, sound edges, and v3 mastering telemetry. */
         TrackLoudnessView: {
+            /**
+             * Format: double
+             * @description Maximum DR14 score across v3-measured tracks on the same album.
+             */
+            album_dr_max?: number | null;
+            /**
+             * Format: double
+             * @description Minimum DR14 score across v3-measured tracks on the same album.
+             */
+            album_dr_min?: number | null;
+            /**
+             * Format: double
+             * @description Mean DR14 score across v3-measured tracks on the same album.
+             */
+            album_dr_score?: number | null;
             /**
              * Format: double
              * @description Gain in dB that brings the track's album to the reference.
@@ -34354,12 +37109,38 @@ export interface components {
              * @description The album's largest sample.
              */
             album_peak?: number | null;
+            /** @description True when a >=24-bit integer lossless container only holds <=16-bit PCM. */
+            bit_depth_padded?: boolean | null;
+            /**
+             * Format: double
+             * @description Pleasurize/TT DR14 dynamic range score.
+             */
+            dr_score?: number | null;
+            /**
+             * Format: int32
+             * @description MSB-normalized effective bit depth (`null` for lossy/float/silence).
+             */
+            effective_bit_depth?: number | null;
             /**
              * Format: int64
              * @description Where the song starts to fade out; the same as `sound_end_ms` for a
              *     song that stops hard.
              */
             fade_start_ms?: number | null;
+            /** @description FLAC STREAMINFO MD5 verification status (`null` for non-FLAC). */
+            flac_md5_status?: null | components["schemas"]["FlacMd5Status"];
+            /** @description Where the returned ReplayGain numbers originated (`measured` or `tags`). */
+            loudness_source?: null | components["schemas"]["LoudnessSource"];
+            /**
+             * Format: double
+             * @description EBU R128 Loudness Range (LRA) in LU.
+             */
+            lra_lu?: number | null;
+            /**
+             * Format: double
+             * @description Peak-to-Loudness Ratio (`true_peak_dbtp - integrated_lufs`) in dB.
+             */
+            plr_db?: number | null;
             /**
              * Format: int64
              * @description Where the song's sound ends.
@@ -34371,6 +37152,13 @@ export interface components {
              */
             sound_start_ms?: number | null;
             /**
+             * Format: int64
+             * @description Measured upper spectral cutoff in Hz.
+             */
+            spectral_cutoff_hz?: number | null;
+            /** @description Quantized 68-band 85th-percentile measured frequency profile (`-120..=0 dBFS` -> `0..=255`). */
+            spectral_profile?: number[] | null;
+            /**
              * Format: double
              * @description Gain in dB that brings the track to the -18 LUFS reference.
              */
@@ -34380,6 +37168,17 @@ export interface components {
              * @description The track's largest sample, 1.0 being full scale.
              */
             track_peak?: number | null;
+            /** @description Spectral cutoff / transcode analysis verdict (`null` for lossy). */
+            transcode_verdict?: null | components["schemas"]["TranscodeVerdict"];
+            /**
+             * Format: double
+             * @description ITU-R BS.1770-4 oversampled true peak in dBTP.
+             */
+            true_peak_dbtp?: number | null;
+            /** @description Track-normalized 80-bin peak envelope (`0..=255`) for the waveform seekbar. */
+            waveform_peaks?: number[] | null;
+            /** @description Track-normalized 80-bin perceptual RMS envelope (`0..=255`) paired with `waveform_peaks`. */
+            waveform_rms?: number[] | null;
         };
         /** @description One page of catalog tracks. */
         TrackPage: {
@@ -34406,6 +37205,16 @@ export interface components {
              *     release). Only these have other copies to find.
              */
             verified_track_ids: string[];
+        };
+        /** @description Where one song stands in the caller's library. */
+        TrackPlace: {
+            /** @description The track id as given. */
+            id: string;
+            /**
+             * @description `yours`, `waiting`, `on_server`, or `not_held` for an id the server
+             *     cannot play (nothing was written for it).
+             */
+            place: components["schemas"]["LibraryPlace"];
         };
         /**
          * @description Which flames a person's album pages show on popular tracks.
@@ -34535,6 +37344,55 @@ export interface components {
             /** @enum {string} */
             field: "lossless";
             value: boolean;
+        } | {
+            /** @enum {string} */
+            field: "sound_tag";
+            op: components["schemas"]["MembershipOperator"];
+            value: components["schemas"]["CuratedSoundTag"];
+        } | {
+            /** @enum {string} */
+            field: "dynamic_range";
+            /** Format: int64 */
+            max?: number | null;
+            /** Format: int64 */
+            min?: number | null;
+            op: components["schemas"]["NumberRangeOperator"];
+            /** Format: int64 */
+            value?: number | null;
+        } | {
+            /** @enum {string} */
+            field: "loudness_range";
+            /** Format: int64 */
+            max?: number | null;
+            /** Format: int64 */
+            min?: number | null;
+            op: components["schemas"]["NumberRangeOperator"];
+            /** Format: int64 */
+            value?: number | null;
+        } | {
+            /** @enum {string} */
+            field: "true_peak";
+            /** Format: int64 */
+            max?: number | null;
+            /** Format: int64 */
+            min?: number | null;
+            op: components["schemas"]["NumberRangeOperator"];
+            /** Format: int64 */
+            value?: number | null;
+        } | {
+            /** @enum {string} */
+            field: "plr";
+            /** Format: int64 */
+            max?: number | null;
+            /** Format: int64 */
+            min?: number | null;
+            op: components["schemas"]["NumberRangeOperator"];
+            /** Format: int64 */
+            value?: number | null;
+        } | {
+            /** @enum {string} */
+            field: "audio_health";
+            value: components["schemas"]["AudioHealthRuleValue"];
         };
         /**
          * @description A validated compound filter over library tracks: leaf rules plus at most
@@ -34594,6 +37452,8 @@ export interface components {
              * @description Bit depth, when probed (lossless and PCM files).
              */
             bit_depth?: number | null;
+            /** @description True when a >=24-bit integer lossless container holds <=16-bit PCM. */
+            bit_depth_padded?: boolean | null;
             /**
              * Format: int64
              * @description Bit rate in kbit/s, when probed.
@@ -34621,9 +37481,19 @@ export interface components {
             disc_number: number;
             /**
              * Format: double
+             * @description Pleasurize/TT DR14 dynamic range score (v3 measurement).
+             */
+            dr_score?: number | null;
+            /**
+             * Format: double
              * @description Duration, seconds.
              */
             duration_seconds?: number | null;
+            /**
+             * Format: int32
+             * @description MSB-normalized effective bit depth (v3 measurement).
+             */
+            effective_bit_depth?: number | null;
             /** @description True when the caller favorited this track. */
             favorite: boolean;
             /**
@@ -34631,14 +37501,29 @@ export interface components {
              * @description File size, bytes.
              */
             file_size_bytes: number;
+            /** @description FLAC STREAMINFO MD5 verification status (v3 measurement). */
+            flac_md5_status?: null | components["schemas"]["FlacMd5Status"];
             /** @description Container or codec label, e.g. `flac`. */
             format: string;
             /** @description First genre tag, when tagged. */
             genre?: string | null;
             /** @description Local track id. */
             id: string;
-            /** @description Where the owning album stands in the caller's library. */
+            /**
+             * Format: double
+             * @description EBU R128 Loudness Range (LRA) in LU (v3 measurement).
+             */
+            lra_lu?: number | null;
+            /**
+             * @description Where the song stands in the caller's library: as its album does, but
+             *     for a song they took out, lack or wait for.
+             */
             place: components["schemas"]["LibraryPlace"];
+            /**
+             * Format: double
+             * @description Peak-to-Loudness Ratio (`true_peak_dbtp - integrated_lufs`) in dB (v3 measurement).
+             */
+            plr_db?: number | null;
             /** @description Linked MusicBrainz recording, when identified. */
             recording_mbid?: string | null;
             /** @description Library-relative file path. Administrators only. */
@@ -34655,6 +37540,11 @@ export interface components {
              * @description Sample rate, when probed.
              */
             sample_rate?: number | null;
+            /**
+             * Format: int64
+             * @description Measured upper spectral cutoff in Hz (v3 measurement).
+             */
+            spectral_cutoff_hz?: number | null;
             /** @description Track title. */
             title: string;
             /**
@@ -34662,6 +37552,13 @@ export interface components {
              * @description Track number within the disc.
              */
             track_number: number;
+            /** @description Spectral cutoff / transcode verdict (v3 measurement). */
+            transcode_verdict?: null | components["schemas"]["TranscodeVerdict"];
+            /**
+             * Format: double
+             * @description ITU-R BS.1770-4 oversampled true peak in dBTP (v3 measurement).
+             */
+            true_peak_dbtp?: number | null;
             /**
              * Format: int64
              * @description Release year, when known.
@@ -34673,6 +37570,11 @@ export interface components {
          * @enum {string}
          */
         TracksMode: "at_least" | "below";
+        /**
+         * @description Stored lossless spectral cutoff / transcode analysis verdict.
+         * @enum {string}
+         */
+        TranscodeVerdict: "clean" | "suspect" | "upsampled_hires" | "inconclusive";
         /**
          * @description Credential handoff for session-issuing routes. Mirrors the session login
          *     `TransportParam` (which owns the mechanism) so this layer stays the only
@@ -34700,6 +37602,55 @@ export interface components {
          * @enum {string}
          */
         UndoMode: "direct" | "preview";
+        /**
+         * @description Read-only dry-run preview of songs currently held by nobody (and not
+         *     protected by playlists, active shares, live Jams, open waits, or active
+         *     wanted watches).
+         */
+        UnheldSongsPreviewResponse: {
+            /**
+             * Format: int64
+             * @description Grace period in days evaluated by this preview.
+             */
+            days: number;
+            /**
+             * Format: int64
+             * @description Combined file size of `due_now_tracks`, in bytes (always `0` when off).
+             */
+            due_now_bytes: number;
+            /**
+             * Format: int64
+             * @description Tracked songs already past `days` (always `0` when `tracking_active` is false).
+             */
+            due_now_tracks: number;
+            /**
+             * Format: int64
+             * @description Recycle bin retention window in days, or `None` if unreadable.
+             */
+            recycle_bin_retention_days?: number | null;
+            /** @description Whether auto-recycle is currently enabled in saved settings. */
+            tracking_active: boolean;
+            /**
+             * Format: int64
+             * @description Distinct albums holding those unheld songs.
+             */
+            unheld_albums: number;
+            /**
+             * Format: int64
+             * @description Combined file size of those unheld songs, in bytes.
+             */
+            unheld_bytes: number;
+            /**
+             * Format: int64
+             * @description Indexed unheld songs currently eligible.
+             */
+            unheld_tracks: number;
+            /**
+             * Format: int64
+             * @description Accounts using whole-library mode whose unremoved songs stay protected.
+             */
+            whole_library_users: number;
+        };
         /**
          * @description Unicode normalization for paths.
          * @enum {string}
@@ -34732,6 +37683,11 @@ export interface components {
          * @enum {string}
          */
         UnmatchedAlbumsPolicy: "skip" | "local_tags";
+        /**
+         * @description Typed reason an indexed track was recorded as `outcome = 'unmeasurable'`.
+         * @enum {string}
+         */
+        UnmeasurableReason: "undecodable" | "truncated" | "out_of_time" | "reshaped";
         /** @description Unseen-count answer. */
         UnseenCountResponse: {
             /** @description Sightings newer than the caller's seen watermark. */
@@ -35489,7 +38445,7 @@ export interface components {
          * @description Why a live request waits. It starts by itself once the cause clears.
          * @enum {string}
          */
-        WaitingReason: "no_download_source" | "request_quota_full" | "storage_full" | "waiting_to_start";
+        WaitingReason: "no_download_source" | "settings_unreadable" | "request_quota_full" | "storage_full" | "waiting_to_start" | "scheduled_for_release";
         /** @description Wanted mutation outcome. */
         WantedActionResponse: {
             /** @description Watch state after this call. */
@@ -36252,6 +39208,16 @@ export interface components {
         /** @description One year in the list. */
         YearReviewYear: {
             /**
+             * @description True when at least one deduplicated imported ListenBrainz listen counted
+             *     in this year.
+             */
+            includes_listens: boolean;
+            /**
+             * Format: int64
+             * @description The lengths of the songs played, in milliseconds.
+             */
+            listened_ms: number;
+            /**
              * Format: int64
              * @description Plays made here that year.
              */
@@ -36710,6 +39676,101 @@ export interface operations {
             };
         };
     };
+    listenbrainz_playlists_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListenBrainzPlaylistsResponse"];
+                };
+            };
+            /** @description ListenBrainz is off or not connected */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ListenBrainz rejected the caller's token */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ListenBrainz did not answer */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    import_listenbrainz_playlist_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ListenBrainz playlist id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListenBrainzImportResponse"];
+                };
+            };
+            /** @description Not a playlist the caller can import */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ListenBrainz rejected the caller's token */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description ListenBrainz did not answer */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     get_nzbget_status: {
         parameters: {
             query?: never;
@@ -36813,8 +39874,53 @@ export interface operations {
                     "application/json": components["schemas"]["SpotifyAuthUrlResponse"];
                 };
             };
-            /** @description Spotify is not set up, or no Redirect Origin is set and the request names no address to build one from */
+            /** @description Spotify is not set up, no Redirect Origin is set and the request names no address to build one from, or the browser address does not match the configured Redirect Origin */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    import_followed_artists: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Import queued */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Spotify is not linked (IMPORT_NOT_CONFIGURED) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The link cannot read followed artists (SPOTIFY_RECONNECT_NEEDED) */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -36918,6 +40024,24 @@ export interface operations {
                     "application/json": components["schemas"]["SpotifyPlaylistListResponse"];
                 };
             };
+            /** @description Spotify refused access */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Spotify resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             /** @description Spotify is rate limiting this server */
             503: {
                 headers: {
@@ -36976,6 +40100,51 @@ export interface operations {
             };
             /** @description No Redirect Origin is set and the request names no address to build one from */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    import_saved_albums: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Import queued */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Spotify is not linked (IMPORT_NOT_CONFIGURED) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The link cannot read saved albums (SPOTIFY_RECONNECT_NEEDED) */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -41295,7 +44464,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Access denied */
+            /** @description Admin role required, or access denied */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -42871,15 +46040,6 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Not configured (NOT_CONFIGURED) */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
             /** @description A source is down (PROVIDER_UNAVAILABLE names an outside one, with retry_after when known) */
             503: {
                 headers: {
@@ -43818,7 +46978,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Not configured (NOT_CONFIGURED) */
+            /** @description Not configured (PROVIDER_NOT_CONFIGURED) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -44179,15 +47339,6 @@ export interface operations {
             };
             /** @description Not authenticated */
             401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Not configured (NOT_CONFIGURED) */
-            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -45000,7 +48151,7 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Only tasks in this status. */
-                status?: string;
+                status?: components["schemas"]["TaskStatus"];
                 /** @description Only tasks for this release group. */
                 release_group_mbid?: string;
                 /** @description 1-based page (default 1). */
@@ -45493,12 +48644,14 @@ export interface operations {
     list_recent_releases_handler: {
         parameters: {
             query?: {
-                /** @description Window in days, 1-365 (default 30). */
+                /** @description Window in days, 1-365 (default 30; ignored when `window = upcoming`). */
                 days?: number;
                 /** @description Most rows returned, 1-500 (default 8). */
                 limit?: number;
                 /** @description Keep albums the library already holds (default true). */
                 include_owned?: boolean;
+                /** @description `recent` (default) or `upcoming`. */
+                window?: components["schemas"]["ReleaseWindow"];
             };
             header?: never;
             path?: never;
@@ -45602,6 +48755,10 @@ export interface operations {
                 task_id?: string;
                 /** @description Admins: every user's entries. */
                 all?: boolean;
+                /** @description The previous page's `next_cursor`. */
+                cursor?: string;
+                /** @description Entries per page, 1 to 200 (default 50); more is read as 200. */
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -45614,7 +48771,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HeldListResponse"];
+                    "application/json": components["schemas"]["Page_HeldEntryResponse"];
                 };
             };
         };
@@ -45632,12 +48789,44 @@ export interface operations {
             };
         };
         responses: {
+            /** @description Handled synchronously */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["HeldBulkResponse"];
+                };
+            };
+            /** @description Queued for background bulk import */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HeldBulkResponse"];
+                };
+            };
+        };
+    };
+    bulk_job_status_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Held bulk job id */
+                job_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HeldBulkJobStatusResponse"];
                 };
             };
         };
@@ -45681,6 +48870,70 @@ export interface operations {
             };
         };
     };
+    spectrogram_handler: {
+        parameters: {
+            query?: {
+                /** @description Time columns (`64..=480`, default `240`). */
+                width?: number;
+                /** @description Linear frequency rows (`32..=192`, default `96`). */
+                height?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Held file id */
+                file_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Time-frequency spectrogram matrix */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpectrogramView"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Curator or admin required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unknown held file */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Held spectrogram worker pool busy or timed out */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     recheck_all_handler: {
         parameters: {
             query?: never;
@@ -45700,6 +48953,28 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HeldRecheckAllResponse"];
+                };
+            };
+        };
+    };
+    resolve_mbid_handler: {
+        parameters: {
+            query: {
+                /** @description A MusicBrainz release/release-group URL or raw UUID. */
+                input: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HeldMatchResolveResponse"];
                 };
             };
         };
@@ -45921,24 +49196,6 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Not configured (NOT_CONFIGURED) */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description A source is down (PROVIDER_UNAVAILABLE names an outside one, with retry_after when known) */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
         };
     };
     popular_albums: {
@@ -45986,7 +49243,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Not configured (NOT_CONFIGURED) */
+            /** @description Not configured (PROVIDER_NOT_CONFIGURED) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -46051,7 +49308,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Not configured (NOT_CONFIGURED) */
+            /** @description Not configured (PROVIDER_NOT_CONFIGURED) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -46116,7 +49373,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Not configured (NOT_CONFIGURED) */
+            /** @description Not configured (PROVIDER_NOT_CONFIGURED) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -48083,7 +51340,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description The edition changed since the plan was read (STALE_REVISION), the library is busy or off, or a file is outside the library folders */
+            /** @description Someone else has a picked file in their library (OTHERS_HAVE_IT), the edition changed since the plan was read (STALE_REVISION), the library is busy or off, or a file is outside the library folders */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -49778,6 +53035,11 @@ export interface operations {
                  *     replacement: a fulfilled watch starts watching again.
                  */
                 stop_wanted?: boolean;
+                /**
+                 * @description Remove it even when someone else has it in their library. An admin's
+                 *     word only: ignored for anyone else, who is refused (OTHERS_HAVE_IT).
+                 */
+                for_everyone?: boolean;
             };
             header?: never;
             path: {
@@ -49833,7 +53095,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description The album or its tracks changed since the values sent, the library is busy or off, or a file is outside the library folders */
+            /** @description Someone else has the album or a song of it in their library (OTHERS_HAVE_IT), it changed since the values sent, the library is busy or off, or a file is outside the library folders */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -50011,6 +53273,251 @@ export interface operations {
             };
         };
     };
+    set_album_cover: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Local library album id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetAlbumCoverRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlbumCoverMutationResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    reset_album_cover: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Local library album id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlbumCoverMutationResponse"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_album_cover_candidates: {
+        parameters: {
+            query?: {
+                /** @description When true, also load Cover Art Archive candidates for linked albums. */
+                include_archive?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Local library album id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoverCandidatesResponse"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    preview_album_cover_candidate: {
+        parameters: {
+            query: {
+                /** @description Candidate kind (`embedded` or `folder`). */
+                kind: "embedded" | "folder";
+                /** @description Server-issued candidate identifier (`track_id` or `"{dir_idx}:{filename}"`). */
+                locator: string;
+            };
+            header?: never;
+            path: {
+                /** @description Local library album id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Candidate cover image bytes */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    upload_album_cover: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Local library album id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["CoverUploadForm"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlbumCoverMutationResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     forget_album: {
         parameters: {
             query?: never;
@@ -50083,6 +53590,70 @@ export interface operations {
             };
             /** @description The server is busy; try again */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_similar_albums_by_ear: {
+        parameters: {
+            query?: {
+                /** @description Maximum albums returned (`1..=30`, default 8). */
+                limit?: number;
+                /** @description Library scope (`mine` default, or `server`). */
+                view?: components["schemas"]["SoundViewScope"];
+            };
+            header?: never;
+            path: {
+                /** @description Local album id or alias */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Albums sounding close to this album */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimilarAlbumsByEarResponse"];
+                };
+            };
+            /** @description Invalid query parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unknown album */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description SOUND_ANALYSIS_OFF or SOUND_ANALYSIS_UNREADABLE */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -51284,6 +54855,120 @@ export interface operations {
             };
         };
     };
+    create_audio_health_dismissal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AudioHealthDismissalRequest"];
+            };
+        };
+        responses: {
+            /** @description Dismissal recorded */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AudioHealthDismissalResponse"];
+                };
+            };
+            /** @description Must provide exactly one of track_id or album_id */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Track or album not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_audio_health_dismissal: {
+        parameters: {
+            query: {
+                /** @description Local track id whose dismissal to remove (mutually exclusive with `album_id`). */
+                track_id?: string;
+                /** @description Local album id whose dismissal to remove (mutually exclusive with `track_id`). */
+                album_id?: string;
+                /** @description Finding category whose dismissal to remove. */
+                category: components["schemas"]["AudioHealthDismissalCategory"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Dismissal removal result */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AudioHealthDismissalDeleteResponse"];
+                };
+            };
+            /** @description Must provide exactly one of track_id or album_id */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     musicbrainz_callback: {
         parameters: {
             query?: {
@@ -51330,6 +55015,15 @@ export interface operations {
             };
             /** @description Not authenticated */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Curator role required */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -52909,6 +56603,113 @@ export interface operations {
             };
             /** @description Album not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_audio_health: {
+        parameters: {
+            query?: {
+                /** @description Category filter (`all` by default). */
+                category?: components["schemas"]["AudioHealthCategory"];
+                /** @description Optional grouping (`track` by default, or `album`). */
+                group_by?: components["schemas"]["AudioHealthGroupBy"];
+                /** @description Cursor from the previous page's `next_cursor`. */
+                cursor?: string;
+                /** @description Items per page, 1 to 100 (50 by default). */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Audio health findings, backfill progress, and counts */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AudioHealthResponse"];
+                };
+            };
+            /** @description Bad cursor */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    remeasure_audio_health: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RemeasureRequest"];
+            };
+        };
+        responses: {
+            /** @description Cleared measurements queued for re-measurement */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemeasureResponse"];
+                };
+            };
+            /** @description Empty request or too many track ids */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -57123,6 +60924,8 @@ export interface operations {
                 limit?: number;
                 /** @description Era anchor for the `same_era` pool, e.g. 1990. */
                 decade?: number;
+                /** @description Optional currently playing local track id for `by_ear` acoustic suggestions. */
+                seed_track_id?: string;
             };
             header?: never;
             path?: never;
@@ -57505,6 +61308,47 @@ export interface operations {
             };
         };
     };
+    get_track: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Local track id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The track */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrackView"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unknown track id */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     remove_track: {
         parameters: {
             query: {
@@ -57515,6 +61359,11 @@ export interface operations {
                 expected_revision: number;
                 /** @description Move the track's file into the recycle bin too. On by default. */
                 delete_file?: boolean;
+                /**
+                 * @description Remove it even when someone else has it in their library. An admin's
+                 *     word only: ignored for anyone else, who is refused (OTHERS_HAVE_IT).
+                 */
+                for_everyone?: boolean;
             };
             header?: never;
             path: {
@@ -57570,7 +61419,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description The track changed since the revision sent, the library is busy or off, or the file is outside the library folders */
+            /** @description Someone else has the track in their library (OTHERS_HAVE_IT), it changed since the revision sent, the library is busy or off, or the file is outside the library folders */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -57643,7 +61492,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The track's levelling numbers */
+            /** @description The track's levelling numbers and mastering metrics */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -57725,6 +61574,11 @@ export interface operations {
             query?: {
                 /** @description Tracks to list, 1 to 50 (10 by default); more is read as 50. */
                 limit?: number;
+                /**
+                 * @description `mine` (default: caller's own library) or `server` (whole server,
+                 *     marking `place` and `playable` per track).
+                 */
+                view?: components["schemas"]["SoundViewScope"];
             };
             header?: never;
             path: {
@@ -57814,6 +61668,61 @@ export interface operations {
             };
             /** @description SOUND_ANALYSIS_OFF: sound analysis is off; SOUND_ANALYSIS_UNREADABLE: its settings cannot be read */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_track_spectrogram: {
+        parameters: {
+            query?: {
+                /** @description Time columns (`64..=480`, default `240`). */
+                width?: number;
+                /** @description Linear frequency rows (`32..=192`, default `96`). */
+                height?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Local track id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Time-frequency spectrogram matrix */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpectrogramView"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unknown track, or unavailable to this user */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Track file temporarily unreadable or timed out */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -58102,6 +62011,57 @@ export interface operations {
                 };
             };
             /** @description The name is invalid (`CSS_THEME_NAME_INVALID`), the CSS empty (`CSS_THEME_EMPTY`), refused (`CUSTOM_CSS_REFUSED`, its problems in `details`) or too long (`CUSTOM_CSS_TOO_LONG`) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Custom CSS is turned off on this server (`CUSTOM_CSS_TURNED_OFF`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The folded name is taken (`CSS_THEME_NAME_TAKEN`) or the theme limit is reached (`CSS_THEME_LIMIT_REACHED`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    import_my_css_theme: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CssThemePackage"];
+            };
+        };
+        responses: {
+            /** @description The new private theme */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CssTheme"];
+                };
+            };
+            /** @description The package is invalid (`CSS_THEME_PACKAGE_INVALID`, the field in `details`), the name is invalid (`CSS_THEME_NAME_INVALID`), the CSS empty (`CSS_THEME_EMPTY`), refused (`CUSTOM_CSS_REFUSED`, its problems in `details`) or too long (`CUSTOM_CSS_TOO_LONG`) */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -59071,6 +63031,35 @@ export interface operations {
             };
         };
     };
+    get_layout_stat_metrics: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Sound and audio health stat ticket metrics */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LayoutStatMetricsResponse"];
+                };
+            };
+            /** @description Server busy (`SERVER_BUSY`) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     get_my_layout: {
         parameters: {
             query?: never;
@@ -59311,12 +63300,14 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Removed */
-            204: {
+            /** @description Removed; what the caller had of each */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["LibraryRemoveResponse"];
+                };
             };
             /** @description No album ids, or more than 100 (INVALID_INPUT) */
             400: {
@@ -59362,6 +63353,111 @@ export interface operations {
             };
             /** @description Invalid filter or exclusion count (INVALID_INPUT) */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    restore_to_library_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LibraryRestore"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryAddResponse"];
+                };
+            };
+            /** @description No albums, or more than 100 (INVALID_INPUT) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    add_tracks_to_library_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LibraryTrackIds"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryTracksResponse"];
+                };
+            };
+            /** @description No track ids, or more than 500 (INVALID_INPUT) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    remove_tracks_from_library_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LibraryTrackIds"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryTracksResponse"];
+                };
+            };
+            /** @description No track ids, or more than 500 (INVALID_INPUT) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The server knows none of the songs named (NOT_FOUND) */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -62196,7 +66292,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Not a Spotify playlist (PLAYLIST_NOT_SYNCABLE), Spotify not connected (SPOTIFY_NOT_LINKED), Liked Songs needs a reconnect (SPOTIFY_RECONNECT_NEEDED) or Spotify is off (SPOTIFY_OFF) */
+            /** @description Not a Spotify or ListenBrainz playlist (PLAYLIST_NOT_SYNCABLE), Spotify not connected (SPOTIFY_NOT_LINKED), Liked Songs needs a reconnect (SPOTIFY_RECONNECT_NEEDED), Spotify is off (SPOTIFY_OFF), ListenBrainz not connected (LISTENBRAINZ_NOT_LINKED) or ListenBrainz is off (LISTENBRAINZ_OFF) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -64266,10 +68362,10 @@ export interface operations {
     remotes_list_recent: {
         parameters: {
             query?: {
+                /** @description The previous page's `next_cursor`. */
+                cursor?: string;
                 /** @description Max items (1-500, default 50). */
                 limit?: number;
-                /** @description Records to skip (default 0). */
-                offset?: number;
             };
             header?: never;
             path: {
@@ -64286,7 +68382,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["RemotesAlbumView"][];
+                    "application/json": components["schemas"]["Page_RemotesAlbumView"];
                 };
             };
         };
@@ -64507,6 +68603,64 @@ export interface operations {
             };
             /** @description No such request on the caller's list */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    dispatch_now_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Release-group MBID */
+                musicbrainz_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionResponse"];
+                };
+            };
+            /** @description Only the requester or an admin can search early, or storage is full */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No such request on the caller's list */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The request needs approval first, is not scheduled, or is already in the library */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request quota reached (QUOTA_EXCEEDED) */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -67386,6 +71540,39 @@ export interface operations {
             };
         };
     };
+    classify_library_management_drift: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LibraryManagementSettingsImpactRequest"];
+            };
+        };
+        responses: {
+            /** @description Per-root drift classification */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryManagementDriftResponse"];
+                };
+            };
+            /** @description Candidate settings are invalid */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     preview_library_management_impact: {
         parameters: {
             query?: never;
@@ -69221,6 +73408,38 @@ export interface operations {
             };
         };
     };
+    preview_unheld_songs: {
+        parameters: {
+            query?: {
+                /** @description Grace period in days (1..=3650); defaults to saved `unheld_songs_retention_days`. */
+                days?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Dry-run counts of unheld and due songs */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnheldSongsPreviewResponse"];
+                };
+            };
+            /** @description Grace period days out of range (1..=3650) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     get_security: {
         parameters: {
             query?: never;
@@ -69767,6 +73986,746 @@ export interface operations {
             };
             /** @description No such owned playlist */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    post_sound_alchemy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AlchemyRequest"];
+            };
+        };
+        responses: {
+            /** @description Ranked tracks matching the blended Sound Alchemy vector */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlchemyResponse"];
+                };
+            };
+            /** @description Invalid seed ids, weights, or limit */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Seed track not found or not analysed */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description SOUND_ANALYSIS_OFF or SOUND_ANALYSIS_UNREADABLE */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_sound_clock: {
+        parameters: {
+            query?: {
+                /** @description Optional IANA timezone override (e.g. `America/New_York`). */
+                tz?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Private 24h listening clock and time-of-day mixes */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SoundClockResponse"];
+                };
+            };
+            /** @description Invalid IANA timezone */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description SOUND_ANALYSIS_UNREADABLE: settings could not be read */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_sound_clock_drift: {
+        parameters: {
+            query?: {
+                /** @description Optional IANA timezone override (e.g. `America/New_York`). */
+                tz?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Private quarterly taste-drift eras on the 2D Sound Map */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TasteDriftResponse"];
+                };
+            };
+            /** @description Invalid IANA timezone */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description SOUND_ANALYSIS_OFF or SOUND_ANALYSIS_UNREADABLE */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    post_sound_clock_right_now: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClockRightNowRequest"];
+            };
+        };
+        responses: {
+            /** @description Private current-hour circadian radio mix */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClockRightNowResponse"];
+                };
+            };
+            /** @description Invalid timezone or limit */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description SOUND_ANALYSIS_OFF or SOUND_ANALYSIS_UNREADABLE */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    post_sound_dj_picks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DjPicksRequest"];
+            };
+        };
+        responses: {
+            /** @description Evidence-backed Queue DJ picks */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DjPicksResponse"];
+                };
+            };
+            /** @description Invalid mode arguments, exclude list, min_rating, or limit */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description SOUND_ANALYSIS_OFF or SOUND_ANALYSIS_UNREADABLE */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    create_sound_journey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JourneyRequest"];
+            };
+        };
+        responses: {
+            /** @description Ordered sonic journey with hop smoothness */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JourneyResponse"];
+                };
+            };
+            /** @description Invalid track ids or step count */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Start or destination track not found or not analysed */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description SOUND_ANALYSIS_OFF or SOUND_ANALYSIS_UNREADABLE */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    reroll_sound_journey_hop: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RerollHopRequest"];
+            };
+        };
+        responses: {
+            /** @description Alternative bridge track between prev and next steps */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RerollHopResponse"];
+                };
+            };
+            /** @description Invalid track ids or banned list */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Neighbour track not found or not analysed */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description SOUND_ANALYSIS_OFF or SOUND_ANALYSIS_UNREADABLE */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_sound_map: {
+        parameters: {
+            query?: {
+                /** @description `mine` (default: caller's own library) or `server` (whole server). */
+                view?: components["schemas"]["SoundViewScope"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 2D Sound Map projection */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SoundMapResponse"];
+                };
+            };
+            /** @description Bad query string */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description SOUND_ANALYSIS_OFF or SOUND_ANALYSIS_UNREADABLE */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_sound_map_album_tracks: {
+        parameters: {
+            query?: {
+                /** @description `mine` (default: caller's own library) or `server` (whole server). */
+                view?: components["schemas"]["SoundViewScope"];
+            };
+            header?: never;
+            path: {
+                /** @description Local album id or alias */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Tracks expanded around an album centroid on the 2D Sound Map */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SoundMapAlbumTracksResponse"];
+                };
+            };
+            /** @description Bad query string */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unknown album or not visible in caller scope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description SOUND_ANALYSIS_OFF or SOUND_ANALYSIS_UNREADABLE */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    inspect_sound_map: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SoundMapInspectRequest"];
+            };
+        };
+        responses: {
+            /** @description Album details for hovered or selected map points */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SoundMapInspectResponse"];
+                };
+            };
+            /** @description album_ids must contain between 1 and 20 ids */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description SOUND_ANALYSIS_OFF or SOUND_ANALYSIS_UNREADABLE */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    sound_map_tracks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SoundMapTracksRequest"];
+            };
+        };
+        responses: {
+            /** @description Playable tracks from selected map albums */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SoundMapTracksResponse"];
+                };
+            };
+            /** @description Invalid album_ids or limit */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description SOUND_ANALYSIS_OFF or SOUND_ANALYSIS_UNREADABLE */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_sound_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Sound analysis readiness and counts */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SoundStatusResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description SOUND_ANALYSIS_UNREADABLE: settings could not be read */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_sound_tags: {
+        parameters: {
+            query?: {
+                /** @description Library scope (`mine` default, or `server`). */
+                view?: components["schemas"]["SoundViewScope"];
+                /** @description 0 to 3 unique comma-separated curated tag slugs for live co-occurrence counts. */
+                selected?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Curated sound tag co-occurrence counts */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SoundTagsResponse"];
+                };
+            };
+            /** @description Invalid or duplicate curated tag selection */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description SOUND_ANALYSIS_OFF or SOUND_ANALYSIS_UNREADABLE */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_sound_tag_tracks: {
+        parameters: {
+            query: {
+                /** @description 1 to 3 unique comma-separated curated tag slugs. */
+                tags: string;
+                /** @description Library scope (`mine` default, or `server`). */
+                view?: components["schemas"]["SoundViewScope"];
+                /** @description Track cap (`1..=100`, default 50). */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Tracks matching the selected curated sound tags */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SoundTagTracksResponse"];
+                };
+            };
+            /** @description Invalid tags or limit */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description SOUND_ANALYSIS_OFF or SOUND_ANALYSIS_UNREADABLE */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -70576,7 +75535,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description YouTube search is not set up (NOT_CONFIGURED) */
+            /** @description YouTube search is not set up (PROVIDER_NOT_CONFIGURED) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -70663,7 +75622,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description YouTube search is not set up (NOT_CONFIGURED) */
+            /** @description YouTube search is not set up (PROVIDER_NOT_CONFIGURED) */
             409: {
                 headers: {
                     [name: string]: unknown;

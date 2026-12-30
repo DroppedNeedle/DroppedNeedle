@@ -3,19 +3,25 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
+use super::forensics::{self, AnalysisCache, ForensicGateOutcome, OwnedDrCache};
 use super::{Deferred, Gate, IntakeBatch, Origin, Outcome, Pairing, Placement};
+use crate::held::types::ForensicEvidence;
 use crate::landing::ports::{
     ExtraFile, ImportFailure, ImportFile, ImportOrigin, ImportRequest, LandingLibrary,
     LocalOnlyAlbum,
 };
 use crate::landing::probe::LandedFile;
 use crate::landing::quality;
-use crate::landing::specs::{self, Check, Verdict};
+use crate::landing::specs::{self, Check, Rejection, Verdict};
 use crate::reason::Reason;
 use droppedneedle_kernel::runtime_config::sections::tier_rank;
-use droppedneedle_library::identify::sources::AcoustIdUnavailable;
+use droppedneedle_library::identify::sources::{AcoustIdUnavailable, HeardAudio};
 use droppedneedle_library::import::ImportJoin;
+use droppedneedle_library::loudness::LoudnessOutcome;
+use droppedneedle_library::tags::Fingerprint;
+use droppedneedle_library::tags::forensics::FlacMd5Status;
 use droppedneedle_providers::RequestPriority;
+use droppedneedle_providers::acoustid::AcoustIdEvidence;
 
 /// Place a batch in the library: replace the versions its plan names,
 /// compare owned tracks for an upgrade, choose the copy the files join,
@@ -32,7 +38,7 @@ pub async fn place(
     library: &dyn LandingLibrary,
     batch: &IntakeBatch,
     pairing: Pairing,
-    heard: Option<HashMap<String, Vec<String>>>,
+    heard: Option<HashMap<String, HeardAudio>>,
 ) -> Result<Placement, Deferred> {
     run(library, batch, &pairing, heard, None).await
 }
@@ -58,13 +64,24 @@ async fn run(
     library: &dyn LandingLibrary,
     batch: &IntakeBatch,
     pairing: &Pairing,
-    heard: Option<HashMap<String, Vec<String>>>,
+    heard: Option<HashMap<String, HeardAudio>>,
     local: Option<&LocalOnlyAlbum>,
 ) -> Result<Placement, Deferred> {
     let mut answers = Answers::new(heard);
+    let mut analysis_cache = AnalysisCache::default();
     let mut retried = false;
     loop {
-        let planned = plan(library, batch, pairing, &mut answers).await?;
+        let planned = plan(library, batch, pairing, &mut answers, &mut analysis_cache).await?;
+        if let Some(rejection) = planned.rejected {
+            return Ok(Placement {
+                outcomes: planned.outcomes,
+                held: Vec::new(),
+                paths: Vec::new(),
+                tags_kept: 0,
+                fingerprint: None,
+                rejected: Some(rejection),
+            });
+        }
         let (failure, mut planned) = match import(library, batch, pairing, planned, local).await {
             Ok(placement) => return Ok(placement),
             Err(failed) => *failed,
@@ -88,6 +105,7 @@ async fn run(
                     paths: Vec::new(),
                     tags_kept: 0,
                     fingerprint: planned.fingerprint.take(),
+                    rejected: None,
                 });
             }
             ImportFailure::ReadOnlyTags(detail) => {
@@ -105,6 +123,7 @@ async fn run(
                     paths: Vec::new(),
                     tags_kept: 0,
                     fingerprint: planned.fingerprint.take(),
+                    rejected: None,
                 });
             }
             other => return Err(defer_import_failure(other)),
@@ -142,36 +161,76 @@ fn defer_import_failure(failure: ImportFailure) -> Deferred {
 /// AcoustID's answers, asked once per file across both tries.
 struct Answers {
     known: HashMap<String, Vec<String>>,
+    evidence: HashMap<String, AcoustIdEvidence>,
     /// The door asked for every paired file already.
     complete: bool,
     asked: HashSet<usize>,
 }
 
 impl Answers {
-    fn new(heard: Option<HashMap<String, Vec<String>>>) -> Self {
+    fn new(heard: Option<HashMap<String, HeardAudio>>) -> Self {
+        let complete = heard.is_some();
+        let mut known = HashMap::new();
+        let mut evidence = HashMap::new();
+        if let Some(heard) = heard {
+            for (key, audio) in heard {
+                known.insert(key.clone(), audio.recording_ids);
+                if let Some(top) = audio.top_evidence {
+                    evidence.insert(key, top);
+                }
+            }
+        }
         Self {
-            complete: heard.is_some(),
-            known: heard.unwrap_or_default(),
+            known,
+            evidence,
+            complete,
             asked: HashSet::new(),
         }
     }
 
-    /// The answers for `files`, keyed by file index as text. Empty when no
-    /// AcoustID key is set; an error when AcoustID could not be reached, and
-    /// those files are asked about again on the next try.
+    fn evidence_for(&self, file: usize) -> Option<AcoustIdEvidence> {
+        self.evidence.get(&file.to_string()).cloned()
+    }
+
+    /// Files in `checked` that still need an AcoustID lookup (not yet heard or
+    /// asked on an earlier pass).
+    fn unasked(&self, checked: &[(usize, usize)]) -> HashSet<usize> {
+        if self.complete {
+            return HashSet::new();
+        }
+        checked
+            .iter()
+            .filter(|(file, _)| !self.asked.contains(file))
+            .map(|(file, _)| *file)
+            .collect()
+    }
+
+    /// The answers for `files`, keyed by file index as text. Reuses any
+    /// Chromaprint fingerprints collected during single-pass landing forensics
+    /// before decoding any remaining files. Empty when no AcoustID key is set;
+    /// an error when AcoustID could not be reached, and those files are asked
+    /// about again on the next try.
     async fn of(
         &mut self,
         library: &dyn LandingLibrary,
         batch: &IntakeBatch,
         files: &[(usize, usize)],
+        precomputed: &HashMap<usize, Fingerprint>,
     ) -> Result<HashMap<String, Vec<String>>, AcoustIdUnavailable> {
         if !self.complete {
-            let missing: Vec<(String, PathBuf)> = files
-                .iter()
-                .filter(|(file, _)| self.asked.insert(*file))
-                .map(|(file, _)| (file.to_string(), batch.files[*file].file.path.clone()))
-                .collect();
-            if !missing.is_empty() {
+            let mut by_print: Vec<(String, Fingerprint)> = Vec::new();
+            let mut by_path: Vec<(String, PathBuf)> = Vec::new();
+            for &(file, _) in files {
+                if !self.asked.insert(file) {
+                    continue;
+                }
+                if let Some(fp) = precomputed.get(&file) {
+                    by_print.push((file.to_string(), fp.clone()));
+                } else {
+                    by_path.push((file.to_string(), batch.files[file].file.path.clone()));
+                }
+            }
+            if !by_print.is_empty() || !by_path.is_empty() {
                 // A person waits on a Match, not on an automatic landing.
                 let priority = match batch.gate {
                     Gate::Automatic | Gate::HeldRetry => RequestPriority::BackgroundSync,
@@ -179,12 +238,41 @@ impl Answers {
                         RequestPriority::UserInitiated
                     }
                 };
-                match library.fingerprints(missing, priority).await {
-                    Ok(heard) => self.known.extend(heard),
-                    Err(unavailable) => {
-                        self.asked
-                            .retain(|asked| !files.iter().any(|(file, _)| file == asked));
-                        return Err(unavailable);
+                if !by_print.is_empty() {
+                    match library
+                        .lookup_fingerprints_detailed(by_print, priority)
+                        .await
+                    {
+                        Ok(heard) => {
+                            for (key, audio) in heard {
+                                self.known.insert(key.clone(), audio.recording_ids);
+                                if let Some(top) = audio.top_evidence {
+                                    self.evidence.insert(key, top);
+                                }
+                            }
+                        }
+                        Err(unavailable) => {
+                            self.asked
+                                .retain(|asked| !files.iter().any(|(file, _)| file == asked));
+                            return Err(unavailable);
+                        }
+                    }
+                }
+                if !by_path.is_empty() {
+                    match library.fingerprints_detailed(by_path, priority).await {
+                        Ok(heard) => {
+                            for (key, audio) in heard {
+                                self.known.insert(key.clone(), audio.recording_ids);
+                                if let Some(top) = audio.top_evidence {
+                                    self.evidence.insert(key, top);
+                                }
+                            }
+                        }
+                        Err(unavailable) => {
+                            self.asked
+                                .retain(|asked| !files.iter().any(|(file, _)| file == asked));
+                            return Err(unavailable);
+                        }
                     }
                 }
             }
@@ -207,14 +295,47 @@ struct Planned {
     import: Vec<(usize, usize, Vec<String>)>,
     join: Option<ImportJoin>,
     fingerprint: Option<Check>,
+    rejected: Option<Rejection>,
 }
 
 impl Planned {
     fn hold(&mut self, file: usize, track: Option<usize>, reason: Reason, detail: String) {
+        self.hold_with_evidence(file, track, reason, detail, None);
+    }
+
+    fn hold_with_evidence(
+        &mut self,
+        file: usize,
+        track: Option<usize>,
+        reason: Reason,
+        detail: String,
+        evidence: Option<AcoustIdEvidence>,
+    ) {
+        self.hold_full(
+            file,
+            track,
+            reason,
+            detail,
+            evidence,
+            ForensicEvidence::default(),
+        );
+    }
+
+    fn hold_full(
+        &mut self,
+        file: usize,
+        track: Option<usize>,
+        reason: Reason,
+        detail: String,
+        evidence: Option<AcoustIdEvidence>,
+        forensics: ForensicEvidence,
+    ) {
         self.outcomes[file] = Outcome::Held {
             track,
             reason,
             detail,
+            evidence,
+            forensics,
         };
         self.held.push(file);
     }
@@ -247,12 +368,41 @@ fn library_busy(error: droppedneedle_kernel::db::DbError) -> Deferred {
     }
 }
 
-/// Steps 1 to 4: versions, upgrades, the join, the fingerprint gate.
+/// Whether a hold already asked the person to choose between the file and
+/// the library's copy, was about the album or file format and never the
+/// pairing, came from a library retry that already cleared identity, or
+/// came after a check cleared the file to replace that copy.
+fn chose_to_replace(reason: Reason) -> bool {
+    matches!(
+        reason,
+        Reason::NoBetterThanYours
+            | Reason::VersionLowerQuality
+            | Reason::LowerDynamicRange
+            | Reason::SuspectTranscode
+            | Reason::Corrupt
+            | Reason::FormatNotListed
+            | Reason::AlbumNeedsCheck
+            | Reason::FingerprintUnconfirmed
+            | Reason::TargetOccupied
+            | Reason::UpgradeBlocked
+            | Reason::LibraryChanged
+            | Reason::NamingScriptFailed
+            | Reason::LibraryFolderMissing
+            | Reason::LibraryOff
+            | Reason::LibraryUnavailable
+            | Reason::LocalFault
+            | Reason::TagsUnsupported
+    )
+}
+
+/// Steps 1 to 4: versions, upgrades, the join, opt-in forensics/DR guard,
+/// and the fingerprint gate.
 async fn plan(
     library: &dyn LandingLibrary,
     batch: &IntakeBatch,
     pairing: &Pairing,
     answers: &mut Answers,
+    analysis_cache: &mut AnalysisCache,
 ) -> Result<Planned, Deferred> {
     let release = &batch.target.release;
     let gate = batch.gate;
@@ -264,6 +414,7 @@ async fn plan(
         import: Vec::new(),
         join: None,
         fingerprint: None,
+        rejected: None,
     };
     for hold in &pairing.held {
         planned.hold(hold.file, hold.track, hold.reason, hold.detail.clone());
@@ -271,6 +422,7 @@ async fn plan(
     let mut import: Vec<(usize, usize)> = pairing.import.clone();
     let mut owned: Vec<(usize, usize)> = pairing.owned.clone();
     let mut replaces: HashMap<usize, Vec<String>> = HashMap::new();
+    let mut owned_dr: HashMap<String, OwnedDrCache> = HashMap::new();
 
     // 1. "Replace tracks you have in another version": each file on a
     // release track the planned copy holds in another version replaces
@@ -334,7 +486,10 @@ async fn plan(
                 continue;
             };
             let chosen = gate == Gate::PersonChoseFile
-                && held_for(file) == Some(Reason::VersionLowerQuality);
+                && matches!(
+                    held_for(file),
+                    Some(Reason::VersionLowerQuality | Reason::LowerDynamicRange)
+                );
             if !chosen && quality::beats(old.tier, tier(file)) {
                 planned.hold(
                     file,
@@ -354,6 +509,14 @@ async fn plan(
                 continue;
             }
             if old.availability == "indexed" {
+                owned_dr.insert(
+                    version.local_track_id.clone(),
+                    OwnedDrCache {
+                        dr_score: old.dr_score,
+                        loudness_outcome: old.loudness_outcome,
+                        has_v3_forensics: old.has_v3_forensics,
+                    },
+                );
                 replaces.insert(file, vec![version.local_track_id.clone()]);
             }
             replaced_versions.push((
@@ -484,12 +647,27 @@ async fn plan(
             planned.hold(file, Some(track), Reason::OwnedOnAlbum, String::new());
             continue;
         }
-        let chosen =
-            gate == Gate::PersonChoseFile && held_for(file) == Some(Reason::NoBetterThanYours);
+        // `NoBetterThanYours` already confirmed replacing a same/higher tier;
+        // `LowerDynamicRange` only confirmed replacing a same/lower tier, so
+        // re-check if the library copy was upgraded to a strictly better tier
+        // while the file sat in Held.
+        let chosen = gate == Gate::PersonChoseFile
+            && match held_for(file) {
+                Some(Reason::NoBetterThanYours) => true,
+                Some(Reason::LowerDynamicRange) => !copies
+                    .iter()
+                    .any(|copy| quality::beats(copy.tier, tier(file))),
+                _ => false,
+            };
+        let replaces_corrupt = |copy: &crate::landing::ports::OwnedCopy| {
+            tier(file) == copy.tier
+                && (copy.flac_md5_status == Some(FlacMd5Status::Fail)
+                    || copy.loudness_outcome == Some(LoudnessOutcome::Unmeasurable))
+        };
         if chosen
             || copies
                 .iter()
-                .all(|copy| quality::beats(tier(file), copy.tier))
+                .all(|copy| quality::beats(tier(file), copy.tier) || replaces_corrupt(copy))
         {
             if gate != Gate::PersonChoseFile && copies.iter().any(|copy| copy.replace_refused) {
                 planned.hold(file, Some(track), Reason::AlbumNeedsCheck, String::new());
@@ -500,6 +678,14 @@ async fn plan(
                 if !replaced_on.contains(&on) {
                     replaced_on.push(on);
                 }
+                owned_dr.insert(
+                    copy.track_id.clone(),
+                    OwnedDrCache {
+                        dr_score: copy.dr_score,
+                        loudness_outcome: copy.loudness_outcome,
+                        has_v3_forensics: copy.has_v3_forensics,
+                    },
+                );
             }
             replaces.insert(file, copies.into_iter().map(|copy| copy.track_id).collect());
             import.push((file, track));
@@ -536,7 +722,9 @@ async fn plan(
         _ => None,
     };
 
-    // 4. The fingerprint gate.
+    // 4a. Opt-in landing forensics gate and DR upgrade guard (whole-album atomic).
+    // Decodes each file at most once and tees first-120s Chromaprint for files
+    // that will also pass through the fingerprint gate below.
     let checked: Vec<(usize, usize)> = match gate {
         Gate::Automatic => import.clone(),
         Gate::PersonChoseAlbum => import
@@ -551,10 +739,52 @@ async fn plan(
             .filter(|(file, _)| held_for(*file) == Some(Reason::AcoustidUnavailable))
             .copied()
             .collect(),
-        Gate::PersonChoseFile => Vec::new(),
+        Gate::PersonChoseFile => import
+            .iter()
+            .filter(|(file, _)| {
+                replaces.get(file).is_some_and(|old| !old.is_empty())
+                    && !held_for(*file).is_some_and(chose_to_replace)
+            })
+            .copied()
+            .collect(),
     };
+    let needs_fp = answers.unasked(&checked);
+    let precomputed_prints = match forensics::evaluate(
+        library,
+        batch,
+        &import,
+        &replaces,
+        &owned_dr,
+        &needs_fp,
+        analysis_cache,
+    )
+    .await?
+    {
+        ForensicGateOutcome::Pass { precomputed_prints } => precomputed_prints,
+        ForensicGateOutcome::Hold(holds) => {
+            for hold in holds {
+                planned.hold_full(
+                    hold.file,
+                    Some(hold.track),
+                    hold.reason,
+                    hold.detail,
+                    None,
+                    hold.forensics,
+                );
+            }
+            return Ok(planned);
+        }
+        ForensicGateOutcome::Reject(rejection) => {
+            planned.rejected = Some(rejection);
+            return Ok(planned);
+        }
+    };
+
+    // 4b. The fingerprint gate.
     if !checked.is_empty() {
-        let heard = answers.of(library, batch, &checked).await;
+        let heard = answers
+            .of(library, batch, &checked, &precomputed_prints)
+            .await;
         let mut refused: HashSet<usize> = HashSet::new();
         match (gate, heard) {
             // AcoustID could not be reached for an automatic import: nothing
@@ -592,11 +822,12 @@ async fn plan(
                         release_track.length_ms.map(|ms| ms as f64 / 1000.0),
                     ) {
                         refused.insert(*file);
-                        planned.hold(
+                        planned.hold_with_evidence(
                             *file,
                             Some(*track),
                             Reason::FingerprintMismatch,
                             "AcoustID identified a different recording".to_owned(),
+                            answers.evidence_for(*file),
                         );
                     }
                 }
@@ -624,11 +855,12 @@ async fn plan(
                     let recordings = heard.get(&file.to_string()).map_or(&[][..], Vec::as_slice);
                     if recordings.is_empty() {
                         refused.insert(*file);
-                        planned.hold(
+                        planned.hold_with_evidence(
                             *file,
                             Some(*track),
                             Reason::FingerprintUnconfirmed,
                             "AcoustID could not confirm the recording".to_owned(),
+                            answers.evidence_for(*file),
                         );
                     } else if specs::fingerprint_disagrees(
                         recordings,
@@ -637,11 +869,12 @@ async fn plan(
                         release_track.length_ms.map(|ms| ms as f64 / 1000.0),
                     ) {
                         refused.insert(*file);
-                        planned.hold(
+                        planned.hold_with_evidence(
                             *file,
                             Some(*track),
                             Reason::FingerprintMismatch,
                             "AcoustID identified a different recording".to_owned(),
+                            answers.evidence_for(*file),
                         );
                     } else if !recordings
                         .iter()
@@ -652,7 +885,39 @@ async fn plan(
                     }
                 }
             }
-            (Gate::PersonChoseFile, _) => {}
+            // As for a Match, except that every file not confirmed keeps one
+            // reason, whose button says it replaces the library's copy.
+            (Gate::PersonChoseFile, heard) => {
+                for (file, track) in &checked {
+                    let recording = &release.tracks[*track].recording_id;
+                    let detail = match &heard {
+                        Err(unavailable) => unavailable.to_string(),
+                        Ok(heard) => match heard.get(&file.to_string()).map(Vec::as_slice) {
+                            None | Some([]) => {
+                                if library.acoustid_configured() {
+                                    "AcoustID could not confirm the recording".to_owned()
+                                } else {
+                                    "No AcoustID key is set, so DroppedNeedle could not confirm the recording".to_owned()
+                                }
+                            }
+                            Some(names)
+                                if names.iter().any(|id| id.eq_ignore_ascii_case(recording)) =>
+                            {
+                                continue;
+                            }
+                            Some(_) => "AcoustID identified a different recording".to_owned(),
+                        },
+                    };
+                    refused.insert(*file);
+                    planned.hold_with_evidence(
+                        *file,
+                        Some(*track),
+                        Reason::FingerprintUnconfirmed,
+                        detail,
+                        answers.evidence_for(*file),
+                    );
+                }
+            }
         }
         import.retain(|(file, _)| !refused.contains(file));
     }
@@ -678,6 +943,7 @@ async fn import(
             paths: Vec::new(),
             tags_kept: 0,
             fingerprint: planned.fingerprint.take(),
+            rejected: None,
         });
     }
     let (task_id, origin, staging, read_beneath) = match &batch.origin {
@@ -785,6 +1051,7 @@ async fn import(
         paths: receipt.paths,
         tags_kept: receipt.tags_kept,
         fingerprint: planned.fingerprint.take(),
+        rejected: None,
     })
 }
 

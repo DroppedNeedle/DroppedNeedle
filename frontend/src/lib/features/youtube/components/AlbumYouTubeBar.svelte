@@ -103,11 +103,7 @@
 				duration: TOAST_DURATION
 			});
 		} catch (e) {
-			toastStore.show({
-				message: e instanceof Error ? e.message : "Couldn't build the album link",
-				type: 'error',
-				duration: TOAST_DURATION
-			});
+			toastStore.fromError(e, "Couldn't build the album link", { duration: TOAST_DURATION });
 		} finally {
 			generatingAlbumLink = false;
 		}
@@ -152,11 +148,7 @@
 				});
 			}
 		} catch (e) {
-			toastStore.show({
-				message: e instanceof Error ? e.message : 'Batch generation failed',
-				type: 'error',
-				duration: TOAST_DURATION
-			});
+			toastStore.fromError(e, 'Batch generation failed', { duration: TOAST_DURATION });
 		} finally {
 			batchGenerating = false;
 		}
@@ -185,12 +177,8 @@
 					}
 				}
 			);
-		} catch (_e) {
-			toastStore.show({
-				message: "Couldn't play the album video",
-				type: 'error',
-				duration: TOAST_DURATION
-			});
+		} catch (e) {
+			toastStore.fromError(e, "Couldn't play the album video", { duration: TOAST_DURATION });
 		}
 	}
 </script>

@@ -18,4 +18,7 @@ pub enum Effect {
     RefreshLibraryRoots,
     /// Publish the updated personalization policy on the live event stream.
     LayoutPolicyChanged,
+    /// Refresh Discover app playlists (such as Listening Clock Time-of-Day
+    /// mixes) when sound analysis switches on or off.
+    RefreshSoundAppLists,
 }

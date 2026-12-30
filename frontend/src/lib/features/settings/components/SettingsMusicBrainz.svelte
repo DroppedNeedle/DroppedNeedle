@@ -68,17 +68,20 @@
 	const stageMutation = stageBrainzMashMutation();
 	const activateMutation = createActivateBrainzMashMutation();
 
-	// The server's latest answer: the query, or a save or lifecycle action's reply.
-	let settings = $state.raw<MusicBrainzSettingsResponse | null>(null);
+	// The server's latest answer: a save or lifecycle action's reply while newer, else the query.
+	let settingsOverride = $state.raw<{
+		data: MusicBrainzSettingsResponse;
+		at: number;
+	} | null>(null);
+	const settings = $derived(
+		settingsOverride && settingsOverride.at >= settingsQuery.dataUpdatedAt
+			? settingsOverride.data
+			: (settingsQuery.data ?? null)
+	);
 	let testResult = $state<MusicBrainzTestResult | null>(null);
 	let actionError = $state('');
 	let actionNotice = $state('');
 	let providerSweepPending = $state(false);
-
-	$effect.pre(() => {
-		const data = settingsQuery.data;
-		if (data) settings = data;
-	});
 
 	// Why a source cannot be saved or put in use yet, or null.
 	function held(form: SourceForm): { field: keyof SourceForm; reason: string } | null {
@@ -257,7 +260,7 @@
 		next: MusicBrainzSettingsResponse
 	): Promise<void> {
 		const sourceChanged = previous !== null && sourceIdentity(previous) !== sourceIdentity(next);
-		settings = next;
+		settingsOverride = { data: next, at: Date.now() };
 		testResult = null;
 		if (sourceChanged || providerSweepPending) await sweepProviderCaches();
 	}
@@ -459,7 +462,7 @@
 						</Button>
 					</div>
 				{:else if pendingBrainzMash}
-					<div class="flex flex-col gap-3 rounded-field border border-line p-4">
+					<div class="flex flex-col gap-3 rounded-box border border-line bg-base-100 p-4">
 						<p class="text-sm font-semibold">
 							Privacy notice {pendingBrainzMash.disclosure_version}
 						</p>
@@ -623,7 +626,7 @@
 
 			{#if !(activeBrainzMash && isBrainzMash && !pendingBrainzMash)}
 				<div>
-					<Button variant="danger-ghost" size="sm" onclick={stageBrainzMash} disabled={actionBusy}>
+					<Button variant="ghost" size="sm" onclick={stageBrainzMash} disabled={actionBusy}>
 						Reset to BrainzMash
 					</Button>
 				</div>

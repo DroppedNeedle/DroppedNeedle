@@ -648,10 +648,8 @@
 								Import a card
 							</Button>
 						</div>
-						{#if capped}
-							<p class="text-sm">12 of 12 custom widgets. Delete one to make another.</p>
-						{:else if full}
-							<p class="text-sm">Home holds 30 widgets. Hide one to add another.</p>
+						{#if boardFull}
+							<p class="text-sm">{boardFull}</p>
 						{/if}
 						<section class="space-y-3">
 							<h3 class="text-sm font-semibold">Ready-made</h3>
@@ -684,7 +682,9 @@
 									</Card>
 								{/each}
 							</div>
-							<h4 class="pt-2 text-sm font-semibold">On this Home</h4>
+							<h4 class="pt-2 text-sm font-semibold">
+								{house ? 'On the house layout' : 'On this Home'}
+							</h4>
 							<div>
 								{#each customs as item (item.id)}
 									<div class="dn-gallery__mine">

@@ -10,7 +10,6 @@ use axum::{
 };
 
 use crate::collections::db::StoreError;
-use crate::discover::error::NOT_CONFIGURED;
 use droppedneedle_auth::User;
 use droppedneedle_kernel::error::{ApiError, NOT_FOUND, RATE_LIMITED, Unavailable};
 use droppedneedle_kernel::extract::ValidJson;
@@ -51,7 +50,7 @@ pub fn routes() -> Routes<YouTubeLinks> {
         (status = 429, description = "Today's search budget is spent (RATE_LIMITED)"),
         (status = 502, description = "YouTube failed"),
         (status = 503, description = "YouTube is down or its daily quota is spent (PROVIDER_UNAVAILABLE, with retry_after)"),
-        (status = 409, description = "YouTube search is not set up (NOT_CONFIGURED)"),
+        (status = 409, description = "YouTube search is not set up (PROVIDER_NOT_CONFIGURED)"),
     )
 )]
 pub async fn generate_link(
@@ -193,7 +192,7 @@ pub async fn save_manual_link(
         (status = 429, description = "Today's search budget is spent (RATE_LIMITED)"),
         (status = 502, description = "YouTube failed"),
         (status = 503, description = "YouTube is down or its daily quota is spent (PROVIDER_UNAVAILABLE, with retry_after)"),
-        (status = 409, description = "YouTube search is not set up (NOT_CONFIGURED)"),
+        (status = 409, description = "YouTube search is not set up (PROVIDER_NOT_CONFIGURED)"),
     )
 )]
 pub async fn generate_track_link(
@@ -270,7 +269,7 @@ impl From<LinkError> for ApiError {
             }
             LinkError::Invalid(message) => ApiError::invalid_input(message),
             LinkError::NotConfigured(message) => {
-                ApiError::new(StatusCode::CONFLICT, NOT_CONFIGURED, message)
+                ApiError::provider_not_configured("youtube", message)
             }
             LinkError::Exhausted(message) => {
                 ApiError::new(StatusCode::TOO_MANY_REQUESTS, RATE_LIMITED, message)

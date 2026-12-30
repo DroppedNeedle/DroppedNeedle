@@ -107,10 +107,9 @@
 		border: 1.5px solid currentColor;
 		border-radius: 0.25rem;
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-weight: 700;
 		line-height: 1;
-		opacity: 0.7;
 	}
 
 	.dn-actions[data-look='bar'] {
@@ -122,17 +121,18 @@
 		}
 		.dn-actions[data-look='bar'] {
 			position: sticky;
-			bottom: var(--ms-bottom-nav-offset, 0px);
+			bottom: calc(var(--ms-bottom-nav-offset, 0px) + 0.25rem);
 			z-index: 30;
 			display: grid;
 			grid-template-columns: 1fr 1fr 1.5fr;
 			gap: 0.5rem;
-			margin-top: 0.5rem;
-			padding: 0.375rem 0 0.625rem;
-			background: linear-gradient(transparent, var(--dn-mat, var(--color-base-100)) 22%);
+			margin-top: 0.75rem;
+			padding: 0.5rem 0 0.625rem;
+			border-top: 1px solid var(--dn-line);
+			background: var(--dn-mat, var(--color-base-100));
 		}
 		.dn-actions[data-look='bar'].above-player {
-			bottom: calc(var(--ms-bottom-nav-offset, 0px) + var(--ms-player-height, 0px));
+			position: static;
 		}
 		.dn-actions[data-look='bar'] :global(.dn-actions__btn) {
 			min-height: 3.25rem;

@@ -4,11 +4,14 @@
 	import { albumHref, artistHref } from '$lib/utils/entityRoutes';
 	import TimeRangeCard from './TimeRangeCard.svelte';
 	import { getTimeRangeFallbackPath } from '$lib/features/discover/components/timeRangeFallback';
-	import { ChevronLeft, ChevronDown, CircleAlert } from 'lucide-svelte';
+	import { ChevronLeft, ChevronDown, CircleAlert, Disc3 } from 'lucide-svelte';
 	import type { ComponentType } from 'svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
+	import EmptyState from '$lib/ui/EmptyState.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
+	import { getConnectionsQuery } from '$lib/features/profile/queries/ConnectionsQuery.svelte';
+	import { profileHref } from '$lib/features/settings/state/settingsPages';
 	import {
 		getChartOverviewQuery,
 		getChartRangeQuery,
@@ -46,6 +49,11 @@
 		() => chart,
 		() => source
 	);
+	const isPersonalChart = $derived(chart === 'your-top-albums');
+	const connectionsQuery = getConnectionsQuery(() => isPersonalChart);
+	const lbConnected = $derived(
+		connectionsQuery.data?.connections.some((c) => c.service === 'listenbrainz') ?? false
+	);
 	const rangeQuery = getChartRangeQuery(
 		() => chart,
 		() => source,
@@ -53,7 +61,19 @@
 	);
 
 	let overviewData = $derived(overviewQuery.data ?? null);
-	let loading = $derived(overviewQuery.isPending);
+	let hasAnyItems = $derived(
+		overviewData
+			? timeRanges.some(
+					(range) =>
+						overviewData[range.key]?.featured != null ||
+						(overviewData[range.key]?.items?.length ?? 0) > 0
+				)
+			: false
+	);
+	let loading = $derived(
+		overviewQuery.isPending ||
+			(isPersonalChart && overviewData !== null && !hasAnyItems && connectionsQuery.isPending)
+	);
 	let expandedItems = $derived(rangeQuery.data?.pages.flatMap((page) => page.items) ?? null);
 	let loadingMore = $derived(rangeQuery.isFetching);
 	let paginationError = $derived(
@@ -123,6 +143,38 @@
 			<p class="mb-4 text-muted">Please try again later.</p>
 			<Button variant="primary" onclick={loadOverview}>Retry</Button>
 		</div>
+	{:else if !hasAnyItems}
+		{#if isPersonalChart && connectionsQuery.isSuccess && !lbConnected}
+			<EmptyState
+				icon={errorIcon ?? Disc3}
+				title="Connect ListenBrainz"
+				description="Link your ListenBrainz account in Profile > Scrobbling to see your top albums across every time range."
+			>
+				{#snippet actions()}
+					<Button variant="primary" size="sm" href={profileHref('my-listenbrainz')}>
+						Connect ListenBrainz
+					</Button>
+				{/snippet}
+			</EmptyState>
+		{:else if isPersonalChart}
+			<EmptyState
+				icon={errorIcon ?? Disc3}
+				title="No top albums yet"
+				description="Your top albums will appear here once ListenBrainz has listens to count or you play a few albums here."
+			>
+				{#snippet actions()}
+					<Button variant="outline" size="sm" href={withBasePath('/library/local')}>
+						Browse your library
+					</Button>
+				{/snippet}
+			</EmptyState>
+		{:else}
+			<EmptyState
+				icon={errorIcon ?? Disc3}
+				title="Nothing to show yet"
+				description="No {itemType}s are available for these time ranges right now."
+			/>
+		{/if}
 	{:else}
 		<div class="space-y-8">
 			{#each timeRanges as range (range.key)}

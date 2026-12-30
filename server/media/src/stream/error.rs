@@ -59,6 +59,11 @@ pub enum StreamError {
         /// Log-only cause.
         cause: String,
     },
+    /// Database busy or shutting down. Renders 503 plus `Retry-After: 1`.
+    Busy {
+        /// Log-only cause.
+        cause: String,
+    },
     /// Server fault. The cause reaches the log only.
     Internal {
         /// Log-only cause.
@@ -132,6 +137,7 @@ impl From<StreamError> for ApiError {
                     }
                 }
             }
+            StreamError::Busy { cause } => ApiError::unavailable(Unavailable::ServerBusy, cause),
             StreamError::Internal { cause } => ApiError::internal(cause),
         }
     }

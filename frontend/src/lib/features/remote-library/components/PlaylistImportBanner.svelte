@@ -135,7 +135,10 @@
 					{:else if totalCount === 0 && !loading}
 						<ListMusic class="size-8 text-muted" />
 					{:else}
-						<CoverPlaceholder />
+						<CoverPlaceholder
+							id={playlists[0]?.id ?? sourceLabel}
+							name={playlists[0]?.name ?? `${sourceLabel} playlists`}
+						/>
 					{/if}
 				</div>
 			{/if}

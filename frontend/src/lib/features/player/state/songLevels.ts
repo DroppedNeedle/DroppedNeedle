@@ -1,11 +1,16 @@
 /**
  * The level each song plays at with "Even out volume" on: worked out from
  * its loudness and its neighbours in the queue, set on its deck before it
- * is heard, and kept for as long as that play goes on. With no audio engine
- * nothing is levelled or faded, so nothing is read.
+ * is heard, and kept for as long as that play goes on. Loudness still reads
+ * for local tracks even before `AudioEngine` mounts so waveform peaks and
+ * Signal Path telemetry are always ready.
  */
 import { tryGetAudioEngine } from '$lib/features/player/playback/audioElement';
-import { inAlbumOrder, levelFor } from '$lib/features/player/playback/levelling';
+import {
+	inAlbumOrder,
+	levelDecisionFor,
+	type LevelDecision
+} from '$lib/features/player/playback/levelling';
 import { NativeAudioSource } from '$lib/features/player/playback/NativeAudioSource';
 import type { PlaybackSource, QueueItem } from '$lib/features/player/playback/types';
 import {
@@ -32,29 +37,39 @@ interface Queue {
 
 const delay = (ms: number) => new Promise<null>((resolve) => setTimeout(() => resolve(null), ms));
 
+const UNITY_DECISION: LevelDecision = {
+	factor: 1,
+	mode: 'none',
+	appliedDb: 0,
+	peakLimited: false,
+	source: 'none'
+};
+
 export function createSongLevels({ placeOf, after }: Queue) {
-	// Each deck's level, and the one of the song playing, by its play, which a reload keeps.
-	const deckLevels: number[] = [];
-	let current: { playId: number; factor: number } | null = null;
+	// Each deck's level decision, and the one of the song playing, by its play, which a reload keeps.
+	const deckDecisions: LevelDecision[] = [];
+	let current: { playId: number; decision: LevelDecision } | null = null;
 
 	/** Sets a deck's level before its song plays, or ramps it while it plays. */
-	function setDeck(deck: number, factor: number, rampSeconds = 0): void {
-		deckLevels[deck] = factor;
-		tryGetAudioEngine()?.setLevel(deck, crossfade.evenOutVolume ? factor : 1, rampSeconds);
+	function setDeck(deck: number, decision: LevelDecision, rampSeconds = 0): void {
+		deckDecisions[deck] = decision;
+		tryGetAudioEngine()?.setLevel(deck, crossfade.evenOutVolume ? decision.factor : 1, rampSeconds);
 	}
 
-	/** The level `item` plays at, between `previous` (played before it) and what follows it. */
-	function levelOf(
+	/** The level decision `item` plays at, between `previous` (played before it) and what follows it. */
+	function decisionOf(
 		item: QueueItem,
 		previous: QueueItem | null,
 		loudness: TrackLoudness | null
-	): number {
-		return levelFor(item, loudness, inAlbumOrder(previous, item, after(placeOf(item))));
+	): LevelDecision {
+		return levelDecisionFor(item, loudness, inAlbumOrder(previous, item, after(placeOf(item))));
 	}
 
 	/** A library song's loudness; null for any other, or when it cannot be read. */
 	async function read(item: QueueItem): Promise<TrackLoudness | null> {
-		if (!tryGetAudioEngine() || item.sourceType !== 'local' || !item.trackSourceId) return null;
+		if (item.isPreview || item.sourceType !== 'local' || !item.trackSourceId) {
+			return null;
+		}
 		try {
 			return await queryClient.fetchQuery(getTrackLoudnessQueryOptions(item.trackSourceId));
 		} catch (e) {
@@ -66,41 +81,46 @@ export function createSongLevels({ placeOf, after }: Queue) {
 	return {
 		read,
 
-		/** The level for a load of play `playId`: the one it started at, else by its loudness, `reading`. */
+		/** The level decision for a load of play `playId`: the one it started at, else by its loudness, `reading`. */
 		async forPlay(
 			playId: number,
 			item: QueueItem,
 			previous: QueueItem | null,
 			reading: Promise<TrackLoudness | null>
-		): Promise<number> {
-			if (current?.playId === playId) return current.factor;
-			return levelOf(item, previous, await Promise.race([reading, delay(LOUDNESS_WAIT_MS)]));
+		): Promise<LevelDecision> {
+			if (current?.playId === playId) return current.decision;
+			return decisionOf(item, previous, await Promise.race([reading, delay(LOUDNESS_WAIT_MS)]));
 		},
 
-		/** The level for a song loaded ahead, with the loudness it came from. */
+		/** The level decision for a song loaded ahead, with the loudness it came from. */
 		async ahead(
 			item: QueueItem,
 			previous: QueueItem | null
-		): Promise<{ factor: number; loudness: TrackLoudness | null }> {
+		): Promise<{ factor: number; decision: LevelDecision; loudness: TrackLoudness | null }> {
 			const loudness = await Promise.race([read(item), delay(PRELOAD_LOUDNESS_WAIT_MS)]);
-			return { factor: levelOf(item, previous, loudness), loudness };
+			const decision = decisionOf(item, previous, loudness);
+			return { factor: decision.factor, decision, loudness };
 		},
 
 		/** Sets the level of the song a source is about to play. */
-		set(source: PlaybackSource, factor: number): void {
-			if (source instanceof NativeAudioSource) setDeck(source.lease.deck, factor);
+		set(source: PlaybackSource, decision: LevelDecision): void {
+			if (source instanceof NativeAudioSource) setDeck(source.lease.deck, decision);
 		},
 
 		/** Play `playId` is this source's, at the level its deck was given; YouTube has none. */
-		started(playId: number, source: PlaybackSource): void {
-			const level = source instanceof NativeAudioSource ? deckLevels[source.lease.deck] : 1;
-			current = { playId, factor: level ?? 1 };
+		started(playId: number, source: PlaybackSource): LevelDecision {
+			const decision =
+				source instanceof NativeAudioSource
+					? (deckDecisions[source.lease.deck] ?? UNITY_DECISION)
+					: UNITY_DECISION;
+			current = { playId, decision };
+			return decision;
 		},
 
 		/** Turns "Even out volume" on or off; the songs heard now move to it over a moment. */
 		evenOut(on: boolean): void {
 			crossfade.setEvenOutVolume(on);
-			deckLevels.forEach((factor, deck) => setDeck(deck, factor, LEVEL_RAMP_S));
+			deckDecisions.forEach((decision, deck) => setDeck(deck, decision, LEVEL_RAMP_S));
 		}
 	};
 }

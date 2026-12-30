@@ -13,8 +13,10 @@
 	import { Search, X, Disc3, Music2, Play, ListPlus, GripVertical, Loader } from 'lucide-svelte';
 	import CoverPlaceholder from '$lib/ui/CoverPlaceholder.svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
+	import ContextMenu, { type MenuItem } from '$lib/ui/ContextMenu.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import Input from '$lib/ui/Input.svelte';
+	import { menuTrigger, type MenuPoint } from '$lib/ui/menuTrigger';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 
 	interface Props {
@@ -23,6 +25,8 @@
 		onQueueTrack: (t: CrateTrack) => void;
 		onPlayAlbum: (a: SpinAlbum) => void;
 		onQueueAlbum: (a: SpinAlbum) => void;
+		/** Optional extra track menu items (e.g. Play next, Sound Hub actions). */
+		trackMenu?: (t: CrateTrack) => MenuItem[];
 	}
 
 	let {
@@ -30,12 +34,22 @@
 		onPlayTrack,
 		onQueueTrack,
 		onPlayAlbum,
-		onQueueAlbum
+		onQueueAlbum,
+		trackMenu
 	}: Props = $props();
 
 	let term = $state('');
 	let debounced = $state('');
 	let draggingId = $state<string | null>(null);
+	let openTrackMenu = $state<(MenuPoint & { track: CrateTrack }) | null>(null);
+
+	function buildTrackMenuItems(t: CrateTrack): MenuItem[] {
+		const base: MenuItem[] = [{ label: 'Play now', icon: Play, onclick: () => onPlayTrack(t) }];
+		if (trackMenu) {
+			return [...base, ...trackMenu(t)];
+		}
+		return [...base, { label: 'Add to queue', icon: ListPlus, onclick: () => onQueueTrack(t) }];
+	}
 
 	// Debounce keystrokes so we don't fire a request per character.
 	$effect(() => {
@@ -128,7 +142,7 @@
 		{:else if showEmpty}
 			<div class="search-idle">
 				<Disc3 class="size-6 text-muted" aria-hidden="true" />
-				<p>No matches for <span class="font-semibold text-base-content">“{trimmed}”</span></p>
+				<p>No matches for <span class="font-semibold text-base-content">"{trimmed}"</span></p>
 			</div>
 		{:else}
 			{#each rows as row (row.key)}
@@ -203,6 +217,10 @@
 								onPlayTrack(t);
 							}
 						}}
+						use:menuTrigger={{
+							open: (at) => (openTrackMenu = { ...at, track: t }),
+							close: () => (openTrackMenu = null)
+						}}
 						in:fly={{ y: 10, duration: reducedMotion ? 0 : 200 }}
 					>
 						<GripVertical class="size-4 shrink-0 text-muted" aria-hidden="true" />
@@ -226,11 +244,11 @@
 						</div>
 						<div class="lr-row__actions">
 							<IconButton size="sm" icon={Play} label="Play now" onclick={() => onPlayTrack(t)} />
-							<IconButton
+							<ContextMenu
+								trigger="icon"
 								size="sm"
-								icon={ListPlus}
-								label="Add to queue"
-								onclick={() => onQueueTrack(t)}
+								label="More options for {t.title}"
+								items={buildTrackMenuItems(t)}
 							/>
 						</div>
 					</div>
@@ -239,6 +257,16 @@
 		{/if}
 	</div>
 </section>
+
+{#if openTrackMenu}
+	<ContextMenu
+		trigger="point"
+		at={openTrackMenu}
+		label="{openTrackMenu.track.title} by {openTrackMenu.track.artist_name}"
+		items={buildTrackMenuItems(openTrackMenu.track)}
+		onclose={() => (openTrackMenu = null)}
+	/>
+{/if}
 
 <style>
 	/* the panel draws its own clear button */

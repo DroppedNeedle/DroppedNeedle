@@ -2,8 +2,8 @@
 //! maybe dispatch; duplicate asks attach to the live row.
 
 use super::held_add::{add_held_albums, all_held};
-use super::recovery::Revived;
-use super::{Dispatched, RequestsService, dispatch_fault, fresh_record, stored_dispatch};
+use super::scheduled::{normalize_future_release_date, today_utc};
+use super::{Dispatched, RequestsService, fresh_record, stored_dispatch};
 use crate::dispatch::{DispatchError, DispatchOrigin};
 use crate::follows::FollowAsk;
 use crate::follows::cursors::Follower;
@@ -14,19 +14,13 @@ use crate::requests::ledger::{
 };
 use crate::requests::models::{
     AlbumIntake, BatchIntake, BatchIntakeResponse, BatchIntakeStatus, IntakeResponse, RequestKind,
-    TrackAsk, TrackIntake, TrackIntakeResponse, WaitingReason,
+    TrackAsk, TrackIntake, TrackIntakeResponse,
 };
 use crate::requests::quota::QuotaLedger;
 use droppedneedle_auth::Principal;
-use droppedneedle_catalog::discover::record::MadeFrom;
-use droppedneedle_kernel::events::{AutoDownloadEnqueued, UserNotice};
 
 /// Batch row cap.
 const BATCH_MAX_ITEMS: usize = 500;
-
-/// How long a pending row may go without a task before the waiting pass
-/// takes it for one that lost its dispatch.
-const STALLED_START_SECS: u64 = 300;
 
 /// The follow an album ask names: its artist, when the ask says to follow
 /// and names one, and auto-download the way the Following page asks for
@@ -232,231 +226,6 @@ impl RequestsService {
         })
     }
 
-    /// Start every waiting row (one waiting for quota room, or one a busy
-    /// database kept from starting) whose owner has room now. Answers the
-    /// follow rows started, with their tasks, for the follower's notice. A
-    /// row whose owner no longer exists is cancelled. One row's failure is
-    /// logged and leaves the others to run.
-    pub async fn start_waiting(
-        &self,
-        now: u64,
-    ) -> Result<Vec<(RequestRecord, String)>, RequestsError> {
-        let mut started = Vec::new();
-        // A busy database can leave a row pending with no task. Once it is
-        // older than any dispatch would take, it gets the task it lost.
-        let stalled = self
-            .store
-            .stalled_starts(now.saturating_sub(STALLED_START_SECS))
-            .await?;
-        for record in stalled {
-            match self.revive(&record).await {
-                Ok(Some(Revived::Relinked(task_id) | Revived::Redispatched(task_id)))
-                    if record.origin == DispatchOrigin::Follow =>
-                {
-                    started.push((record, task_id));
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    tracing::warn!(key = %record.key, ?error, "stalled request could not start");
-                }
-            }
-        }
-        for (record, account) in self.store.waiting_for_quota().await? {
-            let (Some(owner), Some(account)) = (record.user_id.clone(), account) else {
-                tracing::info!(key = %record.key, "waiting request has no owner; cancelling it");
-                if let Err(error) = self
-                    .store
-                    .update_status(
-                        record.kind,
-                        &record.key,
-                        RequestStatus::Cancelled,
-                        Some(now),
-                        Some(record.generation),
-                    )
-                    .await
-                {
-                    tracing::warn!(key = %record.key, ?error, "ownerless request cancel failed");
-                }
-                continue;
-            };
-            let principal = Principal::acting_for(
-                owner,
-                account.role(),
-                account.library(),
-                record.requested_by_name.clone(),
-            );
-            match self.start_one(&record, &principal, now).await {
-                Ok(Some(task_id)) if record.origin == DispatchOrigin::Follow => {
-                    started.push((record, task_id));
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    tracing::warn!(key = %record.key, ?error, "waiting request could not start");
-                }
-            }
-        }
-        Ok(started)
-    }
-
-    /// Start one row waiting for quota room when `principal` has room
-    /// for one more ask: the owner, or a person whose own ask joined it.
-    /// Answers the task, or `None` while it still waits. A download that
-    /// cannot be queued (a busy database included) puts the row back to
-    /// waiting, never failed.
-    async fn start_one(
-        &self,
-        record: &RequestRecord,
-        principal: &Principal,
-        now: u64,
-    ) -> Result<Option<String>, RequestsError> {
-        if self.waiting_reason_for(principal, now).await?.is_some() {
-            return Ok(None);
-        }
-        let gate = self
-            .quota
-            .request_gate(principal.user_id(), principal.role(), 1)?;
-        let Some(admitted) = self
-            .store
-            .admit_waiting(record.kind, &record.key, principal.user_id(), gate, now)
-            .await?
-        else {
-            return Ok(None);
-        };
-        let owner = admitted.user_id.clone().unwrap_or_default();
-        let request = stored_dispatch(&admitted, admitted.origin, &owner);
-        match self
-            .dispatch_and_link(admitted.kind, &admitted.key, &request, admitted.generation)
-            .await?
-        {
-            Dispatched::Linked(task_id) => Ok(Some(task_id)),
-            Dispatched::Stale => Err(RequestsError::internal(&format_args!(
-                "waiting request lost its generation for {}",
-                admitted.key
-            ))),
-            Dispatched::Failed(cause) => {
-                self.wait_to_start(&admitted).await?;
-                Err(dispatch_fault(cause))
-            }
-        }
-    }
-
-    /// Put a row whose download could not be queued back to waiting. When
-    /// the database is too busy for that too, the row stays pending with
-    /// no task: the waiting pass and startup recovery both start it.
-    async fn wait_to_start(&self, record: &RequestRecord) -> Result<(), RequestsError> {
-        match self
-            .store
-            .requeue_waiting(record.kind, &record.key, record.generation)
-            .await
-        {
-            Ok(_) => Ok(()),
-            Err(RequestsError::Busy { operation }) => {
-                tracing::info!(key = %record.key, %operation, "database busy; the request stays pending");
-                Ok(())
-            }
-            Err(error) => Err(error),
-        }
-    }
-
-    /// Start a waiting row `principal` joined, as [`Self::start_one`]. A
-    /// followed artist's release started by someone else's ask tells its
-    /// follower, as the follow poll would.
-    async fn start_joined(
-        &self,
-        record: &RequestRecord,
-        principal: &Principal,
-        now: u64,
-    ) -> Result<Option<String>, RequestsError> {
-        let started = self.start_one(record, principal, now).await?;
-        if let (Some(task_id), Some(owner)) = (&started, record.user_id.as_deref())
-            && record.origin == DispatchOrigin::Follow
-            && owner != principal.user_id()
-        {
-            self.events.notify(
-                owner,
-                UserNotice::AutoDownloadEnqueued(AutoDownloadEnqueued {
-                    artist_mbid: record.artist_mbid.clone().unwrap_or_default(),
-                    artist_name: record.artist_name.clone(),
-                    release_group_mbid: record.key.clone(),
-                    title: record.album_title.clone(),
-                    task_id: task_id.clone(),
-                }),
-            );
-        }
-        Ok(started)
-    }
-
-    /// Start the waiting rows of `keys` (`kind`) a batch ask by `principal`
-    /// joined, when `principal` needs no approval. One row's failure is
-    /// logged and leaves the others to run.
-    pub(super) async fn start_joined_keys(
-        &self,
-        principal: &Principal,
-        kind: RequestKind,
-        keys: &[String],
-    ) {
-        if !auto_approves(principal.role()) {
-            return;
-        }
-        let now = self.now_epoch();
-        for key in keys {
-            let started = match self.store.get(kind, key).await {
-                Ok(Some(row)) if row.waits_for_quota() => {
-                    self.start_joined(&row, principal, now).await
-                }
-                Ok(_) => Ok(None),
-                Err(error) => Err(error),
-            };
-            if let Err(error) = started {
-                tracing::warn!(%key, ?error, "joined waiting request could not start");
-            }
-        }
-    }
-
-    /// What keeps `principal` from one more ask now: the request count
-    /// for the window (read first, as it is the cheaper check), then the
-    /// storage budget and library cap. `None` when there is room.
-    pub(super) async fn waiting_reason_for(
-        &self,
-        principal: &Principal,
-        now: u64,
-    ) -> Result<Option<WaitingReason>, RequestsError> {
-        if let Some(gate) = self
-            .quota
-            .request_gate(principal.user_id(), principal.role(), 1)?
-        {
-            let used = self
-                .quota
-                .count_in_window(principal.user_id(), gate.window_days, now)
-                .await?;
-            if used.saturating_add(gate.new_requests) > gate.limit {
-                return Ok(Some(WaitingReason::RequestQuotaFull));
-            }
-        }
-        if !self.storage_room(principal).await? {
-            return Ok(Some(WaitingReason::StorageFull));
-        }
-        Ok(None)
-    }
-
-    /// Whether `principal`'s storage budget and the library cap leave
-    /// room for one more album.
-    async fn storage_room(&self, principal: &Principal) -> Result<bool, RequestsError> {
-        match self
-            .quota
-            .check_storage_admission(
-                principal.user_id(),
-                principal.role(),
-                DispatchOrigin::Follow,
-            )
-            .await
-        {
-            Ok(()) => Ok(true),
-            Err(RequestsError::StorageFull { .. }) => Ok(false),
-            Err(error) => Err(error),
-        }
-    }
-
     async fn intake_album(
         &self,
         principal: &Principal,
@@ -517,19 +286,38 @@ impl RequestsService {
                     &existing,
                     follow,
                     asked.as_deref(),
-                    body.made_from,
+                    body,
                     granted,
                 )
                 .await;
         }
 
-        let gate = self.quota.request_gate(principal.user_id(), role, 1)?;
-        self.quota
-            .check_storage_admission(principal.user_id(), role, DispatchOrigin::User)
-            .await?;
+        let today = today_utc(i64::try_from(now).unwrap_or(i64::MAX));
+        let scheduled_for = if body.search_now {
+            None
+        } else {
+            normalize_future_release_date(body.release_date.as_deref(), &today)
+        };
+        let needs_approval = !granted && !auto_approves(role);
+        let gate = if scheduled_for.is_some() && !needs_approval {
+            None
+        } else {
+            self.quota.request_gate(principal.user_id(), role, 1)?
+        };
+        if scheduled_for.is_none() {
+            self.quota
+                .check_storage_admission(principal.user_id(), role, DispatchOrigin::User)
+                .await?;
+        }
 
         let release_mbid = self.chosen_manual_release(&mbid).await?.or(asked.clone());
-        let needs_approval = !granted && !auto_approves(role);
+        let initial_status = if needs_approval {
+            RequestStatus::AwaitingApproval
+        } else if scheduled_for.is_some() {
+            RequestStatus::Queued
+        } else {
+            RequestStatus::Pending
+        };
         let record = RequestRecord {
             artist_name,
             album_title,
@@ -538,12 +326,13 @@ impl RequestsService {
             release_mbid,
             monitor_artist: body.monitor_artist,
             auto_download_artist: body.auto_download_artist,
+            scheduled_for: scheduled_for.clone(),
             ..fresh_record(
                 RequestKind::Album,
                 mbid.to_lowercase(),
                 principal,
                 DispatchOrigin::User,
-                status_for_role(needs_approval),
+                initial_status,
                 now,
             )
         };
@@ -562,15 +351,8 @@ impl RequestsService {
             BeginOutcome::Existing(winner)
                 if winner.status.is_active() || winner.status == RequestStatus::Cancelling =>
             {
-                self.attach_album(
-                    principal,
-                    &winner,
-                    follow,
-                    asked.as_deref(),
-                    body.made_from,
-                    granted,
-                )
-                .await
+                self.attach_album(principal, &winner, follow, asked.as_deref(), body, granted)
+                    .await
             }
             BeginOutcome::Existing(_) => Ok(IntakeResponse {
                 success: false,
@@ -579,10 +361,12 @@ impl RequestsService {
                 status: RequestStatus::Failed,
                 task_id: None,
                 place: None,
+                scheduled_for: None,
             }),
             BeginOutcome::Won(won) => {
                 self.announce_created(&won);
                 if needs_approval {
+                    self.events.approvals_changed();
                     return Ok(IntakeResponse {
                         success: true,
                         message: "Request submitted, awaiting admin approval".to_owned(),
@@ -590,6 +374,19 @@ impl RequestsService {
                         status: RequestStatus::AwaitingApproval,
                         task_id: None,
                         place: None,
+                        scheduled_for: won.scheduled_for,
+                    });
+                }
+                if let Some(date) = won.scheduled_for {
+                    self.wake_scheduled();
+                    return Ok(IntakeResponse {
+                        success: true,
+                        message: format!("Scheduled for {date}"),
+                        musicbrainz_id: won.key,
+                        status: RequestStatus::Queued,
+                        task_id: None,
+                        place: None,
+                        scheduled_for: Some(date),
                     });
                 }
                 let task_id = self
@@ -714,6 +511,7 @@ impl RequestsService {
             BeginOutcome::Won(won) => {
                 self.announce_created(&won);
                 if needs_approval {
+                    self.events.approvals_changed();
                     return Ok(TrackIntakeResponse {
                         status: RequestStatus::AwaitingApproval,
                         task_id: None,
@@ -994,6 +792,7 @@ impl RequestsService {
             });
         }
         if needs_approval {
+            self.events.approvals_changed();
             return Ok(BatchIntakeResponse {
                 success: true,
                 message: "Batch request submitted, awaiting admin approval".to_owned(),
@@ -1052,7 +851,7 @@ impl RequestsService {
         existing: &RequestRecord,
         follow: Option<FollowAsk>,
         asked: Option<&str>,
-        made_from: Option<MadeFrom>,
+        body: &AlbumIntake,
         granted: bool,
     ) -> Result<IntakeResponse, RequestsError> {
         self.store
@@ -1062,7 +861,7 @@ impl RequestsService {
                 Some(principal.username_display().to_owned()),
                 self.now_epoch(),
                 follow,
-                made_from,
+                body.made_from,
                 granted,
             )
             .await?;
@@ -1080,6 +879,34 @@ impl RequestsService {
                 status: RequestStatus::Downloading,
                 task_id: existing.task_id.clone(),
                 place: None,
+                scheduled_for: None,
+            });
+        }
+        // Scheduled row: keep holding unless the owner or an admin explicitly
+        // passed `search_now: true`.
+        if existing.is_scheduled() {
+            if body.search_now
+                && (principal.is_admin()
+                    || existing.user_id.as_deref() == Some(principal.user_id()))
+            {
+                let (_, task_id) = self
+                    .dispatch_scheduled_now_inner(principal, &existing.key)
+                    .await?;
+                return Ok(accepted(&existing.key, task_id));
+            }
+            let date = existing.scheduled_for.clone();
+            let message = match date.as_deref() {
+                Some(d) => format!("Already scheduled for {d}"),
+                None => "Already scheduled".to_owned(),
+            };
+            return Ok(IntakeResponse {
+                success: true,
+                message,
+                musicbrainz_id: existing.key.clone(),
+                status: existing.status,
+                task_id: None,
+                place: None,
+                scheduled_for: date,
             });
         }
         // A row waiting for its owner's quota starts on the ask of someone
@@ -1110,6 +937,7 @@ impl RequestsService {
             status: existing.status,
             task_id: existing.task_id.clone(),
             place: None,
+            scheduled_for: existing.scheduled_for.clone(),
         })
     }
 
@@ -1201,5 +1029,6 @@ fn accepted(key: &str, task_id: Option<String>) -> IntakeResponse {
         status,
         task_id,
         place: None,
+        scheduled_for: None,
     }
 }

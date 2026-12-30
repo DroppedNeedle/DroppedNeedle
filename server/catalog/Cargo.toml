@@ -10,6 +10,9 @@ publish = false
 [lib]
 doctest = false
 
+[lints]
+workspace = true
+
 [dependencies]
 droppedneedle-auth.workspace = true
 droppedneedle-kernel.workspace = true
@@ -50,3 +53,4 @@ test-support = [
 
 [dev-dependencies]
 droppedneedle-kernel = { workspace = true, features = ["test-support"] }
+droppedneedle-providers = { workspace = true, features = ["test-support"] }

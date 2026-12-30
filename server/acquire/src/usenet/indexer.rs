@@ -28,6 +28,8 @@ pub enum IndexerQuery<'a> {
         artist: &'a str,
         /// Track title.
         title: &'a str,
+        /// Known track duration in seconds, when available.
+        duration_seconds: Option<f64>,
     },
 }
 
@@ -111,8 +113,14 @@ impl Indexer for PluginIndexers {
             // Plugin indexers name the source they feed by its stored text.
             let usenet = SourceTag::Usenet.to_string();
             let found = match query {
-                IndexerQuery::Track { artist, title } => {
-                    self.host.search_track(&usenet, artist, title, None).await
+                IndexerQuery::Track {
+                    artist,
+                    title,
+                    duration_seconds,
+                } => {
+                    self.host
+                        .search_track(&usenet, artist, title, None, *duration_seconds)
+                        .await
                 }
                 IndexerQuery::Album(target) => {
                     self.host

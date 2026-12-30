@@ -83,6 +83,11 @@ impl SubsonicError {
         }
     }
 
+    /// True when this error represents a 5xx server fault (such as DB busy).
+    pub fn is_server_fault(&self) -> bool {
+        self.fault.is_some()
+    }
+
     /// Invalid-parameter error naming the parameter.
     pub fn invalid(name: &str) -> Self {
         Self::new(PARAM_MISSING, format!("Invalid parameter '{name}'"))

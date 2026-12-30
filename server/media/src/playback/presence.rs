@@ -20,6 +20,7 @@ use super::{
         ProviderFailure, TrackInfo, VISIBILITY_FULL, VISIBILITY_OFFLINE, VISIBILITY_TRACK_HIDDEN,
     },
     rules::presence_cover_url,
+    sessions::SessionStore,
 };
 use droppedneedle_kernel::{
     clock::Clock,
@@ -127,6 +128,21 @@ fn look_alike(mut before: Vec<NowPlayingEntry>, after: &[NowPlayingEntry]) -> bo
     before == after
 }
 
+/// One live presence entry servable over compat (`getNowPlaying`), carrying
+/// the owning account id when it belongs to a local user, its catalog track
+/// id, and the unix second of its last report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompatNowPlaying {
+    /// Privacy-projected presence entry (`redacted` is always `false`).
+    pub entry: NowPlayingEntry,
+    /// Owning local user id, or `None` for an upstream polled session.
+    pub user_id: Option<String>,
+    /// Catalog track id.
+    pub file_id: String,
+    /// Unix second of the last report.
+    pub updated_at: i64,
+}
+
 /// In-memory live presence registry.
 ///
 /// Presence is transient and process-local: it is intentionally lost on
@@ -164,19 +180,36 @@ impl PresenceRegistry {
     }
 
     /// Send the list [`GATHER`] after it changes, and every [`REFRESH`]
-    /// while something plays and someone is connected, until `stop`.
-    pub async fn run(self, stop: CancellationToken) {
+    /// while something plays and someone is connected, until `stop`. Also
+    /// listens for `profile.display_name_changed` to refresh live presence
+    /// entries and cached playback sessions immediately.
+    pub async fn run(self, sessions: SessionStore, stop: CancellationToken) {
         let sending = async {
             let mut changes = self.changed.subscribe();
+            let mut display_names = self.events.subscribe_display_names();
             loop {
                 let sent = Instant::now();
                 tokio::select! {
-                    _ = changes.changed() => tokio::time::sleep(GATHER).await,
-                    () = self.refresh_due(sent) => {}
+                    _ = changes.changed() => {
+                        tokio::time::sleep(GATHER).await;
+                        // Seen before the list is built, so a change after it is not missed.
+                        changes.mark_unchanged();
+                        self.publish();
+                    }
+                    () = self.refresh_due(sent) => {
+                        changes.mark_unchanged();
+                        self.publish();
+                    }
+                    received = display_names.recv() => match received {
+                        Ok(changed) => {
+                            sessions.update_display_name(&changed.user_id, &changed.display_name);
+                            self.update_display_name(&changed.user_id, &changed.display_name);
+                            changes.mark_unchanged();
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    },
                 }
-                // Seen before the list is built, so a change after it is not missed.
-                changes.mark_unchanged();
-                self.publish();
             }
         };
         stop.run_until_cancelled(sending).await;
@@ -206,15 +239,17 @@ impl PresenceRegistry {
     }
 
     /// Change the live state, and have the list sent when others now see
-    /// anything but the songs playing on.
-    fn edit(&self, change: impl FnOnce(&mut Live, i64)) {
+    /// anything but the songs playing on. Returns true when the visible list changed.
+    fn edit(&self, change: impl FnOnce(&mut Live, i64)) -> bool {
         let now_ms = self.clock.now_ms();
         let mut live = self.lock();
         let before = live.list(now_ms);
         change(&mut live, now_ms);
-        if !look_alike(before, &live.list(now_ms)) {
+        let changed = !look_alike(before, &live.list(now_ms));
+        if changed {
             self.changed.send_replace(());
         }
+        changed
     }
 
     fn lock(&self) -> MutexGuard<'_, Live> {
@@ -333,17 +368,33 @@ impl PresenceRegistry {
         self.publish();
     }
 
+    /// Refresh `user_name` on every live entry owned by `user_id` via
+    /// [`Self::edit`] and broadcast an updated snapshot immediately when any
+    /// visible entry changed.
+    pub fn update_display_name(&self, user_id: &str, display_name: &str) {
+        let changed = self.edit(|live, _| {
+            for entry in live.entries.values_mut() {
+                if entry.user_id.as_deref() == Some(user_id) {
+                    entry.session.user_name = display_name.to_owned();
+                }
+            }
+        });
+        if changed {
+            self.publish();
+        }
+    }
+
     /// Privacy-projected live sessions. No sweep here: the sweeper loop owns
     /// TTLs.
     pub fn snapshot(&self) -> Vec<NowPlayingEntry> {
         self.lock().list(self.clock.now_ms())
     }
 
-    /// Sessions a Subsonic `getNowPlaying` can serve, each with its catalog
-    /// track id and the unix second of its last report: the track is known
-    /// and the owner's visibility is full. Redacted projections carry
-    /// no track, so they are skipped, not leaked.
-    pub fn compat_now_playing(&self) -> Vec<(NowPlayingEntry, String, i64)> {
+    /// Sessions a Subsonic `getNowPlaying` can serve, each with its owning
+    /// local user id (when present), catalog track id, and unix second of its
+    /// last report: the track is known and the owner's visibility is full.
+    /// Redacted projections carry no track, so they are skipped, not leaked.
+    pub fn compat_now_playing(&self) -> Vec<CompatNowPlaying> {
         let now_ms = self.clock.now_ms();
         let live = self.lock();
         live.entries
@@ -351,7 +402,12 @@ impl PresenceRegistry {
             .filter_map(|entry| {
                 let file_id = entry.track_file_id.clone()?;
                 let session = entry.seen(&live.visibility, now_ms)?;
-                (!session.redacted).then(|| (session, file_id, entry.at_ms.div_euclid(1_000)))
+                (!session.redacted).then(|| CompatNowPlaying {
+                    entry: session,
+                    user_id: entry.user_id.clone(),
+                    file_id,
+                    updated_at: entry.at_ms.div_euclid(1_000),
+                })
             })
             .collect()
     }
@@ -375,8 +431,19 @@ pub fn device_label(device: &str) -> String {
 /// Record a native heartbeat, answered with the newest event meant for its
 /// sender.
 pub fn heartbeat(deps: &PlaybackDeps, user_id: &str, request: &NowPlayingHeartbeat) -> StreamHello {
+    heartbeat_for(deps, user_id, false, request)
+}
+
+/// Record a native heartbeat for `user_id` (with admin status `is_admin`),
+/// answered with the newest event meant for them.
+pub fn heartbeat_for(
+    deps: &PlaybackDeps,
+    user_id: &str,
+    is_admin: bool,
+    request: &NowPlayingHeartbeat,
+) -> StreamHello {
     write_heartbeat(deps, user_id, request, None, PRESENCE_TTL_SECS);
-    deps.presence.events.newest_for(user_id)
+    deps.presence.events.newest_for_role(user_id, is_admin)
 }
 
 /// Record a compat now-playing report for a catalog track, kept for

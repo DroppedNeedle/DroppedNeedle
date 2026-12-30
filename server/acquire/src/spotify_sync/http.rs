@@ -19,14 +19,16 @@ use super::{PlaylistSyncError, SpotifySync};
 use crate::requests::ledger::ApprovalState;
 use crate::requests::models::ActionResponse;
 
-/// The playlist did not come from Spotify.
+pub use droppedneedle_kernel::error::{SPOTIFY_NOT_LINKED, SPOTIFY_RECONNECT_NEEDED};
+
+/// The playlist came from nowhere sync reads.
 pub const PLAYLIST_NOT_SYNCABLE: &str = "PLAYLIST_NOT_SYNCABLE";
-/// The owner has not connected Spotify.
-pub const SPOTIFY_NOT_LINKED: &str = "SPOTIFY_NOT_LINKED";
-/// The owner's Spotify link cannot read Liked Songs.
-pub const SPOTIFY_RECONNECT_NEEDED: &str = "SPOTIFY_RECONNECT_NEEDED";
 /// Spotify is turned off on this server.
 pub const SPOTIFY_OFF: &str = "SPOTIFY_OFF";
+/// The owner has not connected ListenBrainz.
+pub const LISTENBRAINZ_NOT_LINKED: &str = "LISTENBRAINZ_NOT_LINKED";
+/// ListenBrainz is turned off on this server.
+pub const LISTENBRAINZ_OFF: &str = "LISTENBRAINZ_OFF";
 /// The song was not moved off Spotify's album.
 pub const ALBUM_NOT_MOVED: &str = "ALBUM_NOT_MOVED";
 /// The moved song plays now, or is on another album.
@@ -39,7 +41,7 @@ impl From<PlaylistSyncError> for ApiError {
             PlaylistSyncError::NotFound => ApiError::not_found(),
             PlaylistSyncError::NotSyncable => conflict(
                 PLAYLIST_NOT_SYNCABLE,
-                "Only a playlist imported from Spotify can be kept in sync.",
+                "Only a playlist imported from Spotify or ListenBrainz can be kept in sync.",
             ),
             PlaylistSyncError::NotLinked => conflict(
                 SPOTIFY_NOT_LINKED,
@@ -52,6 +54,14 @@ impl From<PlaylistSyncError> for ApiError {
             PlaylistSyncError::SpotifyOff => {
                 conflict(SPOTIFY_OFF, "Spotify is turned off on this server.")
             }
+            PlaylistSyncError::ListenBrainzNotLinked => conflict(
+                LISTENBRAINZ_NOT_LINKED,
+                "ListenBrainz isn't connected. Connect it in Profile > Scrobbling.",
+            ),
+            PlaylistSyncError::ListenBrainzOff => conflict(
+                LISTENBRAINZ_OFF,
+                "ListenBrainz is turned off on this server.",
+            ),
             PlaylistSyncError::NotMoved => conflict(
                 ALBUM_NOT_MOVED,
                 "This song is already on the album Spotify lists it on.",
@@ -214,7 +224,7 @@ pub async fn revoke_sync_handler(
     )))
 }
 
-/// A playlist's Spotify sync: whether it is on, whether its songs are
+/// A playlist's sync: whether it is on, whether its songs are
 /// requested by themselves, and how far it has got.
 #[utoipa::path(
     get,
@@ -235,7 +245,7 @@ pub async fn get_sync_handler(
     Ok(Json(sync.state(&user, &playlist_id).await?))
 }
 
-/// Turn a playlist's Spotify sync on or off, for its owner. Turning it on
+/// Turn a playlist's sync on or off, for its owner. Turning it on
 /// as a plain user asks an admin to approve its requests.
 #[utoipa::path(
     put,
@@ -247,7 +257,7 @@ pub async fn get_sync_handler(
         (status = 200, description = "The playlist's sync", body = PlaylistSync),
         (status = 401, description = "Not authenticated"),
         (status = 404, description = "No such playlist the caller owns"),
-        (status = 409, description = "Not a Spotify playlist (PLAYLIST_NOT_SYNCABLE), Spotify not connected (SPOTIFY_NOT_LINKED), Liked Songs needs a reconnect (SPOTIFY_RECONNECT_NEEDED) or Spotify is off (SPOTIFY_OFF)"),
+        (status = 409, description = "Not a Spotify or ListenBrainz playlist (PLAYLIST_NOT_SYNCABLE), Spotify not connected (SPOTIFY_NOT_LINKED), Liked Songs needs a reconnect (SPOTIFY_RECONNECT_NEEDED), Spotify is off (SPOTIFY_OFF), ListenBrainz not connected (LISTENBRAINZ_NOT_LINKED) or ListenBrainz is off (LISTENBRAINZ_OFF)"),
     )
 )]
 pub async fn put_sync_handler(

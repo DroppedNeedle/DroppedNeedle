@@ -32,6 +32,7 @@ function fakePlayer() {
 	let progress = $state(0);
 	let duration = $state(0);
 	let isSeekable = $state(true);
+	let serverNote = $state<string | null>(null);
 	const actions = {
 		play: vi.fn(),
 		pause: vi.fn(),
@@ -46,6 +47,7 @@ function fakePlayer() {
 			progress?: number;
 			duration?: number;
 			isSeekable?: boolean;
+			serverNote?: string | null;
 		}): void;
 	} = {
 		get nowPlaying() {
@@ -63,6 +65,9 @@ function fakePlayer() {
 		get isSeekable() {
 			return isSeekable;
 		},
+		get serverNote() {
+			return serverNote;
+		},
 		...actions,
 		set(p) {
 			if (p.nowPlaying !== undefined) nowPlaying = p.nowPlaying;
@@ -70,6 +75,7 @@ function fakePlayer() {
 			if (p.progress !== undefined) progress = p.progress;
 			if (p.duration !== undefined) duration = p.duration;
 			if (p.isSeekable !== undefined) isSeekable = p.isSeekable;
+			if (p.serverNote !== undefined) serverNote = p.serverNote;
 			flushSync();
 		}
 	};
@@ -261,5 +267,67 @@ describe('media session', () => {
 		expect(fake.handlers.has('seekto')).toBe(false);
 		expect(fake.handlers.has('play')).toBe(true);
 		stop();
+	});
+
+	it('reports paused during serverWait and once loading stalls past the grace window', () => {
+		vi.useFakeTimers();
+		try {
+			const { player } = fakePlayer();
+			const fake = fakeSession();
+			let clock = 0;
+			const stop = startMediaSession(player, fake.session, () => clock);
+
+			// Waiting on the server immediately reports paused and snaps position state.
+			player.set({
+				nowPlaying: song(),
+				playbackState: 'loading',
+				serverNote: 'Waiting for the server',
+				progress: 45,
+				duration: 200
+			});
+			expect(fake.raw.playbackState).toBe('paused');
+			expect(fake.positions.at(-1)).toEqual({ duration: 200, playbackRate: 1, position: 45 });
+
+			// Recovery returns to playing.
+			player.set({ playbackState: 'playing', serverNote: null });
+			expect(fake.raw.playbackState).toBe('playing');
+
+			// Entering loading without serverNote stays playing inside the grace window,
+			// then serverNote activating mid-load immediately pauses and snaps position state.
+			player.set({ playbackState: 'loading', progress: 48, serverNote: null });
+			expect(fake.raw.playbackState).toBe('playing');
+			const beforeWaitSnap = fake.positions.length;
+			clock = 1000;
+			player.set({ serverNote: 'Waiting for the server' });
+			expect(fake.raw.playbackState).toBe('paused');
+			expect(fake.positions.length).toBe(beforeWaitSnap + 1);
+			expect(fake.positions.at(-1)).toEqual({ duration: 200, playbackRate: 1, position: 48 });
+
+			// Same snap when serverNote activates during buffering.
+			player.set({ playbackState: 'buffering', progress: 49, serverNote: null });
+			expect(fake.raw.playbackState).toBe('playing');
+			const beforeBufferSnap = fake.positions.length;
+			clock = 1200;
+			player.set({ serverNote: 'Waiting for the server' });
+			expect(fake.raw.playbackState).toBe('paused');
+			expect(fake.positions.length).toBe(beforeBufferSnap + 1);
+			expect(fake.positions.at(-1)).toEqual({ duration: 200, playbackRate: 1, position: 49 });
+
+			// A brief load stays playing during the grace window, then flips to paused if stalled.
+			player.set({ playbackState: 'loading', progress: 50, serverNote: null });
+			expect(fake.raw.playbackState).toBe('playing');
+			clock = 1700;
+			vi.advanceTimersByTime(500);
+			expect(fake.raw.playbackState).toBe('playing');
+
+			clock = 3700;
+			vi.advanceTimersByTime(2000);
+			expect(fake.raw.playbackState).toBe('paused');
+			expect(fake.positions.at(-1)).toEqual({ duration: 200, playbackRate: 1, position: 50 });
+
+			stop();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

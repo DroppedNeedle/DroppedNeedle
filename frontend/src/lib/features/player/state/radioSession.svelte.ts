@@ -11,6 +11,8 @@ export interface Station {
 	request: Omit<RadioPlanRequest, 'station_tracks' | 'more_like' | 'not_this'>;
 	ytConfigured: boolean;
 	playedFrom: PlayedFrom;
+	/** Server-provided title of the running station, when available. */
+	title?: string;
 }
 
 /** How an ask for the station's next tracks ended. */

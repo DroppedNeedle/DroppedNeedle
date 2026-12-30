@@ -68,7 +68,7 @@ impl WidgetWidth {
     }
 }
 
-/// Built-in Home board widgets (4 entry cards and 13 catalog shelves).
+/// Built-in Home board widgets (5 entry cards and 13 catalog shelves).
 ///
 /// `year_in_review_card` is a seasonal header ticket controlled by
 /// [`PageLayoutDocument::show_year_in_review`] rather than a board tile.
@@ -78,6 +78,7 @@ pub enum BuiltinHomeWidget {
     YourMusicCard,
     ImportCard,
     NowPlayingCard,
+    ListeningClock,
     PopularAlbums,
     TrendingArtists,
     DiscoverPreviewCard,
@@ -96,7 +97,7 @@ pub enum BuiltinHomeWidget {
 
 impl BuiltinHomeWidget {
     /// Every built-in Home board widget in canonical default Home order.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::YourMusicCard,
         Self::ImportCard,
         Self::NowPlayingCard,
@@ -114,6 +115,7 @@ impl BuiltinHomeWidget {
         Self::LibraryAlbums,
         Self::LatestReleases,
         Self::Anniversaries,
+        Self::ListeningClock,
     ];
 
     /// Wire and storage spelling.
@@ -123,6 +125,7 @@ impl BuiltinHomeWidget {
             Self::YourMusicCard => "your_music_card",
             Self::ImportCard => "import_card",
             Self::NowPlayingCard => "now_playing_card",
+            Self::ListeningClock => "listening_clock",
             Self::PopularAlbums => "popular_albums",
             Self::TrendingArtists => "trending_artists",
             Self::DiscoverPreviewCard => "discover_preview_card",
@@ -152,6 +155,7 @@ impl BuiltinHomeWidget {
         match self {
             Self::YourMusicCard => WidgetWidth::ThreeQuarter,
             Self::ImportCard => WidgetWidth::Quarter,
+            Self::ListeningClock => WidgetWidth::Half,
             _ => WidgetWidth::Full,
         }
     }
@@ -171,7 +175,9 @@ impl BuiltinHomeWidget {
         use WidgetWidth::{Full, Half, Quarter, ThreeQuarter};
         match self {
             Self::ImportCard => &[Quarter, Half],
-            Self::NowPlayingCard | Self::NewFromYourArtists => &[Half, ThreeQuarter, Full],
+            Self::NowPlayingCard | Self::ListeningClock | Self::NewFromYourArtists => {
+                &[Half, ThreeQuarter, Full]
+            }
             _ => &[Quarter, Half, ThreeQuarter, Full],
         }
     }
@@ -183,6 +189,7 @@ impl BuiltinHomeWidget {
             Self::YourMusicCard
             | Self::ImportCard
             | Self::NowPlayingCard
+            | Self::ListeningClock
             | Self::DiscoverPreviewCard => 1,
             _ => 3,
         }
@@ -256,6 +263,8 @@ pub enum ShortcutTarget {
     Library,
     ListeningRoom,
     Discover,
+    Sound,
+    AudioHealth,
     Playlists,
     Following,
     Requests,
@@ -279,6 +288,25 @@ pub enum StatMetric {
     LibrarySize,
     LosslessTracks,
     YourPlays,
+    VerifiedLossless,
+    MeanDr,
+    SoundAnalysed,
+    AudioHealthIssues,
+}
+
+/// Additional sound and mastering figures backing the Home board `stat_ticket`
+/// metrics (`GET /api/v3/me/layouts/stat-metrics`), scoped to caller's view.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct LayoutStatMetricsResponse {
+    /// Lossless tracks verified clean (measured, not suspect transcode, not MD5-failed, not bit-depth padded).
+    pub verified_lossless: u64,
+    /// Mean measured Dynamic Range (DR) score across measured tracks, rounded to 0.1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mean_dr: Option<f64>,
+    /// Tracks with current-version acoustic embeddings in `library_sound_analyses`.
+    pub sound_analysed: u64,
+    /// Tracks flagged by audio health checks (corrupt MD5, unmeasurable, suspect transcode, or padded bit depth).
+    pub audio_health_issues: u64,
 }
 
 /// Configuration for one of the custom board widgets.
@@ -973,6 +1001,7 @@ mod tests {
             BuiltinHomeWidget::YourMusicCard.as_str(),
             BuiltinHomeWidget::ImportCard.as_str(),
             BuiltinHomeWidget::NowPlayingCard.as_str(),
+            BuiltinHomeWidget::ListeningClock.as_str(),
             BuiltinHomeWidget::DiscoverPreviewCard.as_str(),
         ]
         .into_iter()
@@ -992,5 +1021,31 @@ mod tests {
             shelf_builtins, home_sections,
             "BuiltinHomeWidget shelf variants must match Page::Home SectionKeys 1:1"
         );
+    }
+
+    #[test]
+    fn sound_and_mastering_home_board_variants_serialize_cleanly() {
+        use super::{ShortcutTarget, StatMetric};
+
+        assert_eq!(
+            serde_json::to_string(&BuiltinHomeWidget::ListeningClock).unwrap(),
+            "\"listening_clock\""
+        );
+        assert_eq!(
+            serde_json::to_string(&ShortcutTarget::Sound).unwrap(),
+            "\"sound\""
+        );
+        assert_eq!(
+            serde_json::to_string(&ShortcutTarget::AudioHealth).unwrap(),
+            "\"audio_health\""
+        );
+        for (metric, wire) in [
+            (StatMetric::VerifiedLossless, "\"verified_lossless\""),
+            (StatMetric::MeanDr, "\"mean_dr\""),
+            (StatMetric::SoundAnalysed, "\"sound_analysed\""),
+            (StatMetric::AudioHealthIssues, "\"audio_health_issues\""),
+        ] {
+            assert_eq!(serde_json::to_string(&metric).unwrap(), wire);
+        }
     }
 }

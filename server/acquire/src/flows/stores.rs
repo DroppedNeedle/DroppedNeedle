@@ -9,12 +9,12 @@
 use std::collections::HashSet;
 use std::sync::Mutex;
 
-use futures_util::future::BoxFuture;
 use rusqlite::{Connection, OptionalExtension, Params, params_from_iter};
 
 use super::sql;
 use crate::db::AcquireDb;
 use crate::held::store::HeldRows;
+use crate::requests::settle::answers_album_ask;
 use droppedneedle_kernel::db::statement::ListLen;
 use droppedneedle_kernel::db::{Db, DbError};
 use droppedneedle_kernel::runtime_config::sections::{
@@ -85,28 +85,6 @@ pub struct UpgradeItem {
     pub year: Option<i64>,
     /// The album artist's MusicBrainz id, when identified.
     pub artist_mbid: Option<String>,
-}
-
-/// Where the upgrade sweep reads its worklist.
-pub trait CutoffList: Send + Sync {
-    /// Albums whose worst file sits below `cutoff`.
-    fn cutoff_unmet<'a>(
-        &'a self,
-        cutoff: &'a str,
-    ) -> BoxFuture<'a, Result<Vec<UpgradeItem>, StoreFailure>>;
-
-    /// Release groups the sweep leaves alone at `now` (unix seconds): an
-    /// open held entry awaits a decision, or the last upgrade finished less
-    /// than its back-off ago.
-    fn resting(&self, now: i64) -> BoxFuture<'_, Result<HashSet<String>, StoreFailure>>;
-
-    /// Release groups whose copy, the one the group opens, carries a match
-    /// flag: an upgrade there would only be held for a person.
-    fn flagged(&self) -> BoxFuture<'_, Result<HashSet<String>, StoreFailure>>;
-
-    /// When the newest upgrade task was made (unix seconds), the sweep's
-    /// last run across a restart.
-    fn last_upgrade_at(&self) -> BoxFuture<'_, Result<Option<i64>, StoreFailure>>;
 }
 
 const DAY: i64 = 86_400;
@@ -317,32 +295,15 @@ impl UpgradeWorklist {
         })
         .await
     }
-}
 
-impl CutoffList for UpgradeWorklist {
-    fn cutoff_unmet<'a>(
-        &'a self,
-        cutoff: &'a str,
-    ) -> BoxFuture<'a, Result<Vec<UpgradeItem>, StoreFailure>> {
-        Box::pin(self.list_cutoff_unmet(cutoff))
-    }
-
-    fn resting(&self, now: i64) -> BoxFuture<'_, Result<HashSet<String>, StoreFailure>> {
-        Box::pin(self.list_resting(now))
-    }
-
-    fn flagged(&self) -> BoxFuture<'_, Result<HashSet<String>, StoreFailure>> {
-        Box::pin(async move {
-            let groups: Vec<String> = read(self.db.db(), "upgrades.flagged_groups", |conn| {
-                read_rows(conn, sql::FLAGGED_GROUPS.text(), [], |row| row.get(0))
-            })
-            .await?;
-            Ok(groups.into_iter().collect())
+    /// Release groups whose copy, the one the group opens, carries a match
+    /// flag: an upgrade there would only be held for a person.
+    pub async fn flagged(&self) -> Result<HashSet<String>, StoreFailure> {
+        let groups: Vec<String> = read(self.db.db(), "upgrades.flagged_groups", |conn| {
+            read_rows(conn, sql::FLAGGED_GROUPS.text(), [], |row| row.get(0))
         })
-    }
-
-    fn last_upgrade_at(&self) -> BoxFuture<'_, Result<Option<i64>, StoreFailure>> {
-        Box::pin(self.newest_upgrade_at())
+        .await?;
+        Ok(groups.into_iter().collect())
     }
 }
 
@@ -375,11 +336,12 @@ impl UpgradePolicy {
     }
 }
 
-/// Library presence: the release groups the library holds, so the wanted
-/// watcher and status sync never re-want an owned album. Production reads
-/// the catalog the same way the download landing does (an indexed file on
-/// an album identified as the group, or whose own tags name the group);
-/// tests mark MBIDs by hand.
+/// Library presence: the release groups whose ask the library answers, so
+/// the wanted watcher and status sync never re-want an owned album.
+/// Production reads the catalog the same way the download landing does (an
+/// indexed file on an album identified as the group, or whose own tags name
+/// the group), but for a copy holding only some songs of the album, as when
+/// someone asked for one ([`answers_album_ask`]); tests mark MBIDs by hand.
 #[derive(Debug)]
 pub struct LibraryPresence {
     mbids: Mutex<HashSet<String>>,
@@ -404,7 +366,7 @@ impl LibraryPresence {
         }
     }
 
-    /// True when the library holds the MBID. A catalog read failure is
+    /// True when the library answers an ask for the MBID. A catalog read failure is
     /// logged and reads as not held: the watcher then searches once more
     /// rather than dropping a request.
     pub async fn contains(&self, mbid: &str) -> bool {
@@ -416,7 +378,13 @@ impl LibraryPresence {
         if marked {
             return true;
         }
-        match crate::edition::library_holds(&self.catalog, mbid.trim()).await {
+        let group = mbid.to_owned();
+        let read = self
+            .catalog
+            .read("acquire.edition.library_answers", move |conn| {
+                Ok::<_, DbError>(answers_album_ask(conn, &group)?)
+            });
+        match read.await {
             Ok(owned) => owned,
             Err(error) => {
                 tracing::warn!(mbid, %error, "library presence unreadable");
@@ -425,7 +393,7 @@ impl LibraryPresence {
         }
     }
 
-    /// Subset of `mbids` held in the library, read in one database snapshot.
+    /// Subset of `mbids` whose ask the library answers, read in one database snapshot.
     /// On a catalog read failure, logs and returns only the in-memory marks.
     pub async fn owned_set(&self, mbids: &[String]) -> HashSet<String> {
         let mut owned = HashSet::new();
@@ -450,7 +418,7 @@ impl LibraryPresence {
             .read("acquire.edition.library_holds_many", move |conn| {
                 let mut found = Vec::new();
                 for mbid in to_check {
-                    if droppedneedle_library::identity::reads::group_owned(conn, mbid.trim())? {
+                    if answers_album_ask(conn, &mbid)? {
                         found.push(mbid);
                     }
                 }
@@ -464,6 +432,69 @@ impl LibraryPresence {
             }
         }
         owned
+    }
+
+    /// True when the library holds a complete copy of `mbid` (zero missing
+    /// audio tracks on its accepted edition). A catalog read failure is logged
+    /// and reads as incomplete so partial watches keep waiting.
+    pub async fn is_complete(&self, mbid: &str) -> bool {
+        let marked = self
+            .mbids
+            .lock()
+            .map(|owned| owned.contains(mbid))
+            .unwrap_or(false);
+        if marked {
+            return true;
+        }
+        match crate::edition::library_complete(&self.catalog, mbid.trim()).await {
+            Ok(complete) => complete,
+            Err(error) => {
+                tracing::warn!(mbid, %error, "library completeness unreadable");
+                false
+            }
+        }
+    }
+
+    /// Subset of `mbids` held completely in the library (zero missing audio
+    /// tracks), read in one database snapshot. On a catalog read failure, logs
+    /// and returns only the in-memory marks.
+    pub async fn complete_set(&self, mbids: &[String]) -> HashSet<String> {
+        let mut complete = HashSet::new();
+        let mut to_check = Vec::new();
+        {
+            let marked = self.mbids.lock().ok();
+            for mbid in mbids {
+                if marked.as_ref().is_some_and(|set| set.contains(mbid)) {
+                    complete.insert(mbid.clone());
+                } else {
+                    to_check.push(mbid.clone());
+                }
+            }
+        }
+        to_check.sort();
+        to_check.dedup();
+        if to_check.is_empty() {
+            return complete;
+        }
+        match self
+            .catalog
+            .read_long_async("acquire.edition.library_complete_many", move |conn| {
+                let mut found = Vec::new();
+                for mbid in to_check {
+                    if crate::edition::group_complete(conn, mbid.trim())? {
+                        found.push(mbid);
+                    }
+                }
+                Ok::<_, DbError>(found)
+            })
+            .await
+        {
+            Ok(found) => complete.extend(found),
+            Err(error) => {
+                tracing::warn!(%error, "library completeness batch unreadable");
+            }
+        }
+        complete
     }
 }
 

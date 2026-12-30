@@ -38,7 +38,7 @@ impl SqliteScanStore {
         scope_relative_path: &str,
     ) -> Result<Vec<(String, usize)>, ScanStoreError> {
         let rows = self.read_long(stop, "scan_empty_mounts", |conn| {
-            let mut stmt = conn.prepare(crate::scan::sql::EMPTY_MOUNTS.text())?;
+            let mut stmt = conn.prepare_cached(crate::scan::sql::EMPTY_MOUNTS.text())?;
             let rows = stmt
                 .query_map(params![root_id, scope_relative_path, run_id], |row| {
                     let row = crate::scan::sql::EmptyMount::read(row)?;

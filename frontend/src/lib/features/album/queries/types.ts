@@ -7,6 +7,7 @@ type Schemas = components['schemas'];
 export type Album = {
 	title: string;
 	artist: string | null;
+	artist_id?: string | null;
 	year: number | null;
 	musicbrainz_id: string;
 	in_library: boolean;
@@ -63,19 +64,37 @@ export type LibraryStatusTrack = Schemas['LibraryStatusTrack'];
 
 export type LocalTrackInfo = {
 	track_file_id: string;
+	/** Owning local library album id, when known. */
+	album_id?: string | null;
+	/** Linked MusicBrainz id of the album artist, preferred over the local id. */
+	album_artist_mbid?: string | null;
+	/** The album's artist, for a play that does not name one. */
+	album_artist_id?: string | null;
 	/** Server-selected cover of the track's local album, when resolved. */
 	cover_url?: string | null;
+	/** True when the server knows this track's album has no cover art. */
+	art_missing?: boolean;
+	genre?: string | null;
 	/** What removing this file sends back. Absent where the view offers no removal. */
 	row_revision?: Schemas['TrackView']['row_revision'];
+	/** Where the song stands in the caller's library, when the source says. */
+	place?: Schemas['LibraryPlace'];
 	title: string;
 	track_number: number;
 	disc_number?: number | null;
 	duration_seconds?: number | null;
 	size_bytes: number;
 	format: string;
+	bit_depth?: number | null;
 	bitrate?: number | null;
 	sample_rate?: number | null;
 	channels?: number | null;
+	dr_score?: number | null;
+	effective_bit_depth?: number | null;
+	bit_depth_padded?: boolean | null;
+	flac_md5_status?: Schemas['FlacMd5Status'] | null;
+	transcode_verdict?: Schemas['TranscodeVerdict'] | null;
+	spectral_cutoff_hz?: number | null;
 };
 
 export type LocalAlbumMatch = {

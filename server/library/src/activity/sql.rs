@@ -36,8 +36,11 @@ droppedneedle_kernel::sql! {
                  WHERE later.local_album_id = j.local_album_id \
                  AND later.state = 'succeeded' AND later.updated_at > j.updated_at) \
              ORDER BY j.updated_at DESC, j.id DESC LIMIT 1";
-    pub(super) ACTIVE_OPERATION_COUNT = "SELECT COUNT(*) FROM library_operation_jobs \
-         WHERE state IN ('queued','running','paused')";
+    pub(crate) ACTIVE_OPERATION_COUNT = "SELECT COUNT(*) FROM library_operation_jobs j \
+         WHERE j.state IN ('queued','running','paused') \
+           AND NOT (j.kind = 'library_management' AND j.state = 'queued' \
+             AND EXISTS (SELECT 1 FROM library_management_job_snapshots s \
+               WHERE s.job_id = j.id AND s.phase = 'ready' AND s.staging_cursor IS NOT NULL))";
     pub(super) WAITING_FAILURE_COUNTS = "SELECT failure_code, COUNT(*) AS total FROM library_identify_jobs \
              WHERE state IN ('queued','running','deferred') AND failure_code IS NOT NULL \
              GROUP BY failure_code";
@@ -63,6 +66,8 @@ droppedneedle_kernel::sql! {
          LEFT JOIN library_management_job_snapshots ms ON ms.job_id = j.id \
          AND j.kind = 'library_management' \
          WHERE j.state IN ('queued','running','paused') \
+           AND NOT (j.kind = 'library_management' AND j.state = 'queued' \
+             AND ms.phase = 'ready' AND ms.staging_cursor IS NOT NULL) \
          ORDER BY j.updated_at DESC, j.id DESC LIMIT 20";
     pub(super) STREAM_REVISION = "SELECT value FROM library_event_stream_revisions WHERE stream_kind = ?1";
     pub(super) CATALOG_REVISION = "SELECT COALESCE((SELECT value FROM library_catalog_revision \

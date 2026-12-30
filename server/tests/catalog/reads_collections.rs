@@ -10,7 +10,7 @@ use droppedneedle_acquire::follows::{self, Follows};
 use droppedneedle_auth::Role;
 use droppedneedle_auth::session::store::SessionKind;
 use droppedneedle_catalog::collections::{self, CollectionsState, db::CollectionsDb};
-use droppedneedle_kernel::db::{DbConfig, DbRuntime, LaneLimits, TEST_PATIENCE, open_runtime};
+use droppedneedle_kernel::db::{DbConfig, DbRuntime, LaneLimits, TEST_PATIENCE};
 
 use axum::{
     Router,
@@ -115,21 +115,11 @@ impl Rig {
         )
         .with_lane_limits(LaneLimits::patient())
         .with_read_wait(TEST_PATIENCE);
-        let deadline = std::time::Instant::now() + crate::common::PATIENCE;
-        loop {
-            match open_runtime(&config).await {
-                Ok(runtime) => return runtime,
-                Err(error)
-                    if crate::common::busy_open(&error) && std::time::Instant::now() < deadline =>
-                {
-                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                }
-                Err(error) => panic!("database opens: {error}"),
-            }
-        }
+        crate::common::open_runtime_patient(&config).await
     }
 
     fn state(&self) -> CollectionsState {
+        let settings = crate::common::config_store(&self.dir);
         CollectionsState::new(
             CollectionsDb::new(
                 self.runtime.db().clone(),
@@ -140,16 +130,21 @@ impl Rig {
                 self.runtime.db().clone(),
                 std::sync::Arc::new(droppedneedle_kernel::clock::SystemClock),
             ),
+            settings.live(),
+            settings.live(),
         )
     }
 
     /// The collections routes beside the follows' routes, as the app
     /// mounts them.
     fn app(&self) -> Router {
-        let follows = Follows::new(AcquireDb::new(
-            self.runtime.db().clone(),
-            std::sync::Arc::new(droppedneedle_kernel::clock::SystemClock),
-        ));
+        let follows = Follows::new(
+            AcquireDb::new(
+                self.runtime.db().clone(),
+                std::sync::Arc::new(droppedneedle_kernel::clock::SystemClock),
+            ),
+            droppedneedle_kernel::events::EventHub::new(),
+        );
         collections::routes()
             .with_state(self.state())
             .into_router()
@@ -1796,6 +1791,7 @@ async fn remote_playlist_import_lands_in_the_users_playlists() {
         image_url: None,
         part_key: part.map(str::to_owned),
         format: None,
+        bit_depth: None,
     };
     let tracks = vec![track("1", Some("/library/parts/1")), track("2", None)];
 
@@ -2349,6 +2345,8 @@ async fn recent_releases_and_unseen_count_exclude_future_releases() {
         CollectionsDb::new(rig.runtime.db().clone(), clock.clone()),
         droppedneedle_catalog::local::store::LocalCatalog::new(rig.runtime.db().clone()),
         droppedneedle_kernel::jobs::queue::JobQueue::new(rig.runtime.db().clone(), clock.clone()),
+        crate::common::config_store(&rig.dir).live(),
+        crate::common::config_store(&rig.dir).live(),
     );
     let app = collections::routes().with_state(state).into_router();
 
@@ -2915,5 +2913,433 @@ async fn playlist_folders_are_each_persons_own() {
         moved["placements"],
         json!([{"playlist_id": road, "folder_id": inner, "sort_order": 1}]),
         "a move takes it out of every other place"
+    );
+}
+
+/// `PlaylistSummary.sync_attention` is populated in one batched read for the
+/// owner's enabled Spotify and ListenBrainz playlists that need attention
+/// (stopped or held), omitted for healthy or disabled syncs, and strictly never
+/// leaked to non-owners (including admins) viewing the same public playlists.
+#[tokio::test]
+async fn playlist_summary_sync_attention_is_owner_only() {
+    let rig = Rig::open().await;
+    // Enable Spotify credentials so `spotify_off` does not mask specific failure/hold kinds.
+    let settings = crate::common::config_store(&rig.dir);
+    settings
+        .save_secret_blocking(
+            droppedneedle_kernel::runtime_config::secret_sections::SpotifySettings {
+                client_id: "cid".to_owned(),
+                client_secret: droppedneedle_kernel::runtime_config::Secret::new("csec"),
+                enabled: true,
+                spotify_redirect_origin: String::new(),
+            },
+        )
+        .expect("spotify settings save");
+    let app = rig.app();
+
+    let create_public = |name: &'static str, source_ref: Option<&'static str>| {
+        let app = app.clone();
+        async move {
+            let mut body = json!({"name": name});
+            if let Some(sr) = source_ref {
+                body["source_ref"] = json!(sr);
+            }
+            let (status, created) = call(
+                &app,
+                Method::POST,
+                "/api/v3/playlists",
+                Some(ADA),
+                Some(body),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED, "{created}");
+            let id = created["id"].as_str().unwrap().to_owned();
+            let (status, _) = call(
+                &app,
+                Method::PATCH,
+                &format!("/api/v3/playlists/{id}/visibility"),
+                Some(ADA),
+                Some(json!({"is_public": true})),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            id
+        }
+    };
+
+    let pl_failed = create_public("Failed Sync", Some("spotify:pl-failed")).await;
+    let pl_held = create_public("Held Sync", Some("spotify:pl-held")).await;
+    let pl_pending_held =
+        create_public("Pending Grant Held", Some("spotify:pl-pending-held")).await;
+    let pl_ok = create_public("Healthy Sync", Some("spotify:pl-ok")).await;
+    let pl_off = create_public("Off Sync", Some("spotify:pl-off")).await;
+    let pl_lb_failed = create_public("LB Failed Sync", Some("listenbrainz:pl-lb-failed")).await;
+    let pl_lb_ok = create_public("LB Healthy Sync", Some("listenbrainz:pl-lb-ok")).await;
+    let pl_local = create_public("Local List", None).await;
+
+    let (f_id, h_id, ph_id, ok_id, off_id, lb_f_id, lb_ok_id) = (
+        pl_failed.clone(),
+        pl_held.clone(),
+        pl_pending_held.clone(),
+        pl_ok.clone(),
+        pl_off.clone(),
+        pl_lb_failed.clone(),
+        pl_lb_ok.clone(),
+    );
+    rig.runtime
+        .db()
+        .write(
+            droppedneedle_kernel::db::Lane::Foreground,
+            "seed sync rows",
+            move |tx| {
+                tx.execute(
+                    "INSERT INTO acquire_playlist_syncs \
+                     (playlist_id, enabled, whole_albums, enabled_at, next_check_at, \
+                      grant_state, hold, failure) \
+                     VALUES (?1, 1, 0, 100, 200, 'approved', NULL, 'not_linked'), \
+                            (?2, 1, 0, 100, 200, 'approved', 'quota', NULL), \
+                            (?3, 1, 0, 100, 200, 'pending', 'quota', NULL), \
+                            (?4, 1, 0, 100, 200, 'approved', NULL, NULL), \
+                            (?5, 0, 0, 100, 200, 'approved', NULL, 'not_linked'), \
+                            (?6, 1, 0, 100, 200, 'approved', NULL, 'not_linked'), \
+                            (?7, 1, 0, 100, 200, 'approved', NULL, NULL)",
+                    rusqlite::params![f_id, h_id, ph_id, ok_id, off_id, lb_f_id, lb_ok_id],
+                )?;
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            },
+        )
+        .await
+        .unwrap();
+
+    let by_id = |list: &Value, id: &str| -> Value {
+        list["playlists"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("playlist {id} missing from {list}"))
+    };
+
+    // Owner sees exact inline sync_attention only for enabled playlists needing attention.
+    let (status, ada_list) = call(&app, Method::GET, "/api/v3/playlists", Some(ADA), None).await;
+    assert_eq!(status, StatusCode::OK, "{ada_list}");
+    assert_eq!(
+        by_id(&ada_list, &pl_failed)["sync_attention"],
+        json!({"kind": "not_linked", "stopped": true})
+    );
+    assert_eq!(
+        by_id(&ada_list, &pl_lb_failed)["sync_attention"],
+        json!({"kind": "not_linked", "stopped": true})
+    );
+    assert_eq!(
+        by_id(&ada_list, &pl_held)["sync_attention"],
+        json!({"kind": "hold_quota", "stopped": false})
+    );
+    for clean in [&pl_pending_held, &pl_ok, &pl_off, &pl_lb_ok, &pl_local] {
+        assert!(
+            by_id(&ada_list, clean).get("sync_attention").is_none(),
+            "clean/pending-grant/disabled/local playlist {clean} must omit sync_attention"
+        );
+    }
+
+    // Non-owners (regular user and admin) NEVER receive sync_attention on Ada's public playlists.
+    for viewer in [BOB, ADMIN] {
+        let (status, viewer_list) =
+            call(&app, Method::GET, "/api/v3/playlists", Some(viewer), None).await;
+        assert_eq!(status, StatusCode::OK, "{viewer_list}");
+        for id in [
+            &pl_failed,
+            &pl_held,
+            &pl_pending_held,
+            &pl_ok,
+            &pl_off,
+            &pl_lb_failed,
+            &pl_lb_ok,
+            &pl_local,
+        ] {
+            assert!(
+                by_id(&viewer_list, id).get("sync_attention").is_none(),
+                "non-owner {:?} must never see sync_attention on {id}: {viewer_list}",
+                viewer.0
+            );
+        }
+    }
+
+    // Turning Spotify off marks Spotify playlists as source_off without masking ListenBrainz.
+    settings
+        .save_secret_blocking(
+            droppedneedle_kernel::runtime_config::secret_sections::SpotifySettings {
+                client_id: "cid".to_owned(),
+                client_secret: droppedneedle_kernel::runtime_config::Secret::new("csec"),
+                enabled: false,
+                spotify_redirect_origin: String::new(),
+            },
+        )
+        .expect("spotify settings disable");
+    let app = rig.app();
+    let (status, sp_off_list) = call(&app, Method::GET, "/api/v3/playlists", Some(ADA), None).await;
+    assert_eq!(status, StatusCode::OK, "{sp_off_list}");
+    assert_eq!(
+        by_id(&sp_off_list, &pl_failed)["sync_attention"],
+        json!({"kind": "source_off", "stopped": true})
+    );
+    assert_eq!(
+        by_id(&sp_off_list, &pl_ok)["sync_attention"],
+        json!({"kind": "source_off", "stopped": true})
+    );
+    assert_eq!(
+        by_id(&sp_off_list, &pl_lb_failed)["sync_attention"],
+        json!({"kind": "not_linked", "stopped": true})
+    );
+    assert!(
+        by_id(&sp_off_list, &pl_lb_ok).get("sync_attention").is_none(),
+        "spotify off must not mark healthy ListenBrainz playlist"
+    );
+
+    // Turning Spotify back on and ListenBrainz off marks only ListenBrainz playlists as source_off.
+    settings
+        .save_secret_blocking(
+            droppedneedle_kernel::runtime_config::secret_sections::SpotifySettings {
+                client_id: "cid".to_owned(),
+                client_secret: droppedneedle_kernel::runtime_config::Secret::new("csec"),
+                enabled: true,
+                spotify_redirect_origin: String::new(),
+            },
+        )
+        .expect("spotify settings re-enable");
+    settings
+        .save_blocking(
+            droppedneedle_kernel::runtime_config::sections::ListenBrainzSettings {
+                reads_enabled: false,
+            },
+        )
+        .expect("listenbrainz settings disable");
+    let app = rig.app();
+    let (status, lb_off_list) = call(&app, Method::GET, "/api/v3/playlists", Some(ADA), None).await;
+    assert_eq!(status, StatusCode::OK, "{lb_off_list}");
+    assert_eq!(
+        by_id(&lb_off_list, &pl_lb_failed)["sync_attention"],
+        json!({"kind": "source_off", "stopped": true})
+    );
+    assert_eq!(
+        by_id(&lb_off_list, &pl_lb_ok)["sync_attention"],
+        json!({"kind": "source_off", "stopped": true})
+    );
+    assert_eq!(
+        by_id(&lb_off_list, &pl_failed)["sync_attention"],
+        json!({"kind": "not_linked", "stopped": true})
+    );
+    assert!(
+        by_id(&lb_off_list, &pl_ok).get("sync_attention").is_none(),
+        "listenbrainz off must not mark healthy Spotify playlist"
+    );
+}
+
+#[tokio::test]
+async fn playlist_mosaic_covers_dedupe_repeated_albums_by_earliest_position() {
+    let rig = Rig::open().await;
+    let app = rig.app();
+    let (status, created) = call(
+        &app,
+        Method::POST,
+        "/api/v3/playlists",
+        Some(ADA),
+        Some(json!({"name": "Mosaic Mix"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let pl_id = created["id"].as_str().unwrap().to_owned();
+
+    // 3 tracks share cover A, followed by distinct covers B, C, D, and E.
+    let tracks = vec![
+        json!({"track_name": "A1", "artist_name": "Art A", "album_name": "Alb A", "cover_url": "/api/v3/covers/album/alb-a?size=250"}),
+        json!({"track_name": "A2", "artist_name": "Art A", "album_name": "Alb A", "cover_url": "/api/v3/covers/album/alb-a?size=250"}),
+        json!({"track_name": "A3", "artist_name": "Art A", "album_name": "Alb A", "cover_url": "/api/v3/covers/album/alb-a?size=250"}),
+        json!({"track_name": "B1", "artist_name": "Art B", "album_name": "Alb B", "cover_url": "/api/v3/covers/album/alb-b?size=250"}),
+        json!({"track_name": "C1", "artist_name": "Art C", "album_name": "Alb C", "cover_url": "/api/v3/covers/album/alb-c?size=250"}),
+        json!({"track_name": "D1", "artist_name": "Art D", "album_name": "Alb D", "cover_url": "/api/v3/covers/album/alb-d?size=250"}),
+        json!({"track_name": "E1", "artist_name": "Art E", "album_name": "Alb E", "cover_url": "/api/v3/covers/album/alb-e?size=250"}),
+    ];
+    let (status, added) = call(
+        &app,
+        Method::POST,
+        &format!("/api/v3/playlists/{pl_id}/tracks"),
+        Some(ADA),
+        Some(json!({"tracks": tracks})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{added}");
+
+    let expected = json!([
+        "/api/v3/covers/album/alb-a?size=250",
+        "/api/v3/covers/album/alb-b?size=250",
+        "/api/v3/covers/album/alb-c?size=250",
+        "/api/v3/covers/album/alb-d?size=250",
+    ]);
+
+    let (status, list) = call(&app, Method::GET, "/api/v3/playlists", Some(ADA), None).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let row = list["playlists"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == pl_id)
+        .expect("playlist listed");
+    assert_eq!(
+        row["cover_urls"], expected,
+        "LIST_COVERS dedupes to 4 distinct tiles"
+    );
+
+    let (status, detail) = call(
+        &app,
+        Method::GET,
+        &format!("/api/v3/playlists/{pl_id}"),
+        Some(ADA),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert_eq!(
+        detail["cover_urls"], expected,
+        "PLAYLIST_COVERS dedupes to 4 distinct tiles"
+    );
+}
+
+#[tokio::test]
+async fn upcoming_releases_window_returns_future_soonest_first_and_keeps_recent_and_unseen_unchanged()
+ {
+    let rig = Rig::open().await;
+    let app = rig.app();
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let day = |offset_days: i64| -> String {
+        let d = time::OffsetDateTime::from_unix_timestamp(now_secs + offset_days * 86_400)
+            .unwrap()
+            .date();
+        format!("{:04}-{:02}-{:02}", d.year(), u8::from(d.month()), d.day())
+    };
+    let past_date = day(-5);
+    let near_future = day(10);
+    let far_future = day(45);
+    let owned_future = day(20);
+    let now_ms = now_secs * 1_000;
+
+    rig.seed_owned_album("rg-owned-future").await;
+    rig.runtime
+        .db()
+        .write(
+            droppedneedle_kernel::db::Lane::Foreground,
+            "seed upcoming feed",
+            move |tx| {
+                tx.execute(
+                    "INSERT INTO acquire_followed_artists (
+                       user_id, artist_mbid_lower, artist_mbid, artist_name,
+                       auto_download, followed_at, updated_at
+                     ) VALUES ('u-ada', 'art-1', 'art-1', 'Aurora', 0, ?1, ?1)",
+                    rusqlite::params![now_ms],
+                )?;
+                for (rg, title, date) in [
+                    ("rg-past", "Past Release", Some(past_date.as_str())),
+                    ("rg-undated", "Undated Release", None),
+                    ("rg-far", "Far Future", Some(far_future.as_str())),
+                    ("rg-near", "Near Future", Some(near_future.as_str())),
+                    (
+                        "rg-owned-future",
+                        "Owned Future",
+                        Some(owned_future.as_str()),
+                    ),
+                ] {
+                    tx.execute(
+                        "INSERT INTO acquire_new_release_feed (
+                           release_group_mbid_lower, release_group_mbid, artist_mbid_lower,
+                           artist_name, title, primary_type, first_release_date, discovered_at
+                         ) VALUES (?1, ?1, 'art-1', 'Aurora', ?2, 'Album', ?3, ?4)",
+                        rusqlite::params![rg, title, date, now_ms],
+                    )?;
+                }
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            },
+        )
+        .await
+        .unwrap();
+
+    // window=upcoming returns strictly future rows ordered soonest-first (ASC).
+    let (status, upcoming_all) = call(
+        &app,
+        Method::GET,
+        "/api/v3/following/new-releases/recent?window=upcoming&limit=20",
+        Some(ADA),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{upcoming_all}");
+    let ids: Vec<&str> = upcoming_all["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["release_group_mbid"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        vec!["rg-near", "rg-owned-future", "rg-far"],
+        "upcoming must return strictly future rows soonest-first: {upcoming_all}"
+    );
+    assert_eq!(upcoming_all["total"], 3);
+
+    // include_owned=false hides owned future albums.
+    let (status, upcoming_unowned) = call(
+        &app,
+        Method::GET,
+        "/api/v3/following/new-releases/recent?window=upcoming&include_owned=false&limit=20",
+        Some(ADA),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{upcoming_unowned}");
+    let unowned_ids: Vec<&str> = upcoming_unowned["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["release_group_mbid"].as_str().unwrap())
+        .collect();
+    assert_eq!(unowned_ids, vec!["rg-near", "rg-far"]);
+    assert_eq!(upcoming_unowned["total"], 2);
+
+    // Default / window=recent excludes future rows; unseen-count excludes future rows too.
+    let (status, recent) = call(
+        &app,
+        Method::GET,
+        "/api/v3/following/new-releases/recent?days=30&limit=20",
+        Some(ADA),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{recent}");
+    let recent_ids: Vec<&str> = recent["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["release_group_mbid"].as_str().unwrap())
+        .collect();
+    assert!(recent_ids.contains(&"rg-past"));
+    assert!(recent_ids.contains(&"rg-undated"));
+    assert!(!recent_ids.contains(&"rg-near"));
+    assert!(!recent_ids.contains(&"rg-far"));
+
+    let (status, unseen) = call(
+        &app,
+        Method::GET,
+        "/api/v3/following/new-releases/unseen-count",
+        Some(ADA),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{unseen}");
+    assert_eq!(
+        unseen["count"], 2,
+        "only past + undated rows count as unseen, never future releases"
     );
 }

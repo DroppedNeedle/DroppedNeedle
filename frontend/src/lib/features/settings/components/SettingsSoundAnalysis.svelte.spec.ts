@@ -1,9 +1,8 @@
 import { page } from 'vitest/browser';
 import { describe, expect, it } from 'vitest';
 
-import { toAuthUser } from '$lib/features/auth/queries/types';
-import { authStore } from '$lib/stores/authStore.svelte';
 import { fakeApi, type RouteData } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
 import { queryClient } from '$lib/queries/QueryClient';
 import { renderWithQuery } from '$lib/test/render';
 
@@ -11,20 +10,6 @@ import SettingsSoundAnalysis from './SettingsSoundAnalysis.svelte';
 
 type Status = RouteData<'GET /api/v3/settings/library/sound-analysis/status'>;
 type Saved = RouteData<'PUT /api/v3/settings/library/sound-analysis'>;
-
-function signIn() {
-	authStore.setUser(
-		toAuthUser({
-			id: 'admin-1',
-			display_name: 'admin',
-			role: 'admin',
-			email: null,
-			avatar_url: null,
-			username: 'admin',
-			username_display: 'admin'
-		})
-	);
-}
 
 function status(overrides: Partial<Status> = {}): Status {
 	return {
@@ -45,7 +30,7 @@ function status(overrides: Partial<Status> = {}): Status {
 
 describe('the sound analysis card on Settings > Library', () => {
 	it('is off by default and turns on when saved', async () => {
-		signIn();
+		signInAs('admin');
 		let saved: Saved = { sound_analysis_enabled: false, sound_analysis_paused: false };
 		const api = fakeApi({
 			'GET /api/v3/settings/library/sound-analysis': () => saved,
@@ -77,7 +62,7 @@ describe('the sound analysis card on Settings > Library', () => {
 	});
 
 	it('shows how far it has come, why it waits and the last file it could not read', async () => {
-		signIn();
+		signInAs('admin');
 		let saved: Saved = { sound_analysis_enabled: true, sound_analysis_paused: false };
 		const api = fakeApi({
 			'GET /api/v3/settings/library/sound-analysis': () => saved,

@@ -181,8 +181,17 @@ export const LibraryQueryKeyFactory = {
 			[...LibraryQueryKeyFactory.catalog.root(userId), 'album-detail', albumId] as const,
 		albumCopies: (userId: LibraryV3UserId, albumId: string) =>
 			[...LibraryQueryKeyFactory.catalog.root(userId), 'album-copies', albumId] as const,
+		coverCandidatesPrefix: (userId: LibraryV3UserId, albumId: string) =>
+			[...LibraryQueryKeyFactory.catalog.root(userId), 'cover-candidates', albumId] as const,
+		coverCandidates: (userId: LibraryV3UserId, albumId: string, includeArchive: boolean) =>
+			[
+				...LibraryQueryKeyFactory.catalog.coverCandidatesPrefix(userId, albumId),
+				includeArchive
+			] as const,
 		albumTracks: (userId: LibraryV3UserId, albumId: string, params: LibraryV3PageParams) =>
 			[...LibraryQueryKeyFactory.catalog.root(userId), 'album-tracks', albumId, params] as const,
+		trackDetail: (userId: LibraryV3UserId, trackId: string) =>
+			[...LibraryQueryKeyFactory.catalog.root(userId), 'track-detail', trackId] as const,
 		// The playable copies of a track's verified recording.
 		trackCopies: (userId: LibraryV3UserId, trackId: string) =>
 			[...LibraryQueryKeyFactory.catalog.root(userId), 'track-copies', trackId] as const,
@@ -275,7 +284,6 @@ export const LibraryQueryKeyFactory = {
 	runFailures: (runId: string) => [...operations(), 'run-failures', runId] as const,
 	reviewsPrefix: reviews,
 	reviews: (params: object) => [...reviews(), params] as const,
-	reviewCount: (params: object) => [...reviews(), 'count', params] as const,
 	review: (reviewId: string) => [...reviews(), 'detail', reviewId] as const,
 	reviewJobs: () => [...reviews(), 'jobs'] as const,
 	policyPrefix: policy,

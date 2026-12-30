@@ -32,6 +32,8 @@ COPY frontend/ ./
 # server can stamp in any BASE_PATH at startup without a rebuild (see
 # frontend/svelte.config.js and server/src/web.rs).
 ENV DROPPEDNEEDLE_BASE_PATH_PLACEHOLDER=1
+# Vite + hidden sourcemaps over the full SPA exceed Node's ~2 GB default heap.
+ENV NODE_OPTIONS="--max-old-space-size=4096"
 # The source maps name the packages in the build, for its licence notices; the
 # script removes them once read.
 RUN pnpm run build --sourcemap hidden \

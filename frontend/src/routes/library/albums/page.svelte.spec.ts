@@ -10,11 +10,9 @@ vi.mock('$app/navigation', async () => ({
 }));
 
 import AlbumsPage from './+page.svelte';
+import { makeAlbum, signInAs, type LibraryAlbum } from '$lib/test/fixtures';
 import { testPage } from '$lib/test/page.svelte';
 import { authStore } from '$lib/stores/authStore.svelte';
-import { toAuthUser } from '$lib/features/auth/queries/types';
-
-type AlbumPage = RouteData<'GET /api/v3/library/albums'>;
 
 const date = (seconds: number) =>
 	new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(seconds * 1000);
@@ -25,54 +23,22 @@ async function screen(width: number, height: number): Promise<void> {
 	onTestFinished(() => page.viewport(before, beforeHeight));
 }
 
+type AlbumPage = RouteData<'GET /api/v3/library/albums'>;
+
 function album(
 	id: string,
 	title: string,
 	year: number | null,
-	overrides: Partial<AlbumPage['items'][number]> = {}
-): AlbumPage['items'][number] {
-	return {
-		id,
-		title,
-		artist_name: 'Aurora',
-		artist_id: 'artist-1',
-		release_group_mbid: null,
-		release_mbid: null,
-		artist_mbid: null,
-		identity_state: 'local_only',
-		guess_contradicted: false,
-		track_count: 10,
-		total_duration_seconds: 2400,
-		total_size_bytes: 1048576,
-		format: 'flac',
-		year,
-		is_compilation: false,
-		cover_available: false,
-		art_missing: true,
-		favorite: false,
-		place: 'yours',
-		date_added: 1,
-		contribution_id: null,
-		contribution_state: null,
-		...overrides
-	};
+	overrides: Partial<LibraryAlbum> = {}
+): LibraryAlbum {
+	return makeAlbum({ id, title, year, ...overrides });
 }
 
 beforeEach(async () => {
 	await screen(1280, 800);
 	localStorage.clear();
 	testPage.url = new URL('http://localhost/library/albums');
-	authStore.setUser(
-		toAuthUser({
-			id: 'user-1',
-			display_name: 'Someone',
-			role: 'user',
-			email: null,
-			avatar_url: null,
-			username: 'someone',
-			username_display: 'Someone'
-		})
-	);
+	signInAs('user');
 });
 
 describe('library albums page', () => {

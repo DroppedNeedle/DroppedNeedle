@@ -232,7 +232,7 @@
 			<EditionCompare {plan} {trackDiffs} {canMatch} {appPicked} {onmatch} {onunmatch} />
 
 			{#if !plan.same_album && albumHasGroup && !isCurrent}
-				<p class="text-sm text-base-content/75">
+				<p class="text-sm text-muted">
 					{otherAlbumSentence(plan.title, plan.artist_name)}
 				</p>
 			{/if}
@@ -313,7 +313,7 @@
 					{/if}
 					{#if confirmExtras}
 						<div class="rounded-box border border-warning/40 bg-warning/5 p-3">
-							<ul class="list-disc pl-5 text-base-content/75">
+							<ul class="list-disc pl-5 text-base-content">
 								{#each extras as file (file.local_track_id)}
 									<li>
 										{file.title || 'Untitled'}

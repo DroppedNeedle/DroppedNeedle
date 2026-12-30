@@ -1,5 +1,5 @@
 <script module lang="ts">
-	export type ManagementTabId = 'organize' | 'rules' | 'genres' | 'activity';
+	export type ManagementTabId = 'organize' | 'rules' | 'genres' | 'activity' | 'audio-health';
 </script>
 
 <script lang="ts">
@@ -7,6 +7,7 @@
 	import {
 		ArchiveRestore,
 		FolderCog,
+		HeartPulse,
 		History,
 		RefreshCw,
 		ScanSearch,
@@ -34,6 +35,7 @@
 	} from '$lib/features/library-management/queries/LibraryOperationMutations.svelte';
 	import { getCurrentLibraryRunsQuery } from '$lib/features/library-management/queries/LibraryOperationQueries.svelte';
 	import { getLibraryActivityQuery } from '$lib/features/library-management/queries/LibraryActivityQueries.svelte';
+	import { getAudioHealthSummaryQuery } from '$lib/features/library-management/queries/AudioHealthQueries.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { toastStore } from '$lib/stores/toast';
 	import AsyncButton from '$lib/ui/AsyncButton.svelte';
@@ -85,6 +87,7 @@
 		() => authStore.user?.id,
 		() => authStore.isAdmin
 	);
+	const audioHealthSummaryQuery = getAudioHealthSummaryQuery(() => authStore.isAdmin);
 
 	const requestRun = createRequestLibraryRunMutation();
 	const pauseScan = createControlLibraryRunMutation('pause');
@@ -96,6 +99,7 @@
 	const resolveBundle = createResolveLibraryManagementImportBundleMutation();
 
 	const overview = $derived(overviewQuery.data ?? null);
+	const audioHealthAttention = $derived(audioHealthSummaryQuery.data?.counts.attention_count ?? 0);
 	const recovery = $derived(recoveryQuery.data ?? null);
 	const workItems = $derived(activityQuery.data?.work_items ?? []);
 
@@ -161,6 +165,13 @@
 			label: 'Activity',
 			href: withBasePath('/library/management?tab=activity'),
 			icon: History
+		},
+		{
+			id: 'audio-health',
+			label: 'Audio health',
+			href: withBasePath('/library/management?tab=audio-health'),
+			icon: HeartPulse,
+			count: audioHealthAttention > 0 ? audioHealthAttention : null
 		}
 	]);
 
@@ -231,10 +242,7 @@
 				});
 			}
 		} catch (error) {
-			toastStore.show({
-				message: error instanceof Error ? error.message : 'Could not update running job',
-				type: 'error'
-			});
+			toastStore.fromError(error, 'Could not update running job');
 		}
 	}
 
@@ -293,10 +301,7 @@
 				keepOpen = true;
 				return;
 			}
-			toastStore.show({
-				message: error instanceof Error ? error.message : 'Could not close this write',
-				type: 'error'
-			});
+			toastStore.fromError(error, 'Could not close this write');
 		}
 	}
 
@@ -351,15 +356,18 @@
 			class="min-h-5 font-mono text-xs font-medium tracking-normal tabular-nums text-muted normal-case"
 		>
 			{#if overview}
-				{overview.total_albums.toLocaleString()} scanned · {overview.matched_albums.toLocaleString()}
-				matched
-				{#if overview.needs_identification_albums > 0}
-					·
-					<a class="link link-primary" href={withBasePath('/library/review')}>
+				{overview.total_albums.toLocaleString()} scanned<span aria-hidden="true">
+					&nbsp;·&nbsp;
+				</span>{overview.matched_albums.toLocaleString()} matched{#if overview.needs_identification_albums > 0}<span
+						aria-hidden="true"
+					>
+						&nbsp;·&nbsp;
+					</span><a class="link link-primary" href={withBasePath('/library/review')}>
 						{overview.needs_identification_albums.toLocaleString()} to identify
-					</a>
-				{/if}
-				· {overview.organized_albums.toLocaleString()} up to date
+					</a>{/if}<span aria-hidden="true">
+					&nbsp;·&nbsp;
+				</span>{overview.organized_albums.toLocaleString()}
+				up to date
 			{/if}
 		</p>
 	{/snippet}
@@ -376,13 +384,7 @@
 		>
 			<div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
 				<div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-0.5">
-					<span
-						class="size-2 shrink-0 rounded-full bg-primary {runningWork.state === 'running'
-							? 'motion-keep animate-pulse'
-							: ''}"
-						aria-hidden="true"
-					></span>
-					<span class="font-medium text-title">{runningWorkTitle}</span>
+					<span class="font-medium text-base-content">{runningWorkTitle}</span>
 					{#if runningWorkDetail}
 						<span class="min-w-0 truncate text-xs text-muted">{runningWorkDetail}</span>
 					{/if}
@@ -451,7 +453,7 @@
 				<div class="flex min-w-0 items-start gap-2.5">
 					<TriangleAlert class="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
 					<div class="min-w-0">
-						<p class="font-medium text-title">{recoveryTitle}</p>
+						<p class="font-medium text-base-content">{recoveryTitle}</p>
 						{#if firstBundle}
 							<p class="font-mono text-xs tabular-nums text-muted">
 								{#if firstBundleFolder}
@@ -528,5 +530,5 @@
 <LibraryManagementPurgeDialog
 	bind:this={purgeDialog}
 	hideTrigger
-	onerror={(message) => toastStore.show({ message, type: 'error' })}
+	onerror={(error, fallback) => toastStore.fromError(error, fallback)}
 />

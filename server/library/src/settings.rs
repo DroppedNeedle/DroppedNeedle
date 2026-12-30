@@ -145,6 +145,25 @@ pub fn resolve_zone(configured: Option<&str>) -> Result<TimeZone, jiff::Error> {
     }
 }
 
+/// Maximum byte length accepted for a user-supplied IANA timezone name.
+pub const MAX_IANA_TIMEZONE_BYTES: usize = 64;
+
+/// Parse and validate a user-supplied IANA timezone name: non-empty, at most
+/// [`MAX_IANA_TIMEZONE_BYTES`] bytes, and known to `jiff` (rejecting
+/// `is_unknown()`). Returns the resolved [`TimeZone`] and its canonical name.
+pub fn parse_iana_zone(raw: &str) -> Result<(TimeZone, String), &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_IANA_TIMEZONE_BYTES {
+        return Err("Timezone must be a valid IANA timezone name of at most 64 characters.");
+    }
+    let tz = TimeZone::get(trimmed).map_err(|_| "Timezone must be a valid IANA timezone name.")?;
+    if tz.is_unknown() {
+        return Err("Timezone must be a valid IANA timezone name.");
+    }
+    let name = tz.iana_name().unwrap_or(trimmed).to_owned();
+    Ok((tz, name))
+}
+
 pub(crate) fn policy(stored: IdentificationPolicy) -> EffectivePolicy {
     match stored {
         IdentificationPolicy::Automatic => EffectivePolicy::Automatic,

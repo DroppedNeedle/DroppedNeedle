@@ -65,12 +65,6 @@ impl NotificationEventKind {
         }
     }
 
-    /// True for the 5 user-scoped events.
-    #[must_use]
-    pub const fn is_user(self) -> bool {
-        (self.bit() & USER_EVENTS_MASK) != 0
-    }
-
     /// True for the 3 admin-scoped events.
     #[must_use]
     pub const fn is_admin(self) -> bool {
@@ -116,6 +110,8 @@ pub struct NotificationPayload {
     pub count: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quality_format: Option<String>,
 }

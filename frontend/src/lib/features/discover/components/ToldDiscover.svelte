@@ -146,7 +146,9 @@
 		</div>
 	</section>
 	{#if nothing}
-		<p class="dn-told__nothing">Nothing yet.</p>
+		<p class="dn-told__nothing">
+			Nothing told to Discover yet. Your weekly pick answers and artist tunings show up here.
+		</p>
 	{/if}
 	<QueryBoundary query={toldQuery} what="what you told Discover">
 		{#snippet children(data)}

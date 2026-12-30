@@ -30,11 +30,22 @@
 		empty?: Snippet;
 		/** Replaces the stock error state. Gets the error and a retry function. */
 		failed?: Snippet<[unknown, () => void]>;
+		/** Optional layout classes for the loading status wrapper. */
+		loadingClass?: string;
 		/** Defaults to: null, an empty array, or an object whose `items` is an empty array. */
 		isEmpty?: (data: T) => boolean;
 	}
 
-	let { query, what, children, loading, empty, failed, isEmpty = looksEmpty }: Props = $props();
+	let {
+		query,
+		what,
+		children,
+		loading,
+		empty,
+		failed,
+		loadingClass,
+		isEmpty = looksEmpty
+	}: Props = $props();
 
 	function looksEmpty(data: T): boolean {
 		if (data === null) return true;
@@ -64,9 +75,16 @@
 	{/if}
 {:else if query.isPending}
 	{#if loading}
-		{@render loading()}
+		<div class={loadingClass} role="status" aria-busy="true" aria-label="Loading {what}">
+			{@render loading()}
+		</div>
 	{:else}
-		<div class="flex justify-center py-12" role="status" aria-label="Loading {what}">
+		<div
+			class="flex justify-center py-12"
+			role="status"
+			aria-busy="true"
+			aria-label="Loading {what}"
+		>
 			<span class="loading loading-spinner loading-lg" aria-hidden="true"></span>
 		</div>
 	{/if}

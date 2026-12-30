@@ -5,7 +5,7 @@
 //! decoding. Every other field is an `Option`, or a default that cannot pass
 //! for a real answer, except an answer's `status`, which must be present.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// The fields of any AcoustID answer that the status check reads.
 ///
@@ -70,7 +70,7 @@ impl BatchIndex {
 }
 
 /// One AcoustID track that matched a print.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BatchResult {
     /// AcoustID's own id for the track.
     pub id: String,
@@ -92,16 +92,30 @@ impl BatchResult {
     }
 }
 
+/// An artist credited on an AcoustID recording entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BatchArtist {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+}
+
 /// A MusicBrainz recording linked to an AcoustID track.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BatchRecording {
     pub id: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub duration: Option<f64>,
+    #[serde(default)]
+    pub artists: Option<Vec<BatchArtist>>,
     #[serde(default)]
     pub releases: Option<Vec<BatchRelease>>,
 }
 
 /// A MusicBrainz release a recording appears on.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BatchRelease {
     pub id: String,
 }

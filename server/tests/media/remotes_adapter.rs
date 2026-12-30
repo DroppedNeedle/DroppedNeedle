@@ -2091,3 +2091,36 @@ async fn a_redirect_takes_no_media_token_elsewhere() {
     }
     app.stop().await;
 }
+
+#[tokio::test]
+async fn recent_albums_paginates_with_offset_cursor() {
+    let plex = serve_plex().await.expect("mock serves");
+    let rig = Rig::open("remotes-recent-page").await;
+    rig.plex(&plex.base_url, PLEX_TOKEN).await;
+    let app = rig.app();
+
+    let (status, p1) = get_json(app.clone(), "/api/v3/remotes/plex/recent?limit=1").await;
+    assert_eq!(status, StatusCode::OK, "{p1}");
+    assert_eq!(p1["items"].as_array().map(Vec::len), Some(1), "{p1}");
+    let first_id = p1["items"][0]["id"].as_str().unwrap().to_owned();
+    let cursor = p1["next_cursor"]
+        .as_str()
+        .expect("plex mock has >1 recent album so next_cursor is present");
+
+    let (status, p2) = get_json(
+        app.clone(),
+        &format!("/api/v3/remotes/plex/recent?limit=1&cursor={cursor}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{p2}");
+    assert_eq!(p2["items"].as_array().map(Vec::len), Some(1), "{p2}");
+    assert_ne!(
+        p2["items"][0]["id"].as_str().unwrap(),
+        first_id,
+        "second page advances past first album"
+    );
+
+    let (bad_status, bad_body) =
+        get_json(app, "/api/v3/remotes/plex/recent?cursor=!!!bad!!!").await;
+    assert_eq!(bad_status, StatusCode::BAD_REQUEST, "{bad_body}");
+}

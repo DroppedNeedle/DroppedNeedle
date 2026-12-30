@@ -78,7 +78,7 @@ impl SyncStore {
         self.db()
             .read("spotify_sync.grants", move |conn| {
                 Ok(conn
-                    .prepare(sql::GRANTS.text())?
+                    .prepare_cached(sql::GRANTS.text())?
                     .query_map(params![state], sql::GrantColumns::read)?
                     .map(|row| row.map(PlaylistSyncApprovalItem::from))
                     .collect::<rusqlite::Result<_>>()?)
@@ -163,6 +163,7 @@ impl SpotifySync {
             return Ok(GrantDecided::NoMatch);
         }
         self.announce(playlist_id, 0, 0).await;
+        self.events.approvals_changed();
         Ok(match to {
             ApprovalState::Approved => GrantDecided::Approved,
             ApprovalState::Rejected => GrantDecided::Rejected,

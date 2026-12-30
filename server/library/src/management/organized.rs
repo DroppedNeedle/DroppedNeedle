@@ -10,6 +10,11 @@
 //! `Eligibility::Warning` plans; only Direct Organize records over files a
 //! baseline restore put back. It reads rows and stats only, never tags or
 //! bytes, so a re-preview of an organized folder is cheap.
+//!
+//! Folder cover freshness is tracked via
+//! `library_track_management_state.applied_folder_artwork_hash` (written cover
+//! `blob_sha256` or folder hash, advanced on zero-artwork wide previews only
+//! when the profile matches and tracks local folder art).
 
 use std::collections::HashMap;
 
@@ -18,8 +23,8 @@ use serde::Deserialize;
 
 use super::models::{ManagementError, PlannedItem};
 use super::service::Management;
-use super::store::{self, ManagedMark, TrackState};
-use super::{automatic, custom, planner};
+use super::store::{self, ManagedMark, OverridesBatch, TrackState};
+use super::{automatic, custom};
 use crate::identify::models::{AlbumIdentity, TrackIdentity};
 use crate::identify::sqlite::{read_album_identity, read_track_identity};
 use crate::publish::Sandbox;
@@ -158,6 +163,18 @@ fn read_identities(
     album_id: &str,
     files: &[FileAt<'_>],
 ) -> rusqlite::Result<Identities> {
+    let track_ids: Vec<String> = files.iter().map(|f| f.track_id.to_owned()).collect();
+    let overrides = store::load_overrides_for_albums(conn, &[album_id.to_owned()], &track_ids)?;
+    read_identities_with_overrides(conn, album_id, files, &overrides)
+}
+
+/// Read identities on `conn` reusing a preloaded [`OverridesBatch`].
+fn read_identities_with_overrides(
+    conn: &Connection,
+    album_id: &str,
+    files: &[FileAt<'_>],
+    overrides: &OverridesBatch,
+) -> rusqlite::Result<Identities> {
     let album = read_album_identity(conn, album_id)?;
     let release = applied_release(conn, album_id, album.as_ref())?;
     let is_synthetic = release.as_deref().is_some_and(|release| {
@@ -172,7 +189,7 @@ fn read_identities(
                 .map(|track| track.row_revision)
                 .or_else(|| is_synthetic.then_some(0)),
             release_track: applied_release_track(track.as_ref(), release.as_deref()),
-            override_revision: planner::overrides(conn, album_id, file.track_id)?.revision,
+            override_revision: overrides.revision_for(album_id, file.track_id),
         });
     }
     Ok(Identities {
@@ -312,9 +329,162 @@ pub struct BeforePlan {
     /// The files' management state revisions, so a record written by
     /// anything else meanwhile (an upgrade, a plugin's file) is not
     /// overwritten.
-    states: HashMap<String, i64>,
+    pub(super) states: HashMap<String, i64>,
     /// The album's scanned `source = 'folder'` artwork hash when planning began.
     folder_artwork_hash: Option<String>,
+}
+
+/// Preloaded DB snapshot for one album's organized-state check, loaded inside
+/// a batched `read_long` snapshot so wide runs never check out the short pool
+/// per album.
+pub(super) struct PreloadedOrganized {
+    states: Vec<TrackState>,
+    identities: Identities,
+    folder_artwork_hash: Option<String>,
+}
+
+/// Read an album's organized-state snapshot on an existing connection, reusing
+/// a chunk-preloaded [`OverridesBatch`] and updating `known` with any newly
+/// loaded job tagging scripts. Returns `None` if any file lacks a state row or
+/// fails `written`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn read_organized_on(
+    conn: &Connection,
+    album_id: &str,
+    files: &[FileAt<'_>],
+    pins: &OrganizedPins<'_>,
+    overrides: &OverridesBatch,
+    known: &mut AppliedScripts,
+    written: fn(&TrackState) -> bool,
+) -> Result<Option<PreloadedOrganized>, ManagementError> {
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let mut states = Vec::with_capacity(files.len());
+    for file in files {
+        let Some(state) = store::track_state(conn, file.track_id)? else {
+            return Ok(None);
+        };
+        if !written(&state) {
+            return Ok(None);
+        }
+        if let Some(job) = state.last_operation_job_id.as_deref() {
+            let key = ScriptCacheKey {
+                job_id: job.to_owned(),
+                root_id: file.root_id.to_owned(),
+                profile_id: state.profile_id.clone(),
+            };
+            if let std::collections::hash_map::Entry::Vacant(entry) = known.0.entry(key) {
+                let loaded =
+                    job_tagging_scripts(conn, job, file.root_id, state.profile_id.as_deref())?;
+                entry.insert(loaded);
+            }
+        }
+        states.push(state);
+    }
+    let identities = read_identities_with_overrides(conn, album_id, files, overrides)?;
+    let folder_artwork_hash = if pins.tracks_folder_artwork_for(identities.release.as_deref()) {
+        store::album_folder_artwork(conn, album_id)?.map(|art| art.content_hash)
+    } else {
+        None
+    };
+    Ok(Some(PreloadedOrganized {
+        states,
+        identities,
+        folder_artwork_hash,
+    }))
+}
+
+/// Evaluate a [`PreloadedOrganized`] snapshot against live filesystem stats.
+pub(super) fn eval_organized(
+    files: &[FileAt<'_>],
+    snapshot: &PreloadedOrganized,
+    pins: &OrganizedPins<'_>,
+    sandbox: &Sandbox,
+    applied: &AppliedScripts,
+    written: fn(&TrackState) -> bool,
+) -> Option<f64> {
+    let mut last = 0.0f64;
+    for ((file, state), identity) in files
+        .iter()
+        .zip(&snapshot.states)
+        .zip(&snapshot.identities.files)
+    {
+        let live = automatic::path_revision(sandbox, file.root_id, file.relative_path);
+        let facts = FileFacts {
+            state,
+            applied_scripts: state
+                .last_operation_job_id
+                .as_deref()
+                .and_then(|job| {
+                    applied.0.get(&ScriptCacheKey {
+                        job_id: job.to_owned(),
+                        root_id: file.root_id.to_owned(),
+                        profile_id: state.profile_id.clone(),
+                    })
+                })
+                .and_then(Option::as_deref),
+            album_revision: snapshot.identities.album_revision,
+            release: snapshot.identities.release.as_deref(),
+            identity,
+            live_path_revision: live.as_deref(),
+            root_id: file.root_id,
+            folder_artwork_hash: snapshot.folder_artwork_hash.as_deref(),
+        };
+        if !file_organized(pins, &facts, written) {
+            return None;
+        }
+        last = last.max(state.managed_at.unwrap_or(0.0));
+    }
+    Some(last)
+}
+
+/// Preloaded DB snapshot for an album's [`BeforePlan`], captured inside a
+/// batched `read_long` snapshot with zero filesystem I/O.
+pub(super) struct PreloadedBeforePlan {
+    identities: Identities,
+    states: HashMap<String, i64>,
+    folder_artwork_hash: Option<String>,
+}
+
+/// Capture the DB-backed fields of an album's [`BeforePlan`] on an existing
+/// connection reusing a chunk-preloaded [`OverridesBatch`] and per-album state
+/// revisions map. Filesystem `path_revision` stats are populated outside the
+/// DB closure by [`finish_before_plan`].
+pub(super) fn read_before_plan_on(
+    conn: &Connection,
+    album_id: &str,
+    files: &[FileAt<'_>],
+    overrides: &OverridesBatch,
+    states: HashMap<String, i64>,
+) -> Result<PreloadedBeforePlan, ManagementError> {
+    let identities = read_identities_with_overrides(conn, album_id, files, overrides)?;
+    let folder_artwork_hash =
+        store::album_folder_artwork(conn, album_id)?.map(|art| art.content_hash);
+    Ok(PreloadedBeforePlan {
+        identities,
+        states,
+        folder_artwork_hash,
+    })
+}
+
+/// Complete a [`PreloadedBeforePlan`] outside any DB read closure by statting
+/// live file path revisions via `sandbox`.
+pub(super) fn finish_before_plan(
+    preloaded: PreloadedBeforePlan,
+    files: &[FileAt<'_>],
+    sandbox: &Sandbox,
+) -> BeforePlan {
+    let paths = files
+        .iter()
+        .map(|file| automatic::path_revision(sandbox, file.root_id, file.relative_path))
+        .collect();
+    BeforePlan {
+        identities: preloaded.identities,
+        paths,
+        states: preloaded.states,
+        folder_artwork_hash: preloaded.folder_artwork_hash,
+    }
 }
 
 impl Management {
@@ -472,38 +642,6 @@ impl Management {
             last = last.max(state.managed_at.unwrap_or(0.0));
         }
         Ok(Some(last))
-    }
-
-    /// The album's matches and its files' places, before it is planned.
-    /// Blocking.
-    pub(super) fn before_plan(
-        &self,
-        album_id: &str,
-        files: &[FileAt<'_>],
-        sandbox: &Sandbox,
-    ) -> Result<BeforePlan, ManagementError> {
-        let paths = files
-            .iter()
-            .map(|file| automatic::path_revision(sandbox, file.root_id, file.relative_path))
-            .collect();
-        let (identities, states, folder_artwork_hash) =
-            self.parts
-                .db
-                .read_blocking("management.before_plan", |conn| {
-                    // Statements that must agree: the album's and its
-                    // files' matches and records as one snapshot.
-                    Ok::<_, ManagementError>((
-                        read_identities(conn, album_id, files)?,
-                        super::takeover::state_revisions(conn, &[album_id.to_owned()])?,
-                        store::album_folder_artwork(conn, album_id)?.map(|art| art.content_hash),
-                    ))
-                })?;
-        Ok(BeforePlan {
-            identities,
-            paths,
-            states,
-            folder_artwork_hash,
-        })
     }
 
     /// Record the album as organized by the preview `job_id` when its plan

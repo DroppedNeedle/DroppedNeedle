@@ -1,6 +1,7 @@
 import { page } from 'vitest/browser';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiError, fakeApi, type FakeApi, type RouteData } from '$lib/test/api';
+import { makeTrack, signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
 
 vi.mock('$app/state', () => ({
@@ -19,9 +20,8 @@ vi.mock('$lib/features/player/state/player.svelte', () => ({
 import LocalAlbumPage from './LocalAlbumPage.svelte';
 import { goto } from '$app/navigation';
 import { clearCoverRefresh } from '$lib/media/coverRefresh.svelte';
-import { authStore } from '$lib/stores/authStore.svelte';
+import { playerStore } from '$lib/features/player/state/player.svelte';
 import { toastStore } from '$lib/stores/toast';
-import { toAuthUser } from '$lib/features/auth/queries/types';
 import { applyEffects, ratingSharingChanged, ratingsChanged } from '$lib/queries/effects';
 import { withBasePath } from '$lib/utils/basePath';
 import { profileHref } from '$lib/features/settings/state/settingsPages';
@@ -51,33 +51,24 @@ const album: RouteData<'GET /api/v3/library/albums/{id}'> = {
 	grouping_locked: false
 };
 
-const track: RouteData<'GET /api/v3/library/albums/{id}/tracks'>['items'][number] = {
+const track: RouteData<'GET /api/v3/library/albums/{id}/tracks'>['items'][number] = makeTrack({
 	id: 'local-track-1',
 	title: 'Unmatched Song',
 	album_id: album.id,
-	row_revision: 1,
 	album_title: album.title,
 	artist_id: album.artist_id,
 	artist_name: album.artist_name,
 	album_artist_id: album.artist_id,
 	album_artist_name: album.artist_name,
-	disc_number: 1,
-	track_number: 1,
 	year: 2026,
 	genre: 'Electronic',
 	duration_seconds: 181,
-	format: 'flac',
 	bit_rate: 900000,
 	sample_rate: 48000,
 	bit_depth: 24,
 	channels: 2,
-	file_size_bytes: 1024,
-	date_added: 1,
-	cover_available: false,
-	art_missing: false,
-	favorite: false,
-	place: 'yours'
-};
+	art_missing: false
+});
 
 const appearance: RouteData<'GET /api/v3/me/appearance'> = {
 	theme: null,
@@ -121,6 +112,7 @@ function fakeLibrary(options: { downloadAllowed: boolean; verified?: string[] })
 			looks_wrong_count: 0
 		},
 		'GET /api/v3/library/albums/{album_id}/history': { items: [] },
+		'GET /api/v3/library/tracks/{id}/loudness': {},
 		'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: {} },
 		'GET /api/v3/discover/found': { items: [] }
 	});
@@ -129,17 +121,7 @@ function fakeLibrary(options: { downloadAllowed: boolean; verified?: string[] })
 beforeEach(() => {
 	localStorage.clear();
 	clearCoverRefresh();
-	authStore.setUser(
-		toAuthUser({
-			id: 'user-1',
-			display_name: 'Someone',
-			role: 'user',
-			email: null,
-			avatar_url: null,
-			username: 'someone',
-			username_display: 'Someone'
-		})
-	);
+	signInAs('user');
 });
 
 describe('an album on the server, for a person whose adds wait', () => {
@@ -154,17 +136,17 @@ describe('an album on the server, for a person whose adds wait', () => {
 			},
 			'DELETE /api/v3/me/library/albums': () => {
 				place = 'on_server';
-				return undefined;
+				return { removed: [{ album_id: album.id, whole: true, track_ids: [] }] };
 			}
 		});
 		// The switch waits adds only on an own library: a whole one adds and plays.
-		authStore.setUser({ ...authStore.user!, adds_need_approval: true, library_mode: 'whole' });
+		signInAs('user', { adds_need_approval: true, library_mode: 'whole' });
 		const whole = await renderWithQuery(LocalAlbumPage, { albumId: album.id });
 		await expect.element(page.getByRole('button', { name: 'Add to my library' })).toBeVisible();
 		await expect.element(page.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
 		whole.unmount();
 
-		authStore.setUser({ ...authStore.user!, library_mode: 'own' });
+		signInAs('user', { adds_need_approval: true, library_mode: 'own' });
 		// The Add's refresh goes to the app's client, as in the app.
 		await renderWithQuery(LocalAlbumPage, { albumId: album.id }, { client: queryClient });
 
@@ -197,13 +179,212 @@ describe('an album on the server, for a person whose adds wait', () => {
 	});
 });
 
+describe('an album they have a part of', () => {
+	const song = (id: string, title: string, place: typeof track.place): typeof track => ({
+		...track,
+		id,
+		title,
+		place
+	});
+	const tracksPage = (items: (typeof track)[]) => ({
+		items,
+		total: items.length,
+		offset: 0,
+		limit: 100,
+		verified_track_ids: []
+	});
+
+	async function songMenu(title: string) {
+		await page
+			.getByRole('listitem')
+			.filter({ hasText: title })
+			.getByLabelText('More actions')
+			.click();
+	}
+
+	it('counts, plays and removes the songs they have, and adds one they lack', async () => {
+		const api = fakeLibrary({ downloadAllowed: true });
+		api.use({
+			'GET /api/v3/library/albums/{id}': { ...album, track_count: 3, mine_track_count: 2 },
+			'GET /api/v3/library/albums/{id}/tracks': tracksPage([
+				song('t-1', 'Opener', 'yours'),
+				song('t-2', 'Interlude', 'on_server'),
+				song('t-3', 'Closer', 'yours')
+			]),
+			'POST /api/v3/me/library/tracks': { tracks: [{ id: 't-2', place: 'yours' }] },
+			'DELETE /api/v3/me/library/tracks': { tracks: [{ id: 't-1', place: 'on_server' }] },
+			'POST /api/v3/me/library/albums': { albums: [{ id: album.id, place: 'yours' }] }
+		});
+		const played = vi.mocked(playerStore.playQueue);
+		played.mockClear();
+		const playedIds = () => played.mock.calls.at(-1)?.[0].map((item) => item.trackSourceId);
+		await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+
+		await expect.element(page.getByText('2 of 3 tracks')).toBeVisible();
+		await page.getByRole('button', { name: 'Play', exact: true }).click();
+		expect(playedIds()).toEqual(['t-1', 't-3']);
+
+		// A song they lack plays from its own row, with the ones they have.
+		const lacked = page.getByRole('listitem').filter({ hasText: 'Interlude' });
+		await expect.element(lacked.getByText('On the server')).toBeVisible();
+		await page.getByRole('button', { name: 'Play Interlude' }).click();
+		expect(playedIds()).toEqual(['t-1', 't-2', 't-3']);
+		expect(played.mock.calls.at(-1)?.[1]).toBe(1);
+
+		await page.getByRole('button', { name: 'Add Interlude to your library' }).click();
+		await expect
+			.poll(() => api.calls('POST /api/v3/me/library/tracks').map((call) => call.body))
+			.toEqual([{ track_ids: ['t-2'] }]);
+
+		const toast = vi.spyOn(toastStore, 'show');
+		await songMenu('Opener');
+		await page.getByRole('menuitem', { name: 'Remove from my library' }).click();
+		await expect
+			.poll(() => api.calls('DELETE /api/v3/me/library/tracks').map((call) => call.body))
+			.toEqual([{ track_ids: ['t-1'] }]);
+		await expect
+			.poll(() => toast.mock.calls.at(-1)?.[0].message)
+			.toBe('Removed from your library.');
+		await toast.mock.calls.at(-1)?.[0].action?.run();
+		expect(api.calls('POST /api/v3/me/library/tracks').at(-1)?.body).toEqual({
+			track_ids: ['t-1']
+		});
+		toast.mockRestore();
+
+		// Option A: "Add whole album" is visibly shown in the hero action row (not buried in overflow).
+		const addWholeBtn = page.getByRole('button', { name: 'Add whole album' });
+		await expect.element(addWholeBtn).toBeVisible();
+		await addWholeBtn.click();
+		await expect
+			.poll(() => api.calls('POST /api/v3/me/library/albums').map((call) => call.body))
+			.toEqual([{ album_ids: [album.id] }]);
+	});
+
+	it('takes the album out with its last song, and Undo puts back exactly that', async () => {
+		const api = fakeLibrary({ downloadAllowed: true });
+		const removed = [{ album_id: album.id, whole: false, track_ids: ['t-1'] }];
+		api.use({
+			'GET /api/v3/library/albums/{id}': { ...album, track_count: 2, mine_track_count: 1 },
+			'GET /api/v3/library/albums/{id}/tracks': tracksPage([
+				song('t-1', 'Opener', 'yours'),
+				song('t-2', 'Interlude', 'on_server')
+			]),
+			'DELETE /api/v3/me/library/albums': { removed },
+			'POST /api/v3/me/library/restore': { albums: [{ id: album.id, place: 'yours' }] }
+		});
+		const toast = vi.spyOn(toastStore, 'show');
+		await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+
+		await expect.element(page.getByText('Opener')).toBeVisible();
+		await songMenu('Opener');
+		await page.getByRole('menuitem', { name: 'Remove from my library' }).click();
+		await expect.element(page.getByText(/Opener is the last song of/)).toBeVisible();
+		await page.getByRole('button', { name: 'Remove album' }).click();
+		await expect
+			.poll(() => api.calls('DELETE /api/v3/me/library/albums').map((call) => call.body))
+			.toEqual([{ album_ids: [album.id] }]);
+		expect(api.calls('DELETE /api/v3/me/library/tracks')).toHaveLength(0);
+
+		await expect
+			.poll(() => toast.mock.calls.at(-1)?.[0].message)
+			.toBe('Removed from your library.');
+		await toast.mock.calls.at(-1)?.[0].action?.run();
+		expect(api.calls('POST /api/v3/me/library/restore').map((call) => call.body)).toEqual([
+			{ albums: removed }
+		]);
+		toast.mockRestore();
+	});
+
+	it('asks for a song they lack when their adds wait, and confirms a Remove without Undo', async () => {
+		const api = fakeLibrary({ downloadAllowed: true });
+		api.use({
+			'GET /api/v3/library/albums/{id}': { ...album, track_count: 4, mine_track_count: 2 },
+			'GET /api/v3/library/albums/{id}/tracks': tracksPage([
+				song('t-1', 'Opener', 'yours'),
+				song('t-2', 'Interlude', 'on_server'),
+				song('t-3', 'Closer', 'yours'),
+				song('t-4', 'Encore', 'waiting')
+			]),
+			'POST /api/v3/me/library/tracks': { tracks: [{ id: 't-2', place: 'waiting' }] },
+			'DELETE /api/v3/me/library/tracks': { tracks: [{ id: 't-1', place: 'on_server' }] }
+		});
+		signInAs('user', { adds_need_approval: true, library_mode: 'own' });
+		const toast = vi.spyOn(toastStore, 'show');
+		await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+
+		await expect.element(page.getByRole('button', { name: 'Play Interlude' })).toBeDisabled();
+		await expect.element(page.getByRole('button', { name: 'Play Encore' })).toBeDisabled();
+		await page.getByRole('button', { name: 'Ask to add Interlude to your library' }).click();
+		await expect
+			.poll(() => toast.mock.calls.at(-1)?.[0])
+			.toEqual({ message: 'Waiting for approval.', type: 'info' });
+
+		await songMenu('Opener');
+		await page.getByRole('menuitem', { name: 'Remove from my library' }).click();
+		await expect
+			.element(page.getByRole('dialog').getByText("Adding it back will need an admin's approval."))
+			.toBeVisible();
+		expect(api.calls('DELETE /api/v3/me/library/tracks')).toHaveLength(0);
+		await page.getByRole('dialog').getByRole('button', { name: 'Remove', exact: true }).click();
+		await expect
+			.poll(() => toast.mock.calls.at(-1)?.[0])
+			.toEqual({ message: 'Removed from your library.', type: 'info', action: undefined });
+
+		await songMenu('Encore');
+		await page.getByRole('menuitem', { name: 'Cancel ask' }).click();
+		await expect
+			.poll(() => api.calls('DELETE /api/v3/me/library/tracks').at(-1)?.body)
+			.toEqual({ track_ids: ['t-4'] });
+		toast.mockRestore();
+	});
+
+	it('offers only the songs that are here when the copy on the server is short', async () => {
+		const api = fakeLibrary({ downloadAllowed: true });
+		const short = {
+			...album,
+			release_group_mbid: 'rg-1',
+			place: 'on_server' as const,
+			track_count: 2
+		};
+		api.use({
+			'GET /api/v3/library/albums/{id}': { ...short, expected_track_count: 9 },
+			'GET /api/v3/library/albums/{id}/tracks': tracksPage([
+				song('t-1', 'Opener', 'on_server'),
+				song('t-2', 'Interlude', 'on_server')
+			]),
+			'POST /api/v3/me/library/tracks': {
+				tracks: [
+					{ id: 't-1', place: 'yours' },
+					{ id: 't-2', place: 'yours' }
+				]
+			}
+		});
+		const view = await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+
+		await expect.element(page.getByRole('button', { name: 'Add whole album' })).toBeVisible();
+		await page.getByRole('button', { name: 'Add only these 2' }).click();
+		await expect
+			.poll(() => api.calls('POST /api/v3/me/library/tracks').map((call) => call.body))
+			.toEqual([{ track_ids: ['t-1', 't-2'] }]);
+		view.unmount();
+
+		api.use({ 'GET /api/v3/library/albums/{id}': { ...short, expected_track_count: 2 } });
+		await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+		await expect.element(page.getByRole('button', { name: 'Add to my library' })).toBeVisible();
+		expect(page.getByRole('button', { name: /Add only/ }).elements()).toHaveLength(0);
+	});
+});
+
 describe('local album page track menu', () => {
 	it('hides the button and omits the menu Download item when restricted', async () => {
-		expect.assertions(6);
+		expect.assertions(7);
 		fakeLibrary({ downloadAllowed: false });
 		await renderWithQuery(LocalAlbumPage, { albumId: album.id });
 
 		await expect.element(page.getByText('Unmatched Song')).toBeVisible();
+		await expect
+			.element(page.getByRole('link', { name: 'Electronic' }))
+			.toHaveAttribute('href', '/genre?name=Electronic');
 		await expect
 			.element(page.getByRole('button', { name: /Download album/ }))
 			.not.toBeInTheDocument();
@@ -342,17 +523,7 @@ describe('local album page track menu', () => {
 
 	it('an admin opens the tag editor for the clicked track', async () => {
 		const tagEditorRoute = 'GET /api/v3/library/management/tracks/{track_id}/tag-editor' as const;
-		authStore.setUser(
-			toAuthUser({
-				id: 'admin-1',
-				display_name: 'Admin',
-				role: 'admin',
-				email: null,
-				avatar_url: null,
-				username: 'admin',
-				username_display: 'Admin'
-			})
-		);
+		signInAs('admin');
 		const api = fakeLibrary({ downloadAllowed: true });
 		api.use({
 			'GET /api/v3/library/albums/{album_id}/removals': { items: [] },
@@ -431,17 +602,7 @@ describe('a local album with no files left', () => {
 	it('shows no files and reads no edition', async () => {
 		const editionRoute = 'GET /api/v3/library/albums/{album_id}/edition' as const;
 		const planRoute = 'GET /api/v3/library/albums/{album_id}/edition/plan' as const;
-		authStore.setUser(
-			toAuthUser({
-				id: 'user-1',
-				display_name: 'Someone',
-				role: 'trusted',
-				email: null,
-				avatar_url: null,
-				username: 'someone',
-				username_display: 'Someone'
-			})
-		);
+		signInAs('trusted');
 		const api = fakeLibrary({ downloadAllowed: true });
 		api.use({
 			'GET /api/v3/library/albums/{id}': { ...album, track_count: 0 },
@@ -512,21 +673,8 @@ describe('removing a local-only album', () => {
 	const statusRoute = 'GET /api/v3/library/albums/{id}/status' as const;
 	const removeRoute = 'DELETE /api/v3/library/albums/{id}' as const;
 
-	const signIn = (role: 'admin' | 'trusted') =>
-		authStore.setUser(
-			toAuthUser({
-				id: 'user-1',
-				display_name: 'Someone',
-				role,
-				email: null,
-				avatar_url: null,
-				username: 'someone',
-				username_display: 'Someone'
-			})
-		);
-
 	it('an admin removes a local-only album from its menu', async () => {
-		signIn('admin');
+		signInAs('admin');
 		vi.mocked(goto).mockClear();
 		const api = fakeLibrary({ downloadAllowed: true });
 		api.use({
@@ -566,7 +714,7 @@ describe('removing a local-only album', () => {
 	});
 
 	it('a trusted user sees no remove entry', async () => {
-		signIn('trusted');
+		signInAs('trusted');
 		const api = fakeLibrary({ downloadAllowed: true });
 		api.use({
 			'GET /api/v3/library/albums/{album_id}/removals': { items: [] }
@@ -608,22 +756,9 @@ describe('local album page with a pending review', () => {
 		looks_wrong: false,
 		looks_wrong_count: 0
 	};
-	const signIn = (role: 'admin' | 'user') =>
-		authStore.setUser(
-			toAuthUser({
-				id: 'user-1',
-				display_name: 'Someone',
-				role,
-				email: null,
-				avatar_url: null,
-				username: 'someone',
-				username_display: 'Someone'
-			})
-		);
-
 	it('shows a user why it is a guess and "Looks wrong", and an admin the review link', async () => {
 		for (const role of ['user', 'admin'] as const) {
-			signIn(role);
+			signInAs(role);
 			fakeLibrary({ downloadAllowed: true }).use({
 				'GET /api/v3/library/albums/{id}': pending,
 				'GET /api/v3/library/albums': { items: [], total: 0, next: null },
@@ -655,21 +790,8 @@ describe('local album page with a pending review', () => {
 describe('forgetting an empty local-only album', () => {
 	const forgetRoute = 'POST /api/v3/library/albums/{id}/forget' as const;
 
-	const signIn = (role: 'admin' | 'user') =>
-		authStore.setUser(
-			toAuthUser({
-				id: 'user-1',
-				display_name: 'Someone',
-				role,
-				email: null,
-				avatar_url: null,
-				username: 'someone',
-				username_display: 'Someone'
-			})
-		);
-
 	it('shows Forget album hero button and menu item for admin when can_forget is true, and navigates to library on confirm', async () => {
-		signIn('admin');
+		signInAs('admin');
 		vi.mocked(goto).mockClear();
 		const api = fakeLibrary({ downloadAllowed: true });
 		api.use({
@@ -708,7 +830,7 @@ describe('forgetting an empty local-only album', () => {
 	});
 
 	it('hides Forget album for plain users and when can_forget is false', async () => {
-		signIn('user');
+		signInAs('user');
 		const api = fakeLibrary({ downloadAllowed: true });
 		api.use({
 			'GET /api/v3/library/albums/{id}': { ...album, track_count: 0, can_forget: true },
@@ -728,7 +850,7 @@ describe('forgetting an empty local-only album', () => {
 		await expect.element(page.getByLabelText('More album actions')).not.toBeInTheDocument();
 		userView.unmount();
 
-		signIn('admin');
+		signInAs('admin');
 		api.use({
 			'GET /api/v3/library/albums/{id}': { ...album, track_count: 0, can_forget: false },
 			'GET /api/v3/library/albums/{id}/tracks': {
@@ -756,21 +878,8 @@ describe('forgetting an empty local-only album', () => {
 });
 
 describe('organizing a single album from the local album menu', () => {
-	const signIn = (role: 'admin' | 'trusted') =>
-		authStore.setUser(
-			toAuthUser({
-				id: 'user-1',
-				display_name: 'Someone',
-				role,
-				email: null,
-				avatar_url: null,
-				username: 'someone',
-				username_display: 'Someone'
-			})
-		);
-
 	it('shows Organize this album for admins on live albums and hides it for non-admins or keeps_own_tags', async () => {
-		signIn('admin');
+		signInAs('admin');
 		const api = fakeLibrary({ downloadAllowed: true });
 		api.use({
 			'GET /api/v3/library/albums': { items: [], total: 0, next: null },
@@ -820,7 +929,7 @@ describe('organizing a single album from the local album menu', () => {
 			.not.toBeInTheDocument();
 		keptView.unmount();
 
-		signIn('trusted');
+		signInAs('trusted');
 		api.use({
 			'GET /api/v3/library/albums/{album_id}/edition': {
 				album_id: album.id,
@@ -856,21 +965,8 @@ describe('organizing a single album from the local album menu', () => {
 
 describe('refreshing album cover from the local album menu', () => {
 	const RG_MBID = 'b1392450-e666-3926-a536-22c65f834433';
-	const signIn = (role: 'admin' | 'trusted') =>
-		authStore.setUser(
-			toAuthUser({
-				id: 'user-1',
-				display_name: 'Someone',
-				role,
-				email: null,
-				avatar_url: null,
-				username: 'someone',
-				username_display: 'Someone'
-			})
-		);
-
 	it('shows Refresh cover for admins on linked albums, invalidates art_missing, and busts cover URL', async () => {
-		signIn('admin');
+		signInAs('admin');
 		const toastSpy = vi.spyOn(toastStore, 'show');
 		let refreshed = false;
 		const linkedAlbum: RouteData<'GET /api/v3/library/albums/{id}'> = {
@@ -939,7 +1035,7 @@ describe('refreshing album cover from the local album menu', () => {
 	});
 
 	it('hides Refresh cover on unlinked local-only albums and for non-admins', async () => {
-		signIn('admin');
+		signInAs('admin');
 		const api = fakeLibrary({ downloadAllowed: true });
 		api.use({
 			'GET /api/v3/library/albums': { items: [], total: 0, next: null },
@@ -954,7 +1050,7 @@ describe('refreshing album cover from the local album menu', () => {
 			.not.toBeInTheDocument();
 		unlinkedView.unmount();
 
-		signIn('trusted');
+		signInAs('trusted');
 		api.use({
 			'GET /api/v3/library/albums/{id}': {
 				...album,
@@ -969,5 +1065,207 @@ describe('refreshing album cover from the local album menu', () => {
 			.element(page.getByRole('menuitem', { name: 'Remove from my library' }))
 			.toBeVisible();
 		expect(page.getByRole('menuitem', { name: 'Refresh cover' }).elements()).toHaveLength(0);
+	});
+});
+
+describe('automatic-edition undo receipt strip', () => {
+	const undoRoute = 'POST /api/v3/library/albums/{album_id}/undo-automatic-edition' as const;
+	const autoEdition: RouteData<'GET /api/v3/library/albums/{album_id}/edition'> = {
+		album_id: album.id,
+		candidates: [],
+		edition_kind: 'release',
+		files_by_itself: true,
+		keeps_own_tags: false,
+		identifying: false,
+		identity_revision: 7,
+		placing: null,
+		reason: { code: 'SUPPORTED', message: 'Matched automatically.', action: '' },
+		release_mbid: 'release-1',
+		release_group_mbid: 'group-1',
+		state: 'confirmed',
+		undo_available: false,
+		automatic_undo: {
+			expected_album_revision: 4,
+			expected_identity_revision: 7
+		},
+		writing: false,
+		disputed_tracks: [],
+		looks_wrong: false,
+		looks_wrong_count: 0
+	};
+
+	it('shows the torn-paper ReceiptStrip for admins, calls undo-automatic-edition, and hides for non-admins', async () => {
+		signInAs('user');
+		const userApi = fakeLibrary({ downloadAllowed: true });
+		userApi.use({
+			'GET /api/v3/library/albums/{album_id}/edition': autoEdition,
+			'GET /api/v3/library/albums/{album_id}/edition/plan': apiError(404, 'NOT_FOUND', 'No plan')
+		});
+		const userView = await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+		await expect.element(page.getByText('Unmatched Song', { exact: true })).toBeVisible();
+		expect(page.getByText('MATCHED AUTOMATICALLY').elements()).toHaveLength(0);
+		userView.unmount();
+
+		signInAs('admin');
+		const toastSpy = vi.spyOn(toastStore, 'notify');
+		let undone = false;
+		const adminApi = fakeLibrary({ downloadAllowed: true });
+		adminApi.use({
+			'GET /api/v3/library/albums': { items: [], total: 0, next: null },
+			'GET /api/v3/library/albums/{album_id}/removals': { items: [] },
+			'GET /api/v3/library/retag-pairs': { items: [], next_cursor: null, total: 0 },
+			'GET /api/v3/library/albums/{album_id}/edition': () =>
+				undone ? { ...autoEdition, automatic_undo: undefined } : autoEdition,
+			'GET /api/v3/library/albums/{album_id}/edition/plan': apiError(404, 'NOT_FOUND', 'No plan'),
+			[undoRoute]: () => {
+				undone = true;
+				return {
+					local_album_id: album.id,
+					outcome: 'cleared_to_review',
+					review_id: 'review-after-undo'
+				};
+			}
+		});
+		queryClient.clear();
+		await renderWithQuery(LocalAlbumPage, { albumId: album.id }, { client: queryClient });
+
+		await expect.element(page.getByText('MATCHED AUTOMATICALLY')).toBeVisible();
+		await page.getByRole('button', { name: 'Undo match' }).click();
+
+		await vi.waitFor(() => expect(adminApi.calls(undoRoute)).toHaveLength(1));
+		expect(adminApi.calls(undoRoute)[0].params.album_id).toBe(album.id);
+		expect(adminApi.calls(undoRoute)[0].body).toEqual({
+			expected_album_revision: 4,
+			expected_identity_revision: 7
+		});
+		await vi.waitFor(() =>
+			expect(toastSpy).toHaveBeenCalledWith('Automatic match undone', 'success')
+		);
+		await expect.element(page.getByText('MATCHED AUTOMATICALLY')).not.toBeInTheDocument();
+		toastSpy.mockRestore();
+	});
+
+	it('dismisses the receipt strip for that revision pair on Keep, refreshes edition status on 409, and surfaces stale-revision errors', async () => {
+		signInAs('admin');
+		const errorSpy = vi.spyOn(toastStore, 'fromError');
+		const api = fakeLibrary({ downloadAllowed: true });
+		api.use({
+			'GET /api/v3/library/albums': { items: [], total: 0, next: null },
+			'GET /api/v3/library/albums/{album_id}/removals': { items: [] },
+			'GET /api/v3/library/retag-pairs': { items: [], next_cursor: null, total: 0 },
+			'GET /api/v3/library/albums/{album_id}/edition': autoEdition,
+			'GET /api/v3/library/albums/{album_id}/edition/plan': apiError(404, 'NOT_FOUND', 'No plan'),
+			[undoRoute]: () => apiError(409, 'STALE_REVISION', 'Album changed since it was read.')
+		});
+		queryClient.clear();
+		const view = await renderWithQuery(
+			LocalAlbumPage,
+			{ albumId: album.id },
+			{ client: queryClient }
+		);
+
+		await expect.element(page.getByText('MATCHED AUTOMATICALLY')).toBeVisible();
+		const editionReadsBefore = api.calls('GET /api/v3/library/albums/{album_id}/edition').length;
+		await page.getByRole('button', { name: 'Undo match' }).click();
+		await vi.waitFor(() => expect(errorSpy).toHaveBeenCalled());
+		await vi.waitFor(() =>
+			expect(api.calls('GET /api/v3/library/albums/{album_id}/edition').length).toBeGreaterThan(
+				editionReadsBefore
+			)
+		);
+		errorSpy.mockRestore();
+
+		await page.getByRole('button', { name: 'Keep', exact: true }).click();
+		await expect.element(page.getByText('MATCHED AUTOMATICALLY')).not.toBeInTheDocument();
+		view.unmount();
+
+		// Remounting with the same revisions keeps the plate dismissed.
+		await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+		await expect.element(page.getByText('Unmatched Song', { exact: true })).toBeVisible();
+		expect(page.getByText('MATCHED AUTOMATICALLY').elements()).toHaveLength(0);
+	});
+});
+
+describe('curator cover picker entry on local album page', () => {
+	it('shows Choose cover for curators, hides it for plain users, and passes cover_version to the hero image', async () => {
+		const api = fakeLibrary({ downloadAllowed: true });
+		api.use({
+			'GET /api/v3/library/albums/{id}': {
+				...album,
+				cover_available: true,
+				cover_version: 7
+			},
+			'GET /api/v3/library/albums/{id}/cover-candidates': {
+				album_id: album.id,
+				active: {
+					source: 'manual',
+					is_manual: true,
+					cover_version: 7,
+					content_hash: 'manual-hash-7',
+					width: 1000,
+					height: 1000,
+					format: 'PNG',
+					byte_size: 204_800,
+					locator_label: null
+				},
+				embedded: [],
+				folder: [],
+				archive_status: 'unlinked',
+				archive: []
+			}
+		});
+
+		// Plain user does not see "Choose cover..." in the album menu.
+		signInAs('user');
+		const userView = await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+		await expect.element(page.getByText('Unmatched Song', { exact: true })).toBeVisible();
+		const heroImg = page.getByAltText(`Album cover for ${album.title} by ${album.artist_name}`);
+		await expect.element(heroImg).toHaveAttribute('src', expect.stringContaining('v=7'));
+		await page.getByLabelText('More album actions').click();
+		await expect
+			.element(page.getByRole('menuitem', { name: 'Remove from my library' }))
+			.toBeVisible();
+		expect(page.getByRole('menuitem', { name: 'Choose cover...' }).elements()).toHaveLength(0);
+		userView.unmount();
+
+		// Trusted curator sees "Choose cover..." and clicking it lazily opens the modal.
+		signInAs('trusted');
+		api.use({
+			'GET /api/v3/library/albums/{album_id}/removals': { items: [] }
+		});
+		await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+		await expect.element(page.getByText('Unmatched Song', { exact: true })).toBeVisible();
+		await page.getByLabelText('More album actions').click();
+		const chooseCoverItem = page.getByRole('menuitem', { name: 'Choose cover...' });
+		await expect.element(chooseCoverItem).toBeVisible();
+		await chooseCoverItem.click();
+		await expect.element(page.getByRole('heading', { name: 'Choose cover' })).toBeVisible();
+		await expect.element(page.getByText('Protected from library scans.')).toBeVisible();
+	});
+});
+
+describe('mono technical receipt strip', () => {
+	it('renders probed format, depth/rate, and measured album LUFS, and omits LUFS when unmeasured', async () => {
+		const api = fakeLibrary({ downloadAllowed: false });
+		api.use({
+			'GET /api/v3/library/tracks/{id}/loudness': { album_gain_db: -9.8 }
+		});
+		const measured = await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+		const strip = page.getByLabelText('Audio specifications');
+		await expect.element(strip).toBeVisible();
+		await expect.element(strip).toHaveTextContent('FLAC');
+		await expect.element(strip).toHaveTextContent('24-bit / 48 kHz');
+		await expect.element(strip).toHaveTextContent('-8.2 LUFS');
+		measured.unmount();
+
+		api.use({
+			'GET /api/v3/library/tracks/{id}/loudness': {}
+		});
+		await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+		const unmeasuredStrip = page.getByLabelText('Audio specifications');
+		await expect.element(unmeasuredStrip).toBeVisible();
+		await expect.element(unmeasuredStrip).toHaveTextContent('FLAC');
+		await expect.element(unmeasuredStrip).toHaveTextContent('24-bit / 48 kHz');
+		expect(unmeasuredStrip.element().textContent).not.toContain('LUFS');
 	});
 });

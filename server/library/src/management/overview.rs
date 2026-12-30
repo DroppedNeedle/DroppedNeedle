@@ -23,6 +23,7 @@ use crate::clock::at_secs;
 use crate::jobs::{ManagementPhase, OperationState};
 use crate::scan::models::EffectivePolicy;
 use crate::scan::roots::RootRegistry;
+use droppedneedle_kernel::db::CancelFlag;
 use droppedneedle_kernel::runtime_config::secret_sections::{IdentificationPolicy, TypedLibrary};
 use droppedneedle_kernel::runtime_config::sections::LibraryManagement;
 
@@ -320,170 +321,176 @@ impl Management {
             mut last_direct_run,
             ready_direct_snapshot,
             recent_undoable_apply,
-        ) = self.parts.db.read_blocking("management.overview", |conn| {
-            let mut counts_stmt = conn.prepare_cached(super::sql::OVERVIEW_ROOT_COUNTS.text())?;
-            let rows = counts_stmt
-                .query_map(params![pins_json], OverviewRootCountRow::read)?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-
-            let (ruled_albums, ruled_tracks) = if let Some(ruled_json) = ruled_roots_json.as_deref()
-            {
-                let mut albums_stmt =
-                    conn.prepare_cached(super::sql::OVERVIEW_RULED_ALBUMS.text())?;
-                let albums = albums_stmt
-                    .query_map(params![pins_json, ruled_json], OverviewRuledAlbumRow::read)?
+        ) = self
+            .parts
+            .db
+            .read_long("management.overview", &CancelFlag::never(), |conn| {
+                let mut counts_stmt =
+                    conn.prepare_cached(super::sql::OVERVIEW_ROOT_COUNTS.text())?;
+                let rows = counts_stmt
+                    .query_map(params![pins_json], OverviewRootCountRow::read)?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
-                let mut tracks_stmt =
-                    conn.prepare_cached(super::sql::OVERVIEW_RULED_ALBUM_TRACKS.text())?;
-                let tracks = tracks_stmt
-                    .query_map(params![ruled_json], OverviewRuledAlbumTrackRow::read)?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                (albums, tracks)
-            } else {
-                (Vec::new(), Vec::new())
-            };
 
-            let active_job = conn
-                .prepare_cached(super::sql::OVERVIEW_ACTIVE_JOB.text())?
-                .query_row([], OverviewActiveJobRow::read)
-                .optional()?
-                .map(|row| OverviewActiveJob {
-                    job_id: row.id,
-                    mode: row.mode,
-                    phase: row.phase,
-                    state: row.state,
-                    expected_work_count: row.expected_work_count,
-                    completed_count: row.completed_count,
-                    succeeded_count: row.succeeded_count,
-                    failed_count: row.failed_count,
-                    created_at: at_secs(row.created_at),
-                    updated_at: at_secs(row.updated_at),
-                });
-
-            let (last_direct_run, ready_direct_snapshot) = match conn
-                .prepare_cached(super::sql::OVERVIEW_LAST_DIRECT_RUN.text())?
-                .query_row([], OverviewLastDirectRunRow::read)
-                .optional()?
-            {
-                Some(row) => {
-                    let intent: JobIntent =
-                        serde_json::from_str(&row.intent_json).unwrap_or_default();
-                    let state_eligible = match row.state {
-                        OperationState::Ready => {
-                            row.preview_expires_at.is_none_or(|exp| at_secs(exp) > now)
-                        }
-                        OperationState::Succeeded | OperationState::Failed => true,
-                        _ => false,
+                let (ruled_albums, ruled_tracks) =
+                    if let Some(ruled_json) = ruled_roots_json.as_deref() {
+                        let mut albums_stmt =
+                            conn.prepare_cached(super::sql::OVERVIEW_RULED_ALBUMS.text())?;
+                        let albums = albums_stmt
+                            .query_map(params![pins_json, ruled_json], OverviewRuledAlbumRow::read)?
+                            .collect::<rusqlite::Result<Vec<_>>>()?;
+                        let mut tracks_stmt =
+                            conn.prepare_cached(super::sql::OVERVIEW_RULED_ALBUM_TRACKS.text())?;
+                        let tracks = tracks_stmt
+                            .query_map(params![ruled_json], OverviewRuledAlbumTrackRow::read)?
+                            .collect::<rusqlite::Result<Vec<_>>>()?;
+                        (albums, tracks)
+                    } else {
+                        (Vec::new(), Vec::new())
                     };
-                    if intent.direct_apply && state_eligible {
-                        let summary: Summary =
-                            serde_json::from_str(&row.summary_json).unwrap_or_default();
-                        let legacy_missing_bundles = summary.bundle_count > 0
-                            && summary.ready_bundle_count == 0
-                            && summary.needs_call_bundle_count == 0
-                            && summary.organized_bundle_count == 0
-                            && summary.deferred_bundle_count == 0;
-                        let (blocked_albums, organized_albums, deferred_albums, stale_albums) =
-                            if legacy_missing_bundles {
-                                let buckets = store::preview_album_bucket_counts(conn, &row.id)?;
+
+                let active_job = conn
+                    .prepare_cached(super::sql::OVERVIEW_ACTIVE_JOB.text())?
+                    .query_row([], OverviewActiveJobRow::read)
+                    .optional()?
+                    .map(|row| OverviewActiveJob {
+                        job_id: row.id,
+                        mode: row.mode,
+                        phase: row.phase,
+                        state: row.state,
+                        expected_work_count: row.expected_work_count,
+                        completed_count: row.completed_count,
+                        succeeded_count: row.succeeded_count,
+                        failed_count: row.failed_count,
+                        created_at: at_secs(row.created_at),
+                        updated_at: at_secs(row.updated_at),
+                    });
+
+                let (last_direct_run, ready_direct_snapshot) = match conn
+                    .prepare_cached(super::sql::OVERVIEW_LAST_DIRECT_RUN.text())?
+                    .query_row([], OverviewLastDirectRunRow::read)
+                    .optional()?
+                {
+                    Some(row) => {
+                        let intent: JobIntent =
+                            serde_json::from_str(&row.intent_json).unwrap_or_default();
+                        let state_eligible = match row.state {
+                            OperationState::Ready => {
+                                row.preview_expires_at.is_none_or(|exp| at_secs(exp) > now)
+                            }
+                            OperationState::Succeeded | OperationState::Failed => true,
+                            _ => false,
+                        };
+                        if intent.direct_apply && state_eligible {
+                            let summary: Summary =
+                                serde_json::from_str(&row.summary_json).unwrap_or_default();
+                            let legacy_missing_bundles = summary.bundle_count > 0
+                                && summary.ready_bundle_count == 0
+                                && summary.needs_call_bundle_count == 0
+                                && summary.organized_bundle_count == 0
+                                && summary.deferred_bundle_count == 0;
+                            let (blocked_albums, organized_albums, deferred_albums, stale_albums) =
+                                if legacy_missing_bundles {
+                                    let buckets =
+                                        store::preview_album_bucket_counts(conn, &row.id)?;
+                                    (
+                                        buckets.needs_call,
+                                        (buckets.organized - buckets.deferred_no_change)
+                                            + summary.organized_album_count,
+                                        buckets.deferred,
+                                        buckets.stale,
+                                    )
+                                } else if summary.stale_count > 0 {
+                                    let buckets =
+                                        store::preview_album_bucket_counts(conn, &row.id)?;
+                                    (
+                                        summary.needs_call_bundle_count,
+                                        (summary.organized_bundle_count
+                                            - summary.deferred_no_change_bundle_count)
+                                            + summary.organized_album_count,
+                                        summary.deferred_bundle_count,
+                                        buckets.stale,
+                                    )
+                                } else {
+                                    (
+                                        summary.needs_call_bundle_count,
+                                        (summary.organized_bundle_count
+                                            - summary.deferred_no_change_bundle_count)
+                                            + summary.organized_album_count,
+                                        summary.deferred_bundle_count,
+                                        0,
+                                    )
+                                };
+                            if blocked_albums > 0
+                                || row.failed_albums > 0
+                                || deferred_albums > 0
+                                || row.state == OperationState::Ready
+                                || row.state == OperationState::Failed
+                            {
+                                let ready_snapshot = if row.state == OperationState::Ready {
+                                    store::snapshot(conn, &row.id)?
+                                } else {
+                                    None
+                                };
                                 (
-                                    buckets.needs_call,
-                                    (buckets.organized - buckets.deferred_no_change)
-                                        + summary.organized_album_count,
-                                    buckets.deferred,
-                                    buckets.stale,
-                                )
-                            } else if summary.stale_count > 0 {
-                                let buckets = store::preview_album_bucket_counts(conn, &row.id)?;
-                                (
-                                    summary.needs_call_bundle_count,
-                                    (summary.organized_bundle_count
-                                        - summary.deferred_no_change_bundle_count)
-                                        + summary.organized_album_count,
-                                    summary.deferred_bundle_count,
-                                    buckets.stale,
+                                    Some(OverviewRecentDirectRun {
+                                        job_id: row.id,
+                                        mode: row.mode,
+                                        phase: row.phase,
+                                        state: row.state,
+                                        written_albums: row.written_albums,
+                                        organized_albums,
+                                        failed_albums: row.failed_albums,
+                                        blocked_albums,
+                                        deferred_albums,
+                                        stale_albums,
+                                        stale: false,
+                                        updated_at: at_secs(row.updated_at),
+                                    }),
+                                    ready_snapshot,
                                 )
                             } else {
-                                (
-                                    summary.needs_call_bundle_count,
-                                    (summary.organized_bundle_count
-                                        - summary.deferred_no_change_bundle_count)
-                                        + summary.organized_album_count,
-                                    summary.deferred_bundle_count,
-                                    0,
-                                )
-                            };
-                        if blocked_albums > 0
-                            || row.failed_albums > 0
-                            || deferred_albums > 0
-                            || row.state == OperationState::Ready
-                            || row.state == OperationState::Failed
-                        {
-                            let ready_snapshot = if row.state == OperationState::Ready {
-                                store::snapshot(conn, &row.id)?
-                            } else {
-                                None
-                            };
-                            (
-                                Some(OverviewRecentDirectRun {
-                                    job_id: row.id,
-                                    mode: row.mode,
-                                    phase: row.phase,
-                                    state: row.state,
-                                    written_albums: row.written_albums,
-                                    organized_albums,
-                                    failed_albums: row.failed_albums,
-                                    blocked_albums,
-                                    deferred_albums,
-                                    stale_albums,
-                                    stale: false,
-                                    updated_at: at_secs(row.updated_at),
-                                }),
-                                ready_snapshot,
-                            )
+                                (None, None)
+                            }
                         } else {
                             (None, None)
                         }
-                    } else {
-                        (None, None)
+                    }
+                    None => (None, None),
+                };
+
+                let mut undo_stmt =
+                    conn.prepare_cached(super::sql::OVERVIEW_RECENT_UNDOABLE_APPLIES.text())?;
+                let candidates = undo_stmt
+                    .query_map([], OverviewUndoableApplyRow::read)?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                let mut recent_undoable = None;
+                for candidate in candidates {
+                    let undo = store::undo_counts(conn, &candidate.id, today_day)?;
+                    if undo.available > 0 {
+                        recent_undoable = Some(OverviewUndoableApply {
+                            job_id: candidate.id,
+                            mode: candidate.mode,
+                            profile_name: profile_name_from_json(&candidate.profile_snapshot_json),
+                            succeeded_count: candidate.succeeded_count,
+                            operation_row_revision: candidate.row_revision,
+                            undo_available_count: undo.available,
+                            undo_expires_at: undo.first_expiry_day.map(|day| day as f64 * 86_400.0),
+                            completed_at: at_secs(candidate.completed_at),
+                        });
+                        break;
                     }
                 }
-                None => (None, None),
-            };
 
-            let mut undo_stmt =
-                conn.prepare_cached(super::sql::OVERVIEW_RECENT_UNDOABLE_APPLIES.text())?;
-            let candidates = undo_stmt
-                .query_map([], OverviewUndoableApplyRow::read)?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            let mut recent_undoable = None;
-            for candidate in candidates {
-                let undo = store::undo_counts(conn, &candidate.id, today_day)?;
-                if undo.available > 0 {
-                    recent_undoable = Some(OverviewUndoableApply {
-                        job_id: candidate.id,
-                        mode: candidate.mode,
-                        profile_name: profile_name_from_json(&candidate.profile_snapshot_json),
-                        succeeded_count: candidate.succeeded_count,
-                        operation_row_revision: candidate.row_revision,
-                        undo_available_count: undo.available,
-                        undo_expires_at: undo.first_expiry_day.map(|day| day as f64 * 86_400.0),
-                        completed_at: at_secs(candidate.completed_at),
-                    });
-                    break;
-                }
-            }
-
-            Ok::<_, ManagementError>((
-                rows,
-                ruled_albums,
-                ruled_tracks,
-                active_job,
-                last_direct_run,
-                ready_direct_snapshot,
-                recent_undoable,
-            ))
-        })?;
+                Ok::<_, ManagementError>((
+                    rows,
+                    ruled_albums,
+                    ruled_tracks,
+                    active_job,
+                    last_direct_run,
+                    ready_direct_snapshot,
+                    recent_undoable,
+                ))
+            })?;
 
         if let (Some(run), Some(snapshot)) =
             (last_direct_run.as_mut(), ready_direct_snapshot.as_ref())
@@ -628,9 +635,10 @@ impl Management {
             .then(|| serde_json::to_string(&ruled_root_ids))
             .transpose()?;
         let ruled_for_rows = ruled_roots_json.as_deref().unwrap_or("[]");
-        self.parts
-            .db
-            .read_blocking("management.stale_rules_album_ids", |conn| {
+        self.parts.db.read_long(
+            "management.stale_rules_album_ids",
+            &CancelFlag::never(),
+            |conn| {
                 // A background read whose statements must agree: one
                 // snapshot, so the stale albums and their ruled tracks are
                 // paired from the same state.
@@ -680,6 +688,7 @@ impl Management {
                     }
                 }
                 Ok(stale)
-            })
+            },
+        )
     }
 }

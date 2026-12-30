@@ -321,6 +321,7 @@ pub fn display_name(provider: &'static str) -> &'static str {
         "jambase" => "JamBase",
         "geocoding" => "Open-Meteo",
         "github" => "GitHub",
+        "soundiiz" => "Soundiiz",
         other => other,
     }
 }

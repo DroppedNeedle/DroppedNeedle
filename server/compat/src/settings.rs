@@ -76,6 +76,7 @@ impl LiveSettings {
             download_access: self.download_access(),
             shares_enabled: apps.shares_enabled,
             share_max_days: apps.share_max_days,
+            share_saves_enabled: apps.share_saves_enabled,
         }
     }
 
@@ -103,6 +104,11 @@ impl LiveSettings {
     /// The live handle on the stated public addresses, for cookie marking.
     pub fn stated(&self) -> &StatedAddresses {
         &self.stated
+    }
+
+    /// Subscribe to `connect_apps` settings revisions (e.g. Jellyfin enable/disable).
+    pub fn connect_apps_subscribe(&self) -> tokio::sync::watch::Receiver<i64> {
+        self.connect_apps.subscribe()
     }
 }
 

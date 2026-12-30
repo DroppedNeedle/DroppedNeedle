@@ -98,6 +98,9 @@ crate::sql! {
     /// One row's status.
     pub(super) STATUS_BY_ID = "SELECT id, state, attempts, last_error, not_before_at, created_at, finished_at
                  FROM durable_jobs WHERE id = :id";
+    /// One row's status and payload, scoped to its kind.
+    pub(super) STATUS_AND_PAYLOAD_BY_ID_KIND = "SELECT id, state, attempts, last_error, not_before_at, created_at, finished_at, payload_json
+                 FROM durable_jobs WHERE id = :id AND kind = :kind";
     /// The newest row of a key.
     pub(super) LATEST_BY_KEY = "SELECT id, state, attempts, last_error, not_before_at, created_at, finished_at
                  FROM durable_jobs WHERE kind = :kind AND idempotency_key = :key ORDER BY id DESC LIMIT 1";

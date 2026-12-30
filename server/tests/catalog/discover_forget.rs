@@ -9,8 +9,7 @@
 use std::sync::Arc;
 
 use axum::Router;
-use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::StatusCode;
 use droppedneedle_catalog::discover::cache::{
     self, ForgetCounts, Generation, PageKind, Timing, UserPageCache, Variant,
 };
@@ -19,14 +18,14 @@ use droppedneedle_catalog::discover::record::{self, EVIDENCE_VERSION, Evidence, 
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::Db;
 use droppedneedle_providers::Providers;
-use tower::ServiceExt as _;
 
 use crate::common::Probe;
 use crate::common::auth::AuthRig;
+use crate::discover_common::{
+    DAY, after_commits, call as call_json, discover_deps, discover_routes, insert, keep_facts_of,
+};
 use crate::discover_page::page_script;
-use crate::discover_queue::{after_commits, discover_deps, discover_routes, insert, keep_facts_of};
 
-const DAY: i64 = 86_400_000;
 const FORGET: &str = "/api/v3/discover/history";
 
 /// The tables `server/forget-coverage.txt` lists as `class`.
@@ -172,6 +171,19 @@ fn forgotten_row(table: &str, user: &str, at: i64) -> (String, &'static str) {
             ),
             "built_at",
         ),
+        "catalog_time_mixes" => (
+            format!(
+                "INSERT INTO catalog_time_mixes (id, user_id, slot, day, timezone, built_at, \
+                 name, top_tags, track_count) VALUES \
+                 ('time-mix-{user}', '{user}', 'morning', '2026-11-28', 'UTC', {at}, \
+                 'Morning Mix', '[\"acoustic\"]', 1); \
+                 INSERT INTO catalog_time_mix_tracks (mix_id, position, kind, local_track_id, \
+                 title, artist_name, release_group_mbid) VALUES \
+                 ('time-mix-{user}', 0, 'history', 'track-1', 'Song', 'Someone', \
+                 'eeeeeeee-0000-4000-8000-000000000006');"
+            ),
+            "built_at",
+        ),
         // A pick needs its set; each is written once whichever comes first.
         "catalog_weekly_sets" | "catalog_weekly_set_picks" => (
             format!(
@@ -196,16 +208,7 @@ fn count(db: &Db, sql: &str) -> i64 {
 }
 
 async fn call(app: &Router, method: &str, uri: &str) -> StatusCode {
-    let request = Request::builder()
-        .method(method)
-        .uri(uri)
-        .body(Body::empty())
-        .expect("request builds");
-    app.clone()
-        .oneshot(request)
-        .await
-        .expect("router answers")
-        .status()
+    call_json(app, method, uri, None).await.0
 }
 
 async fn forget(app: &Router) -> StatusCode {
@@ -408,6 +411,7 @@ async fn a_forget_stops_only_that_persons_running_builds() {
     let built_for = Variant {
         source: "official".to_owned(),
         listenbrainz: false,
+        reads_enabled: true,
     };
     let ada = pages.claim("user-1").await.expect("Ada's build");
     let bob = pages.claim("user-2").await.expect("Bob's build");

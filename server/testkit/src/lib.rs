@@ -6,8 +6,6 @@
 //! The `droppedneedle-mocks` binary serves the mock slskd and MusicBrainz
 //! on given addresses, beside the server container in the browser journeys.
 
-#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 pub mod deemix;
 pub mod imports;
 pub mod musicbrainz;

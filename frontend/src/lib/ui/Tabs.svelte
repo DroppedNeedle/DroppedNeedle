@@ -11,7 +11,8 @@
 	stepping down (a file's sections, each a taste); `tab` then draws what a
 	tab holds in place of its label. `scroll` keeps the tabs on one line
 	that scrolls sideways when it is wider than the screen, rather than
-	wrapping.
+	wrapping. `placement="bottom"` renders the panel above the tablist while
+	keeping natural ARIA roving and Tab order.
 -->
 <script lang="ts" module>
 	import type { KitIcon } from './Button.svelte';
@@ -46,6 +47,8 @@
 		tab?: Snippet<[TabItem<T>, boolean]>;
 		/** One line of tabs that scrolls sideways instead of wrapping. */
 		scroll?: boolean;
+		/** Renders the tablist above (`top`, default) or below (`bottom`) the panel. */
+		placement?: 'top' | 'bottom';
 		children: Snippet;
 	}
 
@@ -61,6 +64,7 @@
 		aside,
 		tab: tabContent,
 		scroll = false,
+		placement = 'top',
 		children
 	}: Props = $props();
 
@@ -74,6 +78,19 @@
 	};
 	const tabLooks = { box: 'tab', border: 'tab', caps: 'dn-tab-caps', folder: 'dn-tab-folder' };
 	let row = $state<HTMLDivElement | null>(null);
+	let fadeLeft = $state(false);
+	let fadeRight = $state(false);
+
+	function updateEdgeFade(): void {
+		if (!scroll || !row) {
+			fadeLeft = false;
+			fadeRight = false;
+			return;
+		}
+		const maxScroll = Math.max(0, row.scrollWidth - row.clientWidth);
+		fadeLeft = row.scrollLeft > 2;
+		fadeRight = maxScroll - row.scrollLeft > 2;
+	}
 
 	$effect(() => {
 		// Track selected tab AND tab labels/counts so late-loading counts that
@@ -81,14 +98,24 @@
 		const activeId = tabId(selected);
 		const layoutKey = tabs.map((tab) => `${tab.id}:${tab.label}:${tab.count ?? ''}`).join('|');
 		void layoutKey;
-		if (!scroll || !row) return;
+		if (!scroll || !row) {
+			fadeLeft = false;
+			fadeRight = false;
+			return;
+		}
 
 		const container = row;
 		const reveal = (): void => {
 			const activeEl = container.querySelector<HTMLElement>(`#${CSS.escape(activeId)}`);
-			if (!activeEl) return;
+			if (!activeEl) {
+				updateEdgeFade();
+				return;
+			}
 			const maxScroll = Math.max(0, container.scrollWidth - container.clientWidth);
-			if (maxScroll <= 0) return;
+			if (maxScroll <= 0) {
+				updateEdgeFade();
+				return;
+			}
 			const containerRect = container.getBoundingClientRect();
 			const tabRect = activeEl.getBoundingClientRect();
 			const room = containerRect.width - tabRect.width;
@@ -97,6 +124,7 @@
 					const delta = tabRect.left - containerRect.left;
 					container.scrollLeft = Math.min(maxScroll, Math.max(0, container.scrollLeft + delta));
 				}
+				updateEdgeFade();
 				return;
 			}
 			// Keep at least 48px of the neighbouring tab in view so mouse users can
@@ -110,13 +138,19 @@
 				const delta = containerRect.left + gutter - tabRect.left;
 				container.scrollLeft = Math.max(0, container.scrollLeft - delta);
 			}
+			updateEdgeFade();
 		};
 
 		reveal();
-		if (typeof requestAnimationFrame === 'function') {
-			const frame = requestAnimationFrame(reveal);
-			return () => cancelAnimationFrame(frame);
-		}
+		const observer =
+			typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateEdgeFade) : null;
+		observer?.observe(container);
+		const frame =
+			typeof requestAnimationFrame === 'function' ? requestAnimationFrame(reveal) : null;
+		return () => {
+			observer?.disconnect();
+			if (frame !== null) cancelAnimationFrame(frame);
+		};
 	});
 
 	function move(event: KeyboardEvent): void {
@@ -151,9 +185,12 @@
 		role="tablist"
 		aria-label={label}
 		tabindex="-1"
-		class="{looks[look]} w-fit max-w-full {scroll
+		class="{looks[look]} {!aside && className.includes('w-full') ? '' : 'w-fit'} max-w-full {scroll
 			? 'dn-tabs-scroll flex-nowrap overflow-x-auto'
 			: 'flex-wrap'} {aside ? '' : className}"
+		class:dn-tabs-fade-left={fadeLeft}
+		class:dn-tabs-fade-right={fadeRight}
+		onscroll={scroll ? updateEdgeFade : undefined}
 		onkeydown={move}
 	>
 		{#each tabs as tab, at (tab.id)}
@@ -172,7 +209,10 @@
 							class="h-4 w-4"
 							aria-hidden="true"
 						/>{/if}{tab.label}{#if tab.count != null}&nbsp;<span
-							class="font-mono text-xs tabular-nums opacity-80"
+							class={[
+								'font-mono text-xs tabular-nums',
+								look !== 'folder' && !(look === 'box' && tab.id === selected) && 'text-muted'
+							]}
 						>
 							{tab.count.toLocaleString()}
 						</span>{/if}{/if}
@@ -181,29 +221,67 @@
 	</div>
 {/snippet}
 
-{#if aside}
-	<div class="flex flex-wrap items-center gap-3 {className}">
+{#snippet tabRow()}
+	{#if aside}
+		<div class="flex flex-wrap items-center gap-3 {className}">
+			{@render tablist()}
+			{@render aside()}
+		</div>
+	{:else}
 		{@render tablist()}
-		{@render aside()}
+	{/if}
+{/snippet}
+
+{#snippet tabPanel()}
+	<div
+		role="tabpanel"
+		id={panelId}
+		aria-labelledby={tabId(selected)}
+		tabindex="-1"
+		class={[look === 'folder' ? 'dn-tabs-folder__panel' : '', panelClass]
+			.filter(Boolean)
+			.join(' ') || undefined}
+	>
+		{@render children()}
 	</div>
+{/snippet}
+
+{#if placement === 'bottom'}
+	{@render tabPanel()}
+	{@render tabRow()}
 {:else}
-	{@render tablist()}
+	{@render tabRow()}
+	{@render tabPanel()}
 {/if}
-<div
-	role="tabpanel"
-	id={panelId}
-	aria-labelledby={tabId(selected)}
-	tabindex="-1"
-	class={[look === 'folder' ? 'dn-tabs-folder__panel' : '', panelClass].filter(Boolean).join(' ') ||
-		undefined}
->
-	{@render children()}
-</div>
 
 <style>
 	.dn-tabs-scroll > [role='tab'] {
 		flex-shrink: 0;
 		white-space: nowrap;
+	}
+	.dn-tabs-scroll.dn-tabs-fade-right {
+		mask-image: linear-gradient(to right, black calc(100% - 2rem), transparent);
+		-webkit-mask-image: linear-gradient(to right, black calc(100% - 2rem), transparent);
+	}
+	.dn-tabs-scroll.dn-tabs-fade-left {
+		mask-image: linear-gradient(to left, black calc(100% - 2rem), transparent);
+		-webkit-mask-image: linear-gradient(to left, black calc(100% - 2rem), transparent);
+	}
+	.dn-tabs-scroll.dn-tabs-fade-left.dn-tabs-fade-right {
+		mask-image: linear-gradient(
+			to right,
+			transparent,
+			black 2rem,
+			black calc(100% - 2rem),
+			transparent
+		);
+		-webkit-mask-image: linear-gradient(
+			to right,
+			transparent,
+			black 2rem,
+			black calc(100% - 2rem),
+			transparent
+		);
 	}
 	.dn-tabs-caps {
 		display: flex;
@@ -269,20 +347,27 @@
 		color: var(--dn-paper-content);
 		box-shadow: 0 6px 14px rgb(0 0 0 / 0.35);
 	}
-	:global([data-theme='light']) .dn-tabs-folder {
+	:global(:is([data-theme='light'], [data-theme='midnight'])) .dn-tabs-folder {
 		position: relative;
 		z-index: 1;
 		margin-bottom: -1px;
 	}
-	:global([data-theme='light']) .dn-tabs-folder__panel {
+	:global(:is([data-theme='light'], [data-theme='midnight'])) .dn-tabs-folder__panel {
 		border: 1px solid var(--dn-paper-border);
 		box-shadow: none;
 	}
-	:global([data-theme='light']) .dn-tab-folder {
+	:global(:is([data-theme='light'], [data-theme='midnight'])) .dn-tab-folder {
 		border: 1px solid var(--dn-paper-border);
 	}
-	:global([data-theme='light']) .dn-tab-folder.tab-active {
+	:global(:is([data-theme='light'], [data-theme='midnight'])) .dn-tab-folder.tab-active {
 		border-bottom-color: var(--dn-paper-white);
+	}
+	@media (prefers-contrast: more), (forced-colors: active) {
+		.dn-tabs-scroll.dn-tabs-fade-left,
+		.dn-tabs-scroll.dn-tabs-fade-right {
+			mask-image: none;
+			-webkit-mask-image: none;
+		}
 	}
 	@media (forced-colors: active) {
 		.dn-tab-caps.tab-active {
@@ -293,7 +378,7 @@
 			border: 1px solid CanvasText;
 		}
 		.dn-tab-folder.tab-active,
-		:global([data-theme='light']) .dn-tab-folder.tab-active {
+		:global(:is([data-theme='light'], [data-theme='midnight'])) .dn-tab-folder.tab-active {
 			border-color: Highlight;
 		}
 	}

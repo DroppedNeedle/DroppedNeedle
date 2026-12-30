@@ -11,6 +11,7 @@
 		createCancelRequestMutation
 	} from '$lib/features/requests/queries/RequestMutations.svelte';
 	import Button from '$lib/ui/Button.svelte';
+	import SelectField from '$lib/ui/SelectField.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import RequestsAlert from './RequestsAlert.svelte';
 	import RequestsEmpty from './RequestsEmpty.svelte';
@@ -23,6 +24,12 @@
 	}
 
 	let { requester = $bindable(''), active }: Props = $props();
+
+	const REQUESTER_OPTIONS: { value: HistoryRequester | ''; label: string }[] = [
+		{ value: '', label: 'All requests' },
+		{ value: 'mine', label: 'My requests' },
+		{ value: 'others', label: "Other users' requests" }
+	];
 
 	const activeListQuery = getActiveRequestsQuery(() => active);
 
@@ -100,17 +107,20 @@
 			<RequestsAlert message={activeError} onretry={() => void activeListQuery.refetch()} />
 		{/if}
 
-		{#if authStore.isAdmin && allItems.length}
+		{#if (authStore.isAdmin && allItems.length) || (activeItems.length > 0 && selectedList.length === 0)}
 			<div class="dn-toolbar">
-				<select
-					class="select dn-toolbar__select"
-					aria-label="Filter by requester"
-					bind:value={requester}
-				>
-					<option value="">All requests</option>
-					<option value="mine">My requests</option>
-					<option value="others">Other users' requests</option>
-				</select>
+				{#if authStore.isAdmin && allItems.length}
+					<SelectField
+						bare
+						label="Filter by requester"
+						class="dn-toolbar__select"
+						options={REQUESTER_OPTIONS}
+						bind:value={requester}
+					/>
+				{/if}
+				{#if activeItems.length > 0 && selectedList.length === 0}
+					<Button variant="ghost" size="sm" onclick={toggleAll}>Select all</Button>
+				{/if}
 			</div>
 		{/if}
 
@@ -125,37 +135,34 @@
 				No active downloads. Search for albums and request them to see progress here.
 			</RequestsEmpty>
 		{:else}
-			<div class="rq-select">
-				<label class="rq-select__all">
-					<input
-						type="checkbox"
-						class="checkbox"
-						checked={allSelected}
-						indeterminate={selectedList.length > 0 && !allSelected}
-						onchange={toggleAll}
-						aria-label="Select all"
-					/>
-					<span class="rq-select__count">{selectedList.length} selected</span>
-				</label>
-				<span class="rq-select__rule" aria-hidden="true"></span>
-				<Button
-					variant="outline"
-					size="display-sm"
-					icon={CircleX}
-					disabled={selectedList.length === 0 || batchCancelMutation.isPending}
-					onclick={() => void handleBatchCancel()}
-				>
-					Cancel selected
-				</Button>
-				<Button
-					variant="outline"
-					size="display-sm"
-					disabled={selectedList.length === 0}
-					onclick={() => (selectedKeys = new Set())}
-				>
-					Clear
-				</Button>
-			</div>
+			{#if selectedList.length > 0}
+				<div class="rq-select">
+					<label class="rq-select__all">
+						<input
+							type="checkbox"
+							class="checkbox"
+							checked={allSelected}
+							indeterminate={selectedList.length > 0 && !allSelected}
+							onchange={toggleAll}
+							aria-label="Select all"
+						/>
+						<span class="rq-select__count">{selectedList.length} selected</span>
+					</label>
+					<span class="rq-select__rule" aria-hidden="true"></span>
+					<Button
+						variant="outline"
+						size="display-sm"
+						icon={CircleX}
+						disabled={batchCancelMutation.isPending}
+						onclick={() => void handleBatchCancel()}
+					>
+						Cancel selected
+					</Button>
+					<Button variant="outline" size="display-sm" onclick={() => (selectedKeys = new Set())}>
+						Clear
+					</Button>
+				</div>
+			{/if}
 			<div class="flex flex-col gap-4">
 				{#each activeItems as item, i (itemRequestKey(item))}
 					<div in:fly={{ y: 12, duration: 200, delay: i * 30 }}>

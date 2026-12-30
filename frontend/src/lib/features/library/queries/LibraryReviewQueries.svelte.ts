@@ -27,23 +27,6 @@ export const getLibraryReviewsQuery = (getParams: Getter<LibraryReviewParams>) =
 		};
 	});
 
-/** How many reviews wait on a person; the library panels show the count. */
-export const getPendingReviewCountQuery = () =>
-	createQuery(() => {
-		const params: LibraryReviewParams = { state: 'pending', limit: 1 };
-		return {
-			queryKey: LibraryQueryKeyFactory.reviewCount(params),
-			queryFn: ({ signal }) =>
-				api.v3.GET(
-					v3('/api/v3/library/reviews', {
-						query: reviewsQuery(params, undefined)
-					}),
-					{ signal }
-				),
-			select: (page: LibraryReviewPage) => page.total ?? 0
-		};
-	});
-
 export type LibraryReviewJob = components['schemas']['ReviewJobView'];
 
 const WORKING_JOB = ['queued', 'running'];

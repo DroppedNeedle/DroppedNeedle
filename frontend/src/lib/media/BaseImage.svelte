@@ -3,7 +3,11 @@
 	import { directRemoteImages } from '$lib/features/profile/state/appearance.svelte';
 	import { onDestroy } from 'svelte';
 	import { lazyImage, resetLazyImage, swapEagerImage } from '$lib/media/lazyImage';
-	import { coverPreferenceEpoch, coverRefreshToken } from '$lib/media/coverRefresh.svelte';
+	import {
+		albumCoverRefreshToken,
+		coverPreferenceEpoch,
+		coverRefreshToken
+	} from '$lib/media/coverRefresh.svelte';
 	import { API_SIZES } from '$lib/constants';
 	import { isValidMbid } from '$lib/utils/formatting';
 	import { appendAudioDBSizeSuffix } from '$lib/media/imageSuffix';
@@ -121,19 +125,36 @@
 	let fetchPriority: 'high' | undefined = $derived(priority ? 'high' : undefined);
 	let requestedPixels = $derived(requestSize ?? apiSizes[size]);
 	let hasValidMbid = $derived(isValidMbid(mbid));
+	let resolvedCustomUrl = $derived(customUrl ? getApiUrl(customUrl) : null);
+
+	function extractPreferredAlbumId(url: string | null | undefined): string | null {
+		if (!url) return null;
+		const path = url.split(/[?#]/, 1)[0];
+		const match = /(?:^|\/)api\/v3\/covers\/album\/([^/]+)$/.exec(path);
+		if (!match) return null;
+		try {
+			return decodeURIComponent(match[1]);
+		} catch {
+			return match[1];
+		}
+	}
+
+	let preferredAlbumId = $derived(
+		imageType === 'album' ? extractPreferredAlbumId(resolvedCustomUrl) : null
+	);
 	let refreshToken = $derived(
-		imageType === 'album' && hasValidMbid ? coverRefreshToken(mbid) : null
+		imageType === 'album'
+			? ((preferredAlbumId ? albumCoverRefreshToken(preferredAlbumId) : null) ??
+					(hasValidMbid ? coverRefreshToken(mbid) : null))
+			: null
 	);
 	let preferenceEpoch = $derived(imageType === 'album' ? coverPreferenceEpoch() : 0);
 	let remoteRequestSize = $derived(
 		requestSize === 250 ? 'md' : requestSize === 500 ? 'lg' : requestSize === 1200 ? 'full' : size
 	);
-	let resolvedCustomUrl = $derived(customUrl ? getApiUrl(customUrl) : null);
 
 	function isPreferredAlbumCoverPath(url: string | null | undefined): boolean {
-		if (!url) return false;
-		const path = url.split(/[?#]/, 1)[0];
-		return /(?:^|\/)api\/v3\/covers\/album\/[^/]+$/.test(path);
+		return extractPreferredAlbumId(url) !== null;
 	}
 
 	function isPreferenceAwareCoverPath(url: string | null | undefined): boolean {

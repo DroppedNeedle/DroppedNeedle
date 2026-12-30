@@ -10,10 +10,11 @@ use axum::http::HeaderMap;
 use droppedneedle_media::stream::engine::StreamEngine;
 pub use droppedneedle_media::stream::engine::StreamParams;
 use droppedneedle_media::stream::framing::{
-    DirectSpan, StreamConditions, if_match_satisfied, if_range_matches,
+    DIRECT_CACHE_CONTROL, DirectSpan, StreamConditions, if_match_satisfied, if_none_match_matches,
+    if_range_matches,
 };
 
-use super::error::{GENERIC, NOT_AUTHORIZED, SubsonicError};
+use super::error::{GENERIC, NOT_AUTHORIZED, ServerFault, SubsonicError};
 use crate::audio::GatewayAudio;
 pub use crate::body::AudioBody;
 
@@ -129,20 +130,25 @@ pub(crate) fn placeholder_pick(seed: &str) -> Option<(usize, usize, u32)> {
     Some((from, to, angle))
 }
 
-/// The two colours and the CSS gradient angle for a seed.
-fn placeholder_look(seed: &str) -> ([u8; 3], [u8; 3], u32) {
-    placeholder_pick(seed).map_or(PLACEHOLDER_NEUTRAL, |(from, to, angle)| {
-        (PLACEHOLDER_PALETTE[from], PLACEHOLDER_PALETTE[to], angle)
-    })
+/// Finite number of distinct placeholder gradient outputs: 1 neutral + 7 * 6 * 4.
+const PLACEHOLDER_SLOTS: usize =
+    1 + PLACEHOLDER_PALETTE.len() * (PLACEHOLDER_PALETTE.len() - 1) * PLACEHOLDER_ANGLES.len();
+
+/// Bijection from [`placeholder_pick`] onto `0..PLACEHOLDER_SLOTS`.
+fn placeholder_slot(pick: Option<(usize, usize, u32)>) -> usize {
+    let Some((from, to, angle)) = pick else {
+        return 0;
+    };
+    let count = PLACEHOLDER_PALETTE.len();
+    let to_offset = (to + count - from - 1) % count;
+    let angle_idx = PLACEHOLDER_ANGLES
+        .iter()
+        .position(|&candidate| candidate == angle)
+        .unwrap_or(0);
+    1 + (from * (count - 1) + to_offset) * PLACEHOLDER_ANGLES.len() + angle_idx
 }
 
-/// Placeholder cover for an item with no picture, as WebP (many phone apps
-/// cannot draw SVG): a two-colour diagonal gradient worked out from the
-/// seed (the item's MusicBrainz id, or its name), drawn like CSS
-/// `linear-gradient(<angle>deg, from, to)` so it matches the web UI.
-/// `None` only if encoding fails, which is logged.
-pub fn placeholder_cover(seed: &str) -> Option<Vec<u8>> {
-    let (from, to, angle) = placeholder_look(seed);
+fn render_placeholder_webp(from: [u8; 3], to: [u8; 3], angle: u32) -> Option<Vec<u8>> {
     let side = PLACEHOLDER_SIDE as f32;
     let (sin, cos) = (angle as f32).to_radians().sin_cos();
     // CSS angles point up at 0 and turn clockwise; image rows run down.
@@ -161,6 +167,35 @@ pub fn placeholder_cover(seed: &str) -> Option<Vec<u8>> {
         return None;
     }
     Some(bytes.into_inner())
+}
+
+/// Shared memoized placeholder cover bytes for `seed` (at most 169 distinct
+/// WebP images cached lazily, ~250 KB worst-case ceiling).
+pub fn placeholder_cover_shared(seed: &str) -> Option<std::sync::Arc<[u8]>> {
+    use std::sync::{Arc, OnceLock};
+
+    static CACHE: OnceLock<[OnceLock<Arc<[u8]>>; PLACEHOLDER_SLOTS]> = OnceLock::new();
+    let pick = placeholder_pick(seed);
+    let table = CACHE.get_or_init(|| std::array::from_fn(|_| OnceLock::new()));
+    let slot = &table[placeholder_slot(pick)];
+    if let Some(cached) = slot.get() {
+        return Some(Arc::clone(cached));
+    }
+    let (from, to, angle) = pick.map_or(PLACEHOLDER_NEUTRAL, |(from, to, angle)| {
+        (PLACEHOLDER_PALETTE[from], PLACEHOLDER_PALETTE[to], angle)
+    });
+    let encoded: Arc<[u8]> = Arc::from(render_placeholder_webp(from, to, angle)?);
+    let _ = slot.set(Arc::clone(&encoded));
+    Some(slot.get().map_or(encoded, Arc::clone))
+}
+
+/// Placeholder cover for an item with no picture, as WebP (many phone apps
+/// cannot draw SVG): a two-colour diagonal gradient worked out from the
+/// seed (the item's MusicBrainz id, or its name), drawn like CSS
+/// `linear-gradient(<angle>deg, from, to)` so it matches the web UI.
+/// `None` only if encoding fails, which is logged.
+pub fn placeholder_cover(seed: &str) -> Option<Vec<u8>> {
+    placeholder_cover_shared(seed).map(|bytes| bytes.to_vec())
 }
 
 /// Facts about an original the backend opened.
@@ -221,8 +256,6 @@ impl OpenedAudio {
 pub struct TranscodedAudio {
     /// Content type of the output.
     pub content_type: String,
-    /// Estimated length, when the request asked for one.
-    pub estimated_len: Option<u64>,
     /// The output as ffmpeg produces it; empty for HEAD.
     pub body: AudioBody,
 }
@@ -242,12 +275,15 @@ enum BackendFailure {
     Failed,
     /// Playback refused (code 50).
     Forbidden,
+    /// Database busy or closing (503 + `Retry-After: 1`).
+    Busy,
     /// A full concurrency pool (429 + `Retry-After: 1`).
     Full,
 }
 
 /// Backend failure: a plain storage failure (surfaced as code 0), a
-/// refusal (code 50), or a full concurrency pool (429 + `Retry-After: 1`).
+/// refusal (code 50), a transient DB busy (503 + `Retry-After: 1`), or a full
+/// concurrency pool (429 + `Retry-After: 1`).
 #[derive(Debug, Clone)]
 pub struct BackendError {
     message: String,
@@ -268,6 +304,14 @@ impl BackendError {
         Self {
             message: message.into(),
             failure: BackendFailure::Forbidden,
+        }
+    }
+
+    /// Transient database busy or closing. The cause reaches the log only.
+    pub fn busy(cause: impl Into<String>) -> Self {
+        Self {
+            message: cause.into(),
+            failure: BackendFailure::Busy,
         }
     }
 
@@ -295,6 +339,11 @@ impl std::error::Error for BackendError {}
 pub enum ServeError {
     /// Protocol error (70, 0, ...).
     Subsonic(SubsonicError),
+    /// `If-None-Match` matched the current direct representation (304).
+    NotModified {
+        /// Current strong entity-tag to echo on the 304 response.
+        etag: Option<String>,
+    },
     /// `If-Match` precondition failed (412).
     PreconditionFailed,
     /// Unsatisfiable range over a file of this size.
@@ -313,6 +362,9 @@ impl From<BackendError> for ServeError {
     fn from(err: BackendError) -> Self {
         match err.failure {
             BackendFailure::Full => ServeError::CapacityFull,
+            BackendFailure::Busy => {
+                ServeError::Subsonic(SubsonicError::server_fault(ServerFault::Busy(err.message)))
+            }
             BackendFailure::Forbidden => {
                 ServeError::Subsonic(SubsonicError::new(NOT_AUTHORIZED, err.message))
             }
@@ -348,6 +400,7 @@ pub async fn serve<E: StreamEngine + 'static>(
         StreamConditions {
             range: range_header,
             if_match: None,
+            if_none_match: None,
             if_range: None,
         },
         head_only,
@@ -356,7 +409,8 @@ pub async fn serve<E: StreamEngine + 'static>(
     .await
 }
 
-/// [`serve`] with `Range`, `If-Match`, and `If-Range` conditional headers.
+/// [`serve`] with `Range`, `If-Match`, `If-None-Match`, and `If-Range`
+/// conditional headers.
 pub async fn serve_conditional<E: StreamEngine + 'static>(
     backend: &GatewayAudio<E>,
     file_id: &str,
@@ -365,8 +419,12 @@ pub async fn serve_conditional<E: StreamEngine + 'static>(
     head_only: bool,
     content_disposition: Option<String>,
 ) -> Result<ServedAudio, ServeError> {
+    let range_hint = droppedneedle_media::stream::ranged::sanitize_range_hint(
+        conditions.range,
+        conditions.if_range,
+    );
     let played = backend
-        .play_subsonic(file_id, params, head_only)
+        .play_subsonic(file_id, params, range_hint, head_only)
         .await?
         .ok_or_else(|| SubsonicError::code_only(super::error::NOT_FOUND))?;
     let mut headers = Vec::new();
@@ -378,9 +436,6 @@ pub async fn serve_conditional<E: StreamEngine + 'static>(
             }
             headers.push(("Accept-Ranges".to_owned(), "none".to_owned()));
             headers.push(("Cache-Control".to_owned(), "no-store".to_owned()));
-            if let Some(len) = transcoded.estimated_len {
-                headers.push(("Content-Length".to_owned(), len.to_string()));
-            }
             return Ok(ServedAudio {
                 status: 200,
                 content_type: transcoded.content_type,
@@ -391,6 +446,16 @@ pub async fn serve_conditional<E: StreamEngine + 'static>(
     };
     if !if_match_satisfied(conditions.if_match.as_deref(), opened.facts.etag.as_deref()) {
         return Err(ServeError::PreconditionFailed);
+    }
+    if conditions.range.is_none()
+        && if_none_match_matches(
+            conditions.if_none_match.as_deref(),
+            opened.facts.etag.as_deref(),
+        )
+    {
+        return Err(ServeError::NotModified {
+            etag: opened.facts.etag,
+        });
     }
     let effective_range = if if_range_matches(conditions.if_range, opened.facts.etag.as_deref()) {
         conditions.range
@@ -405,6 +470,7 @@ pub async fn serve_conditional<E: StreamEngine + 'static>(
     headers.extend(framing.iter().filter_map(|(name, value)| {
         Some((name.as_str().to_owned(), value.to_str().ok()?.to_owned()))
     }));
+    headers.push(("Cache-Control".to_owned(), DIRECT_CACHE_CONTROL.to_owned()));
     if let Some(etag) = &opened.facts.etag {
         headers.push(("etag".to_owned(), etag.clone()));
     }
@@ -412,7 +478,6 @@ pub async fn serve_conditional<E: StreamEngine + 'static>(
         headers.push(("Content-Disposition".to_owned(), disposition));
     }
     let body = if head_only {
-        headers.push(("Content-Type".to_owned(), content_type.clone()));
         AudioBody::empty()
     } else {
         opened.read(span.start, span.len)
@@ -423,4 +488,48 @@ pub async fn serve_conditional<E: StreamEngine + 'static>(
         headers,
         body,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+    use std::sync::Arc;
+
+    #[test]
+    fn placeholder_cover_memoizes_all_169_slots_deterministically() {
+        let mut seen = HashSet::new();
+        assert_eq!(placeholder_slot(None), 0);
+        seen.insert(0);
+        for from in 0..PLACEHOLDER_PALETTE.len() {
+            for to in 0..PLACEHOLDER_PALETTE.len() {
+                if to == from {
+                    continue;
+                }
+                for &angle in &PLACEHOLDER_ANGLES {
+                    let slot = placeholder_slot(Some((from, to, angle)));
+                    assert!(
+                        (1..PLACEHOLDER_SLOTS).contains(&slot),
+                        "slot {slot} out of range for ({from}, {to}, {angle})"
+                    );
+                    assert!(
+                        seen.insert(slot),
+                        "duplicate slot {slot} for ({from}, {to}, {angle})"
+                    );
+                }
+            }
+        }
+        assert_eq!(seen.len(), 169);
+
+        let first = placeholder_cover_shared("Portishead").unwrap();
+        let second = placeholder_cover_shared("portishead").unwrap();
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "repeated calls for the same slot must return the memoized Arc<[u8]>"
+        );
+        let neutral_a = placeholder_cover_shared("").unwrap();
+        let neutral_b = placeholder_cover_shared("   ").unwrap();
+        assert!(Arc::ptr_eq(&neutral_a, &neutral_b));
+        assert!(!first.is_empty());
+    }
 }

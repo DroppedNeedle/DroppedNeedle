@@ -17,21 +17,29 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
+use super::bulk_job::{BulkEntryResult, BulkJobState, BulkJobStatus};
 use super::service::{
-    Acted, BulkAction, HeldError, HeldService, imports_in_bulk, is_retry, rechecks,
-    retries_by_itself,
+    Acted, BULK_ACTION_LIMIT, BULK_SYNC_IMPORT_LIMIT, BulkAction, HeldError, HeldService,
+    ResolvedMatchTarget, imports_in_bulk, is_retry, rechecks, retries_by_itself,
 };
 use super::store::{Entry, EntryOrigin, EntryState, HeldFile, HeldRoot};
+use super::types::HeldForensicSummary;
 use crate::downloads::queue_rows::Viewer;
 use crate::reason::{Reason, ReasonKind};
 use crate::requests::error::RequestsError;
 use droppedneedle_auth::{Curator, Principal, User};
+use droppedneedle_catalog::local::view::LibraryView;
 use droppedneedle_kernel::beneath::RootLinks;
-use droppedneedle_kernel::error::ApiError;
+use droppedneedle_kernel::error::{ApiError, Unavailable};
 use droppedneedle_kernel::extract::{ValidJson, ValidQuery};
 use droppedneedle_kernel::mount::{Routes, routes};
+use droppedneedle_kernel::page::{Page, PageRequest};
+use droppedneedle_library::http::loudness::SpectrogramQuery;
+use droppedneedle_library::tags::forensics::spectrogram::{
+    DEFAULT_SPECTROGRAM_HEIGHT, DEFAULT_SPECTROGRAM_WIDTH, SpectrogramView,
+};
 use droppedneedle_media::stream::engine::content_type_for_extension;
-use droppedneedle_media::stream::framing::{DirectSpan, file_range, range_header};
+use droppedneedle_media::stream::framing::{DirectSpan, open_file_range, range_header};
 use droppedneedle_media::stream::local_files::LocatedFile;
 
 /// What a person can do with one held file, besides listening and
@@ -47,8 +55,9 @@ pub enum HeldFileAction {
     /// Make this lower-quality version your copy; yours goes to the
     /// recycle bin.
     UseThisVersion,
-    /// Replace your copy, which is as good or better, with this file;
-    /// yours goes to the recycle bin.
+    /// Replace your copy, which is as good or better or which AcoustID
+    /// could not confirm is this song, with this file; yours goes to the
+    /// recycle bin.
     UseThisFile,
     /// Ask AcoustID again.
     Recheck,
@@ -57,14 +66,27 @@ pub enum HeldFileAction {
 }
 
 /// The actions one held file offers. A file paired with no track offers
-/// no import: picking the album (Match) is the way forward. Import, Retry
-/// and "Use this file" are offered exactly for the files bulk Import takes.
-fn actions_for(file: &HeldFile) -> Vec<HeldFileAction> {
+/// no import unless its entry retries as a local-only album: picking the
+/// album (Match) is the way forward. Bulk Import takes the files offering
+/// Import or Retry, and those no better than yours; a paired file AcoustID
+/// could not confirm offers "Use this file" for its own press instead.
+fn actions_for(entry: &Entry, file: &HeldFile) -> Vec<HeldFileAction> {
     let mut actions = Vec::new();
     match file.reason {
         Reason::AlbumVersionOnly => actions.push(HeldFileAction::GetFromAlbum),
         Reason::VersionLowerQuality => actions.push(HeldFileAction::UseThisVersion),
-        _ if !imports_in_bulk(file) => {}
+        // Forensic and DR holds are excluded from bulk Import, while paired
+        // files still offer explicit per-file override buttons.
+        Reason::LowerDynamicRange if file.is_paired() => {
+            actions.push(HeldFileAction::UseThisFile);
+        }
+        Reason::SuspectTranscode | Reason::Corrupt if file.is_paired() => {
+            actions.push(HeldFileAction::Import);
+        }
+        Reason::FingerprintUnconfirmed if file.is_paired() => {
+            actions.push(HeldFileAction::UseThisFile);
+        }
+        _ if !imports_in_bulk(entry, file) => {}
         Reason::NoBetterThanYours => actions.push(HeldFileAction::UseThisFile),
         reason if is_retry(reason) => actions.push(HeldFileAction::Retry),
         _ => actions.push(HeldFileAction::Import),
@@ -94,6 +116,8 @@ pub struct HeldFileResponse {
     pub id: i64,
     /// Its name (and folder) as it came.
     pub original_name: String,
+    /// Clean name for display (strips top-level upload staging prefixes only).
+    pub display_name: String,
     pub release_mbid: Option<String>,
     pub release_track_mbid: Option<String>,
     pub recording_mbid: Option<String>,
@@ -114,6 +138,19 @@ pub struct HeldFileResponse {
     pub evidence_title: Option<String>,
     pub evidence_artist: Option<String>,
     pub evidence_score: Option<f64>,
+    /// Incoming file dynamic range score (DR14), when captured by the landing guard.
+    pub forensic_dr_score: Option<f64>,
+    /// Existing library copy dynamic range score (DR14), when captured by the landing guard.
+    pub forensic_existing_dr_score: Option<f64>,
+    /// Detected spectral cutoff frequency in Hz, when flagged as a suspect transcode.
+    pub forensic_cutoff_hz: Option<i64>,
+    /// Spectral transcode detector confidence in `[0.0, 1.0]`.
+    pub forensic_confidence: Option<f64>,
+    /// True when FLAC STREAMINFO MD5 verification failed on this file.
+    pub forensic_md5_mismatch: Option<bool>,
+    /// Quantized 68-band 85th-percentile measured frequency profile (`-120..=0 dBFS` -> `0..=255`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forensic_spectral_profile: Option<Vec<u8>>,
     /// `soulseek`, `usenet`, `plugin:<key>`, `upload` or `import_folder`.
     pub source: String,
     pub source_task_id: Option<String>,
@@ -132,13 +169,24 @@ pub struct HeldFileResponse {
     pub created_at: i64,
 }
 
-impl From<HeldFile> for HeldFileResponse {
-    fn from(file: HeldFile) -> Self {
+impl HeldFileResponse {
+    fn from_file(file: HeldFile, actions: Vec<HeldFileAction>) -> Self {
         let reason_text = reason_text(&file);
+        let display_name = file.display_name();
+        let reason_detail = if file.reason.kind() == ReasonKind::Library
+            && !matches!(
+                file.reason,
+                Reason::TargetOccupied | Reason::TagsUnsupported
+            ) {
+            None
+        } else {
+            file.reason_detail
+        };
         Self {
-            actions: actions_for(&file),
+            actions,
             id: file.id,
             original_name: file.original_name,
+            display_name,
             release_mbid: file.pairing.release_mbid,
             release_track_mbid: file.pairing.release_track_mbid,
             recording_mbid: file.pairing.recording_mbid,
@@ -154,13 +202,19 @@ impl From<HeldFile> for HeldFileResponse {
             evidence_title: file.evidence_title,
             evidence_artist: file.evidence_artist,
             evidence_score: file.evidence_score,
+            forensic_dr_score: file.forensics.dr_score,
+            forensic_existing_dr_score: file.forensics.existing_dr_score,
+            forensic_cutoff_hz: file.forensics.cutoff_hz,
+            forensic_confidence: file.forensics.confidence,
+            forensic_md5_mismatch: file.forensics.md5_mismatch,
+            forensic_spectral_profile: file.forensics.spectral_profile,
             source: file.source,
             source_task_id: file.source_task_id,
             reason: file.reason,
             reason_text,
             reason_action: file.reason.action().to_owned(),
             reason_kind: file.reason.kind(),
-            reason_detail: file.reason_detail,
+            reason_detail,
             created_at: file.created_at,
         }
     }
@@ -170,6 +224,11 @@ impl From<HeldFile> for HeldFileResponse {
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct HeldEntryResponse {
     pub id: i64,
+    /// The account that owns the held files; `None` for import-folder work.
+    pub user_id: Option<String>,
+    /// The owner's display name as other users see it; `None` for
+    /// import-folder work.
+    pub user_name: Option<String>,
     pub origin: EntryOrigin,
     /// `held` while it waits, `placing` while an action runs on it.
     pub state: EntryState,
@@ -192,16 +251,47 @@ pub struct HeldEntryResponse {
     /// The library album whose match a person should check before the
     /// better copy held here can go in: its "Check this album" target.
     pub check_album_id: Option<String>,
+    /// True when this entry came from a drop upload's loose-tracks unit.
+    pub is_loose_unit: bool,
+    /// True when at least one file in this entry is eligible for bulk Import
+    /// (matches `imports_in_bulk`; forensic/DR holds and files AcoustID could
+    /// not confirm require explicit review).
+    pub bulk_importable: bool,
+    /// Album-level forensic rollup across the entry's files, when any file
+    /// carries forensic/DR holds or evidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forensic_summary: Option<HeldForensicSummary>,
     pub files: Vec<HeldFileResponse>,
 }
 
 impl From<Entry> for HeldEntryResponse {
     fn from(entry: Entry) -> Self {
-        let retries = entry.files.iter().any(retries_by_itself);
+        let retries = entry
+            .files
+            .iter()
+            .any(|file| retries_by_itself(&entry, file));
+        let bulk_importable = entry.files.iter().any(|file| imports_in_bulk(&entry, file));
+        let forensic_summary = HeldForensicSummary::from_files(&entry.files);
+        let actions: Vec<Vec<HeldFileAction>> = entry
+            .files
+            .iter()
+            .map(|file| actions_for(&entry, file))
+            .collect();
+        let files = entry
+            .files
+            .into_iter()
+            .zip(actions)
+            .map(|(file, actions)| HeldFileResponse::from_file(file, actions))
+            .collect();
         Self {
             next_retry_at: entry.retry_at.filter(|_| retries),
             check_album_id: None,
+            is_loose_unit: entry.is_loose_unit,
+            bulk_importable,
+            forensic_summary,
             id: entry.id,
+            user_id: entry.user_id,
+            user_name: entry.user_name,
             origin: entry.origin,
             state: entry.state,
             release_group_mbid: entry.release_group_mbid,
@@ -211,18 +301,12 @@ impl From<Entry> for HeldEntryResponse {
             album_title: entry.album_title,
             created_at: entry.created_at,
             expires_at: entry.expires_at,
-            files: entry.files.into_iter().map(Into::into).collect(),
+            files,
         }
     }
 }
 
-/// Entries waiting for a decision, newest first.
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct HeldListResponse {
-    pub entries: Vec<HeldEntryResponse>,
-}
-
-/// Held list filter.
+/// Held list filter and cursor paging.
 #[derive(Debug, Clone, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct HeldListQuery {
@@ -233,7 +317,14 @@ pub struct HeldListQuery {
     /// Admins: every user's entries.
     #[serde(default)]
     pub all: bool,
+    /// The previous page's `next_cursor`.
+    pub cursor: Option<String>,
+    /// Entries per page, 1 to 200 (default 50); more is read as 200.
+    pub limit: Option<u32>,
 }
+
+const HELD_PAGE_DEFAULT: usize = 50;
+const HELD_PAGE_MAX: usize = 200;
 
 /// The files an action takes; every held file of the entry when left out.
 #[derive(Debug, Clone, Default, Deserialize, ToSchema)]
@@ -258,14 +349,23 @@ pub struct HeldRecheckAllRequest {
 }
 
 /// What a bulk action does to each entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum HeldBulkAction {
-    /// Import the files offering Import, Retry or "Use this file"; the rest
-    /// stay held.
+    /// Import the files offering Import or Retry, and those no better than
+    /// yours; the rest stay held.
     Import,
     /// Delete every held file.
     Discard,
+}
+
+impl From<BulkAction> for HeldBulkAction {
+    fn from(action: BulkAction) -> Self {
+        match action {
+            BulkAction::Import => Self::Import,
+            BulkAction::Discard => Self::Discard,
+        }
+    }
 }
 
 /// Bulk import or discard: these entries, at most 25.
@@ -296,10 +396,135 @@ pub struct HeldBulkItem {
     pub message: Option<String>,
 }
 
-/// A bulk action's results, in the order asked.
+impl HeldBulkItem {
+    fn from_outcome(entry_id: i64, outcome: Result<Acted, String>) -> Self {
+        match outcome {
+            Ok(acted) => Self {
+                entry_id,
+                status: HeldBulkStatus::Done,
+                done: Some(acted.into()),
+                message: None,
+            },
+            Err(message) => Self {
+                entry_id,
+                status: HeldBulkStatus::Failed,
+                done: None,
+                message: Some(message),
+            },
+        }
+    }
+}
+
+impl From<BulkEntryResult> for HeldBulkItem {
+    fn from(item: BulkEntryResult) -> Self {
+        Self::from_outcome(item.entry_id, item.outcome)
+    }
+}
+
+/// A bulk action's results, in the order asked, or queued job details when
+/// handled asynchronously on the job queue.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct HeldBulkResponse {
     pub results: Vec<HeldBulkItem>,
+    /// Durable job id when queued asynchronously (`202 Accepted`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
+    /// Number of entries queued when handled asynchronously (`202 Accepted`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued: Option<usize>,
+}
+
+/// Lifecycle state of an asynchronous bulk held job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HeldBulkJobState {
+    Queued,
+    Running,
+    Done,
+    Failed,
+}
+
+impl From<BulkJobState> for HeldBulkJobState {
+    fn from(state: BulkJobState) -> Self {
+        match state {
+            BulkJobState::Queued => Self::Queued,
+            BulkJobState::Running => Self::Running,
+            BulkJobState::Done => Self::Done,
+            BulkJobState::Failed => Self::Failed,
+        }
+    }
+}
+
+/// Live status and per-entry outcomes for an asynchronous bulk held job.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct HeldBulkJobStatusResponse {
+    pub job_id: String,
+    pub action: HeldBulkAction,
+    pub state: HeldBulkJobState,
+    pub processed: usize,
+    pub total: usize,
+    pub results: Vec<HeldBulkItem>,
+    /// Fixed user-safe sentence when `state == failed`.
+    pub message: Option<String>,
+}
+
+impl From<BulkJobStatus> for HeldBulkJobStatusResponse {
+    fn from(status: BulkJobStatus) -> Self {
+        Self {
+            job_id: status.job_id.to_string(),
+            action: status.action.into(),
+            state: status.state.into(),
+            processed: status.processed,
+            total: status.total,
+            results: status.results.into_iter().map(HeldBulkItem::from).collect(),
+            message: status.message,
+        }
+    }
+}
+
+/// Query parameters for `GET /api/v3/held/resolve-mbid`.
+#[derive(Debug, Clone, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct HeldResolveMbidQuery {
+    /// A MusicBrainz release/release-group URL or raw UUID.
+    pub input: String,
+}
+
+/// Resolved MusicBrainz release or release-group target for instant Match picking.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct HeldMatchResolveResponse {
+    pub release_group_mbid: String,
+    pub release_mbid: Option<String>,
+    pub title: String,
+    pub artist: Option<String>,
+    pub year: Option<i32>,
+    pub album_type: Option<String>,
+    pub disambiguation: Option<String>,
+    /// Distinct audio track counts across editions of this release group (sorted ascending).
+    pub track_counts: Vec<u32>,
+    /// Exact audio track count when resolved from a specific MusicBrainz release.
+    pub matched_release_track_count: Option<u32>,
+    /// Unique media formats reported across editions.
+    pub formats: Vec<String>,
+    pub in_library: bool,
+}
+
+impl From<ResolvedMatchTarget> for HeldMatchResolveResponse {
+    fn from(target: ResolvedMatchTarget) -> Self {
+        Self {
+            release_group_mbid: target.release_group_mbid,
+            release_mbid: target.release_mbid,
+            title: target.title,
+            artist: target.artist,
+            year: target.year,
+            album_type: target.album_type,
+            disambiguation: target.disambiguation,
+            track_counts: target.track_counts,
+            matched_release_track_count: target.matched_release_track_count,
+            formats: target.formats,
+            in_library: target.in_library,
+        }
+    }
 }
 
 /// What an action did.
@@ -371,30 +596,49 @@ fn viewer(principal: &Principal) -> Viewer {
 
 impl From<HeldError> for ApiError {
     fn from(error: HeldError) -> Self {
-        ApiError::from(match error {
-            HeldError::NotFound(_) => RequestsError::NotFound,
-            HeldError::Refused(message) => RequestsError::Conflict { message },
-            error @ HeldError::InUse => RequestsError::Conflict {
-                message: error.to_string(),
-            },
-            HeldError::Invalid(message) => RequestsError::InvalidInput { message },
-            HeldError::Busy(operation) => RequestsError::Busy { operation },
-            HeldError::Unavailable(cause) => RequestsError::internal(&cause),
-        })
+        match error {
+            HeldError::ProviderUnavailable(cause) => ApiError::unavailable(
+                Unavailable::Provider {
+                    provider: "musicbrainz",
+                    retry_after: None,
+                },
+                cause,
+            ),
+            HeldError::Busy(operation) => ApiError::unavailable(
+                Unavailable::ServerBusy,
+                format_args!("held operation busy: {operation}"),
+            ),
+            other => ApiError::from(match other {
+                HeldError::NotFound(_) => RequestsError::NotFound,
+                HeldError::Refused(message) => RequestsError::Conflict { message },
+                error @ HeldError::InUse => RequestsError::Conflict {
+                    message: error.to_string(),
+                },
+                HeldError::Invalid(message) => RequestsError::InvalidInput { message },
+                HeldError::Unavailable(cause) => RequestsError::internal(&cause),
+                HeldError::ProviderUnavailable(_) | HeldError::Busy(_) => unreachable!(),
+            }),
+        }
     }
 }
 
 /// Runs a held action to its end and waits for it. An action claims its
 /// entry and gives it back when done, so it runs detached: a request that
 /// goes away mid-way (a closed tab, a proxy timeout) cannot leave the entry
-/// claimed.
+/// claimed, while `held` tracks it so graceful shutdown drains it before
+/// SQLite closes.
 async fn run_to_end<T: Send + 'static>(
+    held: &Arc<HeldService>,
     action: impl Future<Output = Result<T, HeldError>> + Send + 'static,
 ) -> Result<T, ApiError> {
-    tokio::spawn(action)
-        .await
-        .map_err(|error| HeldError::Unavailable(format!("held action did not finish: {error}")))?
-        .map_err(ApiError::from)
+    let guard = held.begin_action().map_err(ApiError::from)?;
+    tokio::spawn(async move {
+        let _guard = guard;
+        action.await
+    })
+    .await
+    .map_err(|error| HeldError::Unavailable(format!("held action did not finish: {error}")))?
+    .map_err(ApiError::from)
 }
 
 /// Ids arrive as path text; a non-number is simply not found.
@@ -410,40 +654,47 @@ fn id_of(text: &str) -> Result<i64, ApiError> {
     tag = "held",
     path = "/api/v3/held",
     params(HeldListQuery),
-    responses((status = 200, body = HeldListResponse))
+    responses((status = 200, body = Page<HeldEntryResponse>))
 )]
 pub async fn list_handler(
     State(service): State<Arc<HeldService>>,
     User(principal): User,
     ValidQuery(query): ValidQuery<HeldListQuery>,
-) -> Result<Json<HeldListResponse>, ApiError> {
-    let entries = service
-        .list(
+) -> Result<Json<Page<HeldEntryResponse>>, ApiError> {
+    let paging = PageRequest::<(i64, i64)>::read(
+        query.limit,
+        query.cursor.as_deref(),
+        HELD_PAGE_DEFAULT,
+        HELD_PAGE_MAX,
+    )?;
+    let (entries, total) = service
+        .list_page(
             &viewer(&principal),
             query.release_group_mbid.filter(|mbid| !mbid.is_empty()),
             query.task_id.filter(|id| !id.is_empty()),
             query.all,
+            paging.after,
+            paging.limit.saturating_add(1),
         )
         .await?;
-    let mut check = service.albums_to_check(&entries).await;
-    Ok(Json(HeldListResponse {
-        entries: entries
-            .into_iter()
-            .map(|entry| {
-                let album = check.remove(&entry.id);
-                HeldEntryResponse {
-                    check_album_id: album,
-                    ..entry.into()
-                }
-            })
-            .collect(),
-    }))
+    let page =
+        Page::cut(entries, paging.limit, |entry| (entry.created_at, entry.id)).with_total(total);
+    let mut check = service.albums_to_check(&page.items).await;
+    Ok(Json(page.map(|entry| {
+        let album = check.remove(&entry.id);
+        HeldEntryResponse {
+            check_album_id: album,
+            ..entry.into()
+        }
+    })))
 }
 
 /// Import an entry's held files (all, or those named), skipping the check
 /// that held each. A file no better than your copy stays held until "Use
-/// this file"; a lower-quality version replaces yours only by "Use this
-/// version", and yours goes to the recycle bin.
+/// this file"; a file that would replace a copy needs AcoustID to confirm
+/// its recording unless "Use this file" is pressed for it; a lower-quality
+/// version replaces yours only by "Use this version", and yours goes to the
+/// recycle bin.
 /// `POST /api/v3/held/{entry_id}/import`.
 #[utoipa::path(
     post,
@@ -460,7 +711,8 @@ pub async fn import_handler(
     ValidJson(body): ValidJson<HeldFilesRequest>,
 ) -> Result<Json<HeldActionResponse>, ApiError> {
     let entry_id = id_of(&entry_id)?;
-    let acted = run_to_end(async move {
+    let held = Arc::clone(&service);
+    let acted = run_to_end(&held, async move {
         service
             .import(
                 &viewer(&principal),
@@ -496,7 +748,8 @@ pub async fn match_handler(
     };
     let entry_id = id_of(&entry_id)?;
     let actor = curator.user_id().to_owned();
-    let acted = run_to_end(async move {
+    let held = Arc::clone(&service);
+    let acted = run_to_end(&held, async move {
         service
             .match_album(
                 &viewer,
@@ -529,7 +782,8 @@ pub async fn recheck_handler(
     ValidJson(body): ValidJson<HeldFilesRequest>,
 ) -> Result<Json<HeldActionResponse>, ApiError> {
     let entry_id = id_of(&entry_id)?;
-    let acted = run_to_end(async move {
+    let held = Arc::clone(&service);
+    let acted = run_to_end(&held, async move {
         service
             .recheck(
                 &viewer(&principal),
@@ -557,7 +811,8 @@ pub async fn recheck_all_handler(
     User(principal): User,
     ValidJson(body): ValidJson<HeldRecheckAllRequest>,
 ) -> Result<Json<HeldRecheckAllResponse>, ApiError> {
-    let results = run_to_end(async move {
+    let held = Arc::clone(&service);
+    let results = run_to_end(&held, async move {
         service
             .recheck_bulk(&viewer(&principal), body.entry_ids, principal.user_id())
             .await
@@ -584,54 +839,110 @@ pub async fn recheck_all_handler(
 }
 
 /// Import or discard many entries (at most 25 a call). Import takes only
-/// the files offering Import, Retry or "Use this file".
+/// the files offering Import or Retry, and those no better than yours.
+/// Batches of 6 to 25 imports queue onto the durable job queue and return
+/// `202 Accepted`.
 /// `POST /api/v3/held/bulk`.
 #[utoipa::path(
     post,
     tag = "held",
     path = "/api/v3/held/bulk",
     request_body = HeldBulkRequest,
-    responses((status = 200, body = HeldBulkResponse))
+    responses(
+        (status = 200, description = "Handled synchronously", body = HeldBulkResponse),
+        (status = 202, description = "Queued for background bulk import", body = HeldBulkResponse),
+    )
 )]
 pub async fn bulk_handler(
     State(service): State<Arc<HeldService>>,
     User(principal): User,
     ValidJson(body): ValidJson<HeldBulkRequest>,
-) -> Result<Json<HeldBulkResponse>, ApiError> {
+) -> Result<(StatusCode, Json<HeldBulkResponse>), ApiError> {
+    if body.entry_ids.is_empty() || body.entry_ids.len() > BULK_ACTION_LIMIT {
+        return Err(ApiError::from(HeldError::Invalid(format!(
+            "Pick between 1 and {BULK_ACTION_LIMIT} entries."
+        ))));
+    }
+    let mut seen = std::collections::HashSet::new();
+    let deduped: Vec<i64> = body
+        .entry_ids
+        .into_iter()
+        .filter(|id| seen.insert(*id))
+        .collect();
     let action = match body.action {
         HeldBulkAction::Import => BulkAction::Import,
         HeldBulkAction::Discard => BulkAction::Discard,
     };
-    let results = run_to_end(async move {
+    if action == BulkAction::Import && deduped.len() > BULK_SYNC_IMPORT_LIMIT {
+        let (job_id, queued) = service
+            .enqueue_bulk(&viewer(&principal), deduped, action)
+            .await?;
+        return Ok((
+            StatusCode::ACCEPTED,
+            Json(HeldBulkResponse {
+                results: Vec::new(),
+                job_id: Some(job_id.to_string()),
+                queued: Some(queued),
+            }),
+        ));
+    }
+    let held = Arc::clone(&service);
+    let results = run_to_end(&held, async move {
         service
-            .bulk(
-                &viewer(&principal),
-                body.entry_ids,
-                action,
-                principal.user_id(),
-            )
+            .bulk(&viewer(&principal), deduped, action, principal.user_id())
             .await
     })
     .await?;
-    Ok(Json(HeldBulkResponse {
-        results: results
-            .into_iter()
-            .map(|(entry_id, done)| match done {
-                Ok(acted) => HeldBulkItem {
-                    entry_id,
-                    status: HeldBulkStatus::Done,
-                    done: Some(acted.into()),
-                    message: None,
-                },
-                Err(message) => HeldBulkItem {
-                    entry_id,
-                    status: HeldBulkStatus::Failed,
-                    done: None,
-                    message: Some(message),
-                },
-            })
-            .collect(),
-    }))
+    Ok((
+        StatusCode::OK,
+        Json(HeldBulkResponse {
+            results: results
+                .into_iter()
+                .map(|(entry_id, done)| HeldBulkItem::from_outcome(entry_id, done))
+                .collect(),
+            job_id: None,
+            queued: None,
+        }),
+    ))
+}
+
+/// Live status and per-entry outcomes for a queued held bulk job.
+/// `GET /api/v3/held/bulk/{job_id}`.
+#[utoipa::path(
+    get,
+    tag = "held",
+    path = "/api/v3/held/bulk/{job_id}",
+    params(("job_id" = i64, Path, description = "Held bulk job id")),
+    responses((status = 200, body = HeldBulkJobStatusResponse))
+)]
+pub async fn bulk_job_status_handler(
+    State(service): State<Arc<HeldService>>,
+    User(principal): User,
+    Path(job_id): Path<String>,
+) -> Result<Json<HeldBulkJobStatusResponse>, ApiError> {
+    let job_id = id_of(&job_id)?;
+    let status = service.bulk_job_status(&viewer(&principal), job_id).await?;
+    Ok(Json(status.into()))
+}
+
+/// Resolve a MusicBrainz release/release-group URL or raw UUID for instant
+/// curator Match picking. `GET /api/v3/held/resolve-mbid`.
+#[utoipa::path(
+    get,
+    tag = "held",
+    path = "/api/v3/held/resolve-mbid",
+    params(HeldResolveMbidQuery),
+    responses((status = 200, body = HeldMatchResolveResponse))
+)]
+pub async fn resolve_mbid_handler(
+    State(service): State<Arc<HeldService>>,
+    curator: Curator,
+    ValidQuery(query): ValidQuery<HeldResolveMbidQuery>,
+) -> Result<Json<HeldMatchResolveResponse>, ApiError> {
+    let target = service
+        .resolve_match_target(&LibraryView::mine(&curator), &query.input)
+        .await?;
+    Ok(Json(target.into()))
 }
 
 /// Delete an entry's held files (all, or those named). For a download, the
@@ -651,7 +962,8 @@ pub async fn discard_handler(
     ValidJson(body): ValidJson<HeldFilesRequest>,
 ) -> Result<Json<HeldActionResponse>, ApiError> {
     let entry_id = id_of(&entry_id)?;
-    let acted = run_to_end(async move {
+    let held = Arc::clone(&service);
+    let acted = run_to_end(&held, async move {
         service
             .discard(&viewer(&principal), entry_id, body.file_ids)
             .await
@@ -679,13 +991,37 @@ pub async fn audio_handler(
     Path(file_id): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let path = service
+    let (root, path) = service
         .audio_path(&viewer(&principal), id_of(&file_id)?)
         .await?;
-    let Ok(meta) = tokio::fs::metadata(&path).await else {
-        return Err(ApiError::from(RequestsError::NotFound));
+    let content_type = path
+        .extension()
+        .and_then(|ext| content_type_for_extension(&ext.to_string_lossy()))
+        .unwrap_or("application/octet-stream");
+    // Open once beneath the real base folder (`held`, `drop`, or import
+    // folder) without following any link below it; read length from the open
+    // fd and stream directly from that handle.
+    let located = LocatedFile {
+        root,
+        path,
+        links: RootLinks::Follow,
     };
-    let total = meta.len();
+    let opened = tokio::task::spawn_blocking(move || {
+        let opened = located.open()?;
+        let total = opened.metadata()?.len();
+        Ok::<_, std::io::Error>((opened, total))
+    })
+    .await
+    .map_err(|_| ApiError::from(RequestsError::NotFound))?;
+    let (opened, total) = match opened {
+        Ok(opened) => opened,
+        Err(error) => {
+            if droppedneedle_kernel::beneath::met_a_link(&error) {
+                tracing::warn!(%error, "held audio read refused on link");
+            }
+            return Err(ApiError::from(RequestsError::NotFound));
+        }
+    };
     let Some(span) = DirectSpan::for_request(range_header(&headers), total) else {
         let mut response = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
         if let Ok(value) = HeaderValue::from_str(&format!("bytes */{total}")) {
@@ -693,28 +1029,52 @@ pub async fn audio_handler(
         }
         return Ok(response);
     };
-    let content_type = path
-        .extension()
-        .and_then(|ext| content_type_for_extension(&ext.to_string_lossy()))
-        .unwrap_or("application/octet-stream");
-    // The held copy's real path, checked to lie in its folder. The read
-    // walks it from `/` with no link followed, so a folder swapped for a
-    // link after the check is refused.
-    let Some(root) = path.parent().map(std::path::Path::to_path_buf) else {
-        return Err(ApiError::from(RequestsError::NotFound));
-    };
-    let file = LocatedFile {
-        root,
-        path,
-        links: RootLinks::Refuse,
-    };
-    let mut response = Response::new(Body::from_stream(file_range(file, span.start, span.len)));
+    let mut response = Response::new(Body::from_stream(open_file_range(
+        opened, span.start, span.len,
+    )));
     *response.status_mut() = span.status();
     span.write_headers(response.headers_mut());
     response
         .headers_mut()
         .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     Ok(response)
+}
+
+/// On-demand pure-Rust time-frequency spectrogram for a held audio file.
+/// `GET /api/v3/held/files/{file_id}/spectrogram`.
+#[utoipa::path(
+    get,
+    tag = "held",
+    path = "/api/v3/held/files/{file_id}/spectrogram",
+    params(
+        ("file_id" = i64, Path, description = "Held file id"),
+        SpectrogramQuery,
+    ),
+    responses(
+        (status = 200, description = "Time-frequency spectrogram matrix", body = SpectrogramView),
+        (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Curator or admin required"),
+        (status = 404, description = "Unknown held file"),
+        (status = 503, description = "Held spectrogram worker pool busy or timed out"),
+    )
+)]
+pub async fn spectrogram_handler(
+    State(service): State<Arc<HeldService>>,
+    curator: Curator,
+    Path(file_id): Path<String>,
+    ValidQuery(query): ValidQuery<SpectrogramQuery>,
+) -> Result<Json<SpectrogramView>, ApiError> {
+    let width = query.width.unwrap_or(DEFAULT_SPECTROGRAM_WIDTH);
+    let height = query.height.unwrap_or(DEFAULT_SPECTROGRAM_HEIGHT);
+    let view = service
+        .spectrogram(
+            &viewer(curator.principal()),
+            id_of(&file_id)?,
+            width,
+            height,
+        )
+        .await?;
+    Ok(Json(view))
 }
 
 /// The held-list routes. Match is for curators; the rest for the entry's
@@ -724,9 +1084,12 @@ pub fn routes() -> Routes<Arc<HeldService>> {
         .user(routes!(list_handler))
         .user(routes!(recheck_all_handler))
         .user(routes!(bulk_handler))
+        .user(routes!(bulk_job_status_handler))
+        .curator(routes!(resolve_mbid_handler))
         .user(routes!(import_handler))
         .curator(routes!(match_handler))
         .user(routes!(recheck_handler))
         .user(routes!(discard_handler))
         .user(routes!(audio_handler))
+        .curator(routes!(spectrogram_handler))
 }

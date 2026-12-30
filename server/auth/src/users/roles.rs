@@ -51,8 +51,8 @@ impl Role {
         }
     }
 
-    /// Storage form. Matches the federated module's `ROLE_USER`/`ROLE_ADMIN`
-    /// strings and the `auth_users.role` column values.
+    /// Storage form. Matches the federated module's `ROLE_ADMIN` string and
+    /// the `auth_users.role` column values.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::User => "user",

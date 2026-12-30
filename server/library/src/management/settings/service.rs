@@ -33,19 +33,22 @@ use super::bundle::{
     parse_profile_bundle, preview_materialized_profile, profile_aspects, profile_bundle_filename,
     profile_import_warnings, resolve_import_names,
 };
-use super::impact::{ChangeImpact, active_automatic, classify};
+use super::impact::{ChangeImpact, DriftKind, active_automatic, classify, classify_roots_drift};
 use super::invalid;
 use super::normalize::{
     is_field_name, migration_carry_with_roots, normalize_changes, normalize_stored,
     validate_preset_provenance,
 };
-use super::presets::{MANAGED_FIELDS, PresetDiff, initial_settings, migrate_presets, preset_diff};
+use super::presets::{
+    MANAGED_FIELDS, PresetDiff, builtin_preset_catalog, initial_settings, migrate_presets,
+    preset_diff,
+};
 use super::retired::carry_removed_options;
 use super::revision::settings_revision;
 use crate::settings_models::{
-    LibraryManagementProfileExportResponse, LibraryManagementProfileImportPreviewResponse,
-    LibraryManagementProfileImportResponse, LibraryManagementProfileMutationResponse,
-    LibraryManagementSettingsResponse, ManagedFieldInfo,
+    LibraryManagementDriftResponse, LibraryManagementProfileExportResponse,
+    LibraryManagementProfileImportPreviewResponse, LibraryManagementProfileImportResponse,
+    LibraryManagementProfileMutationResponse, LibraryManagementSettingsResponse, ManagedFieldInfo,
 };
 use droppedneedle_kernel::db::DurableLane;
 use droppedneedle_kernel::runtime_config::secret_sections::TypedLibrary;
@@ -175,6 +178,7 @@ impl LibraryManagementService {
             recycle_bin_warning: None,
             settings_unreadable: false,
             organize_job_id: None,
+            presets: builtin_preset_catalog(),
         }
     }
 
@@ -282,6 +286,48 @@ impl LibraryManagementService {
         impact.stale = expected_settings_revision
             .is_some_and(|expected| expected != impact.current_settings_revision);
         Ok(impact)
+    }
+
+    /// Classify per-root automatic write-scope drift for an unsaved candidate
+    /// without probing library folders on disk or saving anything.
+    pub fn classify_drift(
+        &self,
+        proposed: LibraryManagement,
+        expected_settings_revision: Option<&str>,
+    ) -> Result<LibraryManagementDriftResponse, SettingsError> {
+        let current = if self.unreadable()? {
+            self.seeded()?
+        } else {
+            self.load()?
+        };
+        let mut candidate = self.normalized_candidate(&current, proposed)?;
+        let library = self.library()?;
+        let mut stored = current.clone();
+        drop_gone_root_assignments(&mut stored, &current, &library);
+        drop_gone_root_assignments(&mut candidate, &current, &library);
+        let roots = classify_roots_drift(&stored, &candidate);
+        let widened_root_ids = roots
+            .iter()
+            .filter(|entry| {
+                entry.drift == DriftKind::Widening
+                    && active_automatic(
+                        candidate
+                            .root_assignments
+                            .iter()
+                            .find(|assignment| assignment.root_id == entry.root_id),
+                    )
+            })
+            .map(|entry| entry.root_id.clone())
+            .collect();
+        let current_settings_revision = settings_revision(&current);
+        let stale = expected_settings_revision
+            .is_some_and(|expected| expected != current_settings_revision);
+        Ok(LibraryManagementDriftResponse {
+            current_settings_revision,
+            stale,
+            widened_root_ids,
+            roots,
+        })
     }
 
     /// Save a full candidate under CAS. A change that gives an automatic

@@ -6,6 +6,8 @@ import { createQuery } from '@tanstack/svelte-query';
 import { api } from '$lib/api/client';
 import type { components } from '$lib/api/v3/openapi';
 import { queryClient, setQueryDataWithPersister } from '$lib/queries/QueryClient';
+import { readNow } from '$lib/queries/readNow';
+import { STALE_LIVE } from '$lib/queries/staleTime';
 import { bumpCoverPreferenceEpoch } from '$lib/media/coverRefresh.svelte';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { SettingsQueryKeyFactory } from './SettingsQueryKeyFactory';
@@ -15,13 +17,15 @@ import {
 	concertsChanged,
 	createAppMutation,
 	importFolderChanged,
-	myAppearanceChanged,
+	siteAppearanceChanged,
 	soundAnalysisChanged,
+	unheldPreviewChanged,
 	type Effect
 } from '$lib/queries/effects';
 
 type Schemas = components['schemas'];
 export type AdvancedSettings = Schemas['AdvancedSettings'];
+export type UnheldSongsPreview = Schemas['UnheldSongsPreviewResponse'];
 export type EditionPreferences = Schemas['EditionPreferences'];
 export type EventSource = Schemas['EventSource'];
 export type EventsSettings = Schemas['EventsSettings'];
@@ -34,13 +38,11 @@ export type NavidromeSettings = Schemas['NavidromeConnection'];
 export type NewAccounts = Schemas['NewAccounts'];
 export type OidcSettings = Schemas['OidcConnection'];
 export type PlexSettings = Schemas['PlexConnection'];
-export type PlexVerifyResult = Schemas['PlexVerifyResponse'];
 export type ReleasePreferences = Schemas['UserPreferences'];
 export type SecuritySettings = Schemas['SecuritySettings'];
 export type SoundAnalysisSettings = Schemas['SoundAnalysisSettings'];
 export type SoundAnalysisStatus = Schemas['SoundAnalysisStatus'];
 export type SpotifySettings = Schemas['SpotifySettings'];
-export type VerifyResult = Schemas['VerifyConnectionResponse'];
 export type WrappedSettings = Schemas['WrappedSettings'];
 export type YouTubeSettings = Schemas['YouTubeConnection'];
 
@@ -80,8 +82,9 @@ const advanced = section<AdvancedSettings>(
 	'advanced',
 	(signal) => api.v3.GET(v3('/api/v3/settings/advanced'), { signal }),
 	(body) => api.v3.PUT(v3('/api/v3/settings/advanced'), body),
-	// the admin's own appearance carries the direct remote images choice
-	() => [myAppearanceChanged(authStore.user?.id)],
+	// every account's appearance carries the direct remote images choice, and
+	// toggling unheld auto-recycle resets tracked clocks for the dry-run preview
+	() => [siteAppearanceChanged(), unheldPreviewChanged(authStore.user?.id)],
 	(saved, previous) => {
 		if (saved.prefer_local_cover_art !== previous?.prefer_local_cover_art) {
 			bumpCoverPreferenceEpoch();
@@ -90,6 +93,29 @@ const advanced = section<AdvancedSettings>(
 );
 export const getAdvancedSettingsQuery = advanced.query;
 export const createSaveAdvancedSettingsMutation = advanced.save;
+
+/** Dry-run preview of songs nobody holds anymore, for Retention settings. */
+export const getUnheldSongsPreviewQuery = (
+	days: () => number,
+	enabled: () => boolean = () => true
+) =>
+	createQuery(() => ({
+		queryKey: SettingsQueryKeyFactory.unheldPreview(authStore.user?.id, days()),
+		queryFn: ({ signal }) =>
+			api.v3.GET(v3('/api/v3/settings/retention/unheld-preview', { query: { days: days() } }), {
+				signal
+			}),
+		enabled: enabled(),
+		staleTime: STALE_LIVE
+	}));
+
+/** Freshly fetch the dry-run preview before confirming a write-widening save. */
+export const fetchUnheldSongsPreview = (days: number): Promise<UnheldSongsPreview> =>
+	readNow(SettingsQueryKeyFactory.unheldPreview(authStore.user?.id, days), (signal) =>
+		api.v3.GET(v3('/api/v3/settings/retention/unheld-preview', { query: { days } }), {
+			signal
+		})
+	);
 
 const editions = section<EditionPreferences>(
 	'edition-preferences',

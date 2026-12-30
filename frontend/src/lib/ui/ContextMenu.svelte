@@ -1,143 +1,11 @@
 <script lang="ts" module>
 	let activeMenu: HTMLDetailsElement | null = null;
 
-	export function closeAllMenus() {
+	function closeAllMenus() {
 		if (activeMenu) {
 			activeMenu.open = false;
 			activeMenu = null;
 		}
-	}
-
-	export interface MenuPoint {
-		x: number;
-		y: number;
-	}
-
-	interface MenuTriggerParams {
-		open: (at: MenuPoint) => void;
-		close: () => void;
-		/** False leaves the element's own right-click and press alone. */
-		enabled?: boolean;
-	}
-
-	const LONG_PRESS_MS = 500;
-	const LONG_PRESS_SLOP_PX = 10;
-
-	/**
-	 * Opens a point menu from an element: a right-click, the Menu key,
-	 * Shift+F10, or a long press on a touch screen. A drag that starts
-	 * cancels a pending long press and closes the menu, so a draggable
-	 * element keeps its drag.
-	 */
-	export function menuTrigger(node: HTMLElement, params: MenuTriggerParams) {
-		let { open, close, enabled = true } = params;
-		let timer: ReturnType<typeof setTimeout> | null = null;
-		let start: MenuPoint | null = null;
-		let pressOpened = false;
-
-		function setCallout() {
-			if (enabled) node.style.setProperty('-webkit-touch-callout', 'none');
-			else node.style.removeProperty('-webkit-touch-callout');
-		}
-		setCallout();
-
-		function cancelTimer() {
-			if (timer) clearTimeout(timer);
-			timer = null;
-		}
-
-		function besideNode(): MenuPoint {
-			const rect = node.getBoundingClientRect();
-			return { x: rect.left, y: rect.bottom };
-		}
-
-		function onContextMenu(e: MouseEvent) {
-			if (!enabled) return;
-			e.preventDefault();
-			if (pressOpened) return;
-			cancelTimer();
-			if (start) {
-				pressOpened = true;
-				open(start);
-				return;
-			}
-			// a keyboard-made event has no pointer position
-			const fromKeyboard = e.clientX === 0 && e.clientY === 0;
-			open(fromKeyboard ? besideNode() : { x: e.clientX, y: e.clientY });
-		}
-
-		function onKeyDown(e: KeyboardEvent) {
-			if (!enabled) return;
-			if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) {
-				e.preventDefault();
-				open(besideNode());
-			}
-		}
-
-		function onPointerDown(e: PointerEvent) {
-			pressOpened = false;
-			cancelTimer();
-			start = null;
-			if (!enabled || e.pointerType !== 'touch') return;
-			const at = { x: e.clientX, y: e.clientY };
-			start = at;
-			timer = setTimeout(() => {
-				timer = null;
-				pressOpened = true;
-				open(at);
-			}, LONG_PRESS_MS);
-		}
-
-		function onPointerMove(e: PointerEvent) {
-			if (!timer || !start) return;
-			if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > LONG_PRESS_SLOP_PX) cancelTimer();
-		}
-
-		// the click that follows the release still needs pressOpened
-		function onPointerEnd() {
-			cancelTimer();
-			start = null;
-			setTimeout(() => (pressOpened = false), 0);
-		}
-
-		function onDragStart() {
-			cancelTimer();
-			close();
-		}
-
-		// the release after a long press would follow a link or press a button
-		function onClick(e: MouseEvent) {
-			if (!pressOpened) return;
-			e.preventDefault();
-			e.stopPropagation();
-		}
-
-		node.addEventListener('contextmenu', onContextMenu);
-		node.addEventListener('keydown', onKeyDown);
-		node.addEventListener('pointerdown', onPointerDown);
-		node.addEventListener('pointermove', onPointerMove);
-		node.addEventListener('pointerup', onPointerEnd);
-		node.addEventListener('pointercancel', onPointerEnd);
-		node.addEventListener('dragstart', onDragStart);
-		node.addEventListener('click', onClick, true);
-
-		return {
-			update(next: MenuTriggerParams) {
-				({ open, close, enabled = true } = next);
-				setCallout();
-			},
-			destroy() {
-				cancelTimer();
-				node.removeEventListener('contextmenu', onContextMenu);
-				node.removeEventListener('keydown', onKeyDown);
-				node.removeEventListener('pointerdown', onPointerDown);
-				node.removeEventListener('pointermove', onPointerMove);
-				node.removeEventListener('pointerup', onPointerEnd);
-				node.removeEventListener('pointercancel', onPointerEnd);
-				node.removeEventListener('dragstart', onDragStart);
-				node.removeEventListener('click', onClick, true);
-			}
-		};
 	}
 </script>
 
@@ -145,7 +13,9 @@
 	import { ChevronDown, Ellipsis, EllipsisVertical } from 'lucide-svelte';
 	import Button, { type KitIcon } from '$lib/ui/Button.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
-	import { untrack, type Component, type SvelteComponent } from 'svelte';
+	import type { MenuPoint } from './menuTrigger';
+	import { hasShortcutModifier } from '$lib/utils/keyboard';
+	import { onDestroy, untrack, type Component, type SvelteComponent } from 'svelte';
 
 	const MENU_WIDTH = 208;
 	const ITEM_HEIGHT_EST = 40;
@@ -159,6 +29,7 @@
 		onclick: () => void;
 		disabled?: boolean;
 		className?: string;
+		iconClass?: string;
 	}
 
 	interface Props {
@@ -175,6 +46,8 @@
 		 * with `menuTrigger`).
 		 */
 		trigger?: 'icon' | 'button' | 'text' | 'point';
+		/** Button surface for `trigger="icon"`: `ghost` (default) or solid `neutral` (for cover overlays). */
+		triggerVariant?: 'ghost' | 'neutral';
 		/** The icon before a `text` trigger's words. */
 		textIcon?: KitIcon;
 		/** Where a point menu opens; null is closed. */
@@ -189,10 +62,13 @@
 		size = undefined,
 		label = 'More actions',
 		trigger = 'icon',
+		triggerVariant = 'ghost',
 		textIcon,
 		at = null,
 		onclose
 	}: Props = $props();
+	const uid = $props.id();
+	const menuId = `${uid}-m`;
 	let detailsEl = $state<HTMLDetailsElement | null>(null);
 	let summaryEl = $state<HTMLElement | null>(null);
 	let menuEl = $state<HTMLUListElement | null>(null);
@@ -201,55 +77,155 @@
 	let menuLeft = $state(0);
 	const pointMode = $derived(trigger === 'point');
 	let returnFocus: HTMLElement | null = null;
+	let openFocusIntent: 'first' | 'last' | 'container' = 'container';
 
-	function portal(node: HTMLElement) {
-		document.body.appendChild(node);
+	onDestroy(() => {
+		if (detailsEl && activeMenu === detailsEl) activeMenu = null;
+		returnFocus = null;
+	});
+
+	// Portal into an enclosing open <dialog> top layer (or document.body), then
+	// move focus: keyboard/point open lands on the first or last enabled item;
+	// pointer open lands on the menu container so Escape and Arrows work cleanly.
+	function mountMenu(node: HTMLElement) {
+		const el = detailsEl ?? summaryEl ?? returnFocus ?? node.parentElement;
+		const active = document.activeElement;
+		const modalHost =
+			el?.closest('dialog[open]') ??
+			(active instanceof Element ? active.closest('dialog[open]') : null);
+		(modalHost ?? document.body).appendChild(node);
+
+		if (pointMode) {
+			if (active instanceof HTMLElement && !node.contains(active)) returnFocus = active;
+			focusEdge('first', node);
+		} else {
+			const intent = openFocusIntent;
+			openFocusIntent = 'container';
+			if (intent === 'first' || intent === 'last') focusEdge(intent, node);
+			else focusNoScroll(node);
+		}
+
 		return {
-			destroy() {
-				node.remove();
-			}
+			destroy: () => node.remove()
 		};
 	}
 
 	function computeMenuPosition() {
-		const point = pointMode && at ? { top: at.y, bottom: at.y, left: at.x, right: at.x } : null;
-		const rect = point ?? summaryEl?.getBoundingClientRect();
+		const pt = pointMode && at ? { top: at.y, bottom: at.y, left: at.x, right: at.x } : null;
+		const rect = pt ?? summaryEl?.getBoundingClientRect();
 		if (!rect) return;
-		const gap = point ? 0 : 4;
+		const gap = pt ? 0 : 4;
+		const h = items.length * ITEM_HEIGHT_EST + MENU_PADDING;
+		const top = rect.bottom + gap;
+		menuTop =
+			top + h > window.innerHeight - VIEWPORT_MARGIN
+				? Math.max(VIEWPORT_MARGIN, rect.top - h - gap)
+				: top;
+		menuLeft = Math.max(
+			VIEWPORT_MARGIN,
+			Math.min(
+				pt || position === 'start' ? rect.left : rect.right - MENU_WIDTH,
+				window.innerWidth - MENU_WIDTH - VIEWPORT_MARGIN
+			)
+		);
+	}
 
-		menuTop = rect.bottom + gap;
-		menuLeft = point || position === 'start' ? rect.left : rect.right - MENU_WIDTH;
+	function enabledItems(node: HTMLElement | null = menuEl): HTMLElement[] {
+		return node
+			? Array.from(
+					node.querySelectorAll<HTMLElement>(
+						'[role="menuitem"]:not([disabled],[aria-disabled="true"])'
+					)
+				)
+			: [];
+	}
 
-		if (menuLeft < VIEWPORT_MARGIN) menuLeft = VIEWPORT_MARGIN;
-		if (menuLeft + MENU_WIDTH > window.innerWidth - VIEWPORT_MARGIN) {
-			menuLeft = window.innerWidth - MENU_WIDTH - VIEWPORT_MARGIN;
+	const focusNoScroll = (el: HTMLElement) => el.focus({ preventScroll: true });
+
+	function focusEdge(edge: 'first' | 'last', node: HTMLElement | null = menuEl) {
+		if (!node) return;
+		const list = enabledItems(node);
+		focusNoScroll((edge === 'last' ? list.at(-1) : list[0]) ?? node);
+	}
+
+	function stopKey(e: KeyboardEvent) {
+		e.preventDefault();
+		e.stopPropagation();
+	}
+
+	function closeMenu(restoreFocus: boolean) {
+		if (!isOpen && !detailsEl?.open) return;
+		openFocusIntent = 'container';
+		if (detailsEl) {
+			if (activeMenu === detailsEl) activeMenu = null;
+			detailsEl.open = false;
 		}
-
-		const estimatedHeight = items.length * ITEM_HEIGHT_EST + MENU_PADDING;
-		if (menuTop + estimatedHeight > window.innerHeight - VIEWPORT_MARGIN) {
-			menuTop = rect.top - estimatedHeight - gap;
-			if (menuTop < VIEWPORT_MARGIN) menuTop = VIEWPORT_MARGIN;
+		isOpen = false;
+		if (pointMode) onclose?.();
+		if (restoreFocus) {
+			const target = pointMode ? returnFocus : summaryEl;
+			if (pointMode) returnFocus = null;
+			if (target && document.contains(target)) focusNoScroll(target);
 		}
+	}
+
+	function onEscapeKey(e: KeyboardEvent) {
+		if (e.key !== 'Escape') return;
+		stopKey(e);
+		closeMenu(true);
 	}
 
 	function handleItemClick(item: MenuItem) {
 		if (item.disabled) return;
-		if (detailsEl) detailsEl.open = false;
-		if (pointMode) onclose?.();
+		closeMenu(true);
 		item.onclick();
 	}
 
-	function handleEscape() {
-		if (detailsEl) detailsEl.open = false;
-		if (!pointMode) return;
-		onclose?.();
-		returnFocus?.focus({ preventScroll: true });
+	function handleSummaryKeydown(e: KeyboardEvent) {
+		if (hasShortcutModifier(e)) return;
+		if (e.key === 'Escape' && (isOpen || detailsEl?.open)) {
+			stopKey(e);
+			closeMenu(true);
+		} else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+			stopKey(e);
+			const edge = e.key === 'ArrowUp' ? 'last' : 'first';
+			if (isOpen && menuEl) focusEdge(edge);
+			else {
+				openFocusIntent = edge;
+				if (detailsEl) detailsEl.open = true;
+			}
+		} else if ((e.key === 'Enter' || e.key === ' ') && !detailsEl?.open) {
+			openFocusIntent = 'first';
+		}
+	}
+
+	function handleMenuKeydown(e: KeyboardEvent) {
+		if (e.key === 'Escape' || (e.key === 'Tab' && !e.altKey && !e.ctrlKey && !e.metaKey)) {
+			stopKey(e);
+			closeMenu(true);
+			return;
+		}
+		if (hasShortcutModifier(e)) return;
+		if (e.key === 'Home' || e.key === 'End') {
+			stopKey(e);
+			focusEdge(e.key === 'End' ? 'last' : 'first');
+		} else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+			stopKey(e);
+			const list = enabledItems();
+			if (list.length === 0) return;
+			const idx = list.indexOf(document.activeElement as HTMLElement);
+			const next =
+				e.key === 'ArrowDown'
+					? (idx + 1) % list.length
+					: (idx < 0 ? list.length - 1 : idx - 1 + list.length) % list.length;
+			focusNoScroll(list[next]);
+		}
 	}
 
 	function handleClickOutside(e: MouseEvent) {
 		const target = e.target as Node;
 		if (detailsEl?.open && !detailsEl.contains(target) && !menuEl?.contains(target)) {
-			detailsEl.open = false;
+			closeMenu(false);
 		}
 	}
 
@@ -263,7 +239,7 @@
 		const rect = summaryEl.getBoundingClientRect();
 		const moved =
 			!openedAt || Math.abs(rect.top - openedAt.top) > 2 || Math.abs(rect.left - openedAt.left) > 2;
-		if (moved) detailsEl.open = false;
+		if (moved) closeMenu(false);
 	}
 
 	function handleToggle() {
@@ -285,9 +261,11 @@
 	$effect(() => {
 		if (isOpen && !pointMode) {
 			document.addEventListener('click', handleClickOutside);
+			document.addEventListener('keydown', onEscapeKey, true);
 			window.addEventListener('scroll', handleScroll, true);
 			return () => {
 				document.removeEventListener('click', handleClickOutside);
+				document.removeEventListener('keydown', onEscapeKey, true);
 				window.removeEventListener('scroll', handleScroll, true);
 			};
 		}
@@ -297,19 +275,19 @@
 	// menu. It listens for what a person does to scroll, not for scroll
 	// events, which also come from boxes that scroll by themselves.
 	$effect(() => {
-		if (!pointMode || !at) return;
+		if (!pointMode || !at) {
+			returnFocus = null;
+			return;
+		}
 		closeAllMenus();
 		// the position reads what it writes; only a new point moves it
 		untrack(() => {
 			computeMenuPosition();
 			isOpen = true;
 		});
-		const close = () => onclose?.();
+		const close = () => closeMenu(false);
 		const outside = (e: Event) => !menuEl?.contains(e.target as Node);
-		const pressOutside = (e: PointerEvent) => {
-			if (outside(e)) close();
-		};
-		const wheel = (e: WheelEvent) => {
+		const onOutside = (e: Event) => {
 			if (outside(e)) close();
 		};
 		// the finger of the long press that opened it may still be down
@@ -318,34 +296,25 @@
 		const touchMove = (e: TouchEvent) => {
 			if (freshTouch && outside(e)) close();
 		};
-		const escape = (e: KeyboardEvent) => {
-			if (e.key === 'Escape') handleEscape();
-		};
 		const passive = { capture: true, passive: true };
-		document.addEventListener('pointerdown', pressOutside, true);
-		document.addEventListener('keydown', escape);
-		window.addEventListener('wheel', wheel, passive);
-		window.addEventListener('touchstart', touchStart, passive);
-		window.addEventListener('touchmove', touchMove, passive);
-		window.addEventListener('resize', close);
+		const listeners: Array<
+			[EventTarget, string, EventListener, (boolean | AddEventListenerOptions)?]
+		> = [
+			[document, 'pointerdown', onOutside, true],
+			[document, 'keydown', onEscapeKey as EventListener, true],
+			[window, 'wheel', onOutside, passive],
+			[window, 'touchstart', touchStart, passive],
+			[window, 'touchmove', touchMove as EventListener, passive],
+			[window, 'resize', close]
+		];
+		for (const [el, ev, fn, opt] of listeners) el.addEventListener(ev, fn, opt);
 		return () => {
 			isOpen = false;
-			document.removeEventListener('pointerdown', pressOutside, true);
-			document.removeEventListener('keydown', escape);
-			window.removeEventListener('wheel', wheel, passive);
-			window.removeEventListener('touchstart', touchStart, passive);
-			window.removeEventListener('touchmove', touchMove, passive);
-			window.removeEventListener('resize', close);
+			for (const [el, ev, fn, opt] of listeners) el.removeEventListener(ev, fn, opt);
 		};
 	});
 
-	// A point menu takes focus, so the keyboard can pick and Escape can hand it back.
-	function focusFirst(node: HTMLElement) {
-		if (!pointMode) return;
-		const active = document.activeElement;
-		returnFocus = active instanceof HTMLElement && !node.contains(active) ? active : null;
-		node.querySelector<HTMLElement>('button:not([disabled])')?.focus({ preventScroll: true });
-	}
+	const stopClick = (e: MouseEvent) => e.stopPropagation();
 </script>
 
 {#if !pointMode}
@@ -356,28 +325,36 @@
 	>
 		{#if trigger === 'text'}
 			<Button
+				id={uid}
 				as="summary"
 				bind:ref={summaryEl}
 				variant="outline"
 				size="display"
 				icon={textIcon}
 				aria-haspopup="menu"
-				onclick={(e: MouseEvent) => e.stopPropagation()}
+				aria-expanded={isOpen}
+				aria-controls={isOpen ? menuId : undefined}
+				onclick={stopClick}
+				onkeydown={handleSummaryKeydown}
 			>
 				{label}
 				<ChevronDown class="size-4" aria-hidden="true" />
 			</Button>
 		{:else}
 			<IconButton
+				id={uid}
 				as="summary"
 				bind:ref={summaryEl}
-				variant={trigger === 'button' ? 'outline' : 'ghost'}
+				variant={trigger === 'button' ? 'outline' : triggerVariant}
 				shape={trigger === 'button' ? 'square' : 'circle'}
 				size={trigger === 'button' ? (size ?? 'md') : size === 'xs' ? 'xs' : 'sm'}
 				icon={trigger === 'button' ? Ellipsis : EllipsisVertical}
 				{label}
 				aria-haspopup="menu"
-				onclick={(e: MouseEvent) => e.stopPropagation()}
+				aria-expanded={isOpen}
+				aria-controls={isOpen ? menuId : undefined}
+				onclick={stopClick}
+				onkeydown={handleSummaryKeydown}
 			/>
 		{/if}
 	</details>
@@ -385,26 +362,28 @@
 
 {#if isOpen}
 	<ul
+		id={menuId}
 		bind:this={menuEl}
-		use:portal
-		use:focusFirst
-		class="menu w-52 rounded-box border border-line bg-base-200 p-2 shadow-lg"
-		style="position: fixed; top: {menuTop}px; left: {menuLeft}px; z-index: 9999;"
+		use:mountMenu
+		class="menu w-52 rounded-box border border-edge bg-base-200 p-2 shadow-lg focus:outline-none"
+		style:position="fixed"
+		style:top="{menuTop}px"
+		style:left="{menuLeft}px"
+		style:z-index="9999"
 		role="menu"
 		aria-label={pointMode ? label : undefined}
-		onclick={(e: MouseEvent) => e.stopPropagation()}
+		aria-labelledby={pointMode ? undefined : uid}
+		tabindex="-1"
+		onclick={stopClick}
 		oncontextmenu={(e: MouseEvent) => e.preventDefault()}
-		onkeydown={(e: KeyboardEvent) => {
-			if (e.key !== 'Escape') return;
-			// keeps the point menu's document listener from running it twice
-			if (pointMode) e.stopPropagation();
-			handleEscape();
-		}}
+		onkeydown={handleMenuKeydown}
 	>
 		{#each items as item, i (`item-${i}`)}
-			<li>
+			<li role="none">
 				<button
+					type="button"
 					role="menuitem"
+					tabindex="-1"
 					class="{item.disabled ? 'opacity-50 cursor-not-allowed' : ''} {item.className ?? ''}"
 					disabled={item.disabled}
 					aria-disabled={item.disabled ? 'true' : undefined}
@@ -413,7 +392,7 @@
 						handleItemClick(item);
 					}}
 				>
-					<item.icon class="h-4 w-4" />
+					<item.icon class="h-4 w-4 {item.iconClass ?? ''}" aria-hidden="true" />
 					{item.label}
 				</button>
 			</li>

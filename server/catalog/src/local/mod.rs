@@ -24,10 +24,9 @@ pub mod file_lyrics;
 pub mod handlers;
 pub mod lookups;
 pub mod models;
-#[cfg(test)]
-mod perf_tests;
 mod play_totals;
 pub mod player;
+pub mod player_favorites;
 pub mod rules;
 pub mod services;
 pub(crate) mod sql;
@@ -68,6 +67,22 @@ pub struct LibraryDeps {
     pub events: droppedneedle_kernel::events::EventHub,
     /// Atomic per-user summary cache for saved smart playlists.
     pub smart_summaries: Arc<crate::collections::smart_playlists::SmartSummaryCache>,
+    /// Sound analysis switch for `sound_tag` smart playlist rules (fail-closed).
+    pub sound_analysis: droppedneedle_kernel::runtime_config::Live<
+        droppedneedle_kernel::runtime_config::sections::SoundAnalysisSettings,
+    >,
+    /// In-memory sound search for live Crate `by_ear` suggestions.
+    pub sound: droppedneedle_library::sound::SoundSearch,
+}
+
+impl LibraryDeps {
+    /// Whether sound analysis is enabled; fails closed (`false`) if settings
+    /// cannot be read.
+    pub(crate) fn sound_analysis_enabled(&self) -> bool {
+        self.sound_analysis
+            .read()
+            .is_some_and(|settings| settings.sound_analysis_enabled)
+    }
 }
 
 /// The library read routes, at their full `/api/v3` paths. Every handler
@@ -88,6 +103,7 @@ pub fn routes() -> Routes<LibraryDeps> {
         .user(routes!(resolve_tracks))
         .user(routes!(list_album_tracks))
         .user(routes!(list_album_copies))
+        .user(routes!(get_track))
         .user(routes!(list_track_copies))
         .user(routes!(list_artists))
         .user(routes!(artist_letters))

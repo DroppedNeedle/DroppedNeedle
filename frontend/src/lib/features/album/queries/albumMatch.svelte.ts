@@ -19,22 +19,35 @@ type UserId = string | null | undefined;
 // read; a remote answer is the contract's match view.
 
 const localMatchUrl = (mbid: string) =>
-	v3('/api/v3/library/albums/match/{mbid}', { path: { mbid }, query: { limit: 500 } });
+	v3('/api/v3/library/albums/match/{mbid}', { path: { mbid }, query: { limit: 1000 } });
 
 function toLocalTrack(track: components['schemas']['TrackView']): LocalTrackInfo {
 	return {
 		track_file_id: track.id,
+		album_id: track.album_id,
+		album_artist_mbid: track.album_artist_mbid,
+		album_artist_id: track.album_artist_id,
 		cover_url: libraryCoverPath(track.album_id, track.art_missing),
+		art_missing: track.art_missing,
+		genre: track.genre,
 		row_revision: track.row_revision,
+		place: track.place,
 		title: track.title,
 		track_number: track.track_number,
 		disc_number: track.disc_number,
 		duration_seconds: track.duration_seconds ?? null,
 		size_bytes: track.file_size_bytes,
 		format: track.format,
+		bit_depth: track.bit_depth ?? null,
 		bitrate: track.bit_rate ?? null,
 		sample_rate: track.sample_rate ?? null,
-		channels: track.channels ?? null
+		channels: track.channels ?? null,
+		dr_score: track.dr_score ?? null,
+		effective_bit_depth: track.effective_bit_depth ?? null,
+		bit_depth_padded: track.bit_depth_padded ?? null,
+		flac_md5_status: track.flac_md5_status ?? null,
+		transcode_verdict: track.transcode_verdict ?? null,
+		spectral_cutoff_hz: track.spectral_cutoff_hz ?? null
 	};
 }
 

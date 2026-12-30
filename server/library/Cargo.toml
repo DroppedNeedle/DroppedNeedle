@@ -10,6 +10,9 @@ publish = false
 [lib]
 doctest = false
 
+[lints]
+workspace = true
+
 [dependencies]
 droppedneedle-auth.workspace = true
 droppedneedle-kernel.workspace = true
@@ -26,9 +29,10 @@ image.workspace = true
 jiff.workspace = true
 libc.workspace = true
 lofty.workspace = true
+md5.workspace = true
 percent-encoding.workspace = true
 quick-xml.workspace = true
-regex.workspace = true
+realfft = { workspace = true, optional = true }
 rubato.workspace = true
 rusqlite.workspace = true
 rusty-chromaprint.workspace = true
@@ -47,6 +51,10 @@ utoipa.workspace = true
 uuid.workspace = true
 
 [features]
+default = ["spectral-forensics"]
+# Sparse FFT spectral cutoff analysis for lossless audio forensics. Kept
+# optional so `droppedneedle-tool` stays free of `rustfft`.
+spectral-forensics = ["dep:realfft"]
 # Fakes, memory stores and test constructors for the test suites above.
 test-support = [
     "droppedneedle-kernel/test-support",
@@ -56,3 +64,4 @@ test-support = [
 
 [dev-dependencies]
 droppedneedle-kernel = { workspace = true, features = ["test-support"] }
+tokio = { workspace = true, features = ["test-util"] }

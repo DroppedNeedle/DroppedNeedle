@@ -108,6 +108,7 @@
 
 	const remove = createJamMutation(removeJamSongs, "Couldn't take it out");
 	const letIn = createJamMutation((ids: number[]) => placeJamSongs(ids), "Couldn't let it in");
+	const waitingBusy = $derived(letIn.isPending || remove.isPending);
 
 	function move(from: number, to: number) {
 		const order = songs.map((song) => song.id);
@@ -126,7 +127,7 @@
 
 	async function clear(): Promise<void> {
 		const from = jam.queue.indexOf(playing) + 1;
-		await remove.mutateAsync(jam.queue.slice(from)).catch(() => undefined);
+		await remove.mutateAsync(jam.queue.slice(from));
 	}
 </script>
 
@@ -150,7 +151,8 @@
 				size="sm"
 				icon={Trash2}
 				class="-mr-1 max-md:h-11"
-				onclick={() => (others ? (clearing = true) : void clear())}
+				disabled={remove.isPending}
+				onclick={() => (others ? (clearing = true) : void clear().catch(() => undefined))}
 			>
 				Clear
 			</Button>
@@ -201,6 +203,7 @@
 				<Button
 					size="sm"
 					class="ml-auto max-md:relative max-md:after:absolute max-md:after:-inset-1.5"
+					disabled={waitingBusy}
 					onclick={() => letIn.mutate(jam.waiting)}
 				>
 					Let all in
@@ -232,6 +235,7 @@
 							icon={Check}
 							label="Let {song.track.title} in"
 							class="max-md:relative max-md:mx-1 max-md:size-9 max-md:after:absolute max-md:after:-inset-1"
+							disabled={waitingBusy}
 							onclick={() => letIn.mutate([song.id])}
 						/>
 					{/if}
@@ -240,6 +244,7 @@
 						icon={X}
 						label={hosting ? `Turn ${song.track.title} down` : `Take ${song.track.title} back`}
 						class="max-md:size-11"
+						disabled={waitingBusy}
 						onclick={() => remove.mutate([song.id])}
 					/>
 				</li>
@@ -302,7 +307,7 @@
 		align-items: center;
 		gap: 0.5rem;
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-weight: 700;
 		letter-spacing: 0.2em;
 		text-transform: uppercase;

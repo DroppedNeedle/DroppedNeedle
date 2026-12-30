@@ -100,7 +100,8 @@ pub fn identification_snapshot(
         // same rule as the latest failure below. Neither is a job that
         // ended because its album changed (files moved mid-attempt, the
         // album gone): nothing failed, and a newer job takes the album.
-        let mut stmt = conn.prepare(crate::activity::sql::JOB_COUNTS_BY_LIVE_STATE.text())?;
+        let mut stmt =
+            conn.prepare_cached(crate::activity::sql::JOB_COUNTS_BY_LIVE_STATE.text())?;
         for row in stmt.query_map(params![now_ms], StateCount::read)? {
             let row = row?;
             let total = row.total.max(0) as u64;
@@ -147,7 +148,7 @@ pub fn identification_snapshot(
     snapshot.foreground_operations =
         count(conn, crate::activity::sql::ACTIVE_OPERATION_COUNT.text())?;
     {
-        let mut stmt = conn.prepare(crate::activity::sql::WAITING_FAILURE_COUNTS.text())?;
+        let mut stmt = conn.prepare_cached(crate::activity::sql::WAITING_FAILURE_COUNTS.text())?;
         for row in stmt.query_map([], FailureCount::read)? {
             let row = row?;
             snapshot
@@ -156,7 +157,8 @@ pub fn identification_snapshot(
         }
     }
     {
-        let mut stmt = conn.prepare(crate::activity::sql::WAITING_JOBS_WITH_FAILURE.text())?;
+        let mut stmt =
+            conn.prepare_cached(crate::activity::sql::WAITING_JOBS_WITH_FAILURE.text())?;
         for row in stmt.query_map(params![DEFERRED_JOB_LIMIT], WaitingJob::read)? {
             let job = row?;
             snapshot.deferred_jobs.push(DeferredJob {
@@ -204,7 +206,7 @@ pub struct OperationWork {
 
 /// Operation jobs queued, running or paused, newest first (at most 20).
 pub fn operation_work(conn: &Connection) -> rusqlite::Result<Vec<OperationWork>> {
-    let mut stmt = conn.prepare(crate::activity::sql::OPERATION_WORK.text())?;
+    let mut stmt = conn.prepare_cached(crate::activity::sql::OPERATION_WORK.text())?;
     let count = |value: i64| value.max(0) as u64;
     stmt.query_map([], OperationRow::read)?
         .map(|row| {

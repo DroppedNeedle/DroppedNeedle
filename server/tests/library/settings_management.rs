@@ -2374,3 +2374,230 @@ async fn naming_rules_preview_endpoint_enforces_admin_and_returns_eight_samples(
 
     app.stop().await;
 }
+
+#[tokio::test]
+async fn library_management_get_returns_canonical_preset_catalog() {
+    use axum::http::StatusCode;
+    use droppedneedle_library::management::settings::preset_profile_for_origin;
+    use droppedneedle_library::settings_models::BuiltinPresetView;
+
+    let app = common::TestApp::start("management-presets-catalog").await;
+    let admin = app.login_admin().await;
+    let headers = [("authorization", admin.as_str())];
+
+    let (status, body) = app
+        .call("GET", "/api/v3/settings/library-management", &headers, None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let presets: Vec<BuiltinPresetView> =
+        serde_json::from_value(body["presets"].clone()).expect("presets decode");
+    let summary: Vec<(&str, bool, bool)> = presets
+        .iter()
+        .map(|preset| (preset.origin.as_str(), preset.recommended, preset.legacy))
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            ("names_and_folders", false, false),
+            ("names_folders_and_missing_tags", true, false),
+            ("tag_files_only", false, false),
+            ("everything", false, false),
+            ("picard_style_organizer", false, true),
+            ("complete_library_organizer", false, true),
+        ]
+    );
+    for preset in &presets {
+        assert!(!preset.label.is_empty(), "{preset:?}");
+        assert!(!preset.summary.is_empty(), "{preset:?}");
+        let expected_profile = preset_profile_for_origin(&preset.origin)
+            .expect("every catalog origin has a canonical constructor");
+        assert_eq!(preset.profile, expected_profile, "{}", preset.origin);
+    }
+
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn classify_drift_enforces_admin_and_matches_impact_classify() {
+    use axum::http::StatusCode;
+    use droppedneedle_kernel::runtime_config::sections::LibraryManagementRootAssignment;
+    use droppedneedle_library::management::settings::{DriftKind, classify};
+    use droppedneedle_library::settings_models::LibraryManagementDriftResponse;
+    use serde_json::json;
+
+    let app = common::TestApp::start("management-classify-drift").await;
+    let admin = app.login_admin().await;
+    let admin_headers = [("authorization", admin.as_str())];
+
+    let (status, settings_body) = app
+        .call(
+            "GET",
+            "/api/v3/settings/library-management",
+            &admin_headers,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{settings_body}");
+    let rev = settings_body["settings_revision"]
+        .as_str()
+        .expect("settings revision")
+        .to_owned();
+    let mut proposed: LibraryManagement =
+        serde_json::from_value(settings_body.clone()).expect("settings decode");
+    proposed
+        .root_assignments
+        .push(LibraryManagementRootAssignment {
+            root_id: "root-new".to_owned(),
+            enabled: true,
+            automatic_acquisitions: true,
+            ..LibraryManagementRootAssignment::default()
+        });
+    let payload = json!({
+        "settings": proposed,
+        "expected_settings_revision": rev,
+    });
+    let url = "/api/v3/settings/library-management/classify-drift";
+
+    // Unauthenticated -> 401.
+    let (status, _) = app.call("POST", url, &[], Some(payload.clone())).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Non-admin user -> 403.
+    let member = app.login_user("drift-member").await;
+    let (status, _) = app
+        .call(
+            "POST",
+            url,
+            &[("authorization", member.authorization.as_str())],
+            Some(payload.clone()),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Read-only admin API key -> 403.
+    let (key_status, key_body) = app
+        .call(
+            "POST",
+            "/api/v3/admin/api-keys",
+            &admin_headers,
+            Some(json!({"name": "ro-drift", "scope": "read_only", "expiry": "never"})),
+        )
+        .await;
+    assert_eq!(key_status, StatusCode::CREATED, "{key_body}");
+    let ro_header = format!(
+        "Bearer {}",
+        key_body["token"].as_str().expect("api key token")
+    );
+    let (status, _) = app
+        .call(
+            "POST",
+            url,
+            &[("authorization", ro_header.as_str())],
+            Some(payload.clone()),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Admin -> 200 with newly-enabled automatic root classified as widening.
+    let (status, body) = app.call("POST", url, &admin_headers, Some(payload)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let resp: LibraryManagementDriftResponse =
+        serde_json::from_value(body).expect("drift response decodes");
+    assert!(!resp.stale);
+    assert_eq!(resp.current_settings_revision, rev);
+    assert_eq!(resp.widened_root_ids, vec!["root-new".to_owned()]);
+    assert_eq!(resp.roots.len(), 1);
+    assert_eq!(resp.roots[0].root_id, "root-new");
+    assert_eq!(resp.roots[0].drift, DriftKind::Widening);
+
+    // Stale expected revision flips `stale: true` without failing.
+    let stale_payload = json!({
+        "settings": proposed,
+        "expected_settings_revision": "stale-rev",
+    });
+    let (status, stale_body) = app
+        .call("POST", url, &admin_headers, Some(stale_payload))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{stale_body}");
+    let stale_resp: LibraryManagementDriftResponse =
+        serde_json::from_value(stale_body).expect("stale drift decodes");
+    assert!(stale_resp.stale);
+    assert_eq!(stale_resp.widened_root_ids, vec!["root-new".to_owned()]);
+
+    app.stop().await;
+
+    // Service-level matrix on an active automatic root + a removed root:
+    // harmless, narrowing, widening, and removed-root dropping without disk probes.
+    let (_dir, service) =
+        service_with_an_assignment_for_a_removed_folder("management-drift-matrix", true, false);
+    let read = service.get_settings().expect("settings read");
+
+    // 1. Harmless edit (rename profile): no widening, removed root excluded.
+    let mut harmless = read.settings.clone();
+    harmless.profiles[0].name = "Renamed Profile".to_owned();
+    let harmless_drift = service
+        .classify_drift(harmless.clone(), Some(&read.settings_revision))
+        .expect("harmless drift");
+    assert!(!harmless_drift.stale);
+    assert!(
+        harmless_drift.widened_root_ids.is_empty(),
+        "{harmless_drift:?}"
+    );
+    assert_eq!(harmless_drift.roots.len(), 1, "{harmless_drift:?}");
+    assert_eq!(harmless_drift.roots[0].root_id, "root-music");
+    assert_eq!(harmless_drift.roots[0].drift, DriftKind::Harmless);
+
+    // 2. Narrowing edit (disable automatic root): narrowing, no widening.
+    let mut narrowing = read.settings.clone();
+    narrowing
+        .root_assignments
+        .iter_mut()
+        .find(|assignment| assignment.root_id == "root-music")
+        .expect("music assignment")
+        .automatic_acquisitions = false;
+    let narrowing_drift = service
+        .classify_drift(narrowing.clone(), Some(&read.settings_revision))
+        .expect("narrowing drift");
+    assert!(
+        narrowing_drift.widened_root_ids.is_empty(),
+        "{narrowing_drift:?}"
+    );
+    assert_eq!(narrowing_drift.roots.len(), 1);
+    assert_eq!(narrowing_drift.roots[0].drift, DriftKind::Narrowing);
+
+    // 3. Widening edit (enable lyrics on default profile): matches impact::classify.
+    let mut widening = read.settings.clone();
+    let default_id = widening.default_profile_id.clone();
+    widening
+        .profiles
+        .iter_mut()
+        .find(|profile| profile.id == default_id)
+        .expect("default profile")
+        .enrichment
+        .lyrics
+        .enabled = true;
+    let widening_drift = service
+        .classify_drift(widening.clone(), Some(&read.settings_revision))
+        .expect("widening drift");
+    assert_eq!(
+        widening_drift.widened_root_ids,
+        vec!["root-music".to_owned()]
+    );
+    assert_eq!(widening_drift.roots.len(), 1);
+    assert_eq!(widening_drift.roots[0].drift, DriftKind::Widening);
+    let mut stored_live = read.settings.clone();
+    stored_live
+        .root_assignments
+        .retain(|a| a.root_id == "root-music");
+    let mut widening_live = widening.clone();
+    widening_live
+        .root_assignments
+        .retain(|a| a.root_id == "root-music");
+    let impact_verdict = classify(&stored_live, &widening_live, None);
+    assert!(impact_verdict.preview_required);
+    assert_eq!(
+        impact_verdict.affected_root_ids,
+        widening_drift.widened_root_ids
+    );
+}

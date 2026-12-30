@@ -134,7 +134,7 @@ impl SqliteConnectionStore {
         let user_id = user_id.to_owned();
         self.db
             .read("remotes.connection.list", move |conn| {
-                let mut query = conn.prepare(sql::CONNECTIONS.text())?;
+                let mut query = conn.prepare_cached(sql::CONNECTIONS.text())?;
                 let rows = query
                     .query_map([user_id], ConnectionRow::from_row)?
                     .collect::<rusqlite::Result<Vec<_>>>()?;

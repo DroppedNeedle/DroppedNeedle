@@ -82,6 +82,7 @@ describe('an active request card that waits to start', () => {
 			['request_quota_full', 'Waiting: request quota full'],
 			['storage_full', 'Waiting: storage full'],
 			['no_download_source', 'Waiting: no download source configured'],
+			['settings_unreadable', 'Waiting: download settings unreadable'],
 			['waiting_to_start', 'Waiting to start']
 		] as const) {
 			const view = await renderWithQuery(RequestCard, {
@@ -144,14 +145,12 @@ describe("an admin reviewing another user's download from Requests", () => {
 			source_username: null,
 			search_job_id: 'job-9',
 			candidate_index: null,
-			final_path: null,
 			retry_count: 0,
 			created_at: 1,
 			updated_at: 1,
 			completed_at: null,
 			next_retry_at: null,
 			retry_max: 0,
-			retry_ladder_minutes: [],
 			acquisition_cleanup_state: 'not_tracked',
 			quality_format: null,
 			quality_bit_depth: null,
@@ -231,7 +230,8 @@ describe("an admin reviewing another user's download from Requests", () => {
 				page: 1,
 				page_size: 100,
 				total: 1,
-				has_more: false
+				has_more: false,
+				retry_ladder_minutes: []
 			},
 			'GET /api/v3/downloads/search/{job_id}': job,
 			'GET /api/v3/plugins/sources': { sources: [] },
@@ -262,7 +262,8 @@ describe("an admin reviewing another user's download from Requests", () => {
 				page: 1,
 				page_size: 100,
 				total: 1,
-				has_more: false
+				has_more: false,
+				retry_ladder_minutes: []
 			},
 			'GET /api/v3/downloads/search/{job_id}': job,
 			'GET /api/v3/plugins/sources': { sources: [] }
@@ -281,6 +282,16 @@ describe("an admin reviewing another user's download from Requests", () => {
 			.toHaveAttribute('aria-expanded', 'false');
 		await expect.element(panel).not.toBeInTheDocument();
 		expect(api.calls('GET /api/v3/downloads/tasks')).toHaveLength(1);
+
+		// Re-open on the original task, then switch directly to a new awaiting_review task id:
+		// the review panel must close for the new task as well.
+		await page.getByRole('button', { name: 'Review', exact: true }).click();
+		await expect.element(panel).toBeVisible();
+		await view.rerender({ item: { ...parked, task_id: 'task-2' } });
+		await expect
+			.element(page.getByRole('button', { name: 'Review', exact: true }))
+			.toHaveAttribute('aria-expanded', 'false');
+		await expect.element(panel).not.toBeInTheDocument();
 	});
 
 	it('points a held download to Downloads instead of an empty review', async () => {
@@ -290,7 +301,8 @@ describe("an admin reviewing another user's download from Requests", () => {
 				page: 1,
 				page_size: 100,
 				total: 1,
-				has_more: false
+				has_more: false,
+				retry_ladder_minutes: []
 			}
 		});
 		// the admin's own request, which names no requester
@@ -304,5 +316,80 @@ describe("an admin reviewing another user's download from Requests", () => {
 			.element(page.getByRole('link', { name: 'Open it in Downloads' }))
 			.toHaveAttribute('href', withBasePath('/downloads'));
 		await expect.element(page.getByText(/no release choices/)).not.toBeInTheDocument();
+	});
+});
+
+describe('a scheduled release-day request card', () => {
+	const UPCOMING = '6d0b7a1e-0000-4000-8000-000000000041';
+	const scheduledItem: RequestItem = {
+		musicbrainz_id: UPCOMING,
+		artist_name: 'FKA twigs',
+		album_title: 'Future LP',
+		requested_at: 1_700_000_000,
+		status: 'queued',
+		waiting_reason: 'scheduled_for_release',
+		scheduled_for: '2027-10-16',
+		request_kind: 'album',
+		origin: 'user',
+		user_id: 'user-1',
+		requester_count: 0
+	};
+
+	it('renders calm info pill, neutral border, Cancel request, and Search now anyway for owner', async () => {
+		const api = fakeApi({
+			'POST /api/v3/requests/active/{musicbrainz_id}/dispatch-now': {
+				success: true,
+				message: 'Searching now: Future LP'
+			}
+		});
+		await renderWithQuery(RequestCard, {
+			item: scheduledItem,
+			mode: 'active'
+		});
+
+		const statusPill = page.getByLabelText('Status: Scheduled');
+		await expect.element(statusPill).toBeVisible();
+		expect(statusPill.element().classList.contains('rq-pill--info')).toBe(true);
+		expect(statusPill.element().closest('.rq-row--warning')).toBeNull();
+		await expect
+			.element(page.getByText('Releases Oct 16, 2027 - searches on release day'))
+			.toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Cancel request' })).toBeVisible();
+
+		await page.getByRole('button', { name: 'Search now anyway' }).click();
+		await expect
+			.poll(() => api.calls('POST /api/v3/requests/active/{musicbrainz_id}/dispatch-now').length)
+			.toBe(1);
+		expect(
+			api.calls('POST /api/v3/requests/active/{musicbrainz_id}/dispatch-now')[0]?.params
+		).toEqual({ musicbrainz_id: UPCOMING });
+	});
+
+	it('hides Search now anyway for co-requesters and awaiting-approval scheduled requests', async () => {
+		fakeApi({});
+		const coRequesterView = await renderWithQuery(RequestCard, {
+			item: { ...scheduledItem, user_id: 'other-user' },
+			mode: 'active'
+		});
+		await expect.element(page.getByLabelText('Status: Scheduled')).toBeVisible();
+		await expect
+			.element(page.getByRole('button', { name: 'Search now anyway' }))
+			.not.toBeInTheDocument();
+		await expect.element(page.getByRole('button', { name: 'Cancel my request' })).toBeVisible();
+		coRequesterView.unmount();
+
+		await renderWithQuery(RequestCard, {
+			item: {
+				...scheduledItem,
+				status: 'awaiting_approval',
+				waiting_reason: undefined
+			},
+			mode: 'active'
+		});
+		await expect.element(page.getByLabelText('Status: Awaiting Approval')).toBeVisible();
+		await expect.element(page.getByText('Scheduled for Oct 16, 2027 once approved')).toBeVisible();
+		await expect
+			.element(page.getByRole('button', { name: 'Search now anyway' }))
+			.not.toBeInTheDocument();
 	});
 });

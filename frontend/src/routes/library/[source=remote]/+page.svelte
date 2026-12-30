@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { Component } from 'svelte';
 	import { goto } from '$app/navigation';
 	import {
 		getRemoteArtistIndexQuery,
@@ -21,8 +22,8 @@
 	import { playRemoteAlbum } from '$lib/features/remote-library/components/playRemoteAlbum';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { CircleDashed, Disc3, LibraryBig } from 'lucide-svelte';
+	import { toastStore } from '$lib/stores/toast';
 	import PlaylistImportBanner from '$lib/features/remote-library/components/PlaylistImportBanner.svelte';
-	import SourceAlbumModal from '$lib/features/remote-library/components/SourceAlbumModal.svelte';
 	import SourceHubHeader from '$lib/features/remote-library/components/SourceHubHeader.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import { reveal } from '$lib/actions/reveal';
@@ -43,9 +44,34 @@
 	const caps = $derived(remote.capabilities);
 	const base = $derived(`/library/${remote.source}`);
 
+	type SourceAlbumModalComponent = Component<{
+		open: boolean;
+		sourceType: PageData['remote']['source'];
+		album: RemoteAlbum | null;
+		onclose: () => void;
+	}>;
+	let SourceAlbumModalComp = $state.raw<SourceAlbumModalComponent | null>(null);
 	let selectedAlbum = $state<RemoteAlbum | null>(null);
 	let modalOpen = $state(false);
 	let refreshing = $state(false);
+
+	$effect(() => {
+		if (!modalOpen || SourceAlbumModalComp) return;
+		let cancelled = false;
+		void import('$lib/features/remote-library/components/SourceAlbumModal.svelte')
+			.then((mod) => {
+				if (!cancelled) SourceAlbumModalComp = mod.default as SourceAlbumModalComponent;
+			})
+			.catch((error: unknown) => {
+				if (cancelled) return;
+				modalOpen = false;
+				selectedAlbum = null;
+				toastStore.fromError(error, 'Could not open the album dialog. Try again.');
+			});
+		return () => {
+			cancelled = true;
+		};
+	});
 
 	// A source that is off answers nothing useful, so it is not asked.
 	const integrations = useIntegrationStatus();
@@ -86,21 +112,18 @@
 			label: 'Albums',
 			value: hub?.stats?.total_albums ?? null,
 			href: withBasePath(`${base}/albums`),
-			subtitle: 'in your library',
 			icon: 'disc'
 		},
 		{
 			label: 'Artists',
 			value: hub?.stats?.total_artists ?? null,
 			href: withBasePath(`${base}/artists`),
-			subtitle: 'in your library',
 			icon: 'users'
 		},
 		{
 			label: 'Tracks',
 			value: hub?.stats?.total_tracks ?? null,
 			href: withBasePath(`${base}/tracks`),
-			subtitle: 'in your library',
 			icon: 'music'
 		}
 	]);
@@ -131,7 +154,7 @@
 
 	// Plex's amber takes dark ink; the others light.
 	const brandInk = $derived(
-		remote.source === 'plex' ? 'var(--dn-action-content)' : 'var(--dn-paper)'
+		remote.source === 'plex' ? 'var(--dn-action-content)' : 'var(--dn-paper-tile-content)'
 	);
 </script>
 
@@ -208,7 +231,7 @@
 							{#if caps.favorites}
 								<HubFavorites
 									favorites={favoritesQuery.data}
-									loading={favoritesQuery.isFetching}
+									loading={favoritesQuery.isPending && !favoritesQuery.data}
 									onopen={openAlbum}
 								/>
 							{/if}
@@ -265,7 +288,11 @@
 						<HubHistory {remote} />
 					{/if}
 
-					<HubShelf title="Artists A-Z" icon={LibraryBig} loading={artistIndexQuery.isFetching}>
+					<HubShelf
+						title="Artists A-Z"
+						icon={LibraryBig}
+						loading={artistIndexQuery.isPending && !artistIndexQuery.data}
+					>
 						{#if artistIndex.length > 0}
 							<ArtistIndexSidebar
 								index={artistIndex}
@@ -283,7 +310,7 @@
 							/>
 						{:else if artistIndexQuery.isError}
 							<p class="text-sm text-muted">Couldn't load the artists.</p>
-						{:else if !artistIndexQuery.isFetching}
+						{:else if !artistIndexQuery.isPending}
 							<p class="text-sm text-muted">No artists found.</p>
 						{/if}
 					</HubShelf>
@@ -306,15 +333,17 @@
 	</div>
 </div>
 
-<SourceAlbumModal
-	bind:open={modalOpen}
-	sourceType={remote.source}
-	album={selectedAlbum}
-	onclose={() => {
-		modalOpen = false;
-		selectedAlbum = null;
-	}}
-/>
+{#if SourceAlbumModalComp}
+	<SourceAlbumModalComp
+		bind:open={modalOpen}
+		sourceType={remote.source}
+		album={selectedAlbum}
+		onclose={() => {
+			modalOpen = false;
+			selectedAlbum = null;
+		}}
+	/>
+{/if}
 
 <style>
 	.hub :global(.hub__line) {

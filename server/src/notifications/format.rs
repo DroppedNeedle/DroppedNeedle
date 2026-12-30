@@ -496,11 +496,16 @@ fn format_single(item: &DecodedOutboxItem) -> (String, String, NotificationEvent
             let who = p.requester_name.as_deref().unwrap_or("Someone");
             if p.subject.as_deref() == Some("library_add") {
                 let n = p.count.unwrap_or(1);
+                let (one, many) = if p.request_kind.as_deref() == Some("track") {
+                    ("song", "songs")
+                } else {
+                    ("album", "albums")
+                };
                 (
                     "Approval waiting".to_owned(),
                     format!(
                         "{who} asked to add {} to their library.",
-                        plural_word(n, "album", "albums")
+                        plural_word(n, one, many)
                     ),
                 )
             } else if let Some(batch) = &p.batch_name {
@@ -540,10 +545,28 @@ fn format_single(item: &DecodedOutboxItem) -> (String, String, NotificationEvent
             } else {
                 plural_word(n, "file", "files")
             };
-            (
-                "Import held for review".to_owned(),
-                format!("{what} held in Downloads."),
-            )
+            let reason_label = match p.reason.as_deref() {
+                Some("suspect_transcode") => Some("suspect lossy transcode"),
+                Some("lower_dynamic_range") => Some("lower dynamic range"),
+                Some("corrupt") => Some("corrupt audio / MD5 mismatch"),
+                Some("fingerprint_mismatch") => Some("fingerprint mismatch"),
+                Some("fingerprint_unconfirmed") => Some("fingerprint unconfirmed"),
+                Some("no_better_than_yours") => Some("no better than existing copy"),
+                Some("version_lower_quality") => Some("lower quality than existing copy"),
+                Some("tag_mismatch") => Some("tag mismatch"),
+                Some("weak_match") => Some("weak album match"),
+                _ => None,
+            };
+            let detail = p.detail.as_deref().map(str::trim).filter(|d| !d.is_empty());
+            let body = match (reason_label, detail) {
+                (Some(reason), Some(detail)) => {
+                    format!("{what} held in Downloads ({reason}: {detail}).")
+                }
+                (Some(reason), None) => format!("{what} held in Downloads ({reason})."),
+                (None, Some(detail)) => format!("{what} held in Downloads ({detail})."),
+                (None, None) => format!("{what} held in Downloads."),
+            };
+            ("Import held for review".to_owned(), body)
         }
         NotificationEventKind::AlbumUpgraded => {
             let quality = p
@@ -812,6 +835,30 @@ mod tests {
         let sig = sign_webhook_body("my-secret", b"{\"hello\":\"world\"}").unwrap();
         assert!(sig.starts_with("sha256="));
         assert_eq!(sig.len(), "sha256=".len() + 64);
+    }
+
+    #[test]
+    fn library_adds_that_wait_name_songs_or_albums() {
+        for (request_kind, count, want) in [
+            (None, 2, "Carol asked to add 2 albums to their library."),
+            (
+                Some("track"),
+                1,
+                "Carol asked to add 1 song to their library.",
+            ),
+        ] {
+            let (_, body, _) = summarize_batch(&[DecodedOutboxItem {
+                kind: NotificationEventKind::ApprovalWaiting,
+                payload: NotificationPayload {
+                    subject: Some("library_add".to_owned()),
+                    requester_name: Some("Carol".to_owned()),
+                    request_kind: request_kind.map(str::to_owned),
+                    count: Some(count),
+                    ..Default::default()
+                },
+            }]);
+            assert_eq!(body, want);
+        }
     }
 
     #[test]

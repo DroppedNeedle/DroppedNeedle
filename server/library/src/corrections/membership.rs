@@ -242,7 +242,7 @@ pub(super) fn album_track_ids(
     tx: &Transaction<'_>,
     album_id: &str,
 ) -> rusqlite::Result<Vec<String>> {
-    tx.prepare(crate::corrections::sql::ALBUM_TRACK_IDS.text())?
+    tx.prepare_cached(crate::corrections::sql::ALBUM_TRACK_IDS.text())?
         .query_map(params![album_id], |row| row.get(0))?
         .collect()
 }
@@ -316,6 +316,11 @@ pub(crate) fn retire(
     let now_ms = crate::clock::ms(now);
     tx.prepare_cached(crate::corrections::sql::RETIRE_ALBUM.text())?
         .execute(params![album_id, successor, now_ms])?;
+    // Strictly after RETIRE_ALBUM so trg_artist_counts_album_update reads
+    // local_album_artists to decrement co-artist counts on retirement first,
+    // and trg_artist_counts_album_credit_delete skips redundant writes.
+    tx.prepare_cached(crate::corrections::sql::DROP_ALBUM_CREDITS.text())?
+        .execute(params![album_id])?;
     tx.prepare_cached(crate::corrections::sql::REPOINT_RETIRED_ALBUMS.text())?
         .execute(params![album_id, successor])?;
     tx.prepare_cached(crate::corrections::sql::DROP_OPEN_RETAG_PAIRS.text())?
@@ -489,12 +494,7 @@ pub(super) fn regroup(
             live_sources.push(id.clone());
         }
     }
-    crate::holdings::follow_moved_albums(
-        tx,
-        live_sources
-            .iter()
-            .map(|source| (source.as_str(), dest.id.as_str())),
-    )?;
+    crate::holdings::follow_moved_albums(tx)?;
     let now_ms = crate::clock::ms(now);
     let moved_tracks_json = serde_json::to_string(&track_ids)
         .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;

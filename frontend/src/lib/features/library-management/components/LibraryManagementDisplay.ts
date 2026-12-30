@@ -250,6 +250,7 @@ export const MANAGEMENT_REASON_LABELS: Record<string, string> = {
 	CHOSEN_EDITION_NOT_LISTED: 'Chosen edition no longer on MusicBrainz',
 	CATALOG_CHANGED: 'Library changed while saving',
 	WRITE_FAILED: 'Files could not be written',
+	TAG_VERIFY_MISMATCH: 'Tag write verification failed',
 	INTERRUPTED: 'Server stopped before this album finished',
 	NOT_SCHEDULED: 'Not part of the apply',
 	ALBUM_CHANGED: 'Album changed after this preview was planned',
@@ -346,6 +347,7 @@ const CHANGE_COUNT_FIELDS = [
 	['path', 'path_change_count', 'path'],
 	['tag', 'tag_change_count', 'tag update'],
 	['artwork', 'artwork_change_count', 'artwork update'],
+	['lyrics', 'lyrics_files_count', 'lyrics file'],
 	['sidecar', 'sidecar_change_count', 'sidecar']
 ] as const;
 
@@ -427,6 +429,7 @@ export function profileChangeKinds(
 	const paths = !plan || plan.path_change_count > 0;
 	const tags = !plan || plan.tag_change_count > 0;
 	const artwork = !plan || plan.artwork_change_count > 0;
+	const lyricsFiles = !plan || plan.lyrics_files_count > 0;
 	const kinds: string[] = [];
 	if (paths && profile.organization.move_enabled) kinds.push('moves');
 	if (paths && profile.organization.rename_enabled) kinds.push('renames');
@@ -434,13 +437,16 @@ export function profileChangeKinds(
 		tags &&
 		(profile.metadata.enabled ||
 			profile.genres.enabled ||
-			profile.enrichment.lyrics.enabled ||
+			(profile.enrichment.lyrics.enabled && profile.enrichment.lyrics.write_plain) ||
 			profile.enrichment.replaygain.enabled)
 	) {
 		kinds.push('tags');
 	}
 	if (artwork && (profile.artwork.embedded_enabled || profile.artwork.external_enabled)) {
 		kinds.push('cover art');
+	}
+	if (lyricsFiles && profile.enrichment.lyrics.enabled && profile.enrichment.lyrics.write_synced) {
+		kinds.push('lyrics files');
 	}
 	return kinds;
 }
@@ -476,7 +482,7 @@ export function effectiveChangeKinds(
 
 /** Every kind of change any of several rule sets allows, in reading order. */
 export function unionChangeKinds(lists: string[][]): string[] {
-	return ['moves', 'renames', 'tags', 'cover art'].filter((kind) =>
+	return ['moves', 'renames', 'tags', 'cover art', 'lyrics files'].filter((kind) =>
 		lists.some((kinds) => kinds.includes(kind))
 	);
 }

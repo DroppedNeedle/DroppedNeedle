@@ -9,11 +9,14 @@
 mod contrib;
 mod enrichment;
 mod identify;
+mod tags;
 
 pub use contrib::*;
 pub use enrichment::{ScriptedAcoustId, ScriptedEnrichment};
 pub use identify::{FakeProviders, file_review};
+pub use tags::{save_tags, save_tags_with_pictures};
 
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -28,7 +31,7 @@ use crate::contrib::worker::{Claim, Completion, SPEC, Verdict};
 use crate::management::automatic::Settle;
 use crate::management::models::ManagementError;
 use crate::publish::place::{PlacementMode, Seams};
-use crate::publish::publisher::{BeforePlace, CrashPoint};
+use crate::publish::publisher::{CrashPoint, StepHook};
 use crate::publish::recovery::{BundleRecovery, reconcile_with};
 use crate::publish::{PublishError, Sandbox};
 use crate::removal::{MutationError, Removed};
@@ -42,7 +45,9 @@ pub fn statement_files() -> Vec<StatementFile> {
     vec![
         crate::sql::registered(),
         crate::activity::sql::registered(),
+        crate::audio_health::sql::registered(),
         crate::corrections::sql::registered(),
+        crate::covers::sql::registered(),
         crate::duplicates::sql::registered(),
         crate::identify::sql::registered(),
         crate::import::sql::registered(),
@@ -55,12 +60,14 @@ pub fn statement_files() -> Vec<StatementFile> {
         crate::scan::sql::registered(),
         crate::scan::sqlite_store::sql::registered(),
         crate::identity::sql::registered(),
+        crate::identity::reads::sql::registered(),
         crate::removal::sql::registered(),
         crate::contrib::sql::registered(),
         crate::publish::sql::registered(),
         crate::catalog_revision::sql::registered(),
         crate::jobs::sql::registered(),
         crate::management::sql::registered(),
+        crate::management::store::sql::registered(),
         crate::loudness::sql::registered(),
         crate::sound::sql::registered(),
         crate::holdings::sql::registered(),
@@ -77,6 +84,29 @@ impl crate::settings::LibrarySettings {
 impl crate::contrib::sqlite::SqliteContributions {
     pub(crate) fn db(&self) -> &Db {
         &self.db
+    }
+}
+
+impl crate::identify::sources::AcoustIdFingerprints {
+    /// Wait until at least one concurrent caller has coalesced onto an
+    /// in-flight AcoustID lookup (deterministic test helper, no sleeps).
+    pub async fn wait_for_in_flight_follower(&self) {
+        loop {
+            let notified = self.follower_joined.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let joined = {
+                let map = self
+                    .in_flight
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                map.values().any(|slot| slot.waiters > 0)
+            };
+            if joined {
+                return;
+            }
+            notified.await;
+        }
     }
 }
 
@@ -150,7 +180,7 @@ impl crate::removal::Mutations {
         track_ids: &[String],
         actor: &str,
     ) -> Result<Removed, MutationError> {
-        self.recycle_extras(album_id, track_ids, actor)
+        self.recycle_extras(album_id, track_ids, actor, true)
     }
 }
 
@@ -184,6 +214,10 @@ impl crate::publish::paths::Sandbox {
     }
 }
 
+/// Test hook run with the destination just before a staged file is placed
+/// or an existing file is set aside.
+pub type BeforePlace = Box<dyn Fn(&Path) + Send + Sync>;
+
 impl<P: crate::publish::SpaceProbe> crate::publish::publisher::Publisher<P> {
     /// Arm one crash-injection point. Tests only; production never calls this.
     pub fn set_crash_point(&mut self, point: Option<CrashPoint>) {
@@ -206,14 +240,14 @@ impl<P: crate::publish::SpaceProbe> crate::publish::publisher::Publisher<P> {
     /// Run `hook` between the last destination check and the placement.
     /// Tests only; production never calls this.
     pub fn set_before_place(&mut self, hook: Option<BeforePlace>) {
-        self.before_place = hook;
+        self.hooks.before_place = hook.map(StepHook);
     }
 
     /// Run `hook` with the destination while the file there is being set
     /// aside, just before it moves. Tests only; production never calls
     /// this.
     pub fn set_before_set_aside(&mut self, hook: Option<BeforePlace>) {
-        self.before_set_aside = hook;
+        self.hooks.before_set_aside = hook.map(StepHook);
     }
 }
 
@@ -234,14 +268,8 @@ impl crate::publish::session::Publishing {
     /// Arm (or clear) a crash point on the open publisher, so a test can
     /// stop a publish part way as a killed process would. Tests only.
     pub fn arm_publish_crash(&self, point: Option<crate::publish::CrashPoint>) {
-        let registry = self.core.live_registry();
-        let mut cell = self
-            .core
-            .publish
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if cell.refresh(&registry, &self.core.root_dirs).is_ok()
-            && let Ok(open) = cell.open()
+        if let Ok(mut opened) = self.core.write_open_live_publish()
+            && let Ok(open) = opened.guard.open()
         {
             open.publisher.set_crash_point(point);
         }
@@ -250,14 +278,8 @@ impl crate::publish::session::Publishing {
     /// Make placement on the open publisher behave like a filesystem
     /// without one of its steps. Tests only.
     pub fn set_publish_seams(&self, seams: crate::publish::place::Seams) {
-        let registry = self.core.live_registry();
-        let mut cell = self
-            .core
-            .publish
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if cell.refresh(&registry, &self.core.root_dirs).is_ok()
-            && let Ok(open) = cell.open()
+        if let Ok(mut opened) = self.core.write_open_live_publish()
+            && let Ok(open) = opened.guard.open()
         {
             open.publisher.set_place_seams(seams);
         }
@@ -268,21 +290,57 @@ impl crate::publish::session::Publishing {
     /// so a test can put something in the way. Tests only.
     pub fn set_publish_hooks(
         &self,
-        before_place: Option<crate::publish::publisher::BeforePlace>,
-        before_set_aside: Option<crate::publish::publisher::BeforePlace>,
+        before_place: Option<BeforePlace>,
+        before_set_aside: Option<BeforePlace>,
     ) {
-        let registry = self.core.live_registry();
-        let mut cell = self
-            .core
-            .publish
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if cell.refresh(&registry, &self.core.root_dirs).is_ok()
-            && let Ok(open) = cell.open()
+        if let Ok(mut opened) = self.core.write_open_live_publish()
+            && let Ok(open) = opened.guard.open()
         {
             open.publisher.set_before_place(before_place);
             open.publisher.set_before_set_aside(before_set_aside);
         }
+    }
+}
+
+impl crate::wiring::LibraryCore {
+    /// Open `publish` for reading against `registry` and report whether the
+    /// sandbox holds `root_id` and its `bins_unknown` state. Tests only.
+    pub fn test_read_open_publish_state(
+        &self,
+        registry: &RootRegistry,
+        root_id: &str,
+    ) -> Result<(bool, Option<crate::publish::bin::BinsUnknown>), PublishError> {
+        let cell = self.read_open_publish(registry)?;
+        let open = cell.open_ref()?;
+        Ok((
+            open.sandbox.root_dir(root_id).is_ok(),
+            open.sandbox.bins_unknown(),
+        ))
+    }
+
+    /// Non-blocking `try_read_open_publish` returning whether a guard was
+    /// acquired. Tests only.
+    pub fn test_try_read_open_publish(
+        &self,
+        registry: &RootRegistry,
+    ) -> Result<bool, PublishError> {
+        Ok(self.try_read_open_publish(registry)?.is_some())
+    }
+
+    /// Whether the currently open `PublishCell` sandbox contains `root_id`,
+    /// without triggering a refresh. Tests only.
+    pub fn test_open_publish_has_root(&self, root_id: &str) -> bool {
+        let cell = self
+            .publish
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        cell.open_ref()
+            .is_ok_and(|open| open.sandbox.root_dir(root_id).is_ok())
+    }
+
+    /// Access the shared root-scoped blocking pool. Tests only.
+    pub fn test_io_pool(&self) -> &crate::scan::pool::BlockingPool {
+        &self.io_pool
     }
 }
 

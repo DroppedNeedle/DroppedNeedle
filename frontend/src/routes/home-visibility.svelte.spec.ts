@@ -22,12 +22,57 @@ vi.mock('$app/navigation', async () => {
 import Home from './+page.svelte';
 
 type Layout = RouteData<'GET /api/v3/me/layouts/{page}'>;
+type HomeData = RouteData<'GET /api/v3/home'>;
 
-const EMPTY_HOME = {
+const EMPTY_HOME: HomeData = {
 	sections: [],
 	service_prompts: [],
-	genre_artwork: {},
-	genre_artwork_schema_version: '',
+	refreshing: false
+};
+
+const WELCOME_HOME: HomeData = {
+	sections: [],
+	integration_status: {
+		download_client: false,
+		jellyfin: false,
+		lastfm: false,
+		library: false,
+		listenbrainz: false,
+		localfiles: false,
+		navidrome: false,
+		plex: false,
+		sound_analysis: false,
+		youtube: false,
+		youtube_api: false
+	},
+	service_prompts: [
+		{
+			service: 'download-client',
+			title: 'Connect a download client',
+			description:
+				'DroppedNeedle needs a download source (slskd for Soulseek, or SABnzbd with an indexer for Usenet) to fetch the albums and tracks you request. Add one in Settings to start downloading into your library.',
+			icon: 'DL',
+			features: [
+				'Automatic downloads',
+				'Direct-to-library imports',
+				'Queue management',
+				'Quality upgrades'
+			]
+		},
+		{
+			service: 'listenbrainz',
+			title: 'Connect ListenBrainz',
+			description:
+				"Shows each artist's popular albums and songs, and recommends music from what you play.",
+			icon: 'LB',
+			features: [
+				'Popular albums and songs',
+				'Personalized recommendations',
+				'New release alerts',
+				'Top genres'
+			]
+		}
+	],
 	refreshing: false
 };
 
@@ -72,11 +117,11 @@ function layout(items: ResolvedBoardItem[], extra: Partial<Layout> = {}): Layout
 	};
 }
 
-function routes(answer: Layout) {
+function routes(answer: Layout, home: HomeData = EMPTY_HOME) {
 	return fakeApi({
 		'GET /api/v3/me/layouts/{page}': answer,
 		'GET /api/v3/me/layouts/{page}/inherited': { page: 'home', document: answer.document },
-		'GET /api/v3/home': EMPTY_HOME,
+		'GET /api/v3/home': home,
 		'GET /api/v3/library/stats': LOADING,
 		'GET /api/v3/library/activity': LOADING,
 		'GET /api/v3/me/year-in-review': LOADING,
@@ -86,23 +131,27 @@ function routes(answer: Layout) {
 	});
 }
 
-// Each test is its own person, so no saved board carries over from another.
-let person = 0;
-
-beforeEach(() => {
-	testPage.url = new URL('http://localhost/');
-	person += 1;
+function setPerson(id: string, role: 'user' | 'admin' = 'user') {
 	authStore.setUser(
 		toAuthUser({
-			id: `home-visibility-${person}`,
+			id,
 			display_name: 'Ada',
-			role: 'user',
+			role,
 			email: null,
 			avatar_url: null,
 			username: 'ada',
 			username_display: 'ada'
 		})
 	);
+}
+
+// Each test is its own person, so no saved board carries over from another.
+let person = 0;
+
+beforeEach(() => {
+	testPage.url = new URL('http://localhost/');
+	person += 1;
+	setPerson(`home-visibility-${person}`);
 });
 
 it('shows only what the layout holds, and reads no year ticket it turns off', async () => {
@@ -159,4 +208,48 @@ it('drops the arranging link quietly while the admin sets the layout', async () 
 	await expect.element(page.getByText('Layout set by your admin')).toBeVisible();
 	await expect.poll(() => testPage.url.searchParams.has('customise')).toBe(false);
 	expect(page.getByText('Arranging Home').query()).toBeNull();
+});
+
+it('lets an admin dismiss the welcome card per user and surfaces other prompts', async () => {
+	const adminA = `home-visibility-${person}-admin-a`;
+	const adminB = `home-visibility-${person}-admin-b`;
+	const keyA = `droppedneedle-dismissed-prompts:${adminA}`;
+	const keyB = `droppedneedle-dismissed-prompts:${adminB}`;
+	localStorage.removeItem(keyA);
+	localStorage.removeItem(keyB);
+	setPerson(adminA, 'admin');
+	routes(layout([yourMusic]), WELCOME_HOME);
+
+	const first = await renderWithQuery(Home, {});
+	await expect.element(page.getByRole('heading', { name: 'Stock the shelf' })).toBeVisible();
+	expect(page.getByRole('heading', { name: 'Connect ListenBrainz' }).query()).toBeNull();
+
+	await page.getByRole('button', { name: 'Dismiss welcome card' }).click();
+	await expect
+		.element(page.getByRole('heading', { name: 'Stock the shelf' }))
+		.not.toBeInTheDocument();
+	await expect.element(page.getByRole('heading', { name: 'Connect ListenBrainz' })).toBeVisible();
+	expect(JSON.parse(localStorage.getItem(keyA) ?? '[]')).toEqual(['download-client']);
+
+	await page.getByRole('button', { name: 'Dismiss Connect ListenBrainz' }).click();
+	await expect
+		.element(page.getByRole('heading', { name: 'Connect ListenBrainz' }))
+		.not.toBeInTheDocument();
+
+	first.unmount();
+
+	const second = await renderWithQuery(Home, {});
+	await expect.element(page.getByRole('heading', { name: 'Your Music' })).toBeVisible();
+	await expect.element(page.getByText('Updated', { exact: false })).toBeVisible();
+	expect(page.getByRole('heading', { name: 'Stock the shelf' }).query()).toBeNull();
+	expect(page.getByRole('heading', { name: 'Connect ListenBrainz' }).query()).toBeNull();
+
+	second.unmount();
+
+	setPerson(adminB, 'admin');
+	await renderWithQuery(Home, {});
+	await expect.element(page.getByRole('heading', { name: 'Stock the shelf' })).toBeVisible();
+
+	localStorage.removeItem(keyA);
+	localStorage.removeItem(keyB);
 });

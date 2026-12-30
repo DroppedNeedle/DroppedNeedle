@@ -96,25 +96,11 @@
 		}
 		answered(sample.key);
 	}
-
-	// One-sound rule, enforced from an always-mounted surface: when the real player
-	// STARTS (rising edge of isPlaying), the preview yields. Edge-triggered, not
-	// level-triggered: a preview starting pauses the player asynchronously, so at the
-	// microtask this effect first runs isPlaying is still true - a level check would
-	// immediately kill the just-started preview. (audioFocus handles the reverse.)
-	let wasPlaying = false;
-	$effect(() => {
-		const playing = playerStore.isPlaying;
-		if (playing && !wasPlaying && deckSampler.status !== 'idle') {
-			deckSampler.stop();
-		}
-		wasPlaying = playing;
-	});
 </script>
 
 {#if visible && entry}
 	<div
-		class="preview-widget fixed right-3 z-40 w-[min(20rem,calc(100vw-1.5rem))] overflow-hidden rounded-box border border-line bg-base-200 shadow-xl"
+		class="preview-widget fixed right-3 z-40 w-[min(20rem,calc(100vw-1.5rem))] overflow-hidden rounded-box border border-edge bg-base-200"
 		class:preview-widget--player={playerStore.isPlayerVisible}
 		role="region"
 		aria-label="Album preview"
@@ -129,7 +115,7 @@
 
 		<div class="flex items-center gap-3 p-3">
 			<!-- cover -->
-			<div class="relative h-14 w-14 shrink-0 overflow-hidden rounded-lg shadow-md">
+			<div class="relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-line">
 				{#if entry.albumMbid}
 					<AlbumImage
 						mbid={entry.albumMbid}
@@ -170,7 +156,7 @@
 					this={albumHref ? 'a' : 'span'}
 					href={albumHref ?? undefined}
 					class="block truncate text-sm font-semibold {albumHref
-						? 'transition-colors hover:text-secondary'
+						? 'transition-colors hover:text-title'
 						: ''}"
 					title={entry.title}
 				>
@@ -180,7 +166,7 @@
 					this={artistHref ? 'a' : 'span'}
 					href={artistHref ?? undefined}
 					class="block truncate text-xs text-muted {artistHref
-						? 'transition-colors hover:text-secondary'
+						? 'transition-colors hover:text-title'
 						: ''}"
 				>
 					{entry.artist}{#if providerLabel}<span class="text-muted">
@@ -192,7 +178,7 @@
 			<!-- controls -->
 			<div class="flex shrink-0 items-center gap-0.5">
 				<IconButton
-					variant="accent"
+					variant="primary"
 					size="sm"
 					icon={deckSampler.status === 'paused' ? Play : Pause}
 					label={deckSampler.status === 'paused' ? 'Resume preview' : 'Pause preview'}

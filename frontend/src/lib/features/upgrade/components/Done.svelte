@@ -71,7 +71,7 @@
 			{#if summary.left_behind.length > 0}
 				<section aria-label="Stayed in v2">
 					<h3 class="mb-1 font-semibold">Stayed in v2</h3>
-					<ul class="list-disc space-y-1 pl-5 text-base-content/80">
+					<ul class="list-disc space-y-1 pl-5 text-base-content">
 						{#each summary.left_behind as line, index (index)}
 							<li>{line}</li>
 						{/each}
@@ -82,7 +82,7 @@
 			{#if summary.notes.length > 0 || summary.needs_attention > 0 || summary.settings_defaulted.length > 0}
 				<section aria-label="Worth a look">
 					<h3 class="mb-1 font-semibold">Worth a look</h3>
-					<ul class="list-disc space-y-1 pl-5 text-base-content/80">
+					<ul class="list-disc space-y-1 pl-5 text-base-content">
 						{#if summary.needs_attention > 0}
 							<li>
 								{summary.needs_attention.toLocaleString()}

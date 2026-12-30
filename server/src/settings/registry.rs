@@ -14,6 +14,7 @@ use axum::{Json, extract::State};
 
 use super::models::VerifyConnectionResponse;
 use super::wiring::SettingsSetup;
+use droppedneedle_acquire::import_folder::site::Unusable;
 use droppedneedle_auth::{Admin, User};
 use droppedneedle_kernel::error::ApiError;
 use droppedneedle_kernel::extract::ValidJson;
@@ -93,6 +94,42 @@ async fn save_backups(settings: &SettingsSetup, body: Backups) -> JsonResult<Bac
     save_plain(settings, body).await
 }
 
+/// Save the import folder section, rejecting any path overlapping a library
+/// folder, recycle bin, download folder, or app data folder.
+async fn save_import_folder(
+    settings: &SettingsSetup,
+    body: ImportFolder,
+) -> JsonResult<ImportFolder> {
+    body.validate()
+        .map_err(|error| ApiError::from(SettingsError::from_config(error)))?;
+    let configured = body.path.trim().to_owned();
+    if !configured.is_empty() {
+        let check = settings.import_folder_check().clone();
+        let checked = tokio::task::spawn_blocking(move || check.check_save(&configured))
+            .await
+            .map_err(|error| {
+                ApiError::internal(format_args!("import folder check failed: {error}"))
+            })?;
+        match checked {
+            Ok(()) => {}
+            Err(Unusable::Overlaps(kind, _)) => {
+                return Err(ApiError::from(SettingsError::InvalidField {
+                    field: "path".to_owned(),
+                    reason: format!("That folder is, holds or sits inside a {}.", kind.label()),
+                }));
+            }
+            Err(Unusable::SettingsUnreadable) => {
+                return Err(ApiError::from(SettingsError::InvalidField {
+                    field: "path".to_owned(),
+                    reason: "A setting this folder is checked against cannot be read; save that setting again first.".to_owned(),
+                }));
+            }
+            Err(_) => {}
+        }
+    }
+    save_plain(settings, body).await
+}
+
 /// Read a secret section with its secrets masked.
 fn read_secret<S: SecretSection>(settings: &SettingsSetup) -> JsonResult<Masked<S>> {
     settings
@@ -114,6 +151,33 @@ async fn save_secret<S: SecretSection + Send + 'static>(
         .await
         .map(Json)
         .map_err(ApiError::from)
+}
+
+/// Save the advanced settings section. When `unheld_songs_auto_recycle_enabled`
+/// flips in either direction (`true -> false` or `false -> true`), clear any
+/// tracked unheld-song clocks so turning off drops state immediately and
+/// turning on starts a fresh grace period. Unrelated saves while already off
+/// perform zero database reads.
+async fn save_advanced(
+    settings: &SettingsSetup,
+    body: Masked<AdvancedSettings>,
+) -> JsonResult<Masked<AdvancedSettings>> {
+    let was_enabled = settings
+        .service()
+        .get_masked::<AdvancedSettings>()
+        .map(|stored| stored.unheld_songs_auto_recycle_enabled)
+        .unwrap_or(false);
+    let saved = save_secret(settings, body).await?;
+    let now_enabled = saved.0.unheld_songs_auto_recycle_enabled;
+    if was_enabled != now_enabled {
+        let cancel = droppedneedle_kernel::jobs::CancellationToken::new();
+        if let Err(error) =
+            droppedneedle_acquire::flows::unheld::clear_tracked_if_any(settings.db(), &cancel).await
+        {
+            tracing::warn!(%error, "could not clear tracked unheld songs after settings change");
+        }
+    }
+    Ok(saved)
 }
 
 /// Expands each row into an annotated get and put handler at its path,
@@ -180,12 +244,18 @@ macro_rules! section_routes {
     (@caller user) => { User };
     (@wire plain $ty:ident) => { $ty };
     (@wire checked $ty:ident) => { $ty };
+    (@wire checked_import_folder $ty:ident) => { $ty };
+    (@wire checked_advanced $ty:ident) => { Masked<$ty> };
     (@wire secret $ty:ident) => { Masked<$ty> };
     (@read plain $settings:ident) => { read_plain(&$settings) };
     (@read checked $settings:ident) => { read_plain(&$settings) };
+    (@read checked_import_folder $settings:ident) => { read_plain(&$settings) };
+    (@read checked_advanced $settings:ident) => { read_secret(&$settings) };
     (@read secret $settings:ident) => { read_secret(&$settings) };
     (@save plain $settings:ident $body:ident) => { save_plain(&$settings, $body).await };
     (@save checked $settings:ident $body:ident) => { save_backups(&$settings, $body).await };
+    (@save checked_import_folder $settings:ident $body:ident) => { save_import_folder(&$settings, $body).await };
+    (@save checked_advanced $settings:ident $body:ident) => { save_advanced(&$settings, $body).await };
     (@save secret $settings:ident $body:ident) => { save_secret(&$settings, $body).await };
 }
 
@@ -202,7 +272,7 @@ section_routes! {
         put put_watcher: "Save the filesystem poller knobs."
             => "Saved poller knobs";
     }
-    plain ImportFolder at "/api/v3/settings/library/import-folder", read admin, write admin {
+    checked_import_folder ImportFolder at "/api/v3/settings/library/import-folder", read admin, write admin {
         get get_import_folder: "Read the import folder setting."
             => "Import folder";
         put put_import_folder: "Save the import folder. Music copied there is imported, then\nremoved from it."
@@ -304,7 +374,7 @@ section_routes! {
         put put_custom_cards_settings: "Save the custom cards policy and notify connected tabs."
             => "Saved custom cards policy";
     }
-    secret AdvancedSettings at "/api/v3/settings/advanced", read admin, write admin {
+    checked_advanced AdvancedSettings at "/api/v3/settings/advanced", read admin, write admin {
         get get_advanced: "Read the advanced tunables (AudioDB key masked unless unset)."
             => "Advanced tunables";
         put put_advanced: "Save the advanced tunables (a masked AudioDB key keeps the stored one,\na blank one stores the free default)."

@@ -183,6 +183,8 @@ impl RequestsService {
                 }
                 if !needs_approval {
                     self.dispatch_created(&won, user_id).await;
+                } else if !won.is_empty() {
+                    self.events.approvals_changed();
                 }
                 self.start_joined_keys(principal, kind, &joined).await;
                 Ok(BatchFiling::Filed)

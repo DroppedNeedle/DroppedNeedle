@@ -79,11 +79,8 @@
 		chosen = { ...(chosen ?? {}), ...patch };
 		try {
 			await saveChoices.mutateAsync({ ...current });
-		} catch {
-			toastStore.show({
-				message: "Couldn't change which playlists your apps list.",
-				type: 'error'
-			});
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't change which playlists your apps list.");
 		} finally {
 			chosen = null;
 		}
@@ -93,8 +90,8 @@
 		try {
 			await navigator.clipboard.writeText(text);
 			toastStore.show({ message: 'Copied', type: 'success' });
-		} catch {
-			toastStore.show({ message: 'Could not copy', type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, 'Could not copy');
 		}
 	}
 
@@ -218,5 +215,3 @@
 		</SettingsRow>
 	</div>
 {/if}
-
-<p class="text-sm text-muted">Choices save by themselves, for you only.</p>

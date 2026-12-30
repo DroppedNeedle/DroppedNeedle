@@ -61,7 +61,7 @@ pub fn effective_name(user: &JellyfinUser) -> &str {
 }
 
 /// Auth-relevant request inputs for extraction.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct JellyfinRequest<'a> {
     /// `Authorization` header value.
     pub authorization: Option<&'a str>,
@@ -75,6 +75,25 @@ pub struct JellyfinRequest<'a> {
     pub query_apikey: Option<&'a str>,
     /// `?api_key=` query value.
     pub query_api_key: Option<&'a str>,
+}
+
+impl std::fmt::Debug for JellyfinRequest<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JellyfinRequest")
+            .field("authorization", &self.authorization.map(|_| "[REDACTED]"))
+            .field(
+                "emby_authorization",
+                &self.emby_authorization.map(|_| "[REDACTED]"),
+            )
+            .field("emby_token", &self.emby_token.map(|_| "[REDACTED]"))
+            .field(
+                "mediabrowser_token",
+                &self.mediabrowser_token.map(|_| "[REDACTED]"),
+            )
+            .field("query_apikey", &self.query_apikey.map(|_| "[REDACTED]"))
+            .field("query_api_key", &self.query_api_key.map(|_| "[REDACTED]"))
+            .finish()
+    }
 }
 
 fn media_browser_header<'a>(request: &'a JellyfinRequest<'a>) -> &'a str {

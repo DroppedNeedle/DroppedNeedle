@@ -23,19 +23,18 @@
 	import { formatTotalDurationSec, formatRelativeTime } from '$lib/utils/formatting';
 	import { getSourceColor, getSourceLabel, playlistSourceType } from '$lib/utils/sources';
 	import { changeDay } from './rotationIdeas';
-	import { withBasePath } from '$lib/utils/basePath';
 	import PlaylistMosaic from '$lib/media/PlaylistMosaic.svelte';
+	import BackButton from '$lib/ui/BackButton.svelte';
 	import ContextMenu from '$lib/ui/ContextMenu.svelte';
 	import type { MenuItem } from '$lib/ui/ContextMenu.svelte';
 	import {
-		ArrowLeft,
 		Play,
 		Shuffle,
 		Pencil,
 		PencilLine,
 		Check,
 		X,
-		Sparkles,
+		Compass,
 		Globe,
 		Lock,
 		LogOut,
@@ -51,8 +50,10 @@
 	import ShareLinkModal from '$lib/features/profile/components/ShareLinkModal.svelte';
 	import { startRadio } from '$lib/features/player/playback/launchRadio';
 	import JellyfinIcon from '$lib/media/icons/JellyfinIcon.svelte';
+	import ListenBrainzIcon from '$lib/media/icons/ListenBrainzIcon.svelte';
 	import NavidromeIcon from '$lib/media/icons/NavidromeIcon.svelte';
 	import PlexIcon from '$lib/media/icons/PlexIcon.svelte';
+	import SpotifyIcon from '$lib/media/icons/SpotifyIcon.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import Input from '$lib/ui/Input.svelte';
@@ -179,8 +180,8 @@
 				})
 			);
 			toastStore.show({ message: 'Playlist renamed.', type: 'success' });
-		} catch {
-			toastStore.show({ message: "Couldn't rename that playlist.", type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't rename that playlist.");
 		} finally {
 			savingName = false;
 		}
@@ -226,8 +227,8 @@
 				})
 			);
 			toastStore.show({ message: 'Cover updated.', type: 'success' });
-		} catch {
-			toastStore.show({ message: "Couldn't upload that cover image.", type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't upload that cover image.");
 		} finally {
 			if (coverPreview) {
 				URL.revokeObjectURL(coverPreview);
@@ -239,12 +240,13 @@
 	}
 
 	async function removeCover() {
+		if (removeCoverMutation.isPending) return;
 		try {
 			await removeCoverMutation.mutateAsync(playlist.id);
 			onplaylistupdate(buildUpdatedPlaylist({ custom_cover_url: null }));
 			toastStore.show({ message: 'Cover removed.', type: 'success' });
-		} catch {
-			toastStore.show({ message: "Couldn't remove that cover image.", type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't remove that cover image.");
 		}
 	}
 
@@ -324,12 +326,7 @@
 
 	<div class="pl-hero__inner">
 		<div class="pl-hero__top">
-			<IconButton
-				variant="outline"
-				icon={ArrowLeft}
-				label="Back to Playlists"
-				href={withBasePath('/playlists')}
-			/>
+			<BackButton fallback="/playlists" />
 			<ContextMenu items={menuItems} position="end" trigger="button" label="Playlist actions" />
 		</div>
 
@@ -366,6 +363,7 @@
 									size="sm"
 									icon={X}
 									label="Remove custom cover"
+									disabled={removeCoverMutation.isPending}
 									onclick={() => void removeCover()}
 								/>
 							{/if}
@@ -443,10 +441,14 @@
 								<span class="pl-hero__source" aria-hidden="true">
 									{#if sourceType === 'jellyfin'}
 										<JellyfinIcon class="size-3.5" />
+									{:else if sourceType === 'listenbrainz'}
+										<ListenBrainzIcon class="size-3.5" />
 									{:else if sourceType === 'navidrome'}
 										<NavidromeIcon class="size-3.5" />
 									{:else if sourceType === 'plex'}
 										<PlexIcon class="size-3.5" />
+									{:else if sourceType === 'spotify'}
+										<SpotifyIcon class="size-3.5" />
 									{/if}
 								</span>
 								{sourceType === 'weekly_mix'
@@ -489,7 +491,7 @@
 					<Button
 						variant="outline"
 						size="display"
-						icon={Sparkles}
+						icon={Compass}
 						class="pl-hero__suggest"
 						onclick={() => (discoverModalOpen = true)}
 						disabled={playlist.track_count === 0}
@@ -619,6 +621,7 @@
 		font-family: var(--font-mono);
 		font-size: 0.8125rem;
 		font-weight: 600;
+		font-variant-numeric: tabular-nums;
 		letter-spacing: 0.14em;
 		text-transform: uppercase;
 	}
@@ -628,8 +631,8 @@
 		width: 1.375rem;
 		height: 1.375rem;
 		border-radius: 0.3125rem;
-		background-color: color-mix(in oklab, var(--pl-source) 82%, #000);
-		color: #fff;
+		background-color: color-mix(in oklab, var(--pl-source) 82%, var(--dn-paper-tile));
+		color: var(--dn-paper-tile-content);
 	}
 	.pl-hero__initials {
 		display: grid;
@@ -639,7 +642,7 @@
 		border-radius: 9999px;
 		background-color: var(--dn-action);
 		color: var(--dn-action-content);
-		font-size: 0.625rem;
+		font-size: 0.75rem;
 		letter-spacing: 0.02em;
 	}
 

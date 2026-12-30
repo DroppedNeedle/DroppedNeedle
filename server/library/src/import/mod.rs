@@ -92,7 +92,7 @@ use super::matching::Release;
 use super::publish::import_staging::{
     copy_in, remove_staging, staging_needs_attention, staging_rel, staging_settled,
 };
-use super::publish::paths::{ResolvedRoot, left_out};
+use super::publish::paths::{left_out, resolve_roots_skipping};
 use super::publish::planner::{
     AlbumJoin, Capability, CopySeal, JoinedTrack, PlanBundle, PlanItem, PlanKind, Removal,
     RemoveItem, SealRecheck, SealedPreview,
@@ -318,6 +318,12 @@ fn store_fault(error: PublishError) -> ImportError {
     match error {
         PublishError::Interrupted(cause) => ImportError::Busy(cause),
         PublishError::TagRefused(detail) => ImportError::TagRefused(detail.message),
+        PublishError::VerifyMismatch(detail) => {
+            tracing::warn!(%detail, "import tag write verification mismatch");
+            ImportError::TagRefused(
+                "Post-write verification detected an unexpected tag change, so the file was left untouched.".to_owned(),
+            )
+        }
         other => ImportError::LocalFault(other.to_string()),
     }
 }
@@ -359,6 +365,9 @@ struct Placement {
     /// Normalize malformed tag headers during staging when requested by an
     /// active management profile.
     normalize_tags: bool,
+    /// Prepared pre-write tag document for post-heal semantic verification
+    /// when `normalize_tags` is true.
+    planned_before: Option<super::publish::TagDocument>,
     /// Picture bytes that must be present in the blob store under the bundle
     /// id before staging writes embedded pictures.
     embedded_blobs: Vec<(String, Vec<u8>)>,
@@ -407,12 +416,6 @@ impl Imports {
     /// when the library settings section cannot be read.
     pub fn import_writes_tags(&self) -> Option<bool> {
         self.settings.library.read().map(|s| s.import_write_tags)
-    }
-
-    /// Import a verified download as one staged bundle, filed by its
-    /// tags. Blocking: callers run it off the async runtime.
-    pub fn import_download(&self, import: &DownloadImport) -> Result<ImportedAlbum, ImportError> {
-        self.import_download_joined(import, None)
     }
 
     /// Import a verified download as one staged bundle. With `join`, the
@@ -512,14 +515,10 @@ impl Imports {
         let (prepared, replaced_snapshot) =
             self.collect_import_sources(import, initial_release, &registry, open_source)?;
         // A folder reached through a link into another takes no managed
-        // writes.
-        let left_out = left_out(
-            &registry
-                .roots()
-                .iter()
-                .map(|root| ResolvedRoot::of(&root.id, &root.path))
-                .collect::<Vec<_>>(),
-        );
+        // writes; skip any root already isolated as wedged in `io_pool`.
+        let left_out = left_out(&resolve_roots_skipping(&registry, &|path| {
+            self.core.io_pool.is_root_wedged(path)
+        }));
         let ctx_initial = ImportPlanContext {
             import,
             release: initial_release,
@@ -630,19 +629,20 @@ impl Imports {
             if let Some(local) = local {
                 // Hold the exclusive write lock across the local-twin check and
                 // publish so two concurrent uploads of one album never both land
-                // as local-only albums.
-                let mut cell = self
-                    .core
-                    .publish
-                    .write()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                // as local-only albums, preparing the session lock-free first.
                 if crate::publish::session::switched_off(&self.core.live_registry()) {
                     tracing::info!("a landing waits: the library is switched off");
                     return Err(ImportError::LibraryOff);
                 }
-                cell.refresh(&registry, &self.core.root_dirs)
+                let opened = self
+                    .core
+                    .write_open_publish(&registry)
                     .map_err(store_fault)?;
-                let open = cell.open_ref().map_err(store_fault)?;
+                if crate::publish::session::switched_off(&self.core.live_registry()) {
+                    tracing::info!("a landing waits: the library is switched off");
+                    return Err(ImportError::LibraryOff);
+                }
+                let open = opened.guard.open_ref().map_err(store_fault)?;
                 let (lock_join, joined, folders) =
                     join_lookup.read(&self.db, "import.join_state")?;
                 if lock_join != join || joined != early_joined || folders != early_folders {
@@ -1181,14 +1181,11 @@ impl Imports {
             return Ok(());
         }
         {
-            let mut cell = self
+            let mut opened = self
                 .core
-                .publish
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            cell.refresh(registry, &self.core.root_dirs)
+                .write_open_publish(registry)
                 .map_err(store_fault)?;
-            cell.retry_held().map_err(store_fault)?;
+            opened.guard.retry_held().map_err(store_fault)?;
         }
         let attention = self
             .db
@@ -1516,6 +1513,7 @@ impl Imports {
             copy_seal: None,
         };
         let mut items = Vec::with_capacity(placements.len());
+        let mut docs = BTreeMap::new();
         let mut next_sidecar = 0usize;
         let mut pending_cover = external_cover_output;
         for placement in placements {
@@ -1564,6 +1562,11 @@ impl Imports {
             if placement.tags.pictures().is_some() || !outputs.is_empty() {
                 capabilities.push(Capability::Artwork);
             }
+            if placement.normalize_tags
+                && let Some(before) = placement.planned_before.as_ref()
+            {
+                docs.insert(placement.track_id.clone(), before.clone());
+            }
             items.push(PlanItem {
                 track_id: placement.track_id.clone(),
                 source_root: root.id.clone(),
@@ -1600,6 +1603,7 @@ impl Imports {
                 outputs,
                 removals: Vec::new(),
                 sealed: None,
+                source_stat_revision: None,
                 normalize_tags: placement.normalize_tags,
                 raw_header_restore: None,
             });
@@ -1614,15 +1618,8 @@ impl Imports {
             policy_revision: crate::publish::session::policy_revision_u64(ctx.registry),
             put_back: None,
             added: None,
-            removal: (!removals.is_empty()).then(|| Removal {
-                reason_code: "FILE_RECYCLED".to_owned(),
-                actor: ctx.import.actor.clone(),
-                items: removals,
-                sidecars: Vec::new(),
-                undo: None,
-                album_removed: None,
-                guard: None,
-            }),
+            removal: (!removals.is_empty())
+                .then(|| Removal::file_recycled(ctx.import.actor.clone(), removals)),
             from_match: false,
             commit_as_undone: false,
         };
@@ -1657,7 +1654,7 @@ impl Imports {
             self.core.clock.today_day() + 1,
         );
         open.publisher
-            .publish(&sealed, &live, &BTreeMap::new())
+            .publish(&sealed, &live, &docs)
             .map_err(|error| match error {
                 PublishError::Collision(detail) => ImportError::Occupied(detail.message),
                 PublishError::JoinChanged(detail) => ImportError::LibraryChanged(detail.message),
@@ -1967,8 +1964,14 @@ impl Imports {
             &pinned.profile.artwork,
             extras.cover.as_ref(),
         );
-        let mut planned_updates: Vec<(String, TagUpdates, bool, Vec<(String, Vec<u8>)>)> =
-            Vec::with_capacity(placements.len());
+        type PlannedUpdate = (
+            String,
+            TagUpdates,
+            bool,
+            Vec<(String, Vec<u8>)>,
+            Option<super::publish::TagDocument>,
+        );
+        let mut planned_updates: Vec<PlannedUpdate> = Vec::with_capacity(placements.len());
 
         for placement in placements.iter() {
             let format = placement.format;
@@ -2068,15 +2071,34 @@ impl Imports {
                 EffectivePolicy::LocalMetadata => return Ok((None, None)),
                 EffectivePolicy::Automatic => {}
             }
-            planned_updates.push((dest_rel, tag_plan.updates, normalize_file, embedded_blobs));
+            let planned_before = if normalize_file {
+                match super::publish::staging::prepare_document_for_write(
+                    doc,
+                    &placement.source,
+                    &tag_plan.updates,
+                ) {
+                    Ok(prepared) => Some(prepared),
+                    Err(_) => return Ok((None, None)),
+                }
+            } else {
+                None
+            };
+            planned_updates.push((
+                dest_rel,
+                tag_plan.updates,
+                normalize_file,
+                embedded_blobs,
+                planned_before,
+            ));
         }
 
-        for (placement, (dest_rel, updates, normalize_file, embedded_blobs)) in
+        for (placement, (dest_rel, updates, normalize_file, embedded_blobs, planned_before)) in
             placements.iter_mut().zip(planned_updates)
         {
             placement.dest_rel = dest_rel;
             placement.tags = updates;
             placement.normalize_tags = normalize_file;
+            placement.planned_before = planned_before;
             placement.embedded_blobs = embedded_blobs;
         }
 
@@ -2473,7 +2495,7 @@ fn apply_standard_embedded_cover(
                 continue;
             }
             if let Some(bytes) = doc.picture_bytes.get(&pic.sha256) {
-                blobs.push((pic.sha256.clone(), bytes.clone()));
+                blobs.push((pic.sha256.clone(), bytes.as_ref().to_vec()));
                 pictures.push(pic);
             } else {
                 missing_bytes = true;
@@ -2510,7 +2532,7 @@ fn plan_single_pass_pictures(
                 let Some(bytes) = doc.picture_bytes.get(&picture.sha256) else {
                     return Ok(Vec::new());
                 };
-                blobs.push((picture.sha256.clone(), bytes.clone()));
+                blobs.push((picture.sha256.clone(), bytes.as_ref().to_vec()));
             }
         }
     }
@@ -2774,6 +2796,7 @@ fn build_placements(
                 .get(ordinal)
                 .is_some_and(|file| file.set_aside),
             normalize_tags: false,
+            planned_before: None,
             embedded_blobs: Vec::new(),
         });
     }

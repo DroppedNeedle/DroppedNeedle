@@ -4,6 +4,7 @@ import { render } from 'vitest-browser-svelte';
 
 import MetadataPanel from '$lib/features/remote-library/components/MetadataPanel.svelte';
 import WhatsNewModal from '$lib/shell/WhatsNewModal.svelte';
+import SafeHtml from './SafeHtml.svelte';
 
 type Flagged = { __xss?: string };
 const flagged = window as unknown as Flagged;
@@ -117,5 +118,44 @@ describe('third-party HTML', () => {
 		await expect
 			.element(page.getByRole('img', { name: 'remote image' }))
 			.toHaveAttribute('src', REMOTE_IMAGE_SRC);
+	});
+
+	it('renders plain html synchronously and handles markdown-to-html and markdown-to-markdown transitions', async () => {
+		const view = await render(SafeHtml, {
+			props: { html: '<p>Plain <strong>HTML</strong> body</p>' }
+		});
+		// Plain HTML sanitizes synchronously without awaiting the lazy marked chunk.
+		expect(view.container.textContent).toContain('Plain HTML body');
+
+		// Transition html -> markdown A -> html before markdown A settles or after it settles.
+		await view.rerender({
+			markdown: '### First markdown\n\nStale **content**.',
+			html: undefined
+		} as unknown as Parameters<typeof SafeHtml>[1]);
+		await view.rerender({
+			html: '<p>Replaced by <strong>plain HTML</strong></p>',
+			markdown: undefined
+		} as unknown as Parameters<typeof SafeHtml>[1]);
+		await expect.element(page.getByText('Replaced by plain HTML')).toBeVisible();
+		await expect
+			.element(page.getByRole('heading', { name: 'First markdown' }))
+			.not.toBeInTheDocument();
+
+		// Transition markdown A -> markdown B renders only markdown B cleanly.
+		await view.rerender({
+			markdown: '### Alpha markdown\n\nAlpha **body**.',
+			html: undefined
+		} as unknown as Parameters<typeof SafeHtml>[1]);
+		await expect.element(page.getByRole('heading', { name: 'Alpha markdown' })).toBeVisible();
+
+		await view.rerender({
+			markdown: '### Beta markdown\n\nLoaded **lazily**.',
+			html: undefined
+		} as unknown as Parameters<typeof SafeHtml>[1]);
+		await expect.element(page.getByRole('heading', { name: 'Beta markdown' })).toBeVisible();
+		await expect.element(page.getByText('lazily', { exact: true })).toBeVisible();
+		await expect
+			.element(page.getByRole('heading', { name: 'Alpha markdown' }))
+			.not.toBeInTheDocument();
 	});
 });

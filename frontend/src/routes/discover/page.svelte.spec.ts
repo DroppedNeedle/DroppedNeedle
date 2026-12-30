@@ -1,10 +1,12 @@
 import { page } from 'vitest/browser';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toAuthUser } from '$lib/features/auth/queries/types';
 import { queryClient } from '$lib/queries/QueryClient';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { pickSlip } from '$lib/features/discover/state/passLine.svelte';
 import { deckSampler } from '$lib/features/discover/state/deckSampler.svelte';
+import { playerStore } from '$lib/features/player/state/player.svelte';
+import { handlePlayerShortcut } from '$lib/shell/playerSession';
 import { apiError, fakeApi, type FakeRoutes, type RouteData } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 
@@ -88,8 +90,6 @@ function routes(week: Week | (() => Week)): FakeRoutes {
 			sections: [],
 			weekly_set_enabled: true,
 			service_prompts: [],
-			genre_artwork: {},
-			genre_artwork_schema_version: '1',
 			refreshing: false
 		}),
 		'GET /api/v3/discover/later': () => ({ items: [], next_cursor: null, total: 0 }),
@@ -123,6 +123,7 @@ function routes(week: Week | (() => Week)): FakeRoutes {
 			localfiles: false,
 			navidrome: false,
 			plex: false,
+			sound_analysis: false,
 			youtube: false,
 			youtube_api: false
 		}),
@@ -377,6 +378,28 @@ describe('the Discover page', () => {
 			expect(inFirstScreen(button.element())).toBe(true);
 		}
 	});
+
+	it('advances the pick on ArrowRight from document.body without seeking the visible player', async () => {
+		fakeApi(routes(ready()));
+		const visibleSpy = vi.spyOn(playerStore, 'isPlayerVisible', 'get').mockReturnValue(true);
+		const seekSpy = vi.spyOn(playerStore, 'seekTo').mockImplementation(() => {});
+		document.addEventListener('keydown', handlePlayerShortcut);
+		try {
+			await renderWithQuery(Discover, PROPS, { client: queryClient });
+			await expect.element(pickCard().getByRole('heading', { name: 'Album 1' })).toBeVisible();
+
+			document.body.dispatchEvent(
+				new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })
+			);
+
+			await expect.element(pickCard().getByRole('heading', { name: 'Album 2' })).toBeVisible();
+			expect(seekSpy).not.toHaveBeenCalled();
+		} finally {
+			document.removeEventListener('keydown', handlePlayerShortcut);
+			visibleSpy.mockRestore();
+			seekSpy.mockRestore();
+		}
+	});
 });
 
 /** An element that plays at once and never ends, so a sample stays on its clip. */
@@ -439,5 +462,164 @@ describe('the listening post', () => {
 		await expect.poll(() => deckSampler.status).toBe('playing');
 		expect(deckSampler.currentTrack?.title).toBe('Album 1 best_known');
 		await expect.element(post.getByRole('button', { name: 'Stop' })).toBeVisible();
+	});
+
+	it('cancels land timers and guards late Keep resolutions against mutating deckSampler after unmount', async () => {
+		const keepGate = Promise.withResolvers<RouteData<typeof KEEP>>();
+		let immediateKeep = true;
+		const api = fakeApi({
+			...routes(ready()),
+			'GET /api/v3/discover/album-preview': ({ query }) => ({
+				provider: 'itunes',
+				tracks: ['opener'].map((role, i) => ({
+					title: `${query.get('album')} ${role}`,
+					artist_name: 'Artist',
+					preview_url: `https://cdn.example/${i}.mp3`,
+					duration_s: 30,
+					position: i + 1,
+					role: role as 'opener',
+					source: 'itunes' as const
+				}))
+			}),
+			[KEEP]: () =>
+				immediateKeep
+					? {
+							success: true,
+							message: 'Requested',
+							musicbrainz_id: 'rg-1',
+							status: 'pending'
+						}
+					: keepGate.promise
+		});
+
+		// Case 1: Keep succeeds -> 300ms sticker timer scheduled -> unmount before 300ms.
+		const view1 = await renderWithQuery(Discover, PROPS, { client: queryClient });
+		await expect.element(pickCard().getByRole('heading', { name: 'Album 1' })).toBeVisible();
+		const post = page.getByRole('group', { name: 'Listening post' });
+		await post.getByRole('button', { name: 'Play the week' }).click();
+		await expect.poll(() => deckSampler.activeKey).toBe('rg-1');
+
+		vi.useFakeTimers();
+		try {
+			const nextSpy = vi.spyOn(deckSampler, 'next');
+			const stopSpy = vi.spyOn(deckSampler, 'stop');
+
+			await pickCard().getByRole('button', { name: /^Keep/ }).click();
+			await vi.advanceTimersByTimeAsync(50);
+			expect(api.calls(KEEP)).toHaveLength(1);
+			view1.unmount();
+
+			await vi.advanceTimersByTimeAsync(2000);
+			expect(nextSpy).not.toHaveBeenCalled();
+			expect(stopSpy).not.toHaveBeenCalled();
+
+			nextSpy.mockRestore();
+			stopSpy.mockRestore();
+		} finally {
+			vi.useRealTimers();
+			deckSampler.stop();
+		}
+
+		// Case 2: Keep request is still in flight on unmount -> resolves after unmount.
+		immediateKeep = false;
+		queryClient.clear();
+		const view2 = await renderWithQuery(Discover, PROPS, { client: queryClient });
+		await expect.element(pickCard().getByRole('heading', { name: 'Album 1' })).toBeVisible();
+		await post.getByRole('button', { name: 'Play the week' }).click();
+		await expect.poll(() => deckSampler.activeKey).toBe('rg-1');
+
+		vi.useFakeTimers();
+		try {
+			const nextSpy = vi.spyOn(deckSampler, 'next');
+			const stopSpy = vi.spyOn(deckSampler, 'stop');
+
+			await pickCard().getByRole('button', { name: /^Keep/ }).click();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(api.calls(KEEP)).toHaveLength(2);
+			view2.unmount();
+
+			keepGate.resolve({
+				success: true,
+				message: 'Requested',
+				musicbrainz_id: 'rg-1',
+				status: 'pending'
+			});
+			await vi.advanceTimersByTimeAsync(2000);
+			expect(nextSpy).not.toHaveBeenCalled();
+			expect(stopSpy).not.toHaveBeenCalled();
+
+			nextSpy.mockRestore();
+			stopSpy.mockRestore();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('clears the arriving state after 1600ms even when the week query refreshes for the same week', async () => {
+		let weekCalls = 0;
+		fakeApi(
+			routes(() => {
+				weekCalls += 1;
+				return ready();
+			})
+		);
+
+		vi.useFakeTimers();
+		try {
+			const view = await renderWithQuery(Discover, PROPS, { client: queryClient });
+			await vi.advanceTimersByTimeAsync(0);
+			await expect.element(bin()).toHaveClass(/is-arriving/);
+
+			// Trigger a same-week refresh within the 1600ms arrival window.
+			await vi.advanceTimersByTimeAsync(400);
+			await queryClient.refetchQueries();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(weekCalls).toBeGreaterThanOrEqual(2);
+			await expect.element(bin()).toHaveClass(/is-arriving/);
+
+			// Remaining time elapses: arriving must settle to false, never stuck true.
+			await vi.advanceTimersByTimeAsync(1300);
+			await expect.element(bin()).not.toHaveClass(/is-arriving/);
+			view.unmount();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('skips stated-artists when the weekly set is already ready', async () => {
+		const api = fakeApi(routes(ready()));
+		const view = await renderWithQuery(Discover, PROPS, { client: queryClient });
+
+		await expect.element(page.getByRole('heading', { name: 'Album 1' })).toBeVisible();
+		expect(api.calls('GET /api/v3/discover/stated-artists')).toHaveLength(0);
+		view.unmount();
+	});
+
+	it('fetches the next cursor page of dig-further picks once the weekly picks are answered', async () => {
+		const extra = (id: string, title: string) => ({
+			album: {
+				title,
+				musicbrainz_id: id,
+				artist_name: 'Extra Artist',
+				artist_id: 'art-extra',
+				in_library: false,
+				requested: false
+			},
+			reason: { kind: 'your_artists' as const, line: 'Close to your artists.', artists: [] }
+		});
+		const allAnswered = ready([pick(1, 0, 'later'), pick(2, 0, 'later')]);
+		const api = fakeApi({
+			...routes(allAnswered),
+			'GET /api/v3/discover/week/more': ({ query }) =>
+				query.get('cursor') === 'c2'
+					? { items: [extra('rg-extra-2', 'Page Two Pick')], next_cursor: null, total: 2 }
+					: { items: [extra('rg-extra-1', 'Page One Pick')], next_cursor: 'c2', total: 2 }
+		});
+		const view = await renderWithQuery(Discover, PROPS, { client: queryClient });
+
+		await expect.element(page.getByRole('heading', { name: 'Page One Pick' })).toBeVisible();
+		await expect.poll(() => api.calls('GET /api/v3/discover/week/more').length).toBe(2);
+		expect(api.calls('GET /api/v3/discover/week/more')[1]?.query.get('cursor')).toBe('c2');
+		view.unmount();
 	});
 });

@@ -98,7 +98,7 @@ pub fn album_revisions(
     let Some(album_revision) = album_revision else {
         return Ok(None);
     };
-    let mut stmt = conn.prepare(crate::reidentify::sql::ALBUM_APPLIED_POLICIES.text())?;
+    let mut stmt = conn.prepare_cached(crate::reidentify::sql::ALBUM_APPLIED_POLICIES.text())?;
     let policies = stmt
         .query_map(params![album_id], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -165,7 +165,7 @@ fn local_metadata_managed(
     management: &Live<LibraryManagement>,
     album_id: &str,
 ) -> Result<bool, OperationError> {
-    let mut stmt = conn.prepare(crate::reidentify::sql::LOCAL_METADATA_MANAGED.text())?;
+    let mut stmt = conn.prepare_cached(crate::reidentify::sql::LOCAL_METADATA_MANAGED.text())?;
     let roots = stmt
         .query_map(params![album_id], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;

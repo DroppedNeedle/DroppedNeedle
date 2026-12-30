@@ -101,7 +101,7 @@ pub const FORWARDING_OFF: &str = "FORWARDING_OFF";
 /// The user has no usable link to this service.
 pub const NOT_LINKED: &str = "NOT_LINKED";
 /// The admin has Last.fm switched off.
-pub const LASTFM_OFF: &str = "LASTFM_OFF";
+pub use droppedneedle_kernel::error::LASTFM_OFF;
 /// The service refused the user's credential, or the stored credential
 /// cannot be sent.
 pub const CREDENTIAL_REFUSED: &str = "CREDENTIAL_REFUSED";
@@ -114,7 +114,7 @@ pub const POLICY_BLOCKED: &str = "POLICY_BLOCKED";
 /// No answer, or a server error.
 pub const SERVICE_UNAVAILABLE: &str = "SERVICE_UNAVAILABLE";
 /// The service asked us to slow down.
-pub const RATE_LIMITED: &str = "RATE_LIMITED";
+pub use droppedneedle_kernel::error::RATE_LIMITED;
 /// The user's Last.fm account reached its daily scrobble limit.
 pub const DAILY_LIMIT: &str = "DAILY_LIMIT";
 /// Last.fm refused the admin's API key, which the user's session runs on:

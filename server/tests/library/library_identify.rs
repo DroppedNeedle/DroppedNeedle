@@ -47,6 +47,9 @@ struct Rig {
     /// A second connection, for seeding catalog rows and reading them back.
     db: rusqlite::Connection,
     providers: Arc<FakeProviders>,
+    management: droppedneedle_kernel::runtime_config::Live<
+        droppedneedle_kernel::runtime_config::sections::LibraryManagement,
+    >,
     _dir: ScratchDir,
 }
 
@@ -60,6 +63,7 @@ fn rig_with_recall(recall: RecallResult) -> Rig {
         std::sync::Arc::new(droppedneedle_kernel::clock::SystemClock),
     ));
     let providers = Arc::new(FakeProviders::with_recall(recall));
+    let management = crate::common::config_store(&dir.join("mgmt")).live();
     let service = IdentifyService::new(IdentifyDeps {
         preferences: crate::common::library::default_preferences(&dir),
         store: store.clone(),
@@ -70,6 +74,7 @@ fn rig_with_recall(recall: RecallResult) -> Rig {
         store,
         db,
         providers,
+        management,
         _dir: dir,
     };
     rig.seed_artist(ALBUM_ARTIST);
@@ -106,11 +111,11 @@ impl Rig {
                      relative_path, path_hash, file_size_bytes, file_mtime_ns, stat_revision, \
                      tag_revision, title, title_folded, artist_name, album_title, \
                      album_title_folded, disc_number, track_number, duration_seconds, \
-                     embedded_recording_mbid, embedded_release_group_mbid, file_format, \
-                     ingest_source, imported_at, membership_source) \
+                     duration_measured, embedded_recording_mbid, embedded_release_group_mbid, \
+                     file_format, ingest_source, imported_at, membership_source) \
                      VALUES (?1, ?2, 'root-1', '/music/' || ?1 || '.flac', ?1 || '.flac', ?1, 1, \
-                     1, 'stat-1', 'tag-1', ?3, lower(?3), ?4, ?5, lower(?5), ?6, ?7, ?8, ?9, \
-                     ?10, 'flac', 'scan', 0, 'automatic')",
+                     1, 'stat-1', 'tag-1', ?3, lower(?3), ?4, ?5, lower(?5), ?6, ?7, ?8, ?9, ?10, \
+                     ?11, 'flac', 'scan', 0, 'automatic')",
                     params![
                         track.local_track_id,
                         album,
@@ -120,6 +125,7 @@ impl Rig {
                         track.disc_number,
                         track.track_number,
                         track.duration_secs.map(|seconds| seconds as f64),
+                        i32::from(track.duration_measured),
                         track.recording_mbid,
                         track.release_group_mbid,
                     ],
@@ -147,6 +153,7 @@ fn track_facts(id: &str, position: u32, recording: Option<&str>) -> LocalTrackFa
         track_number: position,
         disc_number: 1,
         duration_secs: Some(200),
+        duration_measured: true,
         recording_mbid: recording.map(str::to_owned),
         ..LocalTrackFacts::default()
     }
@@ -460,6 +467,7 @@ fn retract_never_takes_a_persons_match() {
                 let revision = identify::sqlite::album_input_revision(tx, album)?;
                 let inputs = Inputs {
                     input_revision: &revision,
+                    decline: droppedneedle_library::identity::DeclinePolicy::Respect,
                     now: 1.0,
                 };
                 retract(tx, album, true, &flag, inputs)?;
@@ -3600,7 +3608,8 @@ fn an_admin_undo_keeps_the_persons_undo() {
          recording_mbid, release_mbid, release_track_mbid, decision_source, selected_at) \
          VALUES ('t1', 'musicbrainz', '{RECORDING_1}', '{RELEASE_A2}', 'rt-a2', 'manual', 0);"
     ));
-    let handed = rig.change(|tx| choice::hand_back(tx, "album-1", "curator-1", 1.0));
+    let handed =
+        rig.change(|tx| choice::hand_back(tx, &rig.management, "album-1", "curator-1", 1.0));
     assert_eq!(handed, Ok(()));
     assert!(seal("album-1", "t1"));
     assert_eq!(
@@ -3655,7 +3664,8 @@ fn an_admin_undo_keeps_the_persons_undo() {
          recording_mbid, release_mbid, release_track_mbid, decision_source, selected_at) \
          VALUES ('t3', 'musicbrainz', '{RECORDING_1}', '{RELEASE_A2}', 'rt-a2', 'manual', 0);"
     ));
-    let handed = rig.change(|tx| choice::hand_back(tx, "album-3", "curator-1", 1.0));
+    let handed =
+        rig.change(|tx| choice::hand_back(tx, &rig.management, "album-3", "curator-1", 1.0));
     assert_eq!(handed, Ok(()));
     let candidate = offering(RELEASE_A1, &["t3"], &[]);
     let accepted =
@@ -4004,6 +4014,7 @@ fn no_revisable_row_is_left_on_a_release_the_album_left() {
         let revision = identify::queue::album_input_revision(tx, "album-2")?;
         let inputs = Inputs {
             input_revision: &revision,
+            decline: droppedneedle_library::identity::DeclinePolicy::Respect,
             now: 1.0,
         };
         Ok(retract(tx, "album-2", true, &flag, inputs)?)
@@ -4194,6 +4205,7 @@ fn album_history_lists_sealed_editions_and_a_withdrawn_match() {
         let revision = identify::queue::album_input_revision(tx, "album-1")?;
         let inputs = Inputs {
             input_revision: &revision,
+            decline: droppedneedle_library::identity::DeclinePolicy::Respect,
             now,
         };
         Ok(retract(tx, "album-1", true, &flag, inputs)?)
@@ -4705,7 +4717,13 @@ async fn a_declined_album_waits_for_a_person() {
         )
         .unwrap();
     let handed = rig.change(|tx| {
-        droppedneedle_library::edition::choice::hand_back(tx, "album-3", "curator-1", 1.0)
+        droppedneedle_library::edition::choice::hand_back(
+            tx,
+            &rig.management,
+            "album-3",
+            "curator-1",
+            1.0,
+        )
     });
     assert_eq!(handed, Ok(()));
     assert_eq!(
@@ -5069,7 +5087,8 @@ async fn person_commands_leave_what_their_rule_says() {
          INSERT INTO library_custom_edition_active (local_album_id, manifest_id, \
          activated_at) VALUES ('f', 'm-f', 0);"
     ));
-    let handed = rig.change(|tx| choice::hand_back(tx, "f", "curator-1", 1.0).map(|_| ()));
+    let handed =
+        rig.change(|tx| choice::hand_back(tx, &rig.management, "f", "curator-1", 1.0).map(|_| ()));
     check(
         "hand back",
         vec![format!("{handed:?}")]
@@ -5819,6 +5838,7 @@ async fn loop_rig() -> LoopRig {
         store: library.identify_store.clone(),
         db: droppedneedle_kernel::db::open_connection(&path).expect("side connection opens"),
         providers,
+        management: library.settings.management.clone(),
         _dir: dir,
     };
     rig.seed_artist(ALBUM_ARTIST);
@@ -6466,4 +6486,769 @@ async fn cached_musicbrainz_reuses_provider_cache_across_methods() {
             "canonical_release_group must error on {label}"
         );
     }
+}
+
+/// Direct automatic identity writers, automatic queues, outage probes, and
+/// track-ID backfill must never resurrect `DETACHED_BY_PERSON` or
+/// `AUTOMATIC_EDITION_UNDONE`.
+#[tokio::test]
+async fn automatic_writers_and_queue_never_resurrect_declined_albums() {
+    use droppedneedle_library::edition::choice;
+    use droppedneedle_library::identify::models::{AlbumIdentity, AutomaticSeal};
+    use droppedneedle_library::identify::queue::{offer_again, offer_album};
+    use droppedneedle_library::identity::DecisionSource;
+    use droppedneedle_library::management::automatic;
+    use droppedneedle_library::repairs::store::track_id_backfill_albums;
+
+    let rig = rig_with_recall(recall(vec![release(GROUP_A, RELEASE_A1, &[RECORDING_1])]));
+    for (suffix, reason) in [
+        ("det", "DETACHED_BY_PERSON"),
+        ("undo", "AUTOMATIC_EDITION_UNDONE"),
+    ] {
+        let album = format!("declined-{suffix}");
+        let track = format!("t-{suffix}");
+        rig.seed_album(&album_facts(&album, &[(&track, Some(RECORDING_1))]));
+        let candidates_json = serde_json::json!([{
+            "candidate_key": format!("{GROUP_A}:{RELEASE_A1}"),
+            "release_group_mbid": GROUP_A,
+            "release_mbid": RELEASE_A1,
+            "album_title": "Test",
+            "album_artist_name": "Artist",
+            "track_evidence": [{
+                "local_track_id": track,
+                "classification": "contradictory",
+                "evidence_kinds": ["release_track_mbid_conflict"]
+            }],
+            "score": 0.0,
+            "reason_code": "CONFLICTING_TRACK_EVIDENCE",
+            "distance": 1.0,
+            "penalties": []
+        }])
+        .to_string();
+        rig.db
+            .execute(
+                "INSERT INTO library_album_match_state (local_album_id, state, reason_code, \
+                 candidates_json, updated_at) VALUES (?1, 'unmatched', ?2, ?3, 7)",
+                params![&album, reason, &candidates_json],
+            )
+            .expect("seed decline");
+
+        // 1. accept_automatic must refuse and preserve decline flag.
+        let candidate = offering(RELEASE_A1, &[&track], &[]);
+        let accepted = rig
+            .change(|tx| {
+                choice::accept_automatic(tx, &album, &candidate, "RECHECK", None, None, 10.0)
+            })
+            .expect("accept_automatic returns Ok");
+        assert_eq!(
+            accepted, None,
+            "{suffix}: accept_automatic must not resurrect declined album"
+        );
+
+        // 2. Public SqliteIdentifyStore::seal_automatic must refuse.
+        let sealed = rig
+            .store
+            .seal_automatic(&AutomaticSeal {
+                local_album_id: album.clone(),
+                release_group_mbid: GROUP_A.to_owned(),
+                release_mbid: Some(RELEASE_A1.to_owned()),
+                tracks: Vec::new(),
+                flag: None,
+            })
+            .expect("seal_automatic returns Ok");
+        assert!(
+            !sealed,
+            "{suffix}: SqliteIdentifyStore::seal_automatic must not resurrect declined album"
+        );
+
+        // 3. save_album_identity with revisable source must write nothing.
+        for source in [DecisionSource::Automatic, DecisionSource::Embedded] {
+            rig.store
+                .save_album_identity(AlbumIdentity {
+                    local_album_id: album.clone(),
+                    provider: "musicbrainz".to_owned(),
+                    release_group_mbid: Some(GROUP_A.to_owned()),
+                    release_mbid: Some(RELEASE_A1.to_owned()),
+                    decision_source: source,
+                    row_revision: 1,
+                })
+                .expect("save_album_identity ok");
+            assert!(
+                rig.store.album_identity(&album).unwrap().is_none(),
+                "{suffix} ({source:?}): revisable save_album must not write over decline"
+            );
+        }
+
+        // 4. offer_album, offer_again, and management::automatic::queue must skip declined albums.
+        let offered = rig
+            .change(|tx| Ok(offer_album(tx, &album, 10_000)?))
+            .expect("offer_album ok");
+        assert!(!offered, "{suffix}: offer_album must skip declined album");
+        let offered_again = rig
+            .change(|tx| Ok(offer_again(tx, &album, 10_000)?))
+            .expect("offer_again ok");
+        assert!(
+            !offered_again,
+            "{suffix}: offer_again must skip declined album"
+        );
+        rig.change(|tx| {
+            automatic::queue(tx, &album, 10.0)?;
+            Ok(())
+        })
+        .expect("management::automatic::queue ok");
+        let mgmt_rows: i64 = rig
+            .db
+            .query_row(
+                "SELECT COUNT(*) FROM library_management_automatic_queue WHERE local_album_id = ?1",
+                [&album],
+                |row| row.get(0),
+            )
+            .expect("mgmt queue count");
+        assert_eq!(
+            mgmt_rows, 0,
+            "{suffix}: management::automatic::queue must skip declined album"
+        );
+
+        // 5. track_id_backfill_albums must exclude both decline reasons.
+        let backfill = track_id_backfill_albums(&rig.db).expect("backfill query");
+        assert!(
+            !backfill.contains(&album),
+            "{suffix}: track_id_backfill_albums must exclude declined album: {backfill:?}"
+        );
+
+        // Flag stayed completely untouched.
+        assert_eq!(
+            rig.identity_tables(&album),
+            vec![format!("flag unmatched {reason}")],
+            "{suffix}: decline flag intact"
+        );
+    }
+
+    // 6. Outage probe must skip an automatic attention job on a declined album.
+    let lp = loop_rig().await;
+    lp.seed_waited_out("album-auto-undo", "musicbrainz_unavailable");
+    lp.rig
+        .db
+        .execute(
+            "INSERT INTO library_album_match_state (local_album_id, state, reason_code, \
+             updated_at) VALUES ('album-auto-undo', 'unmatched', 'AUTOMATIC_EDITION_UNDONE', 0)",
+            [],
+        )
+        .expect("seed undo");
+    lp.rig
+        .providers
+        .set_recall(recall(vec![release(GROUP_A, RELEASE_A1, &[RECORDING_1])]));
+    lp.clock.advance(CAP_MS + 600_000);
+    assert_eq!(
+        lp.tick().await,
+        0,
+        "outage probe must not requeue automatic job on declined album"
+    );
+    assert_eq!(lp.job("job-album-auto-undo").state, JobState::Attention);
+}
+
+/// Manual membership merges (`Corrections::apply_membership`) respect decline
+/// precedence and never create corrupt hybrid rows (`automatic` + decline).
+#[tokio::test]
+async fn manual_membership_merge_preserves_decline_without_hybrid_rows() {
+    use droppedneedle_library::corrections::Corrections;
+    use droppedneedle_library::corrections::models::{
+        ApplyMeta, MembershipKind, MembershipRequest,
+    };
+
+    let rig = rig_with_recall(RecallResult::default());
+    let corrections = Corrections::new(
+        droppedneedle_kernel::db::Db::open_for_tests(&rig.path()).expect("db opens"),
+        droppedneedle_library::settings::LibrarySettings::new(
+            &crate::common::config_store(&rig._dir.join("settings")),
+            None,
+        ),
+        Arc::new(droppedneedle_kernel::clock::SystemClock),
+    );
+    let merge_tracks = |track_ids: &[&str], target: &str| {
+        let request = MembershipRequest {
+            kind: MembershipKind::Merge,
+            album_id: None,
+            track_ids: track_ids.iter().map(|id| (*id).to_owned()).collect(),
+            expected_album_revisions: Default::default(),
+            target_album_id: Some(target.to_owned()),
+            title: None,
+            album_artist_name: None,
+            identity_choice: Default::default(),
+        };
+        let preview = corrections
+            .preview_membership(&request, "admin")
+            .expect("preview");
+        corrections
+            .apply_membership(
+                &request,
+                &ApplyMeta {
+                    preview_token: preview.token,
+                    idempotency_key: None,
+                    actor: "admin".to_owned(),
+                },
+            )
+            .expect("merge");
+    };
+    let merge = |track_id: &str, target: &str| merge_tracks(&[track_id], target);
+
+    // Case 1: retired=Revisable merged into dest=Declined(DET) -> keeps DET, drops automatic.
+    rig.seed_album(&album_facts("src-1", &[("t-src-1", Some(RECORDING_1))]));
+    rig.seed_album(&album_facts("dst-1", &[("t-dst-1", Some(RECORDING_2))]));
+    rig.run(
+        "INSERT INTO local_album_external_identities (local_album_id, provider, \
+         release_group_mbid, release_mbid, decision_source, selected_at) VALUES \
+         ('src-1', 'musicbrainz', 'rg-1', 'rel-1', 'automatic', 1); \
+         INSERT INTO local_track_external_identities (local_track_id, provider, \
+         recording_mbid, release_mbid, release_track_mbid, decision_source, selected_at) VALUES \
+         ('t-src-1', 'musicbrainz', 'rec-1', 'rel-1', 'rt-1', 'automatic', 1); \
+         INSERT INTO library_album_match_state (local_album_id, state, reason_code, \
+         candidates_json, updated_at) VALUES ('dst-1', 'unmatched', 'DETACHED_BY_PERSON', '[]', 1);",
+    );
+    merge("t-src-1", "dst-1");
+    assert_eq!(
+        rig.identity_tables("dst-1"),
+        vec!["flag unmatched DETACHED_BY_PERSON".to_owned()],
+        "dest must keep DETACHED_BY_PERSON with no hybrid automatic album or track row"
+    );
+
+    // Case 2: retired=Declined(DET) merged into dest=Revisable -> decline wins, drops automatic.
+    rig.seed_album(&album_facts("src-2", &[("t-src-2", Some(RECORDING_1))]));
+    rig.seed_album(&album_facts("dst-2", &[("t-dst-2", Some(RECORDING_2))]));
+    rig.run(
+        "INSERT INTO library_album_match_state (local_album_id, state, reason_code, \
+         candidates_json, updated_at) VALUES ('src-2', 'unmatched', 'DETACHED_BY_PERSON', '[]', 1); \
+         INSERT INTO local_album_external_identities (local_album_id, provider, \
+         release_group_mbid, release_mbid, decision_source, selected_at) VALUES \
+         ('dst-2', 'musicbrainz', 'rg-2', 'rel-2', 'automatic', 1); \
+         INSERT INTO local_track_external_identities (local_track_id, provider, \
+         recording_mbid, release_mbid, release_track_mbid, decision_source, selected_at) VALUES \
+         ('t-dst-2', 'musicbrainz', 'rec-2', 'rel-2', 'rt-2', 'automatic', 1);",
+    );
+    merge("t-src-2", "dst-2");
+    assert_eq!(
+        rig.identity_tables("dst-2"),
+        vec!["flag unmatched DETACHED_BY_PERSON".to_owned()],
+        "incoming decline must win over dest revisable match"
+    );
+
+    // Case 3: retired=Persons merged into dest=Declined(UNDO) -> pin wins & clears decline.
+    rig.seed_album(&album_facts("src-3", &[("t-src-3", Some(RECORDING_1))]));
+    rig.seed_album(&album_facts("dst-3", &[("t-dst-3", Some(RECORDING_2))]));
+    rig.run(
+        "INSERT INTO local_album_external_identities (local_album_id, provider, \
+         release_group_mbid, release_mbid, decision_source, selected_at) VALUES \
+         ('src-3', 'musicbrainz', 'rg-3', 'rel-3', 'manual', 1); \
+         INSERT INTO library_album_match_state (local_album_id, state, reason_code, \
+         candidates_json, updated_at) VALUES \
+         ('dst-3', 'unmatched', 'AUTOMATIC_EDITION_UNDONE', '[]', 1); \
+         INSERT INTO library_identify_reviews (id, local_album_id, reason_code, \
+         candidates_json, state, created_at, updated_at) VALUES \
+         ('rev-dst-3', 'dst-3', 'AUTOMATIC_EDITION_CLEARED_TO_REVIEW', '[]', 'pending', 1, 1);",
+    );
+    merge("t-src-3", "dst-3");
+    assert!(
+        rig.identity_tables("dst-3")
+            .iter()
+            .all(|line| !line.starts_with("flag ")),
+        "manual pin must clear prior decline flag: {:?}",
+        rig.identity_tables("dst-3")
+    );
+    assert!(
+        rig.identity_tables("dst-3")
+            .iter()
+            .any(|line| line.starts_with("album rg-3 rel-3 manual")),
+        "manual pin must move onto dest: {:?}",
+        rig.identity_tables("dst-3")
+    );
+    let rev_state: String = rig
+        .db
+        .query_row(
+            "SELECT state FROM library_identify_reviews WHERE id = 'rev-dst-3'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("review state");
+    assert_eq!(
+        rev_state, "dismissed",
+        "manual pin ending AUTOMATIC_EDITION_UNDONE must dismiss stale review"
+    );
+
+    let non_review_rows = |album: &str| {
+        rig.identity_tables(album)
+            .into_iter()
+            .filter(|row| !row.starts_with("review "))
+            .collect::<Vec<_>>()
+    };
+
+    // Case 4: retired=active custom edition (manual pin, DropAll) merged into
+    // dest=Declined(DET) -> dest keeps DETACHED_BY_PERSON with zero automatic
+    // jobs queued while opening a manual EDITION_CUSTOM_CLEARED conflict review.
+    rig.seed_album(&album_facts("src-4", &[("t-src-4", Some(RECORDING_1))]));
+    rig.seed_album(&album_facts("dst-4", &[("t-dst-4", Some(RECORDING_2))]));
+    rig.run(
+        "INSERT OR IGNORE INTO auth_users (id, display_name, role, created_at) \
+         VALUES ('admin', 'Admin', 'admin', 0); \
+         INSERT INTO local_album_external_identities (local_album_id, provider, \
+         release_group_mbid, release_mbid, decision_source, selected_at) VALUES \
+         ('src-4', 'musicbrainz', 'rg-4', NULL, 'manual', 1); \
+         INSERT INTO library_custom_edition_manifests (id, local_album_id, version, \
+         release_group_mbid, album_title, album_artist_name, source_album_revision, \
+         input_revision, content_hash, sealed_by_user_id, sealed_at) VALUES \
+         ('man-4', 'src-4', 1, 'rg-4', 'Custom', 'Artist', 1, 'in-4', 'hash-4', 'admin', 1); \
+         INSERT INTO library_custom_edition_active (local_album_id, manifest_id, activated_at) \
+         VALUES ('src-4', 'man-4', 1); \
+         INSERT INTO library_album_match_state (local_album_id, state, reason_code, \
+         candidates_json, updated_at) VALUES ('dst-4', 'unmatched', 'DETACHED_BY_PERSON', '[]', 1);",
+    );
+    merge("t-src-4", "dst-4");
+    assert_eq!(
+        non_review_rows("dst-4"),
+        vec!["flag unmatched DETACHED_BY_PERSON".to_owned()],
+        "custom-edition DropAll must preserve dest DETACHED_BY_PERSON with no hybrid row"
+    );
+    let jobs_dst4: i64 = rig
+        .db
+        .query_row(
+            "SELECT COUNT(*) FROM library_identify_jobs WHERE local_album_id = 'dst-4'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("jobs count");
+    assert_eq!(
+        jobs_dst4, 0,
+        "custom-edition DropAll on declined dest must not queue identification"
+    );
+    let review_dst4: String = rig
+        .db
+        .query_row(
+            "SELECT reason_code FROM library_identify_reviews \
+             WHERE local_album_id = 'dst-4' AND state = 'pending'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("conflict review opened");
+    assert_eq!(review_dst4, "EDITION_CLEARED_CUSTOM");
+
+    // Case 5a: two competing manual pins merged into dest=Declined(DET) ->
+    // DropAll preserves dest's DETACHED_BY_PERSON, queues 0 identify jobs, and
+    // opens an EDITION_AMBIGUOUS conflict review with both pins.
+    rig.seed_album(&album_facts("src-5a", &[("t-src-5a", Some(RECORDING_1))]));
+    rig.seed_album(&album_facts("src-5b", &[("t-src-5b", Some(RECORDING_2))]));
+    rig.seed_album(&album_facts("dst-5", &[("t-dst-5", Some(RECORDING_1))]));
+    rig.run(
+        "INSERT INTO local_album_external_identities (local_album_id, provider, \
+         release_group_mbid, release_mbid, decision_source, selected_at) VALUES \
+         ('src-5a', 'musicbrainz', 'rg-5a', 'rel-5a', 'manual', 1), \
+         ('src-5b', 'musicbrainz', 'rg-5b', 'rel-5b', 'manual', 1); \
+         INSERT INTO library_album_match_state (local_album_id, state, reason_code, \
+         candidates_json, updated_at) VALUES ('dst-5', 'unmatched', 'DETACHED_BY_PERSON', '[]', 1);",
+    );
+    merge_tracks(&["t-src-5a", "t-src-5b"], "dst-5");
+    assert_eq!(
+        non_review_rows("dst-5"),
+        vec!["flag unmatched DETACHED_BY_PERSON".to_owned()],
+        "competing-pins DropAll must preserve dest DETACHED_BY_PERSON"
+    );
+    let jobs_dst5: i64 = rig
+        .db
+        .query_row(
+            "SELECT COUNT(*) FROM library_identify_jobs WHERE local_album_id = 'dst-5'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("jobs count");
+    assert_eq!(
+        jobs_dst5, 0,
+        "competing-pins DropAll on declined dest must not queue identification"
+    );
+    let (rev_code_5, rev_cands_5): (String, String) = rig
+        .db
+        .query_row(
+            "SELECT reason_code, candidates_json FROM library_identify_reviews \
+             WHERE local_album_id = 'dst-5' AND state = 'pending'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("ambiguous conflict review opened");
+    assert_eq!(rev_code_5, "EDITION_CLEARED_AMBIGUOUS");
+    assert!(
+        rev_cands_5.contains("rel-5a") && rev_cands_5.contains("rel-5b"),
+        "conflict review keeps both dropped pins: {rev_cands_5}"
+    );
+
+    // Case 5b: dest=Pin(A), retired=[Pin(B), Declined(DET)] -> DropAll drops
+    // dest's pin and carries retired decline onto dest with zero hybrid rows.
+    rig.seed_album(&album_facts("src-5c", &[("t-src-5c", Some(RECORDING_1))]));
+    rig.seed_album(&album_facts("src-5d", &[("t-src-5d", Some(RECORDING_2))]));
+    rig.seed_album(&album_facts("dst-5b", &[("t-dst-5b", Some(RECORDING_1))]));
+    rig.run(
+        "INSERT INTO local_album_external_identities (local_album_id, provider, \
+         release_group_mbid, release_mbid, decision_source, selected_at) VALUES \
+         ('dst-5b', 'musicbrainz', 'rg-5e', 'rel-5e', 'manual', 1), \
+         ('src-5d', 'musicbrainz', 'rg-5d', 'rel-5d', 'manual', 1); \
+         INSERT INTO library_album_match_state (local_album_id, state, reason_code, \
+         candidates_json, updated_at) VALUES \
+         ('src-5c', 'unmatched', 'DETACHED_BY_PERSON', '[]', 1);",
+    );
+    merge_tracks(&["t-src-5c", "t-src-5d"], "dst-5b");
+    assert_eq!(
+        non_review_rows("dst-5b"),
+        vec!["flag unmatched DETACHED_BY_PERSON".to_owned()],
+        "competing-pins DropAll with retired decline must drop dest pin and carry decline"
+    );
+    let jobs_dst5b: i64 = rig
+        .db
+        .query_row(
+            "SELECT COUNT(*) FROM library_identify_jobs WHERE local_album_id = 'dst-5b'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("jobs count");
+    assert_eq!(
+        jobs_dst5b, 0,
+        "competing-pins DropAll with retired decline must not queue identification"
+    );
+    let (rev_code_5b, rev_cands_5b): (String, String) = rig
+        .db
+        .query_row(
+            "SELECT reason_code, candidates_json FROM library_identify_reviews \
+             WHERE local_album_id = 'dst-5b' AND state = 'pending'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("ambiguous conflict review opened for dst-5b");
+    assert_eq!(rev_code_5b, "EDITION_CLEARED_CONFLICT");
+    assert!(
+        rev_cands_5b.contains("rel-5e") && rev_cands_5b.contains("rel-5d"),
+        "conflict review keeps both dropped pins: {rev_cands_5b}"
+    );
+
+    // Case 6: pre-existing hybrid on dest (automatic row + AUTOMATIC_EDITION_UNDONE +
+    // pending review) with winning incoming manual pin -> move_edition dismisses the
+    // stale review without a premature drop_edition wiping the decline first.
+    rig.seed_album(&album_facts("src-6", &[("t-src-6", Some(RECORDING_1))]));
+    rig.seed_album(&album_facts("dst-6", &[("t-dst-6", Some(RECORDING_2))]));
+    rig.run(
+        "INSERT INTO local_album_external_identities (local_album_id, provider, \
+         release_group_mbid, release_mbid, decision_source, selected_at) VALUES \
+         ('src-6', 'musicbrainz', 'rg-6', 'rel-6', 'manual', 1), \
+         ('dst-6', 'musicbrainz', 'rg-old', 'rel-old', 'automatic', 1); \
+         INSERT INTO library_album_match_state (local_album_id, state, reason_code, \
+         candidates_json, updated_at) VALUES \
+         ('dst-6', 'unmatched', 'AUTOMATIC_EDITION_UNDONE', '[]', 1); \
+         INSERT INTO library_identify_reviews (id, local_album_id, reason_code, \
+         candidates_json, state, created_at, updated_at) VALUES \
+         ('rev-dst-6', 'dst-6', 'AUTOMATIC_EDITION_CLEARED_TO_REVIEW', '[]', 'pending', 1, 1);",
+    );
+    merge("t-src-6", "dst-6");
+    let rev_state_6: String = rig
+        .db
+        .query_row(
+            "SELECT state FROM library_identify_reviews WHERE id = 'rev-dst-6'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("review state");
+    assert_eq!(
+        rev_state_6, "dismissed",
+        "winning manual pin over hybrid declined dest must still dismiss stale review"
+    );
+}
+
+/// An album with zero indexed tracks (or a retired album) returns `None` from
+/// `album_facts` and lands terminal `Failed` / `ALBUM_GONE` with zero provider
+/// calls, excluded from Activity failure banners; if indexed files return
+/// later, `offer_album` enqueues a fresh job.
+#[tokio::test]
+async fn zero_track_album_skips_mb_recall() {
+    use droppedneedle_library::identify::queue::offer_album;
+
+    let rig = rig_with_recall(RecallResult::default());
+    // Seed an album whose only track is missing (0 indexed tracks).
+    rig.seed_album(&album_facts("album-empty", &[("t-miss", None)]));
+    rig.run("UPDATE local_tracks SET availability = 'missing' WHERE id = 't-miss'");
+
+    assert!(
+        rig.store.album_facts("album-empty").unwrap().is_none(),
+        "0-track album must return None from album_facts"
+    );
+
+    rig.service
+        .enqueue_album(
+            "job-empty",
+            "album-empty",
+            IdentifyKind::Automatic,
+            "rev-empty",
+            None,
+            0,
+            droppedneedle_kernel::db::Lane::Background,
+        )
+        .unwrap();
+    rig.store.claim(0, 60_000).unwrap();
+    let report = rig
+        .service
+        .run_claimed_job("job-empty", 1_000)
+        .await
+        .unwrap()
+        .expect("attempt report");
+    assert_eq!(report.outcome, IdentificationOutcome::Failed);
+    assert_eq!(report.reason_code, "ALBUM_GONE");
+    assert!(
+        rig.providers.recalled.lock().unwrap().is_empty(),
+        "0-track album must make zero MusicBrainz recall calls"
+    );
+
+    let (state, failure_code): (String, Option<String>) = rig
+        .db
+        .query_row(
+            "SELECT state, failure_code FROM library_identify_jobs WHERE id = 'job-empty'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("job row");
+    assert_eq!(state, "failed");
+    assert_eq!(failure_code.as_deref(), Some("ALBUM_GONE"));
+
+    // Activity failures exclude ALBUM_GONE.
+    let active_failures: i64 = rig
+        .db
+        .query_row(
+            "SELECT COUNT(*) FROM library_identify_jobs \
+             WHERE state = 'failed' AND COALESCE(failure_code, '') <> 'ALBUM_GONE'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("activity failures");
+    assert_eq!(active_failures, 0);
+
+    // When an indexed file returns on disk, album_facts succeeds again and
+    // offer_album enqueues a fresh identification job.
+    rig.run("UPDATE local_tracks SET availability = 'indexed' WHERE id = 't-miss'");
+    assert!(rig.store.album_facts("album-empty").unwrap().is_some());
+    let offered = rig.change(|tx| Ok(offer_album(tx, "album-empty", 2_000)?));
+    assert_eq!(
+        offered,
+        Ok(true),
+        "returning file must allow re-offering the album"
+    );
+    let queued: i64 = rig
+        .db
+        .query_row(
+            "SELECT COUNT(*) FROM library_identify_jobs \
+             WHERE local_album_id = 'album-empty' AND state = 'queued'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("queued count");
+    assert_eq!(queued, 1);
+}
+
+/// Files seated on a video disc (including files locally tagged `disc = 1`
+/// that sit on edition disc 2 DVD) are excluded from `EditionPlan::kept()` and
+/// `EditionPlanView.kept_count`, keeping `kept_count + missing_count == audio_track_count`.
+#[test]
+fn video_disc_tracks_excluded_from_edition_kept_count() {
+    use droppedneedle_library::edition::plan::{self, PlanReading, StoredPlacement};
+    use droppedneedle_library::http::edition::EditionPlanView;
+    use droppedneedle_library::matching::ReleaseMedium;
+    use droppedneedle_library::reidentify::models::ReidentificationCandidate;
+
+    let release = Release {
+        id: RELEASE_A1.to_owned(),
+        release_group_id: GROUP_A.to_owned(),
+        title: "Deluxe Box".to_owned(),
+        artists: vec![CreditedArtist {
+            id: ARTIST_MBID.to_owned(),
+            name: "Artist".to_owned(),
+            sort_name: None,
+            join: String::new(),
+            disambiguation: None,
+        }],
+        media: vec![
+            ReleaseMedium {
+                position: 1,
+                format: Some("CD".to_owned()),
+                title: None,
+                track_count: 2,
+            },
+            ReleaseMedium {
+                position: 2,
+                format: Some("DVD".to_owned()),
+                title: None,
+                track_count: 2,
+            },
+        ],
+        tracks: vec![
+            ReleaseTrack {
+                id: "rt-cd-1".to_owned(),
+                recording_id: RECORDING_1.to_owned(),
+                title: "Audio One".to_owned(),
+                disc: 1,
+                position: 1,
+                absolute_position: 1,
+                length_ms: Some(200_000),
+                ..ReleaseTrack::default()
+            },
+            ReleaseTrack {
+                id: "rt-cd-2".to_owned(),
+                recording_id: RECORDING_2.to_owned(),
+                title: "Audio Two".to_owned(),
+                disc: 1,
+                position: 2,
+                absolute_position: 2,
+                length_ms: Some(210_000),
+                ..ReleaseTrack::default()
+            },
+            ReleaseTrack {
+                id: "rt-dvd-1".to_owned(),
+                recording_id: "33333333-3333-4333-8333-333333333331".to_owned(),
+                title: "Concert Film 1".to_owned(),
+                disc: 2,
+                position: 1,
+                absolute_position: 3,
+                length_ms: Some(300_000),
+                ..ReleaseTrack::default()
+            },
+            ReleaseTrack {
+                id: "rt-dvd-2".to_owned(),
+                recording_id: "33333333-3333-4333-8333-333333333332".to_owned(),
+                title: "Concert Film 2".to_owned(),
+                disc: 2,
+                position: 2,
+                absolute_position: 4,
+                length_ms: Some(310_000),
+                ..ReleaseTrack::default()
+            },
+        ],
+        ..Release::default()
+    };
+
+    // Local files: 1 CD track + 2 DVD-rip files whose local disc tag is still 1
+    // (must check `edition_track` disc 2, not raw local `file.disc` 1!).
+    let facts = LocalAlbumFacts {
+        local_album_id: "album-dvd".to_owned(),
+        title: "Deluxe Box".to_owned(),
+        album_artist_name: "Artist".to_owned(),
+        tracks: vec![
+            LocalTrackFacts {
+                local_track_id: "f-cd-1".to_owned(),
+                title: "Audio One".to_owned(),
+                artist_name: "Artist".to_owned(),
+                disc_number: 1,
+                track_number: 1,
+                duration_secs: Some(200),
+                duration_exact: Some(200.0),
+                duration_measured: true,
+                ..LocalTrackFacts::default()
+            },
+            LocalTrackFacts {
+                local_track_id: "f-dvd-1".to_owned(),
+                title: "Concert Film 1".to_owned(),
+                artist_name: "Artist".to_owned(),
+                disc_number: 1,
+                track_number: 2,
+                duration_secs: Some(300),
+                duration_exact: Some(300.0),
+                duration_measured: true,
+                ..LocalTrackFacts::default()
+            },
+            LocalTrackFacts {
+                local_track_id: "f-dvd-2".to_owned(),
+                title: "Concert Film 2".to_owned(),
+                artist_name: "Artist".to_owned(),
+                disc_number: 1,
+                track_number: 3,
+                duration_secs: Some(310),
+                duration_exact: Some(310.0),
+                duration_measured: true,
+                ..LocalTrackFacts::default()
+            },
+        ],
+        ..LocalAlbumFacts::default()
+    };
+
+    let candidate: ReidentificationCandidate = serde_json::from_value(serde_json::json!({
+        "candidate_key": "c-dvd",
+        "automatic_safe": true,
+        "evidence": {
+            "candidate_key": "c-dvd",
+            "release_group_mbid": GROUP_A,
+            "release_mbid": RELEASE_A1,
+            "album_title": "Deluxe Box",
+            "album_artist_name": "Artist",
+            "track_evidence": [],
+            "score": 1.0,
+            "reason_code": "SUPPORTED",
+        },
+        "artist_mbid": ARTIST_MBID,
+        "release_type": null,
+        "release_date": null,
+        "local_album_title": "Deluxe Box",
+        "local_album_artist_name": "Artist",
+        "album_title_classification": "supported",
+        "album_artist_classification": "supported",
+        "tracks": [],
+        "unmatched_expected_tracks": [],
+    }))
+    .expect("candidate");
+
+    let indexed = vec![
+        "f-cd-1".to_owned(),
+        "f-dvd-1".to_owned(),
+        "f-dvd-2".to_owned(),
+    ];
+    let stored = vec![
+        StoredPlacement {
+            local_track_id: "f-cd-1".to_owned(),
+            release_mbid: Some(RELEASE_A1.to_owned()),
+            release_track_mbid: "rt-cd-1".to_owned(),
+            by_hand: false,
+            matched_at: None,
+        },
+        StoredPlacement {
+            local_track_id: "f-dvd-1".to_owned(),
+            release_mbid: Some(RELEASE_A1.to_owned()),
+            release_track_mbid: "rt-dvd-1".to_owned(),
+            by_hand: false,
+            matched_at: None,
+        },
+        StoredPlacement {
+            local_track_id: "f-dvd-2".to_owned(),
+            release_mbid: Some(RELEASE_A1.to_owned()),
+            release_track_mbid: "rt-dvd-2".to_owned(),
+            by_hand: false,
+            matched_at: None,
+        },
+    ];
+    let (plan, _) = plan::build(
+        &facts,
+        &release,
+        &candidate,
+        &indexed,
+        &stored,
+        (Some(RELEASE_A1), Some(GROUP_A)),
+    );
+    assert_eq!(plan.edition.video_discs, vec![2]);
+    assert_eq!(plan.edition.track_count, 2);
+    assert_eq!(plan.missing().count(), 1);
+    assert_eq!(
+        plan.kept().count(),
+        1,
+        "video-disc rips seated on edition disc 2 must not count in kept()"
+    );
+
+    let view = EditionPlanView::from(PlanReading {
+        plan,
+        identity_revision: 1,
+        matched_by_hand: Vec::new(),
+        match_written: Vec::new(),
+    });
+    assert_eq!(view.kept_count, 1);
+    assert_eq!(view.missing_count, 1);
+    assert_eq!(
+        view.kept_count + view.missing_count,
+        view.edition.track_count as usize,
+        "kept_count + missing_count must equal audio track_count"
+    );
 }

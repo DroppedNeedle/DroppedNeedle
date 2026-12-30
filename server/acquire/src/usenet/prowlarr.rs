@@ -568,7 +568,7 @@ impl Indexer for ProwlarrIndexer {
                     self.search_album(&target.artist, &target.album_title, self.timeout)
                         .await
                 }
-                IndexerQuery::Track { artist, title } => {
+                IndexerQuery::Track { artist, title, .. } => {
                     self.search_track(artist, title, self.timeout).await
                 }
             }

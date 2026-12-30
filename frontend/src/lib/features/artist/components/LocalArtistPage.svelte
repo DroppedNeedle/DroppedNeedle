@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
-	import { ArrowLeft, ExternalLink, FileSearch, FileUp } from 'lucide-svelte';
+	import { ExternalLink, FileSearch, FileUp } from 'lucide-svelte';
+	import ArtistHeaderSkeleton from './ArtistHeaderSkeleton.svelte';
 	import ArtistHero from './ArtistHero.svelte';
 	import ArtistLibraryAlbums from '$lib/features/library/components/ArtistLibraryAlbums.svelte';
 	import ArtistAppearancesSection from '$lib/features/library/components/ArtistAppearancesSection.svelte';
@@ -22,11 +23,13 @@
 	} from '$lib/features/library/queries/ratings.svelte';
 	import { createSetFavoriteMutation } from '$lib/features/library/queries/FavoriteMutations.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
+	import BackButton from '$lib/ui/BackButton.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
-	import IconButton from '$lib/ui/IconButton.svelte';
 	import JumpTabs, { type JumpSection } from '$lib/ui/JumpTabs.svelte';
+	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import RatingStars from '$lib/ui/RatingStars.svelte';
+	import ServiceErrorState from '$lib/ui/ServiceErrorState.svelte';
 	import type { Stat } from '$lib/ui/StatRow.svelte';
 
 	interface Props {
@@ -105,147 +108,144 @@
 <svelte:head><title>{artist?.name ?? 'Artist'} - DroppedNeedle</title></svelte:head>
 
 {#snippet back()}
-	<IconButton
-		variant="neutral"
-		icon={ArrowLeft}
-		label="Artists"
-		onclick={() => goto(withBasePath('/library/artists'))}
-	/>
+	<BackButton fallback="/library/artists" />
 {/snippet}
 
-<main class="w-full">
-	{#if artistQuery.isLoading}
-		<div class="dn-artist-page">
-			{@render back()}
-			<div class="mt-8 space-y-4">
-				<div class="skeleton h-24 w-2/3 max-w-xl"></div>
-				<div class="skeleton h-4 w-64"></div>
+<div class="w-full">
+	<QueryBoundary query={artistQuery} what="This artist">
+		{#snippet loading()}
+			<ArtistHeaderSkeleton />
+		{/snippet}
+		{#snippet failed(error, retry)}
+			<div class="dn-artist-page">
+				{@render back()}
+				<ServiceErrorState {error} what="This artist" onretry={retry} />
 			</div>
-		</div>
-	{:else if artistQuery.isError || !artist}
-		<div class="dn-artist-page">
-			{@render back()}
-			<div class="alert alert-error mt-6">
-				<span>Couldn't load this artist.</span>
-				<Button size="sm" onclick={() => artistQuery.refetch()}>Retry</Button>
-			</div>
-		</div>
-	{:else}
-		<ArtistHero
-			name={artist.name}
-			mbid={artist.artist_mbid}
-			localId={artist.id}
-			artMissing={artist.art_missing}
-			{facts}
-			{stats}
-			{back}
-		>
-			{#snippet actions()}
-				<FavoriteHeart
-					size="md"
-					favorite={artist.favorite ?? false}
-					onchange={(favorited) => heart.mutate({ kind: 'artist', itemId: artist.id, favorited })}
-				/>
-				<RatingStars
-					size="md"
-					value={ratingOf(ratingsQuery.data, 'artist', artist.id)}
-					label={artist.name}
-					onchange={(rating) => rate.mutate({ kind: 'artist', itemId: artist.id, rating })}
-				/>
-				{#if artist.artist_mbid}
-					<Button
-						variant="outline"
-						icon={ExternalLink}
-						iconPosition="end"
-						href={`https://musicbrainz.org/artist/${artist.artist_mbid}`}
-						target="_blank"
-						rel="noreferrer"
-					>
-						Open in MusicBrainz
-					</Button>
-				{/if}
-				{#if contributing && artist.identity_state === 'local_only'}
-					<Button variant="outline" icon={FileSearch} href="#musicbrainz-albums">
-						Find existing MusicBrainz artist
-					</Button>
-				{/if}
-				{#if authStore.isAdmin}<ArtistMergeDialog {artist} />{/if}
-			{/snippet}
-			{#snippet below()}
-				<LocalIdentityBadge
-					state={artist.identity_state}
-					subject="artist"
-					showDescription
-					className="max-w-xl"
-				/>
-				<ArtistMusicBrainzLink artistId={artist.id} />
-			{/snippet}
-		</ArtistHero>
-
-		<JumpTabs {sections} label="Artist page sections" />
-
-		<div class="dn-artist-page space-y-10">
-			<ArtistLibraryAlbums libraryArtistId={artist.id} />
-
-			{#if artist.appearance_track_count > 0}
-				<ArtistAppearancesSection artistId={artist.id} />
-			{/if}
-
-			{#if contributing}
-				<Card
-					as="section"
-					variant="bordered"
-					padding="none"
-					id="musicbrainz-albums"
-					class="scroll-mt-32 overflow-hidden"
-					aria-label="Contribute through an album"
+		{/snippet}
+		{#snippet children(loadedArtist)}
+			<!-- The library no longer holds it: the route shows its other page. -->
+			{#if loadedArtist}
+				<ArtistHero
+					name={loadedArtist.name}
+					mbid={loadedArtist.artist_mbid}
+					localId={loadedArtist.id}
+					artMissing={loadedArtist.art_missing}
+					{facts}
+					{stats}
+					{back}
 				>
-					<div class="border-b border-line p-5 sm:p-6">
-						<div class="flex items-start gap-3">
-							<FileUp class="mt-1 size-5 shrink-0 text-title" aria-hidden="true" />
-							<div>
-								<h2 class="dn-artist-card-title">Contribute through an album</h2>
-								<p class="mt-2 max-w-3xl text-sm text-muted">
-									Use one of this artist's local albums to check MusicBrainz. If the release
-									matches, DroppedNeedle can also verify and link its artist credit.
-								</p>
-							</div>
-						</div>
-					</div>
-					<ul class="divide-y divide-line">
-						{#each contributionAlbums as album (album.id)}
-							<li
-								class="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between sm:px-6"
+					{#snippet actions()}
+						<FavoriteHeart
+							size="md"
+							favorite={loadedArtist.favorite ?? false}
+							onchange={(favorited) =>
+								heart.mutate({ kind: 'artist', itemId: loadedArtist.id, favorited })}
+						/>
+						<RatingStars
+							size="md"
+							value={ratingOf(ratingsQuery.data, 'artist', loadedArtist.id)}
+							label={loadedArtist.name}
+							onchange={(rating) =>
+								rate.mutate({ kind: 'artist', itemId: loadedArtist.id, rating })}
+						/>
+						{#if loadedArtist.artist_mbid}
+							<Button
+								variant="outline"
+								icon={ExternalLink}
+								iconPosition="end"
+								href={`https://musicbrainz.org/artist/${loadedArtist.artist_mbid}`}
+								target="_blank"
+								rel="noreferrer"
 							>
-								<div class="min-w-0">
-									<a
-										class="font-semibold hover:underline"
-										href={withBasePath(`/album/${album.id}`)}
-									>
-										{album.title}
-									</a>
-									<p class="mt-0.5 font-mono text-xs text-muted">
-										{album.year ?? 'Year unknown'} · {contributionLabel(album.contribution_state)}
-									</p>
+								Open in MusicBrainz
+							</Button>
+						{/if}
+						{#if contributing && loadedArtist.identity_state === 'local_only'}
+							<Button variant="outline" icon={FileSearch} href="#musicbrainz-albums">
+								Find existing MusicBrainz artist
+							</Button>
+						{/if}
+						{#if authStore.isAdmin}<ArtistMergeDialog artist={loadedArtist} />{/if}
+					{/snippet}
+					{#snippet below()}
+						<LocalIdentityBadge
+							state={loadedArtist.identity_state}
+							subject="artist"
+							showDescription
+							className="max-w-xl"
+						/>
+						<ArtistMusicBrainzLink artistId={loadedArtist.id} />
+					{/snippet}
+				</ArtistHero>
+
+				<JumpTabs {sections} label="Artist page sections" />
+
+				<div class="dn-artist-page space-y-10">
+					<ArtistLibraryAlbums libraryArtistId={loadedArtist.id} />
+
+					{#if loadedArtist.appearance_track_count > 0}
+						<ArtistAppearancesSection artistId={loadedArtist.id} />
+					{/if}
+
+					{#if contributing}
+						<Card
+							as="section"
+							variant="bordered"
+							padding="none"
+							id="musicbrainz-albums"
+							class="scroll-mt-32 overflow-hidden"
+							aria-label="Contribute through an album"
+						>
+							<div class="border-b border-line p-5 sm:p-6">
+								<div class="flex items-start gap-3">
+									<FileUp class="mt-1 size-5 shrink-0 text-title" aria-hidden="true" />
+									<div>
+										<h2 class="dn-artist-card-title">Contribute through an album</h2>
+										<p class="mt-2 max-w-3xl text-sm text-muted">
+											Use one of this artist's local albums to check MusicBrainz. If the album
+											matches, DroppedNeedle can also verify and link this artist.
+										</p>
+									</div>
 								</div>
-								<Button
-									variant="outline"
-									size="sm"
-									icon={FileSearch}
-									class="shrink-0 sm:self-center"
-									disabled={contributionMutation.isPending}
-									onclick={() => openContribution(album)}
-								>
-									{album.contribution_id ? 'Resume' : 'Start with this album'}
-								</Button>
-							</li>
-						{/each}
-					</ul>
-				</Card>
+							</div>
+							<ul class="divide-y divide-line">
+								{#each contributionAlbums as album (album.id)}
+									<li
+										class="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between sm:px-6"
+									>
+										<div class="min-w-0">
+											<a
+												class="font-semibold hover:underline"
+												href={withBasePath(`/album/${album.id}`)}
+											>
+												{album.title}
+											</a>
+											<p class="mt-0.5 font-mono text-xs text-muted">
+												{album.year ?? 'Year unknown'}<span aria-hidden="true">
+													&nbsp;·&nbsp;
+												</span>{contributionLabel(album.contribution_state)}
+											</p>
+										</div>
+										<Button
+											variant="outline"
+											size="sm"
+											icon={FileSearch}
+											class="shrink-0 sm:self-center"
+											disabled={contributionMutation.isPending}
+											onclick={() => openContribution(album)}
+										>
+											{album.contribution_id ? 'Resume' : 'Start with this album'}
+										</Button>
+									</li>
+								{/each}
+							</ul>
+						</Card>
+					{/if}
+				</div>
 			{/if}
-		</div>
-	{/if}
-</main>
+		{/snippet}
+	</QueryBoundary>
+</div>
 
 <style>
 	.dn-artist-page {

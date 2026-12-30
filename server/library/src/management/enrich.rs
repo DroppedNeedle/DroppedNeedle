@@ -4,6 +4,13 @@
 //! thread, so each call is driven to completion there with a time limit;
 //! an answer that does not come in time counts as *deferred*, never as
 //! "nothing there", so a partial answer never replaces what a file holds.
+//!
+//! Deferred vs unasked sources: a plan records every source without an answer
+//! in `deferred_sources`. Only a source the plan actually asked (`LiveSources`)
+//! and could not reach/read adds a warning (making the file a warning). A
+//! source a cache-only plan did not ask (`AlbumExtras::unasked`) adds neither,
+//! though the file is still not counted as organized; ReplayGain counts as
+//! unasked for a file only while it is also in `replaygain_deferred`.
 
 use std::time::Duration;
 
@@ -975,9 +982,12 @@ pub fn render_cover(
             height,
         });
     }
-    let mut picture = ImageReader::with_format(Cursor::new(bytes), source)
-        .decode()
-        .ok()?;
+    const MAX_DECODE_ALLOC_BYTES: u64 = 160 * 1024 * 1024;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), source);
+    reader.limits(limits);
+    let mut picture = reader.decode().ok()?;
     if shrink {
         picture = picture.resize(limit, limit, FilterType::Lanczos3);
     }
@@ -985,7 +995,11 @@ pub fn render_cover(
     match target {
         ImageFormat::Jpeg => {
             let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90);
-            picture.to_rgb8().write_with_encoder(encoder).ok()?;
+            if let Some(rgb) = picture.as_rgb8() {
+                rgb.write_with_encoder(encoder).ok()?;
+            } else {
+                picture.to_rgb8().write_with_encoder(encoder).ok()?;
+            }
         }
         other => picture
             .to_rgba8()
@@ -1018,7 +1032,7 @@ mod tests {
     fn every_unanswered_warning_is_recognised() {
         assert!(is_unanswered_warning(&replaygain_unmeasured(None)));
         assert!(is_unanswered_warning(&replaygain_unmeasured(Some(
-            "The album has more than 500 files, too many to measure."
+            "The album has more than 1000 files, too many to measure."
         ))));
         assert!(is_unanswered_warning(&genres_unanswered("Last.fm", true)));
         assert!(is_unanswered_warning(LRCLIB_UNANSWERED));

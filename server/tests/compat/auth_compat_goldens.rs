@@ -643,3 +643,89 @@ fn jellyfin_login_echo_strips_missing_session_fields_and_echoes_verbatim() {
         false
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn subsonic_head_single_content_type_and_cover_length() {
+    use crate::common::compat::{CompatApp, named, rest};
+    use axum::http::StatusCode;
+
+    let rig = CompatApp::transcoding("subsonic-head-headers").await;
+    let auth = rig.subsonic_auth("head-check");
+    let (status, found) = rig
+        .app
+        .call_through_busy("GET", &rest("search3?query=Airbag", &auth), &[], None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    let song_row = named(
+        &found["subsonic-response"]["searchResult3"]["song"],
+        "title",
+        "Airbag",
+    );
+    let song_id = song_row["id"].as_str().expect("song id").to_owned();
+    let cover_id = song_row["coverArt"].as_str().expect("coverArt").to_owned();
+
+    // Direct stream HEAD emits exactly one Content-Type header and exact Content-Length.
+    let direct_uri = rest(&format!("stream?id={song_id}&format=raw"), &auth);
+    let (status, headers, body) = rig
+        .app
+        .raw_bytes("HEAD", &direct_uri, &[], Vec::new())
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.is_empty());
+    assert_eq!(
+        headers.get_all("content-type").iter().count(),
+        1,
+        "HEAD stream must not emit duplicate Content-Type: {headers:?}"
+    );
+    let expected_len = rig.file("airbag").len().to_string();
+    assert_eq!(
+        headers.get("content-length").and_then(|v| v.to_str().ok()),
+        Some(expected_len.as_str())
+    );
+
+    // Transcode stream HEAD emits exactly one Content-Type, omits Content-Length even with estimateContentLength=true, and spawns 0 ffmpeg.
+    let tx_uri = rest(
+        &format!("stream?id={song_id}&format=mp3&maxBitRate=128&estimateContentLength=true"),
+        &auth,
+    );
+    let (status, headers, body) = rig.app.raw_bytes("HEAD", &tx_uri, &[], Vec::new()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.is_empty());
+    assert_eq!(
+        headers.get_all("content-type").iter().count(),
+        1,
+        "HEAD transcode stream must not emit duplicate Content-Type: {headers:?}"
+    );
+    assert!(
+        headers.get("content-length").is_none(),
+        "HEAD transcode must omit Content-Length: {headers:?}"
+    );
+    assert!(
+        rig.ffmpeg_runs("airbag").is_empty(),
+        "HEAD must not spawn ffmpeg"
+    );
+
+    // HEAD getCoverArt emits exact Content-Length matching GET body and single Content-Type.
+    let cover_uri = rest(&format!("getCoverArt?id={cover_id}"), &auth);
+    let (get_status, _, get_body) = rig.app.raw_bytes("GET", &cover_uri, &[], Vec::new()).await;
+    assert_eq!(get_status, StatusCode::OK);
+    assert!(!get_body.is_empty(), "cover art body must be non-empty");
+    let (head_status, head_headers, head_body) =
+        rig.app.raw_bytes("HEAD", &cover_uri, &[], Vec::new()).await;
+    assert_eq!(head_status, StatusCode::OK);
+    assert!(head_body.is_empty());
+    assert_eq!(
+        head_headers.get_all("content-type").iter().count(),
+        1,
+        "HEAD getCoverArt must emit single Content-Type: {head_headers:?}"
+    );
+    assert_eq!(
+        head_headers
+            .get("content-length")
+            .and_then(|v| v.to_str().ok()),
+        Some(get_body.len().to_string().as_str()),
+        "HEAD getCoverArt must report exact GET body length: {head_headers:?}"
+    );
+
+    rig.stop().await;
+}

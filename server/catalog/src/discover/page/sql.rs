@@ -2,10 +2,6 @@
 //! that own a release group (filtered per view in Rust), and the artists
 //! credited on a genre's tracks.
 
-// `sql!` joins one token per part, so a part built by a definition macro
-// is written in parentheses.
-#![allow(unused_parens, clippy::double_parens)]
-
 use droppedneedle_kernel::db::statement::ListLen;
 use droppedneedle_library::all_owners;
 
@@ -55,7 +51,7 @@ pub(super) fn artists_for_genres(genres: ListLen, rule: MineRule) -> String {
          FROM genre_credits gc JOIN local_artist_external_identities aie \
          ON aie.local_artist_id = gc.local_artist_id AND aie.provider = 'musicbrainz' \
          ORDER BY gc.genre_folded, artist_mbid",
-        vec!["?"; genres.get()].join(","),
-        rule.on("track", "local_album_id")
+        genres.marks(),
+        rule.on_track("track")
     ))
 }

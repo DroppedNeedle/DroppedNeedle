@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { tick } from 'svelte';
-	import { fly } from '$lib/ui/motion';
 	import type { PlaylistDetail, PlaylistTrack } from '$lib/api/playlists';
 	import {
 		createRemovePlaylistTrackV3Mutation,
@@ -14,9 +13,10 @@
 	} from '$lib/features/playlists/queries/PlaylistV3Mutations.svelte';
 	import { getPlaylistRequestStateQuery } from '$lib/features/playlists/queries/PlaylistV3Queries.svelte';
 	import { ENTRY_CHIPS, pressMessage, trackPressMessage } from './requestStates';
-	import { refusalText } from './syncStates';
+	import { refusalMessage } from './syncStates';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import { createUuid } from '$lib/utils/uuid';
+	import { readonlySet } from '$lib/utils/collections';
 	import { toPageTrack } from '$lib/features/playlists/queries/playlistV3Adapter';
 	import {
 		playlistRowSource,
@@ -24,29 +24,59 @@
 	} from '$lib/features/player/playback/queueHelpers';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
 	import { queueMenuItems } from '$lib/features/player/state/queueMenu';
+	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
+	import { soundTrackMenuItems } from '$lib/features/sound/state/soundMenu';
 	import { toastStore } from '$lib/stores/toast';
 	import { isAlreadyInLibrary } from '$lib/api/errors';
 	import type { QueueItem, SourceType } from '$lib/features/player/playback/types';
 	import { formatDurationSec, isValidMbid } from '$lib/utils/formatting';
+	import {
+		hasOpenModal,
+		hasShortcutModifier,
+		isTypingOrScopedTarget,
+		resolveEventTarget
+	} from '$lib/utils/keyboard';
 	import { withBasePath } from '$lib/utils/basePath';
+	import { outsideLink } from '$lib/ui/outsideLink';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
+	import TrackPlayCell from '$lib/media/TrackPlayCell.svelte';
 	import ContextMenu from '$lib/ui/ContextMenu.svelte';
 	import type { MenuItem } from '$lib/ui/ContextMenu.svelte';
+	import RatingStars from '$lib/ui/RatingStars.svelte';
+	import FavoriteHeart from '$lib/features/library/components/FavoriteHeart.svelte';
+	import {
+		cachedTrackRatings,
+		createSetRatingMutation,
+		warmTrackRatings
+	} from '$lib/features/library/queries/ratings.svelte';
 	import SourcePickerDropdown from '$lib/features/playlists/components/SourcePickerDropdown.svelte';
-	import NowPlayingIndicator from '$lib/features/player/components/NowPlayingIndicator.svelte';
-	import { Undo2, Trash2, GripVertical, Play, Plus, X, Download, Music } from 'lucide-svelte';
+	import PlaylistSelectionBar from './PlaylistSelectionBar.svelte';
+	import { createPlaylistTrackFavorites } from './playlistTrackFavorites.svelte';
+	import {
+		Undo2,
+		Trash2,
+		GripVertical,
+		Heart,
+		Plus,
+		Download,
+		Music,
+		ExternalLink
+	} from 'lucide-svelte';
 	import PlaceMark from '$lib/features/album/components/PlaceMark.svelte';
-	import { createAddToLibraryMutation } from '$lib/features/library/queries/LibraryPlaces.svelte';
+	import {
+		createAddSongsToLibraryMutation,
+		createAddToLibraryMutation
+	} from '$lib/features/library/queries/LibraryPlaces.svelte';
 	import { addWord } from '$lib/features/library/state/place';
-	import Button from '$lib/ui/Button.svelte';
 	import VinylRecord from '$lib/ui/VinylRecord.svelte';
 	import PaperPanel from '$lib/ui/PaperPanel.svelte';
-	import VirtualRows from '$lib/ui/VirtualRows.svelte';
+	import VirtualRows, { type VirtualRange } from '$lib/ui/VirtualRows.svelte';
 	import { SvelteSet } from 'svelte/reactivity';
 
 	interface Props {
 		playlist: PlaylistDetail;
 		ontrackchange: () => void;
+		onplaylistupdate?: (updated: PlaylistDetail) => void;
 		onsourcechange?: () => void;
 		onplaytrack?: (index: number) => void;
 		readonly?: boolean;
@@ -59,12 +89,25 @@
 	let {
 		playlist,
 		ontrackchange,
+		onplaylistupdate,
 		onsourcechange,
 		onplaytrack,
 		readonly = false,
 		canRequest = false,
 		isOwner = false
 	}: Props = $props();
+
+	function updatePlaylist(
+		patch: Partial<Pick<PlaylistDetail, 'tracks' | 'track_count' | 'total_duration'>>
+	) {
+		if (onplaylistupdate) {
+			onplaylistupdate({ ...playlist, ...patch });
+			return;
+		}
+		if (patch.tracks !== undefined) playlist.tracks = patch.tracks;
+		if (patch.track_count !== undefined) playlist.track_count = patch.track_count;
+		if (patch.total_duration !== undefined) playlist.total_duration = patch.total_duration;
+	}
 
 	// The banner polls this answer; the rows read the same one.
 	const requestState = getPlaylistRequestStateQuery(
@@ -77,16 +120,14 @@
 	const tracksMutation = createRequestPlaylistTracksMutation();
 	const keepMutation = createKeepSpotifyAlbumMutation();
 	const addAlbum = createAddToLibraryMutation();
+	const addSongs = createAddSongsToLibraryMutation();
 	// Keyed on the entry, so only the rows the server names carry a state.
 	const entries = $derived(
 		new Map((requestState.data?.entries ?? []).map((entry) => [entry.entry_id, entry]))
 	);
 
 	function requestFailed(error: unknown, fallback: string) {
-		toastStore.show({
-			message: error instanceof Error && error.message ? error.message : fallback,
-			type: 'error'
-		});
+		toastStore.fromError(error, fallback);
 	}
 
 	async function requestAlbum(track: PlaylistTrack) {
@@ -110,9 +151,8 @@
 				type: 'success'
 			});
 		} catch (error) {
-			toastStore.show({
-				message: refusalText(error, "Couldn't move that song back"),
-				type: 'error'
+			toastStore.fromError(error, "Couldn't move that song back", {
+				message: refusalMessage(error)
 			});
 		}
 	}
@@ -141,7 +181,30 @@
 	let removingTrackIds = $state<Set<string>>(new Set());
 	let liveMessage = $state('');
 	let virtualList = $state<VirtualRows>();
+	let range = $state<VirtualRange>({ start: 0, end: 0, top: 0 });
 	const ROW_PITCH = 60;
+
+	const visibleLocalIds = $derived.by(() => {
+		const start = Math.max(0, range.start);
+		const end = Math.min(playlist.tracks.length, range.end);
+		const seen = readonlySet<string>();
+		const ids: string[] = [];
+		for (let idx = start; idx < end; idx++) {
+			const id = playlist.tracks[idx]?.library_file_id;
+			if (id && !seen.has(id)) {
+				seen.add(id);
+				ids.push(id);
+			}
+		}
+		return ids;
+	});
+	const ratings = $derived(cachedTrackRatings(visibleLocalIds));
+	$effect(() => {
+		if (visibleLocalIds.length > 0) warmTrackRatings(visibleLocalIds);
+	});
+	const rate = createSetRatingMutation();
+	const hasLocalTracks = $derived(playlist.tracks.some((t) => Boolean(t.library_file_id)));
+	const favorites = createPlaylistTrackFavorites(() => hasLocalTracks);
 
 	let reorderTimeout: ReturnType<typeof setTimeout> | null = null;
 	let pendingReorderTrackId: string | null = null;
@@ -222,9 +285,12 @@
 		const removedDuration = prevTracks
 			.filter((t) => selectedIds.has(t.id))
 			.reduce((sum, t) => sum + (t.duration ?? 0), 0);
-		playlist.tracks = playlist.tracks.filter((t) => !selectedIds.has(t.id));
-		playlist.track_count = playlist.tracks.length;
-		playlist.total_duration = Math.max(0, (playlist.total_duration ?? 0) - removedDuration);
+		const nextTracks = playlist.tracks.filter((t) => !selectedIds.has(t.id));
+		updatePlaylist({
+			tracks: nextTracks,
+			track_count: nextTracks.length,
+			total_duration: Math.max(0, (playlist.total_duration ?? 0) - removedDuration)
+		});
 		clearSelection();
 
 		try {
@@ -232,11 +298,13 @@
 			toastStore.show({ message: `Removed ${count} track${count === 1 ? '' : 's'}`, type: 'info' });
 			liveMessage = `${count} track${count === 1 ? '' : 's'} removed from playlist`;
 			ontrackchange();
-		} catch {
-			playlist.tracks = prevTracks;
-			playlist.track_count = prevCount;
-			playlist.total_duration = prevDuration;
-			toastStore.show({ message: "Couldn't remove those tracks", type: 'error' });
+		} catch (error) {
+			updatePlaylist({
+				tracks: prevTracks,
+				track_count: prevCount,
+				total_duration: prevDuration
+			});
+			toastStore.fromError(error, "Couldn't remove those tracks");
 		} finally {
 			bulkRemoving = false;
 		}
@@ -244,8 +312,14 @@
 
 	function handleWindowKeydown(e: KeyboardEvent) {
 		if (!selectionMode) return;
-		const tag = (e.target as HTMLElement)?.tagName;
-		if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+		if (
+			e.defaultPrevented ||
+			hasShortcutModifier(e) ||
+			hasOpenModal() ||
+			isTypingOrScopedTarget(resolveEventTarget(e))
+		) {
+			return;
+		}
 		if (e.key === 'Delete' || e.key === 'Backspace') {
 			e.preventDefault();
 			void removeSelectedTracks();
@@ -261,19 +335,24 @@
 		const prevTracks = [...playlist.tracks];
 		const prevDuration = playlist.total_duration;
 		removingTrackIds.add(track.id);
-		playlist.tracks = playlist.tracks.filter((t) => t.id !== track.id);
-		playlist.track_count = playlist.tracks.length;
-		playlist.total_duration = Math.max(0, (playlist.total_duration ?? 0) - (track.duration ?? 0));
+		const nextTracks = playlist.tracks.filter((t) => t.id !== track.id);
+		updatePlaylist({
+			tracks: nextTracks,
+			track_count: nextTracks.length,
+			total_duration: Math.max(0, (playlist.total_duration ?? 0) - (track.duration ?? 0))
+		});
 		try {
 			await removeTrackMutation.mutateAsync({ id: playlist.id, trackId: track.id });
 			toastStore.show({ message: `Removed "${track.track_name}"`, type: 'info' });
 			liveMessage = `${track.track_name} removed from playlist`;
 			ontrackchange();
-		} catch {
-			playlist.tracks = prevTracks;
-			playlist.track_count = prevTracks.length;
-			playlist.total_duration = prevDuration;
-			toastStore.show({ message: "Couldn't remove that track", type: 'error' });
+		} catch (error) {
+			updatePlaylist({
+				tracks: prevTracks,
+				track_count: prevTracks.length,
+				total_duration: prevDuration
+			});
+			toastStore.fromError(error, "Couldn't remove that track");
 		} finally {
 			removingTrackIds.delete(track.id);
 		}
@@ -293,11 +372,22 @@
 		return track.available_sources ?? [track.source_type];
 	}
 
+	function patchTrack(trackId: string, patch: Partial<PlaylistTrack>) {
+		if (onplaylistupdate) {
+			updatePlaylist({
+				tracks: playlist.tracks.map((t) => (t.id === trackId ? { ...t, ...patch } : t))
+			});
+			return;
+		}
+		const target = playlist.tracks.find((t) => t.id === trackId);
+		if (target) Object.assign(target, patch);
+	}
+
 	async function handleSourceChange(track: PlaylistTrack, newSourceType: string) {
 		const prevSource = track.source_type;
 		const prevSourceId = track.track_source_id;
 		const prevFormat = track.format;
-		track.source_type = newSourceType;
+		patchTrack(track.id, { source_type: newSourceType });
 		try {
 			const retargeted = await updateTrackMutation.mutateAsync({
 				id: playlist.id,
@@ -305,13 +395,16 @@
 				sourceType: newSourceType
 			});
 			const updated = toPageTrack(retargeted);
-			track.track_source_id = updated.track_source_id;
-			track.source_type = updated.source_type;
-			track.format = updated.format;
-			track.recording_mbid = updated.recording_mbid;
+			const patch: Partial<PlaylistTrack> = {
+				track_source_id: updated.track_source_id,
+				source_type: updated.source_type,
+				format: updated.format,
+				recording_mbid: updated.recording_mbid
+			};
 			if (updated.available_sources) {
-				track.available_sources = updated.available_sources;
+				patch.available_sources = updated.available_sources;
 			}
+			patchTrack(track.id, patch);
 			if (updated.track_source_id) {
 				playerStore.updateQueueItemByPlaylistTrackId(
 					track.id,
@@ -322,11 +415,13 @@
 				);
 			}
 			onsourcechange?.();
-		} catch {
-			track.source_type = prevSource;
-			track.track_source_id = prevSourceId;
-			track.format = prevFormat;
-			toastStore.show({ message: "Couldn't switch the source", type: 'error' });
+		} catch (error) {
+			patchTrack(track.id, {
+				source_type: prevSource,
+				track_source_id: prevSourceId,
+				format: prevFormat
+			});
+			toastStore.fromError(error, "Couldn't switch the source");
 		}
 	}
 
@@ -362,7 +457,7 @@
 		const newTracks = [...playlist.tracks];
 		newTracks.splice(fromIndex, 1);
 		newTracks.splice(toIndex, 0, track);
-		playlist.tracks = newTracks;
+		updatePlaylist({ tracks: newTracks });
 
 		dragIndex = null;
 		dragOverIndex = null;
@@ -374,9 +469,9 @@
 				newPosition: toIndex
 			});
 			liveMessage = `Track moved to position ${toIndex + 1}`;
-		} catch {
-			playlist.tracks = prevTracks;
-			toastStore.show({ message: "Couldn't reorder that track", type: 'error' });
+		} catch (error) {
+			updatePlaylist({ tracks: prevTracks });
+			toastStore.fromError(error, "Couldn't reorder that track");
 		}
 	}
 
@@ -407,7 +502,7 @@
 		const newTracks = [...playlist.tracks];
 		newTracks.splice(index, 1);
 		newTracks.splice(newIndex, 0, track);
-		playlist.tracks = newTracks;
+		updatePlaylist({ tracks: newTracks });
 
 		const movedTo = newIndex;
 		tick().then(() => {
@@ -443,19 +538,66 @@
 					trackId,
 					newPosition: position
 				});
-			} catch {
-				if (savedTracks) playlist.tracks = savedTracks;
-				toastStore.show({ message: "Couldn't reorder that track", type: 'error' });
+			} catch (error) {
+				if (savedTracks) updatePlaylist({ tracks: savedTracks });
+				toastStore.fromError(error, "Couldn't reorder that track");
 			}
 		}, 400);
 	}
+
+	/**
+	 * Harmony opened on a song's Spotify album, where a person can add the
+	 * album, or its ISRCs, to MusicBrainz: the song finds its album once
+	 * MusicBrainz has it.
+	 */
+	function harmonyLink(albumId: string | null | undefined): string | undefined {
+		if (!albumId) return undefined;
+		const album = `https://open.spotify.com/album/${encodeURIComponent(albumId)}`;
+		return outsideLink(
+			`https://harmony.pulsewidth.org.uk/release?url=${encodeURIComponent(album)}`
+		);
+	}
+
+	const integrations = useIntegrationStatus();
 
 	function getTrackMenuItems(track: PlaylistTrack): MenuItem[] {
 		const items =
 			track.place === 'waiting'
 				? []
-				: queueMenuItems(() => rowItems(track), { library: !!track.library_file_id });
+				: [
+						...queueMenuItems(() => rowItems(track), { library: !!track.library_file_id }),
+						...soundTrackMenuItems(track.library_file_id, integrations.current.sound_analysis, {
+							title: track.track_name,
+							artist_name: track.artist_name,
+							album_id: track.local_album_id ?? '',
+							release_group_mbid:
+								!track.local_album_id && !track.cover_url && isValidMbid(track.album_id)
+									? track.album_id
+									: null,
+							cover_url: track.local_album_id ? null : (track.cover_url ?? null),
+							album_title: track.album_name || null,
+							art_missing: !track.cover_url,
+							duration_seconds: track.duration ?? null
+						})
+					];
+		const localTrackId = track.library_file_id;
+		if (localTrackId && track.place !== 'waiting') {
+			const fav = favorites.isFavorite(localTrackId);
+			items.push({
+				label: fav ? 'Remove from favourites' : 'Add to favourites',
+				icon: Heart,
+				onclick: () => favorites.toggle(localTrackId, !fav)
+			});
+		}
 		const albumId = track.local_album_id;
+		const songId = track.library_file_id;
+		if (track.place === 'on_server' && songId) {
+			items.push({
+				label: addWord() === 'Ask' ? 'Ask to add song' : 'Add song',
+				icon: Plus,
+				onclick: () => addSongs.mutate([songId])
+			});
+		}
 		if (track.place === 'on_server' && albumId) {
 			items.push({
 				label: addWord() === 'Ask' ? 'Ask to add album' : 'Add album',
@@ -477,6 +619,14 @@
 				label: 'Request just this song',
 				icon: Music,
 				onclick: () => void requestSong(track)
+			});
+		}
+		const harmony = harmonyLink(entry?.spotify_album_id);
+		if (harmony) {
+			items.push({
+				label: 'Add to MusicBrainz',
+				icon: ExternalLink,
+				onclick: () => window.open(harmony, '_blank', 'noopener,noreferrer')
 			});
 		}
 		if (isOwner && entry?.listed_on) {
@@ -546,6 +696,9 @@
 				<span class="pl-row__cover" aria-hidden="true"></span>
 				<span class="pl-row__title">Title</span>
 				<span class="pl-row__album">Album</span>
+				{#if hasLocalTracks}
+					<span class="pl-row__marks" aria-hidden="true"></span>
+				{/if}
 				<span class="pl-row__time">Duration</span>
 				<span class="pl-row__menu" aria-hidden="true"></span>
 			</div>
@@ -557,16 +710,19 @@
 				pitch={ROW_PITCH}
 				label="Playlist tracks"
 				class="divide-y divide-paper-border"
+				onrange={(next) => (range = next)}
 			>
 				{#snippet item(i)}
 					{@const track = playlist.tracks[i]}
 					{#if track}
-						{@const isCurrentlyPlaying =
-							playerStore.isPlaying &&
+						{@const isCurrentTrack =
+							Boolean(playerStore.nowPlaying) &&
 							(playerStore.currentQueueItem?.playlistTrackId
 								? playerStore.currentQueueItem.playlistTrackId === track.id
 								: playerStore.currentQueueItem?.trackSourceId === track.track_source_id &&
 									playerStore.currentQueueItem?.sourceType === track.source_type)}
+						{@const isCurrentlyPlaying = isCurrentTrack && playerStore.isPlaying}
+						{@const isCurrentlyPaused = isCurrentTrack && !playerStore.isPlaying}
 						{@const albumLinked = isValidMbid(track.album_id)}
 						{@const entry = entries.get(track.id)}
 						{@const chip = entry ? ENTRY_CHIPS[entry.state] : null}
@@ -575,7 +731,7 @@
 							data-track-index={i}
 							class="pl-row group {selectedIds.has(track.id)
 								? 'pl-row--selected'
-								: isCurrentlyPlaying
+								: isCurrentTrack
 									? 'pl-row--playing'
 									: ''}"
 							class:opacity-50={dragIndex === i}
@@ -621,25 +777,17 @@
 								</span>
 							{/if}
 
-							<span class="pl-row__num">
-								{#if isCurrentlyPlaying}
-									<NowPlayingIndicator color="bg-primary" />
-								{:else}
-									<span class="pl-row__index">{i + 1}</span>
-									<button
-										type="button"
-										class="pl-row__play"
-										aria-label={waits ? "Can't play yet" : `Play ${track.track_name}`}
-										disabled={waits}
-										onclick={(e) => {
-											e.stopPropagation();
-											onplaytrack?.(i);
-										}}
-									>
-										<Play class="size-4 fill-current" />
-									</button>
-								{/if}
-							</span>
+							<TrackPlayCell
+								index={i + 1}
+								playing={isCurrentlyPlaying}
+								paused={isCurrentlyPaused}
+								playable={!waits}
+								disabledButton={waits}
+								disabledLabel="Can't play yet"
+								label={`Play ${track.track_name}`}
+								pauseLabel={`Pause ${track.track_name}`}
+								onclick={() => (isCurrentTrack ? playerStore.togglePlay() : onplaytrack?.(i))}
+							/>
 
 							<AlbumImage
 								customUrl={track.cover_url ?? null}
@@ -727,6 +875,33 @@
 								{/if}
 							</span>
 
+							{#if hasLocalTracks}
+								<span
+									class="pl-row__marks"
+									role="presentation"
+									draggable="true"
+									ondragstart={(e) => {
+										e.preventDefault();
+										e.stopPropagation();
+									}}
+								>
+									{#if track.library_file_id && !waits}
+										{@const localId = track.library_file_id}
+										<RatingStars
+											quiet
+											value={ratings.get(localId) ?? 0}
+											label={track.track_name}
+											onchange={(rating) => rate.mutate({ kind: 'track', itemId: localId, rating })}
+										/>
+										<FavoriteHeart
+											quiet
+											favorite={favorites.isFavorite(localId)}
+											onchange={(favorited) => favorites.toggle(localId, favorited)}
+										/>
+									{/if}
+								</span>
+							{/if}
+
 							<span class="pl-row__time">{formatDurationSec(track.duration)}</span>
 
 							<span class="pl-row__menu">
@@ -745,39 +920,16 @@
 	</PaperPanel>
 
 	{#if selectionMode}
-		<div
-			class="pl-selection"
-			style:bottom="calc(var(--ms-bottom-nav-offset, 0px) + {playerStore.isPlayerVisible &&
-			playerStore.nowPlaying
-				? 'var(--ms-player-clearance, var(--ms-player-height, 0px)) + '
-				: ''}0.75rem)"
-			transition:fly={{ y: 40, duration: 200 }}
-		>
-			<span class="pl-selection__count">{selectedIds.size} selected</span>
-			{#if canRequest && selectedRequestableIds.length > 0}
-				<Button
-					variant="outline"
-					size="sm"
-					icon={Download}
-					loading={tracksMutation.isPending}
-					disabled={bulkRemoving}
-					onclick={() => void requestSelectedTracks()}
-				>
-					Request {selectedRequestableIds.length}
-					{selectedRequestableIds.length === 1 ? 'song' : 'songs'}
-				</Button>
-			{/if}
-			<Button variant="ghost" size="sm" icon={X} onclick={clearSelection}>Deselect</Button>
-			<Button
-				variant="danger"
-				size="sm"
-				icon={Trash2}
-				loading={bulkRemoving}
-				onclick={() => void removeSelectedTracks()}
-			>
-				Delete
-			</Button>
-		</div>
+		<PlaylistSelectionBar
+			selectedCount={selectedIds.size}
+			requestableCount={selectedRequestableIds.length}
+			{canRequest}
+			requesting={tracksMutation.isPending}
+			removing={bulkRemoving}
+			onrequest={() => void requestSelectedTracks()}
+			onclear={clearSelection}
+			onremove={() => void removeSelectedTracks()}
+		/>
 	{/if}
 {/if}
 
@@ -794,6 +946,9 @@
 	}
 	.pl-row:not(.pl-row--head):hover {
 		background-color: color-mix(in oklab, var(--dn-paper-content) 5%, transparent);
+	}
+	.pl-row:not(.pl-row--head):is(:hover, :focus-within) {
+		--dn-quiet-ink: currentColor;
 	}
 	.pl-row--playing,
 	.pl-row--playing:not(.pl-row--head):hover {
@@ -844,36 +999,19 @@
 	}
 
 	.pl-row__num {
-		position: relative;
 		display: grid;
 		flex: none;
 		place-items: center;
-		width: 1.75rem;
+		width: 2rem;
 		font-family: var(--font-mono);
-		font-size: 0.875rem;
+		font-size: 0.6875rem;
 		font-variant-numeric: tabular-nums;
 		color: var(--dn-muted);
 	}
-	.pl-row--head .pl-row__num {
-		font-size: 0.6875rem;
-	}
-	/* the row's play sits over its number and shows on hover or focus */
-	.pl-row__play {
-		position: absolute;
-		inset: 0;
-		display: grid;
-		place-items: center;
-		border-radius: 0.25rem;
-		color: var(--color-primary);
-		opacity: 0;
-	}
-	.pl-row__play:focus-visible,
-	.pl-row:hover .pl-row__play:enabled {
-		opacity: 1;
-	}
-	.pl-row:hover:has(.pl-row__play:enabled) .pl-row__index,
-	.pl-row:has(.pl-row__play:focus-visible) .pl-row__index {
-		opacity: 0;
+	@media (pointer: coarse) {
+		.pl-row__num {
+			min-width: 2.75rem;
+		}
 	}
 
 	.pl-row--head .pl-row__cover {
@@ -900,7 +1038,7 @@
 		text-decoration: underline;
 	}
 	/* a song waiting for approval: muted ink, never faded */
-	.pl-row--waiting :is(.pl-row__name, .pl-row__index, .pl-row__album) {
+	.pl-row--waiting :is(.pl-row__name, .pl-row__album) {
 		color: var(--dn-muted);
 	}
 	.pl-row--playing .pl-row__name {
@@ -952,6 +1090,14 @@
 		min-width: 6.5rem;
 	}
 
+	.pl-row__marks {
+		display: flex;
+		flex: none;
+		align-items: center;
+		justify-content: flex-end;
+		width: 9.25rem;
+	}
+
 	.pl-row__time {
 		flex: none;
 		width: 4.25rem;
@@ -971,27 +1117,28 @@
 		place-items: center;
 		width: 1.75rem;
 	}
+	@media (pointer: coarse) {
+		.pl-row__menu {
+			min-width: 2.75rem;
+		}
+		.pl-row__menu :global(summary) {
+			width: 2.75rem;
+			height: 2.75rem;
+		}
+	}
 
 	/* A phone keeps the number, the title, the duration and the menu: the
-	   cover, the handle (touch screens cannot drag) and a source with
-	   nothing to choose give the title their room. */
+	   cover, the handle (touch screens cannot drag), inline marks (heart sits in
+	   the row menu) and a source with nothing to choose give the title their room. */
 	@media (max-width: 639px) {
 		.pl-row :global(.pl-row__art),
 		.pl-row--head .pl-row__cover,
-		.pl-row__grip {
+		.pl-row__grip,
+		.pl-row__marks {
 			display: none;
 		}
-		.pl-row__source:not(:has(:global(.dropdown))) {
+		.pl-row__source:not(:has(button)) {
 			display: none;
-		}
-		/* the picker keeps its icon; its name stays for screen readers */
-		.pl-row__source :global(.dropdown > button > span) {
-			position: absolute;
-			width: 1px;
-			height: 1px;
-			overflow: hidden;
-			clip-path: inset(50%);
-			white-space: nowrap;
 		}
 	}
 
@@ -1008,47 +1155,6 @@
 		}
 		.pl-row--head .pl-row__time {
 			width: 3rem;
-		}
-	}
-
-	/* the selection bar floats over the page, above the player and phone bar */
-	.pl-selection {
-		position: fixed;
-		left: 50%;
-		z-index: 50;
-		display: flex;
-		align-items: center;
-		gap: 0.75rem;
-		padding: 0.625rem 0.75rem 0.625rem 1.125rem;
-		translate: -50% 0;
-		border: 1px solid var(--dn-edge);
-		border-radius: var(--radius-box);
-		background-color: var(--color-base-200);
-		box-shadow: 0 18px 40px -16px rgb(0 0 0 / 0.65);
-		white-space: nowrap;
-	}
-	.pl-selection__count {
-		margin-right: 0.25rem;
-		font-family: var(--font-mono);
-		font-size: 0.8125rem;
-		font-weight: 600;
-		letter-spacing: 0.12em;
-		text-transform: uppercase;
-	}
-	@media (max-width: 639px) {
-		.pl-selection {
-			left: 0.75rem;
-			right: 0.75rem;
-			translate: none;
-			width: auto;
-			flex-wrap: wrap;
-			justify-content: center;
-			gap: 0.5rem;
-			padding: 0.5rem 0.75rem;
-			white-space: normal;
-		}
-		.pl-selection :global(.btn) {
-			min-height: 2.75rem;
 		}
 	}
 </style>

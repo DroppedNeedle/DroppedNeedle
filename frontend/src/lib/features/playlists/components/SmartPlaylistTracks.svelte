@@ -22,6 +22,8 @@
 	} from '$lib/features/player/playback/queueHelpers';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
 	import { queueMenuItems, songNamed } from '$lib/features/player/state/queueMenu';
+	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
+	import { soundTrackMenuItems } from '$lib/features/sound/state/soundMenu';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import ContextMenu, { type MenuItem } from '$lib/ui/ContextMenu.svelte';
@@ -67,6 +69,8 @@
 	const one = (track: TrackView) =>
 		withPlayedFrom(buildDiscoveryQueueFromLocal([track]), { kind: 'library' });
 
+	const integrations = useIntegrationStatus();
+
 	function menu(track: TrackView): MenuItem[] {
 		return [
 			...queueMenuItems(() => one(track), { library: true, say: songNamed(track.title) }),
@@ -74,7 +78,15 @@
 				label: 'Start radio',
 				icon: Radio,
 				onclick: () => void startRadio({ seed_type: 'track', seed_id: track.id })
-			}
+			},
+			...soundTrackMenuItems(track.id, integrations.current.sound_analysis, {
+				title: track.title,
+				artist_name: track.artist_name,
+				album_id: track.album_id,
+				album_title: track.album_title,
+				art_missing: track.art_missing,
+				duration_seconds: track.duration_seconds ?? null
+			})
 		];
 	}
 

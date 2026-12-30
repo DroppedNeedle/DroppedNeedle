@@ -2,14 +2,11 @@ import { createQuery } from '@tanstack/svelte-query';
 import type { Getter } from 'runed';
 
 import { api } from '$lib/api/client';
-import type { components } from '$lib/api/v3/openapi';
 import { v3 } from '$lib/api/v3/endpoint';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { STALE_LIVE } from '$lib/queries/staleTime';
 import { createAppMutation, playlistChanged, playlistRotationChanged } from '$lib/queries/effects';
 import { PlaylistQueryKeyFactory } from './PlaylistQueryKeyFactory';
-
-export type RotationStatusV3 = components['schemas']['RotationStatus'];
 
 /** The caller's lists on rotation: the switch, the next change, what waits. */
 export const getRotationQuery = (getEnabled: Getter<boolean>) =>

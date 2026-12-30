@@ -34,9 +34,9 @@
 		pinned = on;
 		try {
 			await pin.mutateAsync({ playlistId, pinned: on });
-		} catch {
+		} catch (error) {
 			pinned = rotation.pinned;
-			toastStore.show({ message: "Couldn't change that list", type: 'error' });
+			toastStore.fromError(error, "Couldn't change that list");
 		}
 	}
 
@@ -45,8 +45,8 @@
 			const made = await copy.mutateAsync(playlistId);
 			toastStore.show({ message: 'Saved as your own playlist', type: 'success' });
 			await goto(withBasePath(`/playlists/${made.id}`));
-		} catch {
-			toastStore.show({ message: "Couldn't save a copy", type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't save a copy");
 		}
 	}
 </script>

@@ -37,6 +37,14 @@ pub const OIDC_STATE_COOKIE: CookieName = CookieName {
     same_site: SameSite::Lax,
 };
 
+/// The cookie binding a pending Spotify account link to the browser that
+/// started it.
+pub const SPOTIFY_STATE_COOKIE: CookieName = CookieName {
+    plain: "droppedneedle_spotify_state",
+    secure: "__Secure-droppedneedle_spotify_state",
+    same_site: SameSite::Lax,
+};
+
 /// The upgrade page's sign-in, set by a server started on v2 data. It is
 /// `SameSite=Strict`: only the upgrade page itself ever sends it.
 pub const UPGRADE_COOKIE: CookieName = CookieName {
@@ -131,12 +139,24 @@ impl CookieName {
         ]
     }
 
+    /// The cookie's value and whether it arrived under the `__Secure-` name:
+    /// the `__Secure-` name when the request carries it with a non-empty
+    /// value, otherwise the plain name. Order in the `Cookie` header does not
+    /// matter; where a name appears more than once its first non-empty value
+    /// counts.
+    pub fn read_marked(self, headers: &HeaderMap) -> Option<(String, bool)> {
+        if let Some(value) = first_value(headers, self.secure) {
+            return Some((value, true));
+        }
+        first_value(headers, self.plain).map(|value| (value, false))
+    }
+
     /// The cookie's value from the request: the `__Secure-` name's when the
     /// request carries it with a value, otherwise the plain name's. Order
     /// in the `Cookie` header does not matter; where a name appears more
     /// than once its first non-empty value counts.
     pub fn read(self, headers: &HeaderMap) -> Option<String> {
-        first_value(headers, self.secure).or_else(|| first_value(headers, self.plain))
+        self.read_marked(headers).map(|(value, _)| value)
     }
 
     /// The value under each name the request carries, `__Secure-` first.
@@ -191,6 +211,14 @@ pub(super) fn is_secure_trusted(
 /// yes, so a route that sets a cookie cannot decide it any other way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SecureMark(bool);
+
+impl SecureMark {
+    /// Whether this mark sets the `Secure` attribute and `__Secure-` prefix.
+    #[must_use]
+    pub fn is_secure(self) -> bool {
+        self.0
+    }
+}
 
 /// Whether the cookies a sign-in sets are marked `Secure`. True when the
 /// request arrived over HTTPS ([`is_secure_trusted`]), and also when the
@@ -464,5 +492,68 @@ mod tests {
         let mut only_bad = HeaderMap::new();
         only_bad.append(COOKIE, HeaderValue::from_bytes(&[0xff]).unwrap());
         assert_eq!(read_session_cookie(&only_bad), None);
+    }
+
+    #[test]
+    fn spotify_state_cookie_sets_clears_and_reads_slot_mark() {
+        assert!(SecureMark(true).is_secure());
+        assert!(!SecureMark(false).is_secure());
+
+        let path = "/music/api/v3/acquire/spotify/auth/callback";
+        let tls = SPOTIFY_STATE_COOKIE.set("h.n", path, 600, SecureMark(true));
+        assert_eq!(
+            tls,
+            [
+                "__Secure-droppedneedle_spotify_state=h.n; HttpOnly; SameSite=Lax; Secure; Path=/music/api/v3/acquire/spotify/auth/callback; Max-Age=600"
+            ]
+        );
+
+        let lan = SPOTIFY_STATE_COOKIE.set("h.n", path, 600, SecureMark(false));
+        assert_eq!(lan.len(), 2, "{lan:?}");
+        assert_eq!(
+            lan[0],
+            "droppedneedle_spotify_state=h.n; HttpOnly; SameSite=Lax; Path=/music/api/v3/acquire/spotify/auth/callback; Max-Age=600"
+        );
+        assert_eq!(
+            lan[1],
+            "__Secure-droppedneedle_spotify_state=; HttpOnly; SameSite=Lax; Secure; Path=/music/api/v3/acquire/spotify/auth/callback; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT"
+        );
+
+        let cleared = SPOTIFY_STATE_COOKIE.clear(path);
+        assert_eq!(
+            cleared[0],
+            "droppedneedle_spotify_state=; HttpOnly; SameSite=Lax; Path=/music/api/v3/acquire/spotify/auth/callback; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT"
+        );
+        assert_eq!(
+            cleared[1],
+            "__Secure-droppedneedle_spotify_state=; HttpOnly; SameSite=Lax; Secure; Path=/music/api/v3/acquire/spotify/auth/callback; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT"
+        );
+
+        let read_marked = |cookie: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(COOKIE, cookie.parse().unwrap());
+            SPOTIFY_STATE_COOKIE.read_marked(&headers)
+        };
+        assert_eq!(
+            read_marked("droppedneedle_spotify_state=plain-v"),
+            Some(("plain-v".to_owned(), false))
+        );
+        assert_eq!(
+            read_marked("__Secure-droppedneedle_spotify_state=sec-v"),
+            Some(("sec-v".to_owned(), true))
+        );
+        assert_eq!(
+            read_marked(
+                "droppedneedle_spotify_state=plain-v; __Secure-droppedneedle_spotify_state=sec-v"
+            ),
+            Some(("sec-v".to_owned(), true))
+        );
+        assert_eq!(
+            read_marked(
+                "__Secure-droppedneedle_spotify_state=; droppedneedle_spotify_state=plain-v"
+            ),
+            Some(("plain-v".to_owned(), false))
+        );
+        assert_eq!(SPOTIFY_STATE_COOKIE.read_marked(&HeaderMap::new()), None);
     }
 }

@@ -17,7 +17,7 @@ export interface EventHandlerDeps {
 	setTrackLinks: (tl: YouTubeTrackLink[]) => void;
 	getTrackLinks: () => YouTubeTrackLink[];
 	setAlbumLink: (l: YouTubeLink) => void;
-	setQuota: (q: YouTubeQuotaStatus) => void;
+	setQuota?: (q: YouTubeQuotaStatus) => void;
 	setRequesting: (v: boolean) => void;
 	getRequesting: () => boolean;
 	setShowDeleteModal: (v: boolean) => void;
@@ -47,7 +47,7 @@ export function createEventHandlers(deps: EventHandlerDeps) {
 	}
 
 	function handleQuotaUpdate(q: YouTubeQuotaStatus): void {
-		deps.setQuota(q);
+		deps.setQuota?.(q);
 	}
 
 	async function handleRequest(): Promise<void> {
@@ -63,6 +63,7 @@ export function createEventHandlers(deps: EventHandlerDeps) {
 					year: album.year ?? undefined,
 					artist_mbid: album.artist_id,
 					release_mbid: deps.getSelectedRelease?.() ?? null,
+					release_date: album.release_date ?? null,
 					made_from: 'album_page'
 				})
 				.catch(() => null);

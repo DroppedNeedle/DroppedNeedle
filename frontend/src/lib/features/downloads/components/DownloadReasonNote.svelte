@@ -16,8 +16,8 @@
 		reason?.kind === 'settled'
 			? 'text-muted'
 			: waiting || task.held_for_review || task.status === 'partial'
-				? 'text-warning/85'
-				: 'text-error/80'
+				? 'text-warning'
+				: 'text-error'
 	);
 
 	// "7 of 12 imported, 2 held" when the import got part of the way.

@@ -153,6 +153,56 @@ pub fn acquire_landing_at(
     acquire_hosted(platform, users, library, collections, landing, plugins)
 }
 
+/// As [`acquire_landing_at`], with an explicit scripted [`AlbumLookup`].
+pub fn acquire_landing_with_albums_at(
+    platform: &Platform,
+    users: UsersDeps,
+    library: &LibrarySetup,
+    collections: &Stores,
+    landing: Arc<dyn LandingLibrary>,
+    album_lookup: Arc<dyn droppedneedle_acquire::target::lookup::AlbumLookup>,
+) -> AcquireSetup {
+    let plugins = idle_host(platform, library.core.clone());
+    let outbound = super::closed_outbound();
+    let providers = Arc::new(Providers::build(
+        platform,
+        outbound.providers(),
+        droppedneedle_kernel::db::cache::CacheDb::scratch(),
+    ));
+    let mb_source = providers.musicbrainz.live_source(platform.settings.live());
+    let ticks = Arc::new(FlowTicks::new(plugins.clone(), platform.events.clone()));
+    let catalog = offline_catalog(&platform.db, users.clone());
+    AcquireSetup::build(
+        platform,
+        users,
+        AcquireStores::open(
+            platform,
+            ticks,
+            Arc::new(droppedneedle_acquire::notifications_port::NoopNotificationSink),
+        ),
+        AcquirePorts {
+            library: landing,
+            edition_plans: Arc::new(crate::common::library::operations(library)),
+            album_lookup,
+            release_poll: Arc::new(droppedneedle_acquire::search::live_release_poll(
+                &providers, mb_source,
+            )),
+            catalog,
+            plugins,
+            collections: collections.clone(),
+            providers,
+            albums: droppedneedle_library::removal::Mutations::new(library),
+            listening: super::listening_store(platform),
+            facts: Arc::new(KeptFacts::new(platform.db.clone(), platform.clock.clone())),
+        },
+        droppedneedle_kernel::jobs::queue::JobQueue::new(
+            platform.db.clone(),
+            Arc::new(droppedneedle_kernel::clock::SystemClock),
+        ),
+    )
+    .expect("acquire bundle builds")
+}
+
 /// As [`acquire_landing_at`], with plugins on `plugins`.
 pub fn acquire_hosted(
     platform: &Platform,
@@ -195,6 +245,7 @@ pub fn acquire_hosted(
             providers,
             albums: droppedneedle_library::removal::Mutations::new(library),
             listening: super::listening_store(platform),
+            facts: Arc::new(KeptFacts::new(platform.db.clone(), platform.clock.clone())),
         },
         droppedneedle_kernel::jobs::queue::JobQueue::new(
             platform.db.clone(),
@@ -262,6 +313,7 @@ pub fn catalog_setup_at(
             playback,
             history: super::history_store(platform),
             sound: library.sound.search().clone(),
+            facts: Arc::new(KeptFacts::new(platform.db.clone(), platform.clock.clone())),
         },
     )
 }
@@ -491,6 +543,7 @@ impl droppedneedle_media::stream::gateway::RemoteReader for NoRemote {
         _source: droppedneedle_media::stream::engine::AudioSource,
         _key: &str,
         _user_id: &str,
+        _range_hint: Option<&str>,
         _head_only: bool,
     ) -> Result<
         droppedneedle_media::stream::engine::StreamMedia,
@@ -566,6 +619,12 @@ pub struct Collections {
     pub stores: Stores,
     pub catalog: LocalCatalog,
     pub jobs: JobQueue,
+    pub spotify_settings: droppedneedle_kernel::runtime_config::Live<
+        droppedneedle_kernel::runtime_config::secret_sections::SpotifySettings,
+    >,
+    pub listenbrainz_settings: droppedneedle_kernel::runtime_config::Live<
+        droppedneedle_kernel::runtime_config::sections::ListenBrainzSettings,
+    >,
 }
 
 /// The collections over the platform's database.
@@ -577,6 +636,8 @@ pub fn collections_at(platform: &Platform) -> Collections {
         stores,
         catalog: LocalCatalog::new(platform.db.clone()),
         jobs: JobQueue::new(platform.db.clone(), platform.clock.clone()),
+        spotify_settings: platform.settings.live(),
+        listenbrainz_settings: platform.settings.live(),
     }
 }
 
@@ -588,6 +649,8 @@ impl Collections {
             self.stores.clone(),
             self.catalog.clone(),
             self.jobs.clone(),
+            self.spotify_settings.clone(),
+            self.listenbrainz_settings.clone(),
         )
     }
 }
@@ -686,7 +749,9 @@ pub fn media_at(
         &providers,
         Arc::new(droppedneedle_acquire::requests::mix::MixGrantHooks::new(
             acquire.mixer.clone(),
+            acquire.spotify_sync.store().clone(),
         )),
+        Arc::new(droppedneedle_media::playback::listening_routes::NoTimezoneHooks),
         playback,
         platform.clock.clone(),
         super::history_store(platform),
@@ -771,11 +836,11 @@ impl droppedneedle_kernel::jobs::precache_phases::PrecacheSources for NothingToW
         Box::pin(async {})
     }
 
-    fn audiodb_album_cached<'a>(
+    fn uncached_audiodb_albums<'a>(
         &'a self,
-        _album: &'a droppedneedle_kernel::jobs::precache_phases::LibraryAlbum,
-    ) -> droppedneedle_kernel::jobs::BoxFuture<'a, bool> {
-        Box::pin(async { true })
+        _albums: &'a [droppedneedle_kernel::jobs::precache_phases::LibraryAlbum],
+    ) -> droppedneedle_kernel::jobs::BoxFuture<'a, Vec<usize>> {
+        Box::pin(async { Vec::new() })
     }
 
     fn warm_audiodb_album<'a>(
@@ -874,6 +939,7 @@ pub fn settings_at(
             platform.events.clone(),
             store.live(),
             store.live(),
+            Arc::new(|| Box::pin(async {})),
         )),
     );
     droppedneedle::settings::wiring::SettingsSetup::build(
@@ -1021,6 +1087,11 @@ impl StreamFolder {
         &self.music
     }
 
+    /// The underlying test platform (database, settings, clock, HTTP factory).
+    pub fn platform(&self) -> &Platform {
+        &self.platform
+    }
+
     /// Write `name` with `bytes` into the folder and index it as track
     /// `name`, its format read from the extension.
     pub fn put(&self, name: &str, bytes: &[u8]) {
@@ -1092,7 +1163,7 @@ impl StreamFolder {
                     &self.platform,
                     super::library::library_core(&self.platform, queue),
                 ),
-                no_redirect: self.platform.http.direct_no_redirect().clone(),
+                no_redirect: self.platform.http.public_direct_no_redirect().clone(),
                 spool_dir: self.platform.config.temp_dir.clone(),
             },
             remote,

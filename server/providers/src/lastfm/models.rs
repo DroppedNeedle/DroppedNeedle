@@ -28,10 +28,18 @@ pub(crate) enum WireErrorCode {
 }
 
 /// `auth.getToken`.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub(crate) struct WireToken {
     /// The token to approve.
     pub token: String,
+}
+
+impl std::fmt::Debug for WireToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WireToken")
+            .field("token", &"[REDACTED]")
+            .finish()
+    }
 }
 
 /// `auth.getSession`: the session under `session`, or at the top level as
@@ -49,7 +57,7 @@ pub(crate) enum WireSessionReply {
 }
 
 /// One linked session.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub(crate) struct WireSession {
     /// Linked username.
     pub name: String,
@@ -58,6 +66,16 @@ pub(crate) struct WireSession {
     /// Subscriber flag.
     #[serde(default)]
     pub subscriber: Option<Lenient>,
+}
+
+impl std::fmt::Debug for WireSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WireSession")
+            .field("name", &self.name)
+            .field("key", &"[REDACTED]")
+            .field("subscriber", &self.subscriber)
+            .finish()
+    }
 }
 
 /// The whole `track.scrobble` answer.

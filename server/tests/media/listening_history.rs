@@ -1262,3 +1262,312 @@ async fn phase_discover_visit_keeps_in_flight_moving(app: &TestApp, lb: &ListenB
     assert!(lb.calls().contains(&"POST /1/export/".to_owned()));
     jo.user_id
 }
+
+#[tokio::test]
+async fn forget_chunks_over_1100_listens_and_playback_events_and_guards_concurrent_reimport() {
+    use droppedneedle_kernel::db::{DbError, Lane};
+
+    let app = TestApp::start("history-forget-chunked").await;
+    let ada = app.login_user("ada-forget").await;
+    let bob = app.login_user("bob-keep").await;
+
+    const ROWS: usize = 1_150;
+    let ada_id = ada.user_id.clone();
+    let bob_id = bob.user_id.clone();
+    let db = &app.state().library.db;
+    db.write(Lane::Foreground, "test.seed_forget_1150", move |tx| {
+        tx.execute(
+            "INSERT INTO media_history_imports (user_id, state, source, entries_read, updated_at)
+                 VALUES (?1, 'current', 'upload', 1, 100), (?2, 'current', 'upload', 1, 100)",
+            rusqlite::params![ada_id, bob_id],
+        )?;
+        let mut ins_listen = tx.prepare(
+            "INSERT INTO media_imported_listens
+                   (user_id, listened_at, artist_name, track_name, imported_at)
+                 VALUES (?1, ?2, 'Artist', ?3, 100)",
+        )?;
+        let mut ins_event = tx.prepare(
+            "INSERT INTO media_playback_events
+                   (id, user_id, track_name, artist_name, source, client, started_at,
+                    ended_at, listened_ms, duration_ms, ended_by, came_from, counted)
+                 VALUES (?1, ?2, 'Song', 'Artist', 'local', 'web', 1, ?3, 1000, 2000,
+                         'finished', 'album', 1)",
+        )?;
+        for i in 0..ROWS {
+            ins_listen.execute(rusqlite::params![
+                ada_id,
+                10_000 + i as i64,
+                format!("Song {i}")
+            ])?;
+            ins_event.execute(rusqlite::params![
+                format!("ev-ada-{i}"),
+                ada_id,
+                20_000 + i as i64
+            ])?;
+        }
+        // Negative control rows for bob.
+        ins_listen.execute(rusqlite::params![bob_id, 50_000i64, "Bob Song"])?;
+        ins_event.execute(rusqlite::params!["ev-bob-0", bob_id, 60_000i64])?;
+        Ok::<_, DbError>(())
+    })
+    .await
+    .unwrap();
+
+    let commits_before = *db.commits().borrow();
+    let (status, body) = app
+        .call(
+            "DELETE",
+            "/api/v3/discover/history",
+            &[("authorization", ada.authorization.as_str())],
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let commits_used = *db.commits().borrow() - commits_before;
+    assert!(
+        commits_used >= 6,
+        "forgetting 1,150 listens + 1,150 playback events must span >= 6 bounded 500-row chunks, got {commits_used}"
+    );
+
+    let ada_id2 = ada.user_id.clone();
+    let bob_id2 = bob.user_id.clone();
+    let (ada_listens, ada_events, bob_listens, bob_events, ada_state): (
+        i64,
+        i64,
+        i64,
+        i64,
+        String,
+    ) = db
+        .read("test.verify_forget", move |conn| {
+            Ok::<_, DbError>((
+                conn.query_row(
+                    "SELECT COUNT(*) FROM media_imported_listens WHERE user_id = ?1",
+                    [&ada_id2],
+                    |r| r.get(0),
+                )?,
+                conn.query_row(
+                    "SELECT COUNT(*) FROM media_playback_events WHERE user_id = ?1",
+                    [&ada_id2],
+                    |r| r.get(0),
+                )?,
+                conn.query_row(
+                    "SELECT COUNT(*) FROM media_imported_listens WHERE user_id = ?1",
+                    [&bob_id2],
+                    |r| r.get(0),
+                )?,
+                conn.query_row(
+                    "SELECT COUNT(*) FROM media_playback_events WHERE user_id = ?1",
+                    [&bob_id2],
+                    |r| r.get(0),
+                )?,
+                conn.query_row(
+                    "SELECT state FROM media_history_imports WHERE user_id = ?1",
+                    [&ada_id2],
+                    |r| r.get(0),
+                )?,
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!(ada_listens, 0);
+    assert_eq!(ada_events, 0);
+    assert_eq!(bob_listens, 1, "other user's listens stay untouched");
+    assert_eq!(bob_events, 1, "other user's playback events stay untouched");
+    assert_eq!(ada_state, "forgotten");
+
+    // Re-running forget is idempotent.
+    let (status, body) = app
+        .call(
+            "DELETE",
+            "/api/v3/discover/history",
+            &[("authorization", ada.authorization.as_str())],
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    // Concurrent brand-new upload guard: once state flips from 'forgotten' to 'importing',
+    // FORGET_LISTENS_CHUNK's EXISTS predicate must not delete the new upload's listens.
+    let ada_id3 = ada.user_id.clone();
+    let deleted_during_upload = db
+        .write(Lane::Foreground, "test.concurrent_upload_guard", move |tx| {
+            tx.execute(
+                "UPDATE media_history_imports SET state = 'importing' WHERE user_id = ?1",
+                [&ada_id3],
+            )?;
+            tx.execute(
+                "INSERT INTO media_imported_listens
+                   (user_id, listened_at, artist_name, track_name, imported_at)
+                 VALUES (?1, 99999, 'New Artist', 'New Track', 200)",
+                [&ada_id3],
+            )?;
+            let deleted = tx.execute(
+                "DELETE FROM media_imported_listens
+                 WHERE rowid IN (SELECT rowid FROM media_imported_listens WHERE user_id = ?1 LIMIT 500)
+                   AND EXISTS (SELECT 1 FROM media_history_imports WHERE user_id = ?1 AND state = 'forgotten')",
+                [&ada_id3],
+            )?;
+            Ok::<_, DbError>(deleted)
+        })
+        .await
+        .unwrap();
+    assert_eq!(deleted_during_upload, 0);
+    app.stop().await;
+}
+
+/// A concurrent upload or forget racing `replace_account` during its chunked
+/// listen drain must not be clobbered by `history-replace`: `REPLACE_ACCOUNT`
+/// requires `state = 'forgotten'` and the exact `updated_at` stamped when the
+/// replacement started, so superseded runs leave the newer state intact and
+/// enqueue no stale export job.
+#[tokio::test]
+async fn replace_account_does_not_clobber_concurrent_upload_or_forget() {
+    use droppedneedle_kernel::db::{DbError, Lane};
+
+    let lb = ListenBrainz::default();
+    let app = start("history-replace-race", &lb).await;
+    let db = &app.state().library.db;
+    let (queue, _) = job_table(&app);
+
+    const ROWS: usize = 3_000;
+
+    // Case A: concurrent upload racing replace_account.
+    let ada = linked(&app, "ada-old").await;
+    let ada_id = ada.user_id.clone();
+    db.write(Lane::Foreground, "test.seed_replace_upload_race", move |tx| {
+        tx.execute(
+            "INSERT INTO media_history_imports (user_id, state, source, account, entries_read, updated_at)
+             VALUES (?1, 'current', 'export', 'ada-old', 0, 100)",
+            [&ada_id],
+        )?;
+        let mut ins = tx.prepare(
+            "INSERT INTO media_imported_listens
+               (user_id, listened_at, artist_name, track_name, imported_at)
+             VALUES (?1, ?2, 'Old Artist', ?3, 100)",
+        )?;
+        for i in 0..ROWS {
+            ins.execute(rusqlite::params![ada_id, 10_000 + i as i64, format!("Old {i}")])?;
+        }
+        Ok::<_, DbError>(())
+    })
+    .await
+    .unwrap();
+    lb.script().seen.clear();
+
+    let mut commits = db.commits();
+    let ada_headers = [("authorization", ada.authorization.as_str())];
+    let replace_fut = app.call(
+        "PUT",
+        "/api/v3/me/connections/listenbrainz",
+        &ada_headers,
+        Some(serde_json::json!({
+            "username": "ada-new",
+            "user_token": "ada-new",
+            "replace_history": true,
+            "import_history": true
+        })),
+    );
+    let upload_fut = async {
+        while state(&app, &ada.user_id) != "forgotten|-|-" {
+            commits.changed().await.expect("commits channel open");
+        }
+        upload(&app, ada.authorization.as_str(), EXPORT).await
+    };
+    let ((replace_status, replace_body), (upload_status, upload_body)) =
+        tokio::join!(replace_fut, upload_fut);
+    assert_eq!(replace_status, StatusCode::OK, "{replace_body}");
+    assert_eq!(upload_status, StatusCode::ACCEPTED, "{upload_body}");
+
+    let body = imported(&app, ada.authorization.as_str()).await;
+    assert_eq!(
+        body["source"], "upload",
+        "concurrent upload must win: {body}"
+    );
+    assert!(
+        body["account"].is_null(),
+        "account must stay cleared for upload: {body}"
+    );
+    assert!(
+        body["imported_listens"].as_i64().unwrap_or(0) >= 5,
+        "uploaded listens must land intact: {body}"
+    );
+    assert_eq!(
+        body["newest_listened_at"], EXPORT_NEWEST,
+        "uploaded export listens must be preserved: {body}"
+    );
+    assert!(
+        lb.calls().is_empty(),
+        "superseded replace_account must not ask ListenBrainz for an export: {:?}",
+        lb.calls()
+    );
+
+    // Case B: concurrent forget racing replace_account (including same-ms monotonic updated_at).
+    let bob = linked(&app, "bob-old").await;
+    let bob_id = bob.user_id.clone();
+    db.write(Lane::Foreground, "test.seed_replace_forget_race", move |tx| {
+        tx.execute(
+            "INSERT INTO media_history_imports (user_id, state, source, account, entries_read, updated_at)
+             VALUES (?1, 'current', 'export', 'bob-old', 0, 100)",
+            [&bob_id],
+        )?;
+        let mut ins = tx.prepare(
+            "INSERT INTO media_imported_listens
+               (user_id, listened_at, artist_name, track_name, imported_at)
+             VALUES (?1, ?2, 'Old Artist', ?3, 100)",
+        )?;
+        for i in 0..ROWS {
+            ins.execute(rusqlite::params![bob_id, 20_000 + i as i64, format!("Old {i}")])?;
+        }
+        Ok::<_, DbError>(())
+    })
+    .await
+    .unwrap();
+    lb.script().seen.clear();
+
+    let mut commits = db.commits();
+    let bob_headers = [("authorization", bob.authorization.as_str())];
+    let replace_fut = app.call(
+        "PUT",
+        "/api/v3/me/connections/listenbrainz",
+        &bob_headers,
+        Some(serde_json::json!({
+            "username": "bob-new",
+            "user_token": "bob-new",
+            "replace_history": true,
+            "import_history": true
+        })),
+    );
+    let forget_fut = async {
+        while state(&app, &bob.user_id) != "forgotten|-|-" {
+            commits.changed().await.expect("commits channel open");
+        }
+        app.call(
+            "DELETE",
+            "/api/v3/discover/history",
+            &[("authorization", bob.authorization.as_str())],
+            None,
+        )
+        .await
+    };
+    let ((replace_status, replace_body), (forget_status, forget_body)) =
+        tokio::join!(replace_fut, forget_fut);
+    assert_eq!(replace_status, StatusCode::OK, "{replace_body}");
+    assert_eq!(forget_status, StatusCode::NO_CONTENT, "{forget_body}");
+
+    assert_eq!(
+        state(&app, &bob.user_id),
+        "forgotten|-|-",
+        "superseded replace_account must not overwrite concurrent forget"
+    );
+    assert_eq!(
+        queue.latest(IMPORT, &bob.user_id).await.expect("jobs read"),
+        None,
+        "superseded replace_account must not enqueue a stale export job"
+    );
+    assert!(
+        lb.calls().is_empty(),
+        "superseded replace_account must not call ListenBrainz: {:?}",
+        lb.calls()
+    );
+    app.stop().await;
+}

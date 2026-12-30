@@ -48,11 +48,11 @@ droppedneedle_kernel::spelled!(QuarantineReason {
 
 /// Canonicalize a soulseek identity for blocklist matching.
 ///
-/// Backslashes become forward
-/// slashes and the `username/file` halves split on the first slash, so
-/// rows written by older versions cannot evade a match.
+/// Backslashes and legacy 0x1F delimiters become forward slashes and the
+/// `username/file` halves split on the first slash, so rows written by older
+/// versions cannot evade a match.
 pub fn canonical_soulseek_identity(identity: &str) -> String {
-    let slashed = identity.replace('\\', "/");
+    let slashed = identity.replace(['\\', '\u{1f}'], "/");
     match slashed.split_once('/') {
         Some((user, file)) => format!(
             "{}/{}",
@@ -121,18 +121,11 @@ fn last_folder(slashed_path: &str) -> Option<String> {
 /// Display `(username, folder)` extracted from a Soulseek quarantine identity.
 /// Accepts both current `user/path` rows and legacy `user\u{1f}path` rows.
 pub fn soulseek_display(identity: &str) -> (Option<String>, Option<String>) {
-    let (user, raw_path) = match identity.split_once('\u{1f}') {
-        Some((user, path)) => (user, path),
-        None => {
-            let slashed = identity.replace('\\', "/");
-            return match slashed.split_once('/') {
-                Some((user, path)) => (non_empty(user), last_folder(path)),
-                None => (None, None),
-            };
-        }
-    };
-    let slashed = raw_path.replace('\\', "/");
-    (non_empty(user), last_folder(&slashed))
+    let slashed = identity.replace(['\\', '\u{1f}'], "/");
+    match slashed.split_once('/') {
+        Some((user, path)) => (non_empty(user), last_folder(path)),
+        None => (None, None),
+    }
 }
 
 /// Readable release name for a Usenet quarantine identity (`<title>\u{1f}<mb>`).
@@ -243,5 +236,35 @@ impl RejectedCopies {
             .into_iter()
             .map(|file| soulseek_file_identity(username, file))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn soulseek_0x1f_identities_canonicalize_display_and_block() {
+        assert_eq!(
+            canonical_soulseek_identity("Alice\u{1f}Music\\Album\\01.flac"),
+            "alice/music/album/01.flac"
+        );
+        assert_eq!(
+            soulseek_display("Alice\u{1f}Music\\Album\\01.flac"),
+            (Some("Alice".to_owned()), Some("Album".to_owned()))
+        );
+        assert_eq!(
+            soulseek_display("Alice\u{1f}Music\u{1f}Album\u{1f}01.flac"),
+            (Some("Alice".to_owned()), Some("Album".to_owned()))
+        );
+        let blocklist = Blocklist::for_source(
+            &SourceTag::Soulseek,
+            vec![(
+                "soulseek".to_owned(),
+                "alice\u{1f}Music\\Album\\01.flac".to_owned(),
+            )],
+        );
+        assert!(blocklist.blocks_file("alice", "Music\\Album\\01.flac"));
+        assert!(blocklist.blocks_file("ALICE", "Music/Album/01.flac"));
     }
 }

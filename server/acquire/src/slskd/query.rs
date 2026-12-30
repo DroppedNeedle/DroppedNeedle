@@ -7,25 +7,17 @@
 
 use std::collections::HashSet;
 
+use droppedneedle_kernel::text::strip_latin_combining_marks;
 use droppedneedle_library::matching::strings::{strip_edition_words, strip_featuring_boundary};
-use droppedneedle_library::scan::naming::is_latin_letter;
-use unicode_normalization::UnicodeNormalization as _;
 
 /// Fold Latin diacritics and non-decomposing Latin characters to ASCII
 /// equivalents while preserving case and non-Latin scripts (Cyrillic `Й`/`И`,
 /// Japanese kana dakuten, CJK).
 #[must_use]
 pub fn fold_latin_diacritics(text: &str) -> String {
-    let mut kept = String::with_capacity(text.len());
-    let mut after_latin = false;
-    for ch in text.nfd() {
-        if ('\u{0300}'..='\u{036f}').contains(&ch) {
-            if !after_latin {
-                kept.push(ch);
-            }
-            continue;
-        }
-        after_latin = is_latin_letter(ch);
+    let stripped = strip_latin_combining_marks(text);
+    let mut kept = String::with_capacity(stripped.len());
+    for ch in stripped.chars() {
         match ch {
             'ø' => kept.push('o'),
             'Ø' => kept.push('O'),
@@ -45,7 +37,7 @@ pub fn fold_latin_diacritics(text: &str) -> String {
             other => kept.push(other),
         }
     }
-    kept.nfc().collect()
+    kept
 }
 
 /// Strip Soulseek operators (space-surrounded hyphens, parentheses) that

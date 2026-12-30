@@ -36,6 +36,11 @@ function fromAlbum(meta: TrackMeta): PlayedFrom {
 	return meta.albumId ? { kind: 'album', id: meta.albumId } : { kind: 'album' };
 }
 
+/** Picks the explicit artist id, else the album artist's MBID, else its local id. */
+function resolveArtistId(meta: TrackMeta, track?: LocalTrackInfo | null): string | undefined {
+	return meta.artistId || track?.album_artist_mbid || track?.album_artist_id || undefined;
+}
+
 export interface TrackSourceData {
 	trackPosition: number;
 	discNumber?: number;
@@ -145,13 +150,28 @@ export function buildQueueItem(meta: TrackMeta, data: TrackSourceData): QueueIte
 	const sourceQuality: Partial<Record<SourceType, AudioQuality>> = {};
 	if (data.localTrack) {
 		const quality: AudioQuality = {
+			bitDepth: data.localTrack.bit_depth ?? null,
 			bitRate: data.localTrack.bitrate ?? null,
 			sampleRate: data.localTrack.sample_rate ?? null,
 			audioChannels: data.localTrack.channels ?? null
 		};
-		if (quality.bitRate != null || quality.sampleRate != null || quality.audioChannels != null) {
+		if (
+			quality.bitDepth != null ||
+			quality.bitRate != null ||
+			quality.sampleRate != null ||
+			quality.audioChannels != null
+		) {
 			sourceQuality.local = quality;
 		}
+	}
+	if (data.navidromeTrack?.bit_depth != null) {
+		sourceQuality.navidrome = { bitDepth: data.navidromeTrack.bit_depth };
+	}
+	if (data.jellyfinTrack?.bit_depth != null) {
+		sourceQuality.jellyfin = { bitDepth: data.jellyfinTrack.bit_depth };
+	}
+	if (data.plexTrack?.part_key && data.plexTrack.bit_depth != null) {
+		sourceQuality.plex = { bitDepth: data.plexTrack.bit_depth };
 	}
 	const activeQuality = sourceQuality[best.sourceType];
 
@@ -165,8 +185,9 @@ export function buildQueueItem(meta: TrackMeta, data: TrackSourceData): QueueIte
 		albumName: meta.albumName,
 		coverUrl: normalizedCoverUrl,
 		sourceType: best.sourceType,
-		artistId: meta.artistId,
+		artistId: resolveArtistId(meta, data.localTrack),
 		format: best.format,
+		bitDepth: activeQuality?.bitDepth ?? null,
 		bitRate: activeQuality?.bitRate ?? null,
 		sampleRate: activeQuality?.sampleRate ?? null,
 		audioChannels: activeQuality?.audioChannels ?? null,
@@ -177,7 +198,9 @@ export function buildQueueItem(meta: TrackMeta, data: TrackSourceData): QueueIte
 		recordingIds: Object.keys(recordingIds).length > 0 ? recordingIds : undefined,
 		duration: data.trackLength,
 		plexRatingKey: data.plexTrack?.id,
-		playedFrom: fromAlbum(meta)
+		playedFrom: fromAlbum(meta),
+		localAlbumId: data.localTrack?.album_id ?? undefined,
+		artMissing: best.sourceType === 'local' ? data.localTrack?.art_missing : undefined
 	};
 }
 
@@ -200,6 +223,7 @@ export function buildRemoteQueueItems(tracks: RemoteTrack[], meta: TrackMeta): Q
 				sourceType: t.source,
 				artistId: meta.artistId,
 				format: t.format ?? undefined,
+				bitDepth: t.bit_depth ?? null,
 				availableSources: [t.source] as SourceType[],
 				recordingIds: recordingFor(t.source, t.recording_mbid),
 				duration: t.duration_secs ?? 0,
@@ -225,14 +249,17 @@ export function buildQueueItemsFromLocal(tracks: LocalTrackInfo[], meta: TrackMe
 		coverRemoteUrl:
 			t.cover_url === undefined && meta.coverUrl?.startsWith('http') ? meta.coverUrl : null,
 		sourceType: 'local' as const,
-		artistId: meta.artistId,
+		artistId: resolveArtistId(meta, t),
 		format: t.format.toLowerCase(),
+		bitDepth: t.bit_depth ?? null,
 		bitRate: t.bitrate ?? null,
 		sampleRate: t.sample_rate ?? null,
 		audioChannels: t.channels ?? null,
 		availableSources: ['local'] as SourceType[],
 		duration: t.duration_seconds ?? undefined,
-		playedFrom: fromAlbum(meta)
+		playedFrom: fromAlbum(meta),
+		localAlbumId: t.album_id ?? undefined,
+		artMissing: t.art_missing
 	}));
 }
 
@@ -309,7 +336,9 @@ export function playlistTrackToQueueItem(track: PlaylistTrack): QueueItem | null
 		recordingIds: recordingFor(track.source_type as SourceType, track.recording_mbid),
 		duration: track.duration ?? undefined,
 		playlistTrackId: track.id,
-		plexRatingKey: track.source_type === 'plex' ? (track.plex_rating_key ?? undefined) : undefined
+		plexRatingKey: track.source_type === 'plex' ? (track.plex_rating_key ?? undefined) : undefined,
+		localAlbumId: track.local_album_id ?? undefined,
+		artMissing: sourceType === 'local' ? !track.cover_url : undefined
 	};
 }
 
@@ -325,6 +354,7 @@ type LocalQueueTrack = Pick<
 	| 'album_id'
 	| 'album_title'
 	| 'format'
+	| 'bit_depth'
 	| 'bit_rate'
 	| 'sample_rate'
 	| 'channels'
@@ -347,11 +377,14 @@ export function buildDiscoveryQueueFromLocal(tracks: LocalQueueTrack[]): QueueIt
 			sourceType: 'local' as const,
 			artistId: t.artist_id ?? undefined,
 			format: (t.format ?? '').toLowerCase(),
+			bitDepth: t.bit_depth ?? null,
 			bitRate: t.bit_rate ?? null,
 			sampleRate: t.sample_rate ?? null,
 			audioChannels: t.channels ?? null,
 			availableSources: ['local'] as SourceType[],
-			duration: t.duration_seconds ?? undefined
+			duration: t.duration_seconds ?? undefined,
+			localAlbumId: t.album_id,
+			artMissing: t.art_missing ?? false
 		};
 	});
 }
@@ -373,6 +406,7 @@ export function buildRemoteDiscoveryQueue(tracks: RemoteTrack[]): QueueItem[] {
 				coverUrl: t.image_url ?? null,
 				sourceType: t.source,
 				format: t.format ?? undefined,
+				bitDepth: t.bit_depth ?? null,
 				availableSources: [t.source] as SourceType[],
 				recordingIds: recordingFor(t.source, t.recording_mbid),
 				duration: t.duration_secs ?? 0

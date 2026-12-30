@@ -150,10 +150,8 @@ export function searchSongKey(song: SearchSong): string {
 /** The queue item that plays one library song. */
 export function searchSongQueueItem(song: SearchLibrarySong): QueueItem {
 	const detail = song.track;
-	const cover = libraryCoverPath(
-		detail.album_id,
-		song.art_missing || (!detail.release_group_mbid && !detail.cover_available)
-	);
+	const artMissing = song.art_missing || (!detail.release_group_mbid && !detail.cover_available);
+	const cover = libraryCoverPath(detail.album_id, artMissing);
 	return {
 		trackSourceId: song.id,
 		trackName: song.title,
@@ -169,6 +167,8 @@ export function searchSongQueueItem(song: SearchLibrarySong): QueueItem {
 		format: detail.format.toLowerCase(),
 		availableSources: ['local'],
 		duration: detail.duration_seconds ?? undefined,
-		playedFrom: { kind: 'search' }
+		playedFrom: { kind: 'search' },
+		localAlbumId: detail.album_id,
+		artMissing
 	};
 }

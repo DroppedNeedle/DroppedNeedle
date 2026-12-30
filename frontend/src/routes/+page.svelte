@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { settingsPageHref } from '$lib/features/settings/state/settingsPages';
-	import { House, Lock, Music, Download, SlidersHorizontal, Users } from 'lucide-svelte';
+	import { House, Lock, Music, SlidersHorizontal, Users, X } from 'lucide-svelte';
 	import { page } from '$app/state';
 	import { replaceState } from '$app/navigation';
 	import ServiceErrorState from '$lib/ui/ServiceErrorState.svelte';
@@ -11,7 +11,7 @@
 	import { toastStore } from '$lib/stores/toast';
 	import LiveUpdatingBadge from '$lib/ui/LiveUpdatingBadge.svelte';
 	import { formatLastUpdated, getGreeting } from '$lib/utils/formatting';
-	import { isDismissed } from '$lib/features/discover/state/dismissedPrompts';
+	import { dismiss, isDismissed } from '$lib/features/discover/state/dismissedPrompts';
 	import HomeBuiltinWidget from '$lib/features/home/components/HomeBuiltinWidget.svelte';
 	import CustomWidget from '$lib/features/home/components/CustomWidget.svelte';
 	import CardSlot from '$lib/features/home/components/CardSlot.svelte';
@@ -42,8 +42,8 @@
 	import Board from '$lib/ui/Board.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
-	import CardTitle from '$lib/ui/CardTitle.svelte';
 	import ContextMenu from '$lib/ui/ContextMenu.svelte';
+	import IconButton from '$lib/ui/IconButton.svelte';
 	import LazySection from '$lib/ui/LazySection.svelte';
 	import { placeGrid, type BoardItemMeta, type BoardWidgetContext } from '$lib/ui/board/layout';
 
@@ -99,6 +99,7 @@
 		switch (entry.widget) {
 			case 'your_music_card':
 			case 'import_card':
+			case 'listening_clock':
 				return { available: true };
 			case 'now_playing_card':
 				return playing
@@ -146,7 +147,6 @@
 				.map((item) => item.id)
 		)
 	);
-	const showsSomething = $derived(boardItems.some((item) => item.available));
 	// a layout of cards only has no shelves to be empty
 	const shelvesShown = $derived(
 		saved.items.some(
@@ -161,16 +161,13 @@
 	let downloadClientConfigured = $derived(homeData?.integration_status?.download_client ?? true);
 	let downloadClientPrompt = $derived(servicePrompts.find((p) => p.service === 'download-client'));
 	// the welcome card stands in for the prompts until a download source is set
-	let welcome = $derived(!downloadClientConfigured && !!downloadClientPrompt);
+	const welcome = $derived(
+		!downloadClientConfigured && !!downloadClientPrompt && !isDismissed('download-client')
+	);
 
-	const getOtherPrompts = () => {
-		return servicePrompts.filter((p) => p.service !== 'download-client' && !isDismissed(p.service));
-	};
-	let otherPrompts = $derived(getOtherPrompts());
-
-	function handlePromptDismiss(_service: string) {
-		otherPrompts = getOtherPrompts();
-	}
+	const otherPrompts = $derived(
+		servicePrompts.filter((p) => p.service !== 'download-client' && !isDismissed(p.service))
+	);
 
 	// ---- arranging ----
 
@@ -255,8 +252,8 @@
 			const session = new module.HomeArrangeSession(start);
 			setParam(target === 'house' ? 'house' : '1');
 			arrange = { module, session };
-		} catch {
-			toastStore.show({ message: "Couldn't open arranging. Try again.", type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't open arranging. Try again.");
 			setParam(null);
 		} finally {
 			opening = false;
@@ -302,7 +299,7 @@
 			? 'Everyone sees this. Their own layouts are kept.'
 			: layout?.mode === 'house_default'
 				? 'People without their own layout see this.'
-				: 'Nobody sees this until Personalization is set to House default or Force.'
+				: 'Nobody sees this until Home and look is set to House default or Force.'
 	);
 </script>
 
@@ -370,11 +367,6 @@
 				<Music class="greeting-note" aria-hidden="true" />
 				{getGreeting()}
 			</h1>
-			{#if showsSomething}
-				<p class="mt-3 max-w-xl text-base text-muted">
-					Discover music, explore your library, and find new favorites.
-				</p>
-			{/if}
 		</div>
 		<div class="flex flex-col gap-4 md:shrink-0 md:flex-row md:items-center md:gap-5 lg:gap-6">
 			<div
@@ -440,33 +432,52 @@
 	<div class="space-y-6 px-4 sm:space-y-8 sm:px-6 lg:px-8">
 		{#if !session}
 			{#if welcome && downloadClientPrompt}
-				<Card
-					class="relative overflow-hidden border-2 border-accent/40 bg-linear-to-br from-accent/20 via-accent/10 to-base-200 shadow-xl"
-				>
-					<div class="flex flex-col items-center gap-2 py-6 text-center stagger-fade-in">
-						<Music class="h-16 w-16 mb-4 animate-float text-accent" />
-						<CardTitle class="block text-2xl sm:text-4xl lg:text-5xl font-bold mb-2">
-							Welcome to <span class="text-primary">DroppedNeedle</span>!
-						</CardTitle>
-						<p class="text-muted max-w-lg mb-6">
-							Connect a download source to fetch your requests. Until then, requests wait.
-						</p>
-						<div class="flex flex-wrap justify-center gap-2 mb-6">
-							{#each downloadClientPrompt.features as feature (feature)}
-								<span class="badge badge-accent badge-lg">{feature}</span>
-							{/each}
+				{#await import('$lib/features/home/components/HomeWelcomeCard.svelte')}
+					<div
+						class="skeleton h-52 w-full rounded-box"
+						role="status"
+						aria-busy="true"
+						aria-label="Loading welcome card"
+					></div>
+				{:then { default: HomeWelcomeCard }}
+					<HomeWelcomeCard
+						prompt={downloadClientPrompt}
+						ondismiss={() => dismiss('download-client')}
+					/>
+				{:catch}
+					<Card variant="note" padding="sm">
+						<div class="flex flex-wrap items-center justify-between gap-3">
+							<p class="text-sm">
+								{#if authStore.isAdmin}
+									Connect a download source or scan your music folder to get started.
+								{:else}
+									Your library is empty so far. Ask an admin to connect a music folder or download
+									source in Settings.
+								{/if}
+							</p>
+							<div class="flex items-center gap-2">
+								{#if authStore.isAdmin}
+									<Button variant="primary" size="sm" href={settingsPageHref('sources')}>
+										Set up a download source
+									</Button>
+								{/if}
+								<IconButton
+									size="sm"
+									icon={X}
+									label="Dismiss welcome card"
+									class="min-h-11 min-w-11"
+									onclick={() => dismiss('download-client')}
+								/>
+							</div>
 						</div>
-						<Button variant="accent" size="lg" icon={Download} href={settingsPageHref('sources')}>
-							Set up a download source
-						</Button>
-					</div>
-				</Card>
+					</Card>
+				{/await}
 			{/if}
 
 			{#if otherPrompts.length > 0 && !welcome}
 				<div class="space-y-3">
 					{#each otherPrompts as prompt, i (`prompt-${i}`)}
-						<ServicePromptCard {prompt} ondismiss={handlePromptDismiss} />
+						<ServicePromptCard {prompt} />
 					{/each}
 				</div>
 			{/if}

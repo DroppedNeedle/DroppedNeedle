@@ -77,7 +77,7 @@ pub(super) fn list(
         filter[0], filter[1], filter[2], filter[3], filter[4], filter[5], limit, offset,
     ];
     let rows: Vec<(String, String, String, i64)> = conn
-        .prepare(crate::corrections::sql::OPEN_PAIR_PAGE.text())?
+        .prepare_cached(crate::corrections::sql::OPEN_PAIR_PAGE.text())?
         .query_map(values, |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })?

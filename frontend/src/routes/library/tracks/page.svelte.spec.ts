@@ -1,6 +1,6 @@
 import { page, userEvent } from 'vitest/browser';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { fakeApi, type RouteData } from '$lib/test/api';
+import { apiError, fakeApi, type RouteData } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 import { queryClient } from '$lib/queries/QueryClient';
 
@@ -10,40 +10,26 @@ vi.mock('$app/navigation', async () => ({
 }));
 
 import TracksPage from './+page.svelte';
+import { makeTrack, signInAs, type LibraryTrack } from '$lib/test/fixtures';
 import { testGoto, testPage } from '$lib/test/page.svelte';
 import { authStore } from '$lib/stores/authStore.svelte';
-import { toAuthUser } from '$lib/features/auth/queries/types';
 
 type TrackPage = RouteData<'GET /api/v3/library/tracks'>;
 
-function track(id: string, title: string, artist: string): TrackPage['items'][number] {
-	return {
+function track(id: string, title: string, artist: string): LibraryTrack {
+	return makeTrack({
 		id,
 		title,
 		album_id: `album-${id}`,
-		row_revision: 1,
 		album_title: `Album ${id}`,
 		artist_id: null,
 		artist_name: artist,
 		album_artist_id: null,
 		album_artist_name: artist,
-		disc_number: 1,
-		track_number: 1,
 		year: null,
-		genre: null,
 		duration_seconds: 200,
-		format: 'flac',
-		bit_rate: null,
-		sample_rate: null,
-		bit_depth: null,
-		channels: null,
-		file_size_bytes: 1024,
-		date_added: 1,
-		cover_available: false,
-		art_missing: false,
-		favorite: false,
-		place: 'yours'
-	};
+		art_missing: false
+	});
 }
 
 // The track list's format counts come from the library totals.
@@ -80,17 +66,7 @@ beforeEach(async () => {
 	queryClient.clear();
 	localStorage.clear();
 	testPage.url = new URL('http://localhost/library/tracks');
-	authStore.setUser(
-		toAuthUser({
-			id: 'user-1',
-			display_name: 'Someone',
-			role: 'user',
-			email: null,
-			avatar_url: null,
-			username: 'someone',
-			username_display: 'Someone'
-		})
-	);
+	signInAs('user');
 });
 
 describe('library tracks page', () => {
@@ -135,9 +111,9 @@ describe('library tracks page', () => {
 		const beforeLast = beforeQueries.at(-1);
 		await page.getByRole('button', { name: 'Columns' }).click();
 		const checkboxes = page.getByRole('checkbox');
-		await expect.element(checkboxes.nth(6)).toHaveAccessibleName('My plays');
-		await expect.element(checkboxes.nth(7)).toHaveAccessibleName('Server plays');
-		await expect.element(checkboxes.nth(8)).toHaveAccessibleName('Last played');
+		await expect.element(checkboxes.nth(8)).toHaveAccessibleName('My plays');
+		await expect.element(checkboxes.nth(9)).toHaveAccessibleName('Server plays');
+		await expect.element(checkboxes.nth(10)).toHaveAccessibleName('Last played');
 		await page.getByRole('checkbox', { name: 'Server plays', exact: true }).click();
 		await expect
 			.element(list.getByRole('columnheader', { name: 'Server plays' }))
@@ -227,8 +203,11 @@ describe('library tracks page', () => {
 		await expect
 			.element(play)
 			.toHaveTextContent(
-				`FLAC · 3:20 · Disc 2, track 3 · Rated 4/5 · 12 plays · Played ${date(1_725_000_000)} · Added ${date(1_700_000_000)}`
+				`FLAC · 3:20 · Disc 2, track 3 · 12 plays · Played ${date(1_725_000_000)} · Added ${date(1_700_000_000)}`
 			);
+		await expect
+			.element(page.getByRole('group', { name: 'First Song: 4 of 5 stars' }))
+			.toBeVisible();
 		expect(play.element().textContent).not.toContain('—');
 		const cell = play.element().parentElement;
 		expect(cell?.nextElementSibling?.getBoundingClientRect().right).toBeLessThanOrEqual(
@@ -295,8 +274,10 @@ describe('library tracks page', () => {
 		await expect.poll(() => api.calls('POST /api/v3/ratings/lookup').length).toBeGreaterThan(0);
 
 		await expect.element(list.getByRole('cell', { name: '2 / 3', exact: true })).toBeVisible();
-		await expect.element(list.getByRole('cell', { name: '4 / 5', exact: true })).toBeVisible();
-		await expect.element(list.getByRole('cell', { name: 'Unrated', exact: true })).toBeVisible();
+		await expect
+			.element(list.getByRole('group', { name: 'First Song: 4 of 5 stars' }))
+			.toBeVisible();
+		await expect.element(list.getByRole('group', { name: 'Second Song: not rated' })).toBeVisible();
 		await expect.element(list.getByRole('cell', { name: '12', exact: true })).toBeVisible();
 		await expect
 			.element(list.getByRole('cell', { name: date(1_725_000_000), exact: true }))
@@ -419,6 +400,7 @@ describe('library tracks page', () => {
 					next: null
 				};
 			},
+			'GET /api/v3/library/tracks/{id}/loudness': apiError(404, 'NOT_FOUND', 'No loudness'),
 			'GET /api/v3/library/stats': stats
 		});
 		await renderWithQuery(TracksPage, {});
@@ -446,6 +428,14 @@ describe('library tracks page', () => {
 		await page.getByRole('radio', { name: 'On the server' }).click();
 		await expect.element(page.getByRole('button', { name: 'Play Server Song' })).toBeDisabled();
 		expect(page.getByRole('button', { name: 'Play all tracks' }).elements()).toHaveLength(0);
+
+		// Its menu asks for the song alone.
+		api.use({ 'POST /api/v3/me/library/tracks': { tracks: [{ id: 's1', place: 'waiting' }] } });
+		await page.getByLabelText('More actions').click();
+		await page.getByRole('menuitem', { name: 'Ask to add' }).click();
+		await expect
+			.poll(() => api.calls('POST /api/v3/me/library/tracks').map((call) => call.body))
+			.toEqual([{ track_ids: ['s1'] }]);
 	});
 
 	it('sorts by album, A to Z', async () => {
@@ -521,6 +511,7 @@ describe('library tracks page', () => {
 					{ name: 'Holiday', track_count: 14, album_count: 2 }
 				]
 			},
+			'GET /api/v3/library/tracks/{id}/loudness': apiError(404, 'NOT_FOUND', 'No loudness'),
 			'GET /api/v3/library/stats': stats
 		});
 		await renderWithQuery(TracksPage, {});

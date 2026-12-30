@@ -34,7 +34,7 @@ pub enum CredentialKind {
 }
 
 /// Extracted raw token alongside its transport and store kind.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ExtractedCredential {
     /// Raw token presented by the caller.
     pub token: String,
@@ -42,6 +42,16 @@ pub struct ExtractedCredential {
     pub transport: Transport,
     /// Whether this token authenticates as a session or an API key.
     pub kind: CredentialKind,
+}
+
+impl std::fmt::Debug for ExtractedCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExtractedCredential")
+            .field("token", &"[REDACTED]")
+            .field("transport", &self.transport)
+            .field("kind", &self.kind)
+            .finish()
+    }
 }
 
 /// Extract the presented credential in order: `X-Api-Key`, then

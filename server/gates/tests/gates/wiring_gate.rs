@@ -35,10 +35,6 @@ struct Rule {
     allowed: &'static [(&'static str, &'static str)],
 }
 
-const TEMPLATE: (&str, &str) = (
-    "kernel/src/test_support/template.rs",
-    "the migrated test template, built once per test process",
-);
 const OBSERVABILITY: (&str, &str) = (
     "kernel/src/observability.rs",
     "the tracing subscriber, installed once per process",
@@ -51,6 +47,10 @@ const GENRES: (&str, &str) = (
     "library/src/management/genre.rs",
     "the fixed genre vocabulary, parsed once",
 );
+const PLACEHOLDER_COVERS: (&str, &str) = (
+    "compat/src/subsonic/stream.rs",
+    "bounded 169-slot cache of deterministic WebP placeholder gradients from compile-time palette constants",
+);
 
 const RULES: &[Rule] = &[
     Rule {
@@ -62,10 +62,10 @@ const RULES: &[Rule] = &[
             r"(?s)\.set\([^;]*?\)\s*\.is_(?:err|ok)\(\)",
         ],
         allowed: &[
-            TEMPLATE,
             OBSERVABILITY,
             PROBE,
             GENRES,
+            PLACEHOLDER_COVERS,
             (
                 "kernel/src/runtime_config/store.rs",
                 "a settings entry's decrypted value, cached for that one revision; a write replaces the entry whole",
@@ -78,31 +78,28 @@ const RULES: &[Rule] = &[
             r"(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?static\s+\w+\s*:[^=]*\b(?:OnceLock|LazyLock|OnceCell|Mutex|RwLock)\b",
         ],
         allowed: &[
-            TEMPLATE,
             OBSERVABILITY,
             PROBE,
             GENRES,
+            PLACEHOLDER_COVERS,
             (
                 "library/src/tags/loudness.rs",
                 "measured loudness by file content hash, a bounded cache of results that never change",
             ),
             (
-                "library/src/tags/picard.rs",
-                "a compiled regular expression",
-            ),
-            (
                 "compat/src/subsonic/share_page.rs",
                 "the share page's policy, hashed once from its compiled-in stylesheet and script",
+            ),
+            (
+                "sound/src/front.rs",
+                "immutable FFT plan, Hann window, and Slaney mel filter bank built once from compile-time constants",
             ),
         ],
     },
     Rule {
         what: "a handle held behind a lock to be filled later",
         patterns: &[r"(?:Mutex|RwLock)<\s*Option<\s*(?:\w+::)*(?:Arc|Box)<"],
-        allowed: &[(
-            "plugins/src/process.rs",
-            "a running plugin's session, which the process opens and drops at run time; not a port",
-        )],
+        allowed: &[],
     },
     Rule {
         what: "a slot type",
@@ -153,6 +150,9 @@ fn nothing_is_wired_after_construction() {
             .collect();
         let mut used = vec![false; rule.allowed.len()];
         for source in &sources {
+            if source.is_test_support_file() {
+                continue;
+            }
             let code = source.shipping_code();
             for pattern in &patterns {
                 for found in pattern.find_iter(&code) {
@@ -212,11 +212,6 @@ const LATE_ALLOWED: &[(&str, &str, &str)] = &[
         "one health pass's slskd client, there only while the section sets one up",
     ),
     (
-        "acquire/src/slskd/client.rs",
-        "with_rate_limit_retry",
-        "runs one call, retrying 429s; the closure is that call, not a builder",
-    ),
-    (
         "auth/src/session/stated.rs",
         "config",
         "no address list in upgrade mode, which runs before the settings are open",
@@ -257,27 +252,27 @@ const LATE_ALLOWED: &[(&str, &str, &str)] = &[
         "a streamed audio body, there only for a stream answer",
     ),
     (
-        "kernel/src/db/backup.rs",
-        "progress",
-        "a caller's progress report for one backup",
-    ),
-    (
-        "kernel/src/db/backup.rs",
-        "progress",
-        "the same report, passed on to the staging step",
-    ),
-    (
-        "kernel/src/db/backup.rs",
+        "kernel/src/db/backup/io.rs",
         "progress",
         "the same report, passed on to the page copy",
     ),
     (
-        "kernel/src/db/writer.rs",
+        "kernel/src/db/backup/mod.rs",
+        "progress",
+        "a caller's progress report for one backup",
+    ),
+    (
+        "kernel/src/db/backup/mod.rs",
+        "progress",
+        "the same report, passed on to the staging step",
+    ),
+    (
+        "kernel/src/db/writer/scheduler.rs",
         "connection",
         "the write connection while no turn holds it, taken by each turn and closed at shutdown",
     ),
     (
-        "kernel/src/db/writer.rs",
+        "kernel/src/db/writer/scheduler.rs",
         "connection",
         "the connection a turn holds, put back when the turn drops",
     ),
@@ -302,22 +297,12 @@ const LATE_ALLOWED: &[(&str, &str, &str)] = &[
         "the same, for the bin's summary",
     ),
     (
-        "library/src/publish/publisher.rs",
-        "before_place",
-        "a test's hook between two publish steps; production never arms it",
-    ),
-    (
-        "library/src/publish/publisher.rs",
-        "before_set_aside",
-        "a test's hook between two publish steps; production never arms it",
-    ),
-    (
-        "library/src/publish/session.rs",
+        "library/src/publish/session/cell.rs",
         "cell",
         "the open publisher, none until a publish opens the session",
     ),
     (
-        "library/src/publish/session.rs",
+        "library/src/publish/session/cell.rs",
         "session",
         "the open session's sandbox, none once it closes",
     ),
@@ -327,29 +312,14 @@ const LATE_ALLOWED: &[(&str, &str, &str)] = &[
         "one file's analyser, made at its first block, once the stream's rate is known",
     ),
     (
-        "library/src/test_support/mod.rs",
-        "hook",
-        "the setter of a test's hook between two publish steps",
-    ),
-    (
-        "library/src/test_support/mod.rs",
-        "hook",
-        "the setter of a test's other hook between two publish steps",
-    ),
-    (
-        "library/src/test_support/mod.rs",
-        "before_place",
-        "a test's hook, armed on the open publisher; tests only",
-    ),
-    (
-        "library/src/test_support/mod.rs",
-        "before_set_aside",
-        "a test's hook, armed on the open publisher; tests only",
-    ),
-    (
         "plugins/src/host.rs",
         "runtime",
         "a plugin's running connection, there only while it is enabled",
+    ),
+    (
+        "plugins/src/process.rs",
+        "session",
+        "a running plugin's session, which the process opens and drops at run time; not a port",
     ),
     (
         "providers/src/cache.rs",
@@ -375,11 +345,6 @@ const LATE_ALLOWED: &[(&str, &str, &str)] = &[
         "src/security_headers.rs",
         "settings",
         "no settings in upgrade mode, which serves the fixed policy before the settings are open",
-    ),
-    (
-        "src/settings/library_policy_service.rs",
-        "with_saved",
-        "runs one closure on the blocking pool; not a builder",
     ),
     (
         "src/upgrade_mode/mod.rs",
@@ -472,6 +437,9 @@ impl Builder {
     pub fn with_label<S: Into<String> + Send>(mut self, label: S) -> Self { self }
     pub fn with_folders(mut self, folders: Folders) -> Self { self }
     pub fn with_hook(mut self, hook: Hook) -> Self { self }
+    pub async fn with_retry<F: Fn() -> u32>(&self, call: F) -> u32 { call() }
+    pub fn with_shared_port(&self, warm: CoverWarm) -> CoverWarm { warm }
+    pub fn with_builder_cb<F: Fn()>(mut self, cb: F) -> Self { self }
 }
 fn enrich(enrichment: Option<&ProductionEnrichment>, settings: Option<&Live<Search>>) {}
 fn place(name: Option<&str>, hook: Option<&dyn Fn(&Path)>, limits: Option<&Limits>) {}
@@ -497,6 +465,7 @@ fn guard(guarded: Option<Guarded>, budget: Option<(Instant, Arc<AtomicBool>)>) {
             "settings",
             "wake",
             "wake_up",
+            "with_builder_cb",
             "with_cover_warm",
             "with_download_wake",
             "with_folders",
@@ -506,6 +475,7 @@ fn guard(guarded: Option<Guarded>, budget: Option<(Instant, Arc<AtomicBool>)>) {
             "with_media_refresh",
             "with_nested",
             "with_port",
+            "with_shared_port",
             "with_store",
             "with_where",
         ]
@@ -536,6 +506,7 @@ fn an_entry_allows_one_site() {
 fn late_bindings(sources: &[Source]) -> Vec<Late> {
     let codes: Vec<(&str, String)> = sources
         .iter()
+        .filter(|source| !source.is_test_support_file())
         .map(|source| (source.path.as_str(), source.shipping_code()))
         .collect();
     let kinds = Kinds::new(&codes);
@@ -752,10 +723,12 @@ impl Kinds {
     /// `with_*` methods that take a handle in any parameter. A generic
     /// bound by a trait other than a conversion or a marker, in the
     /// generics or a `where` clause, is a handle; other generics are plain
-    /// values.
+    /// values. A `&self` method whose generic parameter is only a closure
+    /// runs that closure rather than mutating or building a handle.
     fn with_methods(&self, path: &str, code: &str, found: &mut Vec<Late>) {
         let method = Regex::new(r"\bfn\s+(with_\w*)\s*").unwrap();
         let receiver = Regex::new(r"^(?:&\s*(?:'\w+\s+)?)?(?:mut\s+)?self$").unwrap();
+        let shared_receiver = Regex::new(r"^&\s*(?:'\w+\s+)?self$").unwrap();
         for at in method.captures_iter(code) {
             let mut open = at.get(0).unwrap().end();
             let mut bounds = String::new();
@@ -777,10 +750,13 @@ impl Kinds {
             if !params.first().is_some_and(|first| receiver.is_match(first)) {
                 continue;
             }
+            let is_shared = params
+                .first()
+                .is_some_and(|first| shared_receiver.is_match(first));
             if let Some(clause) = where_clause(&code[close + 1..]) {
                 bounds = format!("{bounds}, {clause}");
             }
-            let (plain, bound) = generics(&bounds);
+            let (plain, bound) = generics(&bounds, is_shared);
             if let Some(why) = params[1..].iter().find_map(|param| {
                 let (_, ty) = param.split_once(':')?;
                 bound
@@ -842,7 +818,7 @@ fn where_clause(rest: &str) -> Option<&str> {
 /// A function's type parameters, from its generics and `where` clause:
 /// the plain ones, and each one bound by a trait that is neither a
 /// conversion nor a marker, with that trait.
-fn generics(list: &str) -> (Vec<String>, Vec<(String, String)>) {
+fn generics(list: &str, allow_closures: bool) -> (Vec<String>, Vec<(String, String)>) {
     let parameter = Regex::new(r"^(?:const\s+)?([A-Z]\w*)\s*(?::([\s\S]*))?$").unwrap();
     let named = Regex::new(r"^\??\s*(?:\w+::)*(\w+)").unwrap();
     let mut plain = Vec::new();
@@ -855,7 +831,8 @@ fn generics(list: &str) -> (Vec<String>, Vec<(String, String)>) {
             split_at_top(bounds.as_str(), '+').iter().find_map(|each| {
                 let trait_name = named.captures(each)?[1].to_owned();
                 let plain = CONVERSIONS.contains(&trait_name.as_str())
-                    || MARKERS.contains(&trait_name.as_str());
+                    || MARKERS.contains(&trait_name.as_str())
+                    || (allow_closures && CLOSURES.contains(&trait_name.as_str()));
                 (!plain).then_some(trait_name)
             })
         });

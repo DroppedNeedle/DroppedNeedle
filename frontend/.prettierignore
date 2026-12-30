@@ -10,3 +10,5 @@ bun.lockb
 
 # Generated contract types (v3 pipeline owns the bytes; drift fails CI instead)
 src/lib/api/v3/
+# Generated columnar AutoEq catalog binary strings
+src/lib/features/player/dsp/autoeqCatalogData.ts

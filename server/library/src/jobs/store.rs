@@ -24,7 +24,7 @@ pub(crate) fn job_after(conn: &Connection, job_id: &str) -> Result<OperationJob,
 
 /// The first work results of a job, and whether more exist.
 pub fn work_results(conn: &Connection, job_id: &str) -> rusqlite::Result<(Vec<WorkResult>, bool)> {
-    let mut stmt = conn.prepare(crate::jobs::sql::WORK_RESULTS.text())?;
+    let mut stmt = conn.prepare_cached(crate::jobs::sql::WORK_RESULTS.text())?;
     let rows = stmt.query_map(
         params![job_id, (RESULTS_SHOWN + 1) as i64],
         WorkResultRow::read,
@@ -63,6 +63,17 @@ pub fn request_control(
 ) -> Result<OperationJob, OperationError> {
     let current =
         jobs::job(tx, job_id)?.ok_or(OperationError::NotFound(reasons::OPERATION_NOT_FOUND))?;
+    let staging_cursor = if current.is_management() {
+        jobs::management_staging_cursor(tx, job_id)?
+    } else {
+        None
+    };
+    if staging_cursor
+        .as_deref()
+        .is_some_and(|cursor| cursor.starts_with("staged:"))
+    {
+        return Err(OperationError::NotFound(reasons::OPERATION_NOT_FOUND));
+    }
     if let Some(key) = idempotency_key {
         if key.trim().is_empty() {
             return Err(OperationError::Invalid(reasons::CONTROL_KEY_EMPTY));
@@ -82,6 +93,12 @@ pub fn request_control(
         }
     }
     if current.row_revision != expected_row_revision {
+        return Err(OperationError::Conflict(reasons::OPERATION_CHANGED));
+    }
+    if staging_cursor
+        .as_deref()
+        .is_some_and(|cursor| cursor.starts_with("replan:") || cursor.starts_with("replan_swap:"))
+    {
         return Err(OperationError::Conflict(reasons::OPERATION_CHANGED));
     }
     if current.is_management()

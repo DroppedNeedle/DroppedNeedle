@@ -2767,3 +2767,162 @@ async fn an_itunes_or_wikimedia_refusal_marks_the_page() {
         Some(&IntegrationStatus::Error)
     );
 }
+
+/// `OidcClient` routes `https://` through `PeerPolicy::SafeLan` and plain
+/// `http://` through `PeerPolicy::LanOnly`, refuses IMDS and plain-HTTP public
+/// IP literals pre-connect, reaches local loopback cleanly, and refuses 302s.
+#[tokio::test]
+async fn oidc_client_enforces_peer_policies_and_refuses_redirects_and_imds() {
+    use droppedneedle_kernel::http_client::HttpClientFactory;
+    use droppedneedle_providers::{PeerPolicy, ReqwestWire};
+    use serde_json::Value;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let wire = Arc::new(ScriptedWire::new());
+    wire.answer("https://idp.test/discovery", 200, &[], r#"{"ok":true}"#);
+    wire.answer(
+        "http://127.0.0.1:9000/discovery",
+        200,
+        &[],
+        r#"{"ok":true}"#,
+    );
+    wire.on(
+        Method::Post,
+        "https://idp.test/token",
+        answer(200, &[], r#"{"ok":true}"#),
+    );
+    wire.on(
+        Method::Post,
+        "http://127.0.0.1:9000/token",
+        answer(200, &[], r#"{"ok":true}"#),
+    );
+    let providers = Providers::unpaced(wire.clone());
+
+    let _: Value = providers
+        .oidc
+        .get_json(
+            "https://idp.test/discovery",
+            None,
+            RequestPriority::UserInitiated,
+        )
+        .await
+        .expect("https discovery");
+    let _: Value = providers
+        .oidc
+        .get_json(
+            "http://127.0.0.1:9000/discovery",
+            None,
+            RequestPriority::UserInitiated,
+        )
+        .await
+        .expect("http local discovery");
+    let _: Value = providers
+        .oidc
+        .exchange(
+            "https://idp.test/token",
+            vec![("code".to_owned(), "1".to_owned())],
+            RequestPriority::UserInitiated,
+        )
+        .await
+        .expect("https token");
+    let _: Value = providers
+        .oidc
+        .exchange(
+            "http://127.0.0.1:9000/token",
+            vec![("code".to_owned(), "1".to_owned())],
+            RequestPriority::UserInitiated,
+        )
+        .await
+        .expect("http local token");
+
+    let sent = wire.sent();
+    assert_eq!(sent.len(), 4);
+    assert_eq!(sent[0].peer_policy, PeerPolicy::SafeLan);
+    assert_eq!(sent[1].peer_policy, PeerPolicy::LanOnly);
+    assert_eq!(sent[2].peer_policy, PeerPolicy::SafeLan);
+    assert_eq!(sent[3].peer_policy, PeerPolicy::LanOnly);
+
+    // Real ReqwestWire: credentials, IMDS, and plain-http public literals refuse
+    // fast pre-connect; loopback 200 succeeds; loopback 302 is refused on both
+    // get_json and exchange without following.
+    let http = HttpClientFactory::new().unwrap();
+    let real = Providers::unpaced_at(
+        Arc::new(ReqwestWire::new(&http)),
+        ProviderEndpoints::closed(),
+    );
+    for refused in [
+        "https://user:pass@idp.test/token",
+        "http://169.254.169.254/latest/meta-data",
+        "https://169.254.169.254/latest/meta-data",
+        "http://100.100.100.200/latest",
+        "https://[fd00:ec2::254]/latest",
+        "http://[fe80::1]/oidc",
+        "http://8.8.8.8/token",
+        "http://198.51.100.1:1/.well-known/openid-configuration",
+    ] {
+        let outcome = tokio::time::timeout(
+            Duration::from_millis(150),
+            real.oidc
+                .get_json::<Value>(refused, None, RequestPriority::UserInitiated),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("{refused}: must fail fast before opening a socket"));
+        let err = outcome.expect_err("refused before connect");
+        assert!(
+            matches!(err, ProviderError::Invalid { .. }),
+            "{refused}: {err:?}"
+        );
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        for reply in [
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 11\r\nconnection: close\r\n\r\n{\"ok\":true}",
+            "HTTP/1.1 302 Found\r\nlocation: http://169.254.169.254/latest\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+            "HTTP/1.1 302 Found\r\nlocation: http://169.254.169.254/latest\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+        ] {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock.write_all(reply.as_bytes()).await;
+        }
+    });
+    let ok: Value = real
+        .oidc
+        .get_json(
+            &format!("http://{addr}/ok"),
+            None,
+            RequestPriority::UserInitiated,
+        )
+        .await
+        .expect("loopback ok");
+    assert_eq!(ok["ok"], true);
+    let get_redir = real
+        .oidc
+        .get_json::<Value>(
+            &format!("http://{addr}/redir-get"),
+            None,
+            RequestPriority::UserInitiated,
+        )
+        .await
+        .expect_err("get_json 302 refused");
+    assert!(
+        matches!(get_redir, ProviderError::Redirect { status: 302, .. }),
+        "{get_redir:?}"
+    );
+    let post_redir = real
+        .oidc
+        .exchange::<Value>(
+            &format!("http://{addr}/redir-post"),
+            vec![("code".to_owned(), "1".to_owned())],
+            RequestPriority::UserInitiated,
+        )
+        .await
+        .expect_err("exchange 302 refused");
+    assert!(
+        matches!(post_redir, ProviderError::Redirect { status: 302, .. }),
+        "{post_redir:?}"
+    );
+    srv.await.unwrap();
+}

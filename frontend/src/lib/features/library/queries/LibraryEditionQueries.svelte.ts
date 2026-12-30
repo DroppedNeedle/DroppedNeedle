@@ -8,7 +8,6 @@ import { LibraryQueryKeyFactory } from './LibraryQueryKeyFactory';
 type Getter<T> = () => T;
 
 export type ReleaseEditionSearchResponse = components['schemas']['ReleaseEditionSearchResponse'];
-export type ReleaseEditionResult = ReleaseEditionSearchResponse['items'][number];
 
 export function getReleaseEditionSearchQuery(
 	getUserId: Getter<string | undefined>,

@@ -10,11 +10,11 @@ export async function downloadAlbumArchive(url: string): Promise<void> {
 	try {
 		await downloadBlob(url);
 		toastStore.show({ message: 'Album download started', type: 'success' });
-	} catch {
-		toastStore.show({
-			message: 'Could not download this album. It may have no local files left to archive.',
-			type: 'error'
-		});
+	} catch (error) {
+		toastStore.fromError(
+			error,
+			'Could not download this album. It may have no local files left to archive.'
+		);
 	}
 }
 
@@ -22,7 +22,7 @@ export async function downloadTrackFile(url: string, title: string): Promise<voi
 	try {
 		await downloadBlob(url);
 		toastStore.show({ message: `Download started: ${title}`, type: 'success' });
-	} catch {
-		toastStore.show({ message: `Could not download ${title}`, type: 'error' });
+	} catch (error) {
+		toastStore.fromError(error, `Could not download ${title}`);
 	}
 }

@@ -7,6 +7,8 @@
 	import { outsideLink } from '$lib/ui/outsideLink';
 	import ListPageHeader from '$lib/ui/ListPageHeader.svelte';
 	import Button from '$lib/ui/Button.svelte';
+	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
+	import ServiceErrorState from '$lib/ui/ServiceErrorState.svelte';
 	import FollowPanel from '$lib/features/following/components/FollowPanel.svelte';
 	import FollowEmpty from '$lib/features/following/components/FollowEmpty.svelte';
 	import {
@@ -40,9 +42,6 @@
 	// JamBase's terms ask for a credit wherever its listings show.
 	const fromJambase = $derived(concerts.some((concert) => concert.source === 'jambase'));
 	const eventsConfigured = $derived(concertsQuery.data?.configured ?? true);
-	const loading = $derived(
-		artistsQuery.isPending || recentReleasesQuery.isPending || concertsQuery.isPending
-	);
 	const heroGrid = $derived(releases.length >= 3);
 
 	function parseLocalDate(value: string): Date {
@@ -77,81 +76,89 @@
 	/>
 
 	<div class="px-4 pb-10 sm:px-6 lg:px-8">
-		{#if loading}
-			<div class="fl-hub" aria-hidden="true">
-				<div class="fl-skel">
-					<div class="skeleton skeleton-shimmer h-8 w-2/3"></div>
-					<div class="fl-covers fl-covers--hero">
-						{#each Array(RELEASE_STRIP) as _, i (i)}
-							<div class="skeleton skeleton-shimmer aspect-square w-full rounded-lg"></div>
-						{/each}
-					</div>
-				</div>
-				<div class="fl-skel">
-					<div class="skeleton skeleton-shimmer h-8 w-1/2"></div>
-					{#each Array(3) as _, i (i)}
-						<div class="skeleton skeleton-shimmer h-14 w-full rounded-lg"></div>
-					{/each}
-				</div>
-				<div class="fl-skel fl-hub__wide">
-					<div class="skeleton skeleton-shimmer h-8 w-1/3"></div>
-					<div class="skeleton skeleton-shimmer h-16 w-full rounded-lg"></div>
-				</div>
-			</div>
-		{:else}
-			<div class="fl-hub">
-				<FollowPanel
-					title="New releases · last {RELEASE_WINDOW_DAYS} days"
-					count={releaseTotal}
-					href={withBasePath('/following/new-releases')}
-					icon={Disc3}
-				>
-					{#if releases.length > 0}
-						<div class="fl-covers" class:fl-covers--hero={heroGrid}>
-							{#each releases as release (release.release_group_mbid)}
-								<MediaTile
-									title={release.title}
-									href={albumHref(release.release_group_mbid)}
-									label="Open {release.title} by {release.artist_name}{release.in_library
-										? ', in your library'
-										: ''}"
-									class="dn-follow-over"
-								>
-									{#snippet art()}
-										<AlbumImage
-											mbid={release.release_group_mbid}
-											alt={release.title}
-											size="full"
-											requestSize={heroGrid ? 500 : 250}
-											className="h-full w-full"
-										/>
-									{/snippet}
-									{#snippet meta()}{release.artist_name}{/snippet}
-									{#snippet overlay()}
-										{#if release.in_library}
-											<span class="fl-tick" title="In your library">
-												<Check class="size-3.5" strokeWidth={3} aria-hidden="true" />
-											</span>
-										{/if}
-									{/snippet}
-								</MediaTile>
+		<div class="fl-hub">
+			<FollowPanel
+				title="New releases · last {RELEASE_WINDOW_DAYS} days"
+				count={recentReleasesQuery.data ? releaseTotal : null}
+				href={withBasePath('/following/new-releases')}
+				icon={Disc3}
+			>
+				<QueryBoundary query={recentReleasesQuery} what="new releases">
+					{#snippet loading()}
+						<div
+							class="fl-covers fl-covers--hero"
+							aria-busy="true"
+							aria-label="Loading new releases"
+						>
+							{#each Array(RELEASE_STRIP) as _, i (i)}
+								<div class="skeleton skeleton-shimmer aspect-square w-full rounded-lg"></div>
 							{/each}
 						</div>
-					{:else}
+					{/snippet}
+					{#snippet failed(error, retry)}
+						<div class="dn-follow-over">
+							<ServiceErrorState {error} what="new releases" onretry={retry} />
+						</div>
+					{/snippet}
+					{#snippet empty()}
 						<FollowEmpty
 							icon={Disc3}
 							title="Nothing released yet"
 							description="When an artist you follow puts out something new, it shows up here."
 						/>
-					{/if}
-				</FollowPanel>
+					{/snippet}
+					<div class="fl-covers" class:fl-covers--hero={heroGrid}>
+						{#each releases as release (release.release_group_mbid)}
+							<MediaTile
+								title={release.title}
+								href={albumHref(release.release_group_mbid)}
+								label="Open {release.title} by {release.artist_name}{release.in_library
+									? ', in your library'
+									: ''}"
+								class="dn-follow-over"
+							>
+								{#snippet art()}
+									<AlbumImage
+										mbid={release.release_group_mbid}
+										alt={release.title}
+										size="full"
+										requestSize={heroGrid ? 500 : 250}
+										className="h-full w-full"
+									/>
+								{/snippet}
+								{#snippet meta()}{release.artist_name}{/snippet}
+								{#snippet overlay()}
+									{#if release.in_library}
+										<span class="fl-tick" title="In your library">
+											<Check class="size-3.5" strokeWidth={3} aria-hidden="true" />
+										</span>
+									{/if}
+								{/snippet}
+							</MediaTile>
+						{/each}
+					</div>
+				</QueryBoundary>
+			</FollowPanel>
 
-				<FollowPanel
-					title="Coming up"
-					count={concertTotal}
-					href={withBasePath('/following/events')}
-					icon={CalendarDays}
-				>
+			<FollowPanel
+				title="Coming up"
+				count={concertsQuery.data ? concertTotal : null}
+				href={withBasePath('/following/events')}
+				icon={CalendarDays}
+			>
+				<QueryBoundary query={concertsQuery} what="upcoming events">
+					{#snippet loading()}
+						<div class="flex flex-col gap-3" aria-busy="true" aria-label="Loading upcoming events">
+							{#each Array(3) as _, i (i)}
+								<div class="skeleton skeleton-shimmer h-14 w-full rounded-lg"></div>
+							{/each}
+						</div>
+					{/snippet}
+					{#snippet failed(error, retry)}
+						<div class="dn-follow-over">
+							<ServiceErrorState {error} what="upcoming events" onretry={retry} />
+						</div>
+					{/snippet}
 					{#if concerts.length > 0}
 						<ul class="fl-gigs">
 							{#each concerts as concert (concert.source + concert.source_event_id + concert.artist_mbid)}
@@ -228,46 +235,34 @@
 							ctaLabel="Set up events"
 							ctaHref={settingsHref('live-events')}
 						/>
-					{/if}
-				</FollowPanel>
-
-				<FollowPanel
-					title="Your artists"
-					count={artists.length}
-					href={withBasePath('/following/artists')}
-					icon={Users}
-					class="fl-hub__wide"
-				>
-					{#if artists.length > 0}
-						<div class="fl-faces">
-							{#each artists.slice(0, AVATAR_ROW) as artist (artist.mbid)}
-								<a
-									href={artistHref(artist.mbid)}
-									title={artist.name}
-									aria-label="Open {artist.name}"
-									class="dn-follow-over fl-face"
-								>
-									<ArtistImage
-										mbid={artist.mbid}
-										alt={artist.name}
-										size="full"
-										requestSize={250}
-										className="h-full w-full"
-										rounded="full"
-									/>
-								</a>
-							{/each}
-							{#if artists.length > AVATAR_ROW}
-								<a
-									href={withBasePath('/following/artists')}
-									class="dn-follow-over fl-face fl-face--more"
-									aria-label="{artists.length - AVATAR_ROW} more artists"
-								>
-									+{artists.length - AVATAR_ROW}
-								</a>
-							{/if}
-						</div>
 					{:else}
+						<FollowEmpty
+							look="dark"
+							icon={CalendarDays}
+							title="Events aren't set up yet"
+							description="An admin can connect an events source in Settings."
+						/>
+					{/if}
+				</QueryBoundary>
+			</FollowPanel>
+
+			<FollowPanel
+				title="Your artists"
+				count={artistsQuery.data ? artists.length : null}
+				href={withBasePath('/following/artists')}
+				icon={Users}
+				class="fl-hub__wide"
+			>
+				<QueryBoundary query={artistsQuery} what="your followed artists">
+					{#snippet loading()}
+						<div class="skeleton skeleton-shimmer h-16 w-full rounded-lg" aria-busy="true"></div>
+					{/snippet}
+					{#snippet failed(error, retry)}
+						<div class="dn-follow-over">
+							<ServiceErrorState {error} what="your followed artists" onretry={retry} />
+						</div>
+					{/snippet}
+					{#snippet empty()}
 						<FollowEmpty
 							look="band"
 							icon={Bell}
@@ -276,10 +271,38 @@
 							ctaLabel="Discover artists"
 							ctaHref={withBasePath('/discover')}
 						/>
-					{/if}
-				</FollowPanel>
-			</div>
-		{/if}
+					{/snippet}
+					<div class="fl-faces">
+						{#each artists.slice(0, AVATAR_ROW) as artist (artist.mbid)}
+							<a
+								href={artistHref(artist.mbid)}
+								title={artist.name}
+								aria-label="Open {artist.name}"
+								class="dn-follow-over fl-face"
+							>
+								<ArtistImage
+									mbid={artist.mbid}
+									alt={artist.name}
+									size="full"
+									requestSize={250}
+									className="h-full w-full"
+									rounded="full"
+								/>
+							</a>
+						{/each}
+						{#if artists.length > AVATAR_ROW}
+							<a
+								href={withBasePath('/following/artists')}
+								class="dn-follow-over fl-face fl-face--more"
+								aria-label="{artists.length - AVATAR_ROW} more artists"
+							>
+								+{artists.length - AVATAR_ROW}
+							</a>
+						{/if}
+					</div>
+				</QueryBoundary>
+			</FollowPanel>
+		</div>
 	</div>
 </div>
 
@@ -296,15 +319,6 @@
 		.fl-hub :global(.fl-hub__wide) {
 			grid-column: 1 / -1;
 		}
-	}
-
-	.fl-skel {
-		display: flex;
-		flex-direction: column;
-		gap: 1rem;
-		padding: 1.25rem;
-		border: 1px solid var(--dn-line);
-		border-radius: 0.875rem;
 	}
 
 	/* up to seven covers, the first one large when there are three or more */
@@ -382,9 +396,9 @@
 	.fl-gig__month {
 		margin-top: 0.125rem;
 		font-family: var(--font-mono);
-		font-size: 0.625rem;
+		font-size: 0.75rem;
 		font-weight: 700;
-		letter-spacing: 0.14em;
+		letter-spacing: 0.1em;
 		text-transform: uppercase;
 	}
 	.fl-gig__name {

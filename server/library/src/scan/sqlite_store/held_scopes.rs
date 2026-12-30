@@ -292,3 +292,31 @@ pub(crate) fn holds_new_files(conn: &Connection, album_id: &str) -> rusqlite::Re
     conn.prepare_cached(crate::scan::sql::ALBUM_HOLDS_NEW_FILES.text())?
         .query_row(params![album_id], |row| row.get(0))
 }
+
+/// Subset of `album_ids` that hold newly indexed files in a held scan scope.
+/// Fast-skips when `library_scan_held_scopes` is empty.
+pub(crate) fn albums_holding_new_files(
+    conn: &Connection,
+    album_ids: &[String],
+) -> rusqlite::Result<std::collections::HashSet<String>> {
+    const CHUNK: usize = 500;
+    let mut held = std::collections::HashSet::new();
+    if album_ids.is_empty() {
+        return Ok(held);
+    }
+    let any: bool = conn
+        .prepare_cached(crate::scan::sql::HAS_HELD_SCOPES.text())?
+        .query_row([], |row| row.get(0))?;
+    if !any {
+        return Ok(held);
+    }
+    let mut stmt = conn.prepare_cached(crate::scan::sql::ALBUMS_HOLDING_NEW_FILES.text())?;
+    for chunk in album_ids.chunks(CHUNK) {
+        let json = serde_json::to_string(chunk)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        for row in stmt.query_map(params![json], |row| row.get::<_, String>(0))? {
+            held.insert(row?);
+        }
+    }
+    Ok(held)
+}

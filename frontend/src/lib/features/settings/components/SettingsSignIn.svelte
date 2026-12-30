@@ -202,11 +202,12 @@
 										class="w-28"
 										bind:value={draft.min_password_length}
 									/>
-									<div class="flex flex-wrap gap-1">
+									<div class="flex flex-wrap gap-1.5">
 										{#each MIN_PASSWORD_LENGTH_PRESETS as preset (preset)}
 											<Button
 												size="xs"
-												variant={draft.min_password_length === preset ? 'primary' : 'ghost'}
+												variant="outline"
+												active={draft.min_password_length === preset}
 												aria-pressed={draft.min_password_length === preset}
 												onclick={() => (draft.min_password_length = preset)}
 											>
@@ -370,11 +371,11 @@
 								error={oidc.fieldError('client_id', 'Client ID')}
 							/>
 							<SecretField
-								label="Client Secret"
+								label="Client secret"
 								mask={SECRET_MASK}
 								help="Optional: leave blank for public (PKCE) clients."
 								bind:value={draft.client_secret}
-								error={oidc.fieldError('client_secret', 'Client Secret')}
+								error={oidc.fieldError('client_secret', 'Client secret')}
 							/>
 						</div>
 						<TextField
@@ -535,18 +536,38 @@
 						label="Share links"
 						description="Admins and trusted users can send a link anyone can play until it expires, or let guests into their Jam."
 						bind:checked={draft.shares_enabled}
-					/>
-					<div class="max-w-xs">
-						<NumberField
-							label="Longest a link lasts"
-							unit="days"
-							min={1}
-							max={3650}
-							disabled={!draft.shares_enabled}
-							bind:value={draft.share_max_days}
-							error={shares.fieldError('share_max_days', 'Longest a link lasts')}
+						reserveControl
+					>
+						{#snippet control()}
+							{#if draft.shares_enabled}
+								<span class="text-xs text-muted">Longest a link lasts</span>
+								<div class="w-32 shrink-0">
+									<NumberField
+										bare
+										size="sm"
+										label="Longest a link lasts"
+										unit="days"
+										min={1}
+										max={3650}
+										bind:value={draft.share_max_days}
+										error={shares.fieldError('share_max_days', 'Longest a link lasts')}
+									/>
+								</div>
+							{/if}
+							{#if shares.fieldError('share_max_days', 'Longest a link lasts')}
+								<p class="w-full text-sm text-error" role="alert">
+									{shares.fieldError('share_max_days', 'Longest a link lasts')}
+								</p>
+							{/if}
+						{/snippet}
+					</ToggleRow>
+					{#if draft.shares_enabled}
+						<ToggleRow
+							label="Save to a music service"
+							description="Album and playlist share pages offer to save the songs to Spotify, Apple Music, YouTube Music and more. A press sends the songs' titles, artists, albums and ISRCs to Soundiiz, a separate service, and opens it there."
+							bind:checked={draft.share_saves_enabled}
 						/>
-					</div>
+					{/if}
 				{/snippet}
 			</QueryBoundary>
 		</SettingsRow>

@@ -120,7 +120,7 @@
 			<div class="overflow-hidden rounded-box border border-line bg-base-100">
 				<QueryBoundary query={searchQuery} what="artists">
 					{#snippet loading()}
-						<div class="space-y-1 p-2" role="status" aria-label="Loading artists">
+						<div class="space-y-1 p-2">
 							<div class="skeleton h-9 w-full"></div>
 							<div class="skeleton h-9 w-full"></div>
 						</div>

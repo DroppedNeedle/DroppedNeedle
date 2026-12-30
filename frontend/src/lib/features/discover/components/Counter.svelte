@@ -23,24 +23,29 @@
 </script>
 
 <Panel look="mat" padding="md" as="section" class="dn-counter" aria-label={label}>
-	<div class="dn-counter__pick">{@render pick()}</div>
-	<div class="dn-counter__slip">{@render slip()}</div>
-	<div class="dn-counter__bin">{@render bin()}</div>
-	<div class="dn-counter__post">{@render post()}</div>
-	<div class="dn-counter__receipt">{@render receipt()}</div>
+	<div class="dn-counter__grid">
+		<div class="dn-counter__pick">{@render pick()}</div>
+		<div class="dn-counter__slip">{@render slip()}</div>
+		<div class="dn-counter__bin">{@render bin()}</div>
+		<div class="dn-counter__post">{@render post()}</div>
+		<div class="dn-counter__receipt">{@render receipt()}</div>
+	</div>
 </Panel>
 
 <style>
 	:global(.dn-counter) {
+		container-type: inline-size;
+		border-radius: 22px;
+	}
+	.dn-counter__grid {
 		display: grid;
-		grid-template-columns: 31.625rem minmax(0, 1fr) 22.25rem;
+		grid-template-columns: minmax(24rem, 1.15fr) minmax(0, 1fr) minmax(18rem, 22.25rem);
 		grid-template-areas:
 			'pick pick bin'
 			'post receipt receipt';
 		gap: 1rem 1.375rem;
-		border-radius: 22px;
 	}
-	:global(.dn-counter) > div {
+	.dn-counter__grid > div {
 		position: relative;
 		min-width: 0;
 	}
@@ -72,8 +77,11 @@
 		pointer-events: auto;
 	}
 
-	@media (max-width: 1279px) {
-		:global(.dn-counter) {
+	/* Stack the bin below whenever the counter itself is narrower than 65rem
+	   (e.g. 1280px with sidebar open), so PickCard keeps its horizontal layout
+	   while 1440px sidebar-open and 1280px sidebar-collapsed keep 3 columns. */
+	@container (max-width: 64.9375rem) {
+		.dn-counter__grid {
 			grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 			grid-template-areas:
 				'pick pick'
@@ -81,8 +89,8 @@
 				'bin bin';
 		}
 	}
-	@media (max-width: 639px) {
-		:global(.dn-counter) {
+	@container (max-width: 39.9375rem) {
+		.dn-counter__grid {
 			grid-template-columns: minmax(0, 1fr);
 			grid-template-areas:
 				'pick'
@@ -90,12 +98,16 @@
 				'post'
 				'bin';
 			gap: 0.75rem;
-			padding: 0.5rem !important;
-			border-radius: 14px;
 		}
 		.dn-counter__post,
 		.dn-counter__receipt {
 			height: auto;
+		}
+	}
+	@media (max-width: 639px) {
+		:global(.dn-counter) {
+			padding: 0.5rem !important;
+			border-radius: 14px;
 		}
 	}
 </style>

@@ -34,6 +34,17 @@ pub struct LocalTrack {
     pub isrcs: Vec<String>,
 }
 
+impl LocalTrack {
+    /// Measured duration in seconds, or `None` when unknown or estimated
+    /// (e.g. headerless VBR MP3).
+    pub fn measured_duration_secs(&self) -> Option<f64> {
+        self.duration_measured
+            .then_some(self.duration_secs)
+            .flatten()
+            .filter(|secs| *secs > 0.0)
+    }
+}
+
 /// One local album: the files the library grouped together.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LocalAlbum {
@@ -490,7 +501,7 @@ impl Release {
 }
 
 /// MusicBrainz's "Various Artists" special artist.
-pub const VARIOUS_ARTISTS_MBID: &str = "89ad4ac3-39f7-470e-963a-56509c546377";
+pub use droppedneedle_kernel::text::VARIOUS_ARTISTS_MBID;
 
 fn year_of(date: Option<&str>) -> Option<i32> {
     let year = date?.get(..4)?;

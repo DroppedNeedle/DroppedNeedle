@@ -90,8 +90,111 @@ pub struct LoopRecord {
 pub enum Next {
     /// Wait for the next turn.
     Continue,
+    /// Wait for the next turn, capping the next idle wait to at most this
+    /// duration (still waking early on any wakeup channel or stop).
+    After(Duration),
     /// End the loop cleanly (a plugin that was turned off).
     Finish,
+}
+
+/// One or more watch receivers that wake an `on_wakeups` loop.
+#[derive(Default)]
+pub struct Wakeups {
+    counters: Vec<watch::Receiver<u64>>,
+    revisions: Vec<watch::Receiver<i64>>,
+}
+
+enum WakeCheck {
+    Changed,
+    Unchanged,
+    AllClosed,
+}
+
+impl Wakeups {
+    /// A single `u64` counter wakeup receiver.
+    #[must_use]
+    pub fn single(wake: watch::Receiver<u64>) -> Self {
+        Self {
+            counters: vec![wake],
+            revisions: Vec::new(),
+        }
+    }
+
+    /// Combine counter (`u64`) and settings-revision (`i64`) wakeup receivers.
+    #[must_use]
+    pub fn new(counters: Vec<watch::Receiver<u64>>, revisions: Vec<watch::Receiver<i64>>) -> Self {
+        Self {
+            counters,
+            revisions,
+        }
+    }
+
+    fn has_changed(&mut self) -> WakeCheck {
+        let mut changed = false;
+        self.counters.retain(|rx| match rx.has_changed() {
+            Ok(true) => {
+                changed = true;
+                true
+            }
+            Ok(false) => true,
+            Err(_) => false,
+        });
+        self.revisions.retain(|rx| match rx.has_changed() {
+            Ok(true) => {
+                changed = true;
+                true
+            }
+            Ok(false) => true,
+            Err(_) => false,
+        });
+        if self.counters.is_empty() && self.revisions.is_empty() {
+            WakeCheck::AllClosed
+        } else if changed {
+            WakeCheck::Changed
+        } else {
+            WakeCheck::Unchanged
+        }
+    }
+
+    fn mark_unchanged(&mut self) {
+        for rx in &mut self.counters {
+            rx.mark_unchanged();
+        }
+        for rx in &mut self.revisions {
+            rx.mark_unchanged();
+        }
+    }
+
+    async fn changed(&mut self) -> bool {
+        if self.counters.len() == 1 && self.revisions.is_empty() {
+            return self.counters[0].changed().await.is_ok();
+        }
+        loop {
+            let total = self.counters.len() + self.revisions.len();
+            if total == 0 {
+                return false;
+            }
+            let mut futs: Vec<
+                futures_util::future::BoxFuture<'_, Result<(), watch::error::RecvError>>,
+            > = Vec::with_capacity(total);
+            for rx in &mut self.counters {
+                futs.push(Box::pin(rx.changed()));
+            }
+            for rx in &mut self.revisions {
+                futs.push(Box::pin(rx.changed()));
+            }
+            let (result, idx, _) = futures_util::future::select_all(futs).await;
+            if result.is_ok() {
+                return true;
+            }
+            let n_counters = self.counters.len();
+            if idx < n_counters {
+                self.counters.swap_remove(idx);
+            } else {
+                self.revisions.swap_remove(idx - n_counters);
+            }
+        }
+    }
 }
 
 /// A failed tick: a fixed code for the entry, a detail for the log only.
@@ -333,6 +436,18 @@ impl Supervisor {
         schedule: Schedule,
         tick: impl Tick,
     ) -> Result<(), AlreadyRunning> {
+        self.on_wakeups(name, Wakeups::single(wake), schedule, tick)
+    }
+
+    /// [`Supervisor::on_wakeup`] listening to multiple counter and/or settings
+    /// watch channels in one supervised loop without extra tasks.
+    pub fn on_wakeups(
+        &self,
+        name: impl Into<String>,
+        wake: Wakeups,
+        schedule: Schedule,
+        tick: impl Tick,
+    ) -> Result<(), AlreadyRunning> {
         self.launch(name.into(), false, move |ctx| {
             run_on_wakeup(ctx, wake, schedule, tick)
         })
@@ -350,6 +465,20 @@ impl Supervisor {
         F: FnMut(&TickCtx) -> TickResult + Send + 'static,
     {
         self.on_wakeup(name, wake, schedule, BlockingTick(Some(tick)))
+    }
+
+    /// [`Supervisor::on_wakeups`] with a synchronous tick.
+    pub fn on_wakeups_blocking<F>(
+        &self,
+        name: impl Into<String>,
+        wake: Wakeups,
+        schedule: Schedule,
+        tick: F,
+    ) -> Result<(), AlreadyRunning>
+    where
+        F: FnMut(&TickCtx) -> TickResult + Send + 'static,
+    {
+        self.on_wakeups(name, wake, schedule, BlockingTick(Some(tick)))
     }
 
     /// Run `run` once under `name`. An error is logged and fails the entry.
@@ -570,14 +699,25 @@ async fn sleep_unless(token: &CancellationToken, delay: Duration) -> bool {
     }
 }
 
-/// Record a tick's result on the entry and the failure count. False when the
-/// loop should end.
-fn settle(ctx: &TickCtx, result: TickResult, failures: &mut u32) -> bool {
+enum Turn {
+    Stop,
+    Continue(Option<Duration>),
+}
+
+/// Record a tick's result on the entry and the failure count.
+fn settle(ctx: &TickCtx, result: TickResult, failures: &mut u32) -> Turn {
     match result {
         Ok(next) => {
             *failures = 0;
             ctx.book.tick_done(&ctx.name, None);
-            next == Next::Continue && !ctx.token.is_cancelled()
+            if ctx.token.is_cancelled() {
+                return Turn::Stop;
+            }
+            match next {
+                Next::Continue => Turn::Continue(None),
+                Next::After(delay) => Turn::Continue(Some(delay)),
+                Next::Finish => Turn::Stop,
+            }
         }
         Err(error) => {
             *failures = failures.saturating_add(1);
@@ -589,7 +729,11 @@ fn settle(ctx: &TickCtx, result: TickResult, failures: &mut u32) -> bool {
                 "background loop tick failed; backing off"
             );
             ctx.book.tick_done(&ctx.name, Some(error.code));
-            !ctx.token.is_cancelled()
+            if ctx.token.is_cancelled() {
+                Turn::Stop
+            } else {
+                Turn::Continue(None)
+            }
         }
     }
 }
@@ -606,11 +750,13 @@ async fn run_periodic(
     let mut failures = 0_u32;
     loop {
         let result = tick.tick(&ctx).await;
-        if !settle(&ctx, result, &mut failures) {
-            return Ok(());
-        }
+        let cap = match settle(&ctx, result, &mut failures) {
+            Turn::Stop => return Ok(()),
+            Turn::Continue(cap) => cap,
+        };
         let gap = if failures == 0 {
-            schedule.next_delay(&mut rng)
+            let base = schedule.next_delay(&mut rng);
+            cap.map_or(base, |delay| base.min(delay))
         } else {
             schedule.retry_delay(&mut rng, failures)
         };
@@ -622,7 +768,7 @@ async fn run_periodic(
 
 async fn run_on_wakeup(
     ctx: TickCtx,
-    mut wake: watch::Receiver<u64>,
+    mut wake: Wakeups,
     schedule: Schedule,
     mut tick: impl Tick,
 ) -> Result<(), &'static str> {
@@ -631,18 +777,20 @@ async fn run_on_wakeup(
         return Ok(());
     }
     let mut failures = 0_u32;
+    let mut next_ceiling: Option<Duration> = None;
     loop {
         if failures == 0 {
             match wake.has_changed() {
-                Err(_) => return Ok(()),
-                Ok(true) => {}
-                Ok(false) => {
-                    let ceiling = schedule.interval();
+                WakeCheck::AllClosed => return Ok(()),
+                WakeCheck::Changed => {}
+                WakeCheck::Unchanged => {
+                    let ceiling = next_ceiling
+                        .map_or(schedule.interval(), |cap| cap.min(schedule.interval()));
                     tokio::select! {
                         biased;
                         () = ctx.token.cancelled() => return Ok(()),
-                        changed = wake.changed() => {
-                            if changed.is_err() {
+                        alive = wake.changed() => {
+                            if !alive {
                                 return Ok(());
                             }
                         }
@@ -654,9 +802,10 @@ async fn run_on_wakeup(
         // Seen before the tick, so a change during the tick wakes the next.
         wake.mark_unchanged();
         let result = tick.tick(&ctx).await;
-        if !settle(&ctx, result, &mut failures) {
-            return Ok(());
-        }
+        next_ceiling = match settle(&ctx, result, &mut failures) {
+            Turn::Stop => return Ok(()),
+            Turn::Continue(cap) => cap,
+        };
         let gap = if failures == 0 {
             schedule.min_delay()
         } else {
@@ -749,5 +898,118 @@ impl LoopBook {
 
     fn snapshot(&self) -> Vec<LoopRecord> {
         self.rows().values().cloned().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    use crate::clock::SystemClock;
+
+    #[tokio::test]
+    async fn next_after_caps_idle_ceiling_below_schedule_interval() {
+        let token = CancellationToken::new();
+        let supervisor = Supervisor::new(Arc::new(SystemClock), token.clone());
+        let (_tx, mut rx) = watch::channel(0u64);
+        rx.mark_changed();
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&ticks);
+
+        supervisor
+            .on_wakeup(
+                "test-next-after",
+                rx,
+                Schedule::new(Duration::from_secs(60)),
+                FnTick(move |_ctx| {
+                    let count = counter.fetch_add(1, Ordering::SeqCst) + 1;
+                    async move {
+                        if count == 1 {
+                            Ok(Next::After(Duration::from_millis(25)))
+                        } else {
+                            Ok(Next::Finish)
+                        }
+                    }
+                }),
+            )
+            .unwrap();
+
+        let started = Instant::now();
+        while ticks.load(Ordering::SeqCst) < 2 && started.elapsed() < Duration::from_secs(1) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(ticks.load(Ordering::SeqCst), 2);
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "Next::After(25ms) must wake well before 60s schedule interval"
+        );
+        supervisor.shutdown(Duration::from_secs(1)).await;
+    }
+
+    #[tokio::test]
+    async fn on_wakeups_handles_u64_i64_partial_close_and_exits_when_all_drop() {
+        let token = CancellationToken::new();
+        let supervisor = Supervisor::new(Arc::new(SystemClock), token.clone());
+        let (tx_u64, rx_u64) = watch::channel(0u64);
+        let (tx_i64, rx_i64) = watch::channel(0i64);
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&ticks);
+
+        supervisor
+            .on_wakeups(
+                "test-multi-wake",
+                Wakeups::new(vec![rx_u64], vec![rx_i64]),
+                Schedule::new(Duration::MAX),
+                FnTick(move |_ctx| {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    async { Ok(Next::Continue) }
+                }),
+            )
+            .unwrap();
+
+        let wait_ticks = |wanted: usize| {
+            let ticks = Arc::clone(&ticks);
+            async move {
+                let deadline = Instant::now() + Duration::from_secs(1);
+                while ticks.load(Ordering::SeqCst) < wanted && Instant::now() < deadline {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                assert_eq!(ticks.load(Ordering::SeqCst), wanted);
+            }
+        };
+
+        // Wake via u64 counter channel.
+        tx_u64.send(1).unwrap();
+        wait_ticks(1).await;
+
+        // Wake via i64 settings revision channel.
+        tx_i64.send(1).unwrap();
+        wait_ticks(2).await;
+
+        // Dropping one sender must neither exit the loop nor busy-spin.
+        drop(tx_u64);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(ticks.load(Ordering::SeqCst), 2, "must not busy-spin");
+        assert!(
+            supervisor.is_running("test-multi-wake"),
+            "loop stays alive while remaining sender is open"
+        );
+
+        // Remaining i64 sender still wakes the loop.
+        tx_i64.send(2).unwrap();
+        wait_ticks(3).await;
+
+        // Dropping the last sender exits the loop cleanly.
+        drop(tx_i64);
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while supervisor.is_running("test-multi-wake") && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(
+            !supervisor.is_running("test-multi-wake"),
+            "loop must exit cleanly once all senders drop"
+        );
+        supervisor.shutdown(Duration::from_secs(1)).await;
     }
 }

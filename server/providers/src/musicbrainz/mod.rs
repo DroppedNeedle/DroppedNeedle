@@ -8,6 +8,8 @@
 //! only after a lookup proves the redirect).
 //!
 //! Layout:
+//! - [`cache`]: canonical cross-crate MusicBrainz cache keys, include
+//!   supersets, and singleflight helpers.
 //! - [`client`]: the [`MusicBrainzClient`] with its three executors
 //!   (official, BrainzMash, a self-hosted mirror) and the
 //!   [`MusicBrainzView`] callers read through (status semantics,
@@ -19,6 +21,7 @@
 //! cools down and records health. Redirect hops are returned to the
 //! caller, never persisted here.
 
+pub mod cache;
 pub mod client;
 pub mod models;
 pub mod redirects;
@@ -46,6 +49,10 @@ pub const BRAINZMASH_MAX_COOLDOWN: std::time::Duration = std::time::Duration::fr
 pub const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 /// Largest page MusicBrainz serves for search and browse requests.
 pub const MAX_PAGE_LIMIT: u32 = 100;
+/// Largest number of `resource=` URLs sent in one multi-resource `/ws/2/url`
+/// lookup. Live-verified against `api.brainzmash.cc/ws/2/url` (returns
+/// `{"urls": [...]}`); keeps query strings comfortably under proxy URL limits.
+pub const MAX_URL_BATCH: usize = 25;
 
 /// Which upstream answers: official MusicBrainz or a BrainzMash binding.
 #[derive(Debug, Clone)]
@@ -196,22 +203,7 @@ pub enum Criticality {
 
 /// True for the `8-4-4-4-12` hex MBID shape. `unknown_*` sentinels are not
 /// this shape, so they are not valid.
-pub fn is_valid_mbid(value: &str) -> bool {
-    let trimmed = value.trim();
-    if trimmed.len() != 36 {
-        return false;
-    }
-    for (index, byte) in trimmed.bytes().enumerate() {
-        let is_dash_slot = matches!(index, 8 | 13 | 18 | 23);
-        if is_dash_slot != (byte == b'-') {
-            return false;
-        }
-        if !is_dash_slot && !byte.is_ascii_hexdigit() {
-            return false;
-        }
-    }
-    true
-}
+pub use droppedneedle_kernel::text::is_mbid as is_valid_mbid;
 
 /// Lowercase-and-trim identity key for MBIDs.
 pub fn normalize_mb_id(value: &str) -> String {
@@ -671,32 +663,6 @@ pub fn recording_release_group_rank(
         release_date.unwrap_or("9999-99-99").to_owned(),
         release_group_mbid.to_owned(),
     )
-}
-
-/// Best release group attached to one recording, plus its rank. Returns
-/// `None` when the recording carries no usable group. Never looks beyond
-/// this recording's own releases: cross-recording substitution is the
-/// caller's bug, and this signature makes it unwritable.
-pub fn best_release_group_for_recording(
-    releases: &[RecordingRelease],
-) -> Option<(&ReleaseGroupRef, ReleaseGroupRank)> {
-    releases
-        .iter()
-        .filter_map(|release| {
-            let group = release.release_group.as_ref()?;
-            if group.id.is_empty() {
-                return None;
-            }
-            let rank = recording_release_group_rank(
-                release.status.as_deref(),
-                &group.secondary_types,
-                group.primary_type.as_deref(),
-                release.date.as_deref(),
-                &group.id,
-            );
-            Some((group, rank))
-        })
-        .min_by(|left, right| left.1.cmp(&right.1))
 }
 
 #[cfg(test)]

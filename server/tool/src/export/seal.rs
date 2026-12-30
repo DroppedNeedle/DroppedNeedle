@@ -168,7 +168,8 @@ impl std::fmt::Debug for Sealer {
 impl Drop for Sealer {
     fn drop(&mut self) {
         for byte in self.key.iter_mut() {
-            // Volatile so the wipe survives optimizer dead-store removal.
+            // SAFETY: `byte` is a valid, aligned, exclusively borrowed element of `self.key`;
+            // volatile so the wipe survives optimizer dead-store removal.
             unsafe {
                 std::ptr::write_volatile(byte, 0);
             }
@@ -253,7 +254,8 @@ impl std::fmt::Debug for Opener {
 impl Drop for Opener {
     fn drop(&mut self) {
         for byte in self.key.iter_mut() {
-            // Volatile so the wipe survives optimizer dead-store removal.
+            // SAFETY: `byte` is a valid, aligned, exclusively borrowed element of `self.key`;
+            // volatile so the wipe survives optimizer dead-store removal.
             unsafe {
                 std::ptr::write_volatile(byte, 0);
             }
@@ -440,7 +442,8 @@ fn derive_key(
     hasher.update(raw);
     hasher.update(envelope_nonce);
     for byte in raw.iter_mut() {
-        // Volatile so the wipe survives optimizer dead-store removal.
+        // SAFETY: `byte` is a valid, aligned, exclusively borrowed element of `raw`;
+        // volatile so the wipe survives optimizer dead-store removal.
         unsafe {
             std::ptr::write_volatile(byte, 0);
         }

@@ -33,16 +33,17 @@
 //! settings saves).
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use droppedneedle_kernel::jobs::CancellationToken;
 use tokio::sync::watch;
 
 use super::models::scope_covers_path;
 use super::models::{Outcome, RunState, ScanKind, ScanRequest, ScanScope, ScanTrigger};
-use super::pool::BlockingPool;
+use super::pool::{BlockingPool, RootIoError, RootWait};
 use super::roots::RootRegistry;
 use super::scheduler::{InclusionRule, scheduled_scopes};
 use super::sqlite_store::SqliteScanStore;
@@ -60,6 +61,9 @@ pub const MIN_POLL_INTERVAL_SECS: f64 = 1.0;
 pub const FULL_READ_EVERY_SECS: f64 = 6.0 * 3600.0;
 /// The wait between passes is at least this many quick passes long.
 pub const QUICK_PASS_GAP_FACTOR: f64 = 20.0;
+/// How long a watcher pass may make zero directory/entry progress before its
+/// root is isolated as wedged.
+pub const DEFAULT_WATCHER_STALL_SECS: f64 = 30.0;
 
 /// The wait before the next pass: the poll interval, or 20 times the last
 /// quick pass when that is longer, so a slow share is never kept busy.
@@ -261,7 +265,7 @@ impl WatcherSync {
                     }
                 }
             }
-            watch.folders.invalidate_dirs(&changed_dirs);
+            Arc::make_mut(&mut watch.folders).invalidate_dirs(&changed_dirs);
         }
         if !state.roots.values().any(wants_scan) {
             state.pending_since = None;
@@ -285,24 +289,45 @@ struct RootWatch {
     /// asked for, recorded once it settles.
     asked: Option<(String, Digests)>,
     /// The last walk, folder by folder, which a quick pass starts from.
-    /// In memory only.
-    folders: FolderRecord,
+    /// Kept in an `Arc` so cloning into the blocking pass is O(1) and a
+    /// timed-out or cancelled pass never wipes the cached baseline.
+    folders: Arc<FolderRecord>,
     /// When the last full read ran, in seconds on the kernel clock.
     full_at: f64,
 }
 
 /// Watcher loop state: what each root looked like, plus the batch timer.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct WatcherState {
     roots: HashMap<String, RootWatch>,
     pending_since: Option<f64>,
     /// How long the last poll's quick passes took, in seconds.
     last_quick_secs: f64,
+    /// Maximum time a root walk may go without progress before being isolated.
+    stall_deadline: Duration,
+}
+
+impl Default for WatcherState {
+    fn default() -> Self {
+        Self {
+            roots: HashMap::new(),
+            pending_since: None,
+            last_quick_secs: 0.0,
+            stall_deadline: Duration::from_secs_f64(DEFAULT_WATCHER_STALL_SECS),
+        }
+    }
 }
 
 impl WatcherState {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Override the per-root stall timeout for this watcher state.
+    #[must_use]
+    pub fn with_stall_deadline(mut self, stall_deadline: Duration) -> Self {
+        self.stall_deadline = stall_deadline;
+        self
     }
 
     pub fn is_pending(&self) -> bool {
@@ -571,6 +596,54 @@ pub async fn poll_once(
     now: f64,
     stop: &CancellationToken,
 ) -> WatcherAction {
+    poll_once_inner(
+        state,
+        settings,
+        registry,
+        rules,
+        root_paths,
+        pool,
+        store,
+        watcher_sync,
+        root_activity,
+        now,
+        stop,
+        |previous, path, starts, read_at, should_stop, on_progress| {
+            previous.pass_with_progress(path, starts, read_at, should_stop, on_progress)
+        },
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn poll_once_inner<W>(
+    state: &mut WatcherState,
+    settings: &WatcherSettings,
+    registry: &RootRegistry,
+    rules: &[InclusionRule],
+    root_paths: &HashMap<String, PathBuf>,
+    pool: &BlockingPool,
+    store: &Arc<SqliteScanStore>,
+    watcher_sync: &WatcherSync,
+    root_activity: &crate::wiring::RootActivityGate,
+    now: f64,
+    stop: &CancellationToken,
+    walk_pass: W,
+) -> WatcherAction
+where
+    W: Fn(
+            &FolderRecord,
+            &Path,
+            &[String],
+            f64,
+            &dyn Fn() -> bool,
+            &dyn Fn(),
+        ) -> std::io::Result<FolderRecord>
+        + Clone
+        + Send
+        + Sync
+        + 'static,
+{
     watcher_sync.apply_to(state);
     let window = settings.batch_window_seconds.max(0.0);
     let enabled = settings.enabled && registry.enabled();
@@ -601,12 +674,12 @@ pub async fn poll_once(
                 }
                 continue;
             }
-            let previous = match state.roots.get_mut(root_id) {
+            let previous = match state.roots.get(root_id) {
                 Some(watch)
                     if known
                         && !full_read_due(watch.folders.starts(), watch.full_at, &starts, now) =>
                 {
-                    Some(std::mem::take(&mut watch.folders))
+                    Some(Arc::clone(&watch.folders))
                 }
                 _ => None,
             };
@@ -614,28 +687,47 @@ pub async fn poll_once(
             let path = root_path.clone();
             let walk_stop = stop.clone();
             let walk_from = starts.clone();
+            let walk_fn = walk_pass.clone();
             let started = Instant::now();
             let walked = pool
-                .run(move || {
-                    let previous = previous.unwrap_or_default();
-                    let next = previous.pass(&path, &walk_from, now, &|| walk_stop.is_cancelled());
-                    (previous, next)
-                })
+                .run_root_with_progress(
+                    root_path.clone(),
+                    root_id,
+                    "watcher_pass",
+                    RootWait::SkipIfBusy,
+                    state.stall_deadline,
+                    stop,
+                    move |pass_stop, progress| {
+                        let base = previous.unwrap_or_else(|| Arc::new(FolderRecord::default()));
+                        let should_stop =
+                            || walk_stop.is_cancelled() || pass_stop.load(Ordering::Relaxed);
+                        let tick = || {
+                            progress.fetch_add(1, Ordering::Relaxed);
+                        };
+                        walk_fn(&base, &path, &walk_from, now, &should_stop, &tick)
+                    },
+                )
                 .await;
-            let (previous, walked) = match walked {
-                Ok(pair) => pair,
-                Err(error) => (FolderRecord::default(), Err(std::io::Error::other(error))),
-            };
             let next = match walked {
-                Ok(next) => next,
-                Err(error) => {
+                Ok(Ok(next)) => next,
+                Ok(Err(error)) => {
                     // A missing root keeps what is on record instead of
                     // scan-storming on a transient unmount, and a stopped
-                    // pass keeps the walk it started from.
-                    if let Some(watch) = state.roots.get_mut(root_id).filter(|_| quick) {
-                        watch.folders = previous;
-                    }
+                    // pass keeps the `Arc<FolderRecord>` it started from.
                     tracing::debug!(root_id = %root_id, error = %error, "folder watcher root unreadable");
+                    continue;
+                }
+                Err(RootIoError::Cancelled) => break,
+                Err(
+                    RootIoError::AlreadyWedged
+                    | RootIoError::Busy
+                    | RootIoError::TimedOut
+                    | RootIoError::PoolBusy
+                    | RootIoError::CapacityExhausted
+                    | RootIoError::Panicked,
+                ) => {
+                    // Stalled/wedged roots keep `watch.folders`, `watch.recorded`,
+                    // and `last_quick_secs` intact while healthy roots keep polling.
                     continue;
                 }
             };
@@ -673,7 +765,7 @@ pub async fn poll_once(
                         recorded,
                         seen: Digests::new(),
                         asked: None,
-                        folders: FolderRecord::default(),
+                        folders: Arc::new(FolderRecord::default()),
                         full_at: now,
                     },
                 );
@@ -688,7 +780,7 @@ pub async fn poll_once(
                     seen.entry(folder.clone()).or_insert(*digest);
                 }
             }
-            watch.folders = next;
+            watch.folders = Arc::new(next);
             if !quick {
                 watch.full_at = now;
             }
@@ -1034,5 +1126,217 @@ mod tests {
         assert_eq!(changes(&recorded, &seen), Changes::WholeRoot);
         seen.remove("a");
         assert_eq!(changes(&recorded, &seen), Changes::WholeRoot);
+    }
+
+    /// A stalled root times out cleanly, preserves its cached
+    /// `Arc<FolderRecord>` (and `starts`), leaves `gap()` uninflated, keeps
+    /// watching healthy roots on a 1-worker pool, skips instantly while wedged,
+    /// and resumes automatically once the OS syscall unwinds.
+    #[tokio::test(start_paused = true)]
+    async fn stalled_root_preserves_folders_watches_healthy_root_and_recovers() {
+        use super::super::models::EffectivePolicy;
+        use super::super::roots::LibraryRoot;
+        use droppedneedle_kernel::clock::SystemClock;
+        use droppedneedle_kernel::db::Db;
+        use droppedneedle_kernel::test_support::ScratchDir;
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
+        use std::sync::mpsc;
+
+        let scratch = ScratchDir::new("watcher-stalled-root").expect("scratch");
+        let db = Db::scratch("watcher-stalled-root").expect("db");
+        let store = Arc::new(SqliteScanStore::new(db, Arc::new(SystemClock)));
+        let hung = scratch.join("hung");
+        let healthy = scratch.join("healthy");
+        std::fs::create_dir_all(&hung).expect("hung");
+        std::fs::create_dir_all(&healthy).expect("healthy");
+        std::fs::write(hung.join("1.flac"), b"one").expect("write hung");
+        std::fs::write(healthy.join("1.flac"), b"one").expect("write healthy");
+
+        let pool = BlockingPool::new(1);
+        let registry = RootRegistry::new(
+            vec![
+                LibraryRoot::new("hung", hung.clone(), EffectivePolicy::Automatic),
+                LibraryRoot::new("healthy", healthy.clone(), EffectivePolicy::Automatic),
+            ],
+            true,
+            "rev-1",
+        );
+        let root_paths = registry.root_paths();
+        let settings = WatcherSettings {
+            enabled: true,
+            poll_interval_seconds: 10.0,
+            batch_window_seconds: 0.0,
+        };
+        let sync = WatcherSync::new();
+        let gate = crate::wiring::RootActivityGate::new();
+        let stop = CancellationToken::new();
+        let stall = Duration::from_secs(30);
+        let mut state = WatcherState::new().with_stall_deadline(stall);
+
+        // 1. Establish initial baseline on both roots.
+        let baseline = poll_once(
+            &mut state,
+            &settings,
+            &registry,
+            &[],
+            &root_paths,
+            &pool,
+            &store,
+            &sync,
+            &gate,
+            100.0,
+            &stop,
+        )
+        .await;
+        assert!(matches!(baseline, WatcherAction::Idle { .. }));
+        assert_eq!(state.roots["hung"].folders.starts(), ["."]);
+        assert!(!state.roots["hung"].folders.digests().is_empty());
+        let hung_baseline_digests = state.roots["hung"].folders.digests();
+
+        // 2. Mutate `healthy` and hang `hung` behind a deterministic barrier.
+        std::fs::write(healthy.join("2.flac"), b"two").expect("write healthy 2");
+        later(&healthy);
+
+        let block_hung = Arc::new(AtomicBool::new(true));
+        let hung_calls = Arc::new(AtomicUsize::new(0));
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+        let entered_tx = Arc::new(Mutex::new(Some(entered_tx)));
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+
+        let hung_path = hung.clone();
+        let block_hung_cb = Arc::clone(&block_hung);
+        let hung_calls_cb = Arc::clone(&hung_calls);
+        let entered_tx_cb = Arc::clone(&entered_tx);
+        let release_rx_cb = Arc::clone(&release_rx);
+        let walk_pass = move |previous: &FolderRecord,
+                              path: &Path,
+                              starts: &[String],
+                              read_at: f64,
+                              should_stop: &dyn Fn() -> bool,
+                              on_progress: &dyn Fn()|
+              -> std::io::Result<FolderRecord> {
+            if path == hung_path {
+                hung_calls_cb.fetch_add(1, Ordering::SeqCst);
+                if block_hung_cb.load(Ordering::SeqCst) {
+                    if let Some(tx) = entered_tx_cb
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .take()
+                    {
+                        let _ = tx.send(());
+                    }
+                    let _ = release_rx_cb
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .recv();
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::Interrupted,
+                        "stalled",
+                    ));
+                }
+            }
+            previous.pass_with_progress(path, starts, read_at, should_stop, on_progress)
+        };
+
+        let action = {
+            let mut poll_fut = std::pin::pin!(poll_once_inner(
+                &mut state,
+                &settings,
+                &registry,
+                &[],
+                &root_paths,
+                &pool,
+                &store,
+                &sync,
+                &gate,
+                110.0,
+                &stop,
+                walk_pass.clone(),
+            ));
+            tokio::select! {
+                res = poll_fut.as_mut() => panic!("poll_once finished before hung barrier: {res:?}"),
+                entered = entered_rx => entered.expect("hung walk entered barrier"),
+            };
+            assert!(futures_util::poll!(poll_fut.as_mut()).is_pending());
+            tokio::time::advance(stall + Duration::from_secs(1)).await;
+            poll_fut.await
+        };
+
+        // (a) Healthy root change detected even though `hung` stalled on a 1-worker pool.
+        assert_eq!(action, WatcherAction::Due);
+        assert_ne!(
+            changes(
+                &state.roots["healthy"].recorded,
+                &state.roots["healthy"].seen
+            ),
+            Changes::None
+        );
+        // (b) `hung`'s FolderRecord baseline and `starts` are preserved intact.
+        assert_eq!(state.roots["hung"].folders.starts(), ["."]);
+        assert_eq!(state.roots["hung"].folders.digests(), hung_baseline_digests);
+        // (c) `gap()` is not inflated by the 30s stall timeout.
+        assert_eq!(state.gap(&settings), settings.poll_interval_seconds);
+        assert!(pool.is_root_wedged(&hung));
+        assert_eq!(hung_calls.load(Ordering::SeqCst), 1);
+
+        // (d) While `hung` is still blocked on `release_rx`, mutate `healthy`
+        // and verify the next poll skips wedged `hung` instantly without
+        // spawning another thread AND still polls `healthy` through the
+        // 1-worker pool (independent of HashMap iteration order).
+        std::fs::write(healthy.join("3.flac"), b"three").expect("write healthy 3");
+        later(&healthy);
+        let healthy_seen_before = state.roots["healthy"].seen.clone();
+        let skipped = poll_once_inner(
+            &mut state,
+            &settings,
+            &registry,
+            &[],
+            &root_paths,
+            &pool,
+            &store,
+            &sync,
+            &gate,
+            120.0,
+            &stop,
+            walk_pass.clone(),
+        )
+        .await;
+        assert_eq!(skipped, WatcherAction::Due);
+        assert_eq!(hung_calls.load(Ordering::SeqCst), 1);
+        assert_ne!(
+            state.roots["healthy"].seen, healthy_seen_before,
+            "healthy root must be polled while hung root stays wedged on 1-worker pool"
+        );
+        assert_eq!(pool.run(|| 1u8).await, Ok(1));
+
+        // (e) Release the wedged OS thread -> automatic recovery on the next tick.
+        block_hung.store(false, Ordering::SeqCst);
+        release_tx.send(()).expect("release hung walk");
+        pool.wait_root_clear(&hung).await;
+        assert!(!pool.is_root_wedged(&hung));
+
+        std::fs::write(hung.join("2.flac"), b"two").expect("write hung 2");
+        later(&hung);
+        let _ = poll_once_inner(
+            &mut state,
+            &settings,
+            &registry,
+            &[],
+            &root_paths,
+            &pool,
+            &store,
+            &sync,
+            &gate,
+            130.0,
+            &stop,
+            walk_pass,
+        )
+        .await;
+        assert_eq!(hung_calls.load(Ordering::SeqCst), 2);
+        assert_ne!(
+            changes(&state.roots["hung"].recorded, &state.roots["hung"].seen),
+            Changes::None
+        );
     }
 }

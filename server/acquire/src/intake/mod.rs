@@ -12,16 +12,20 @@
 //! ([`dispose`]) and settling its task, job or request.
 
 pub mod dispose;
+pub mod forensics;
 mod place;
 
 use std::path::PathBuf;
 
+pub use self::forensics::ForensicsPolicy;
 pub use self::place::{place, place_local};
 use crate::downloads::plan::PlannedAlbum;
+use crate::held::types::ForensicEvidence;
 use crate::landing::probe::LandedFile;
-use crate::landing::specs::Check;
+use crate::landing::specs::{Check, Rejection};
 use crate::reason::Reason;
 use droppedneedle_library::matching::Release;
+use droppedneedle_providers::acoustid::AcoustIdEvidence;
 
 /// Who decided the files go in, which decides the checks `place` runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +43,9 @@ pub enum Gate {
     /// track. The check that held a file is skipped, the comparisons with
     /// the library's copy still run, and a file is never dropped as
     /// already owned: one no better than the library's copy stays held.
+    /// One that would replace a copy needs AcoustID to name its recording,
+    /// including a file held as `FingerprintMismatch`, unless the hold
+    /// already asked the person to choose between the two.
     PersonChoseFile,
     /// The held list retried, by itself, files our side could not take:
     /// as [`Gate::PersonChoseFile`], except that a track the library
@@ -64,6 +71,9 @@ pub enum Origin {
         task_id: String,
         /// The task asked for a better copy of what the library holds.
         upgrade: bool,
+        /// A person explicitly picked this source from "Pick a source":
+        /// forensic and DR guards cap to `Hold` and never silently discard.
+        picked_by_person: bool,
         /// Name of the import's staging folder when it must differ from
         /// the task id (a held file imported while its task may land
         /// again).
@@ -72,6 +82,10 @@ pub enum Origin {
         /// beneath, never through a link below them. `None` when they sit
         /// in the app's own held folder.
         downloads_folders: Option<Vec<PathBuf>>,
+        /// App-owned held folder root when `downloads_folders` is `None`,
+        /// used to confine forensic file reads without falling back to
+        /// `path.parent()`.
+        held_dir: Option<PathBuf>,
     },
     Upload {
         drop_item_id: i64,
@@ -88,8 +102,9 @@ pub enum Origin {
 #[derive(Debug, Clone)]
 pub struct IntakeFile {
     pub file: LandedFile,
-    /// The hold a person is importing the file from, under
-    /// [`Gate::PersonChoseFile`].
+    /// The hold a person is answering by importing the file, under
+    /// [`Gate::PersonChoseFile`]. `None` when the press does not overrule
+    /// AcoustID's doubt about a replacing file.
     pub held_for: Option<Reason>,
     /// A song's file from another edition of its album, matched without
     /// its release ids: it adds the song and leaves the album's identity
@@ -135,6 +150,8 @@ pub struct IntakeBatch {
     /// cue sheets, logs). The library files those its patterns name beside
     /// the music it places.
     pub sidecars: Vec<SidecarFile>,
+    /// Opt-in landing forensics and DR upgrade guard controls.
+    pub forensics: ForensicsPolicy,
 }
 
 pub use droppedneedle_library::import::SidecarSource as SidecarFile;
@@ -180,6 +197,8 @@ pub enum Outcome {
         track: Option<usize>,
         reason: Reason,
         detail: String,
+        evidence: Option<AcoustIdEvidence>,
+        forensics: ForensicEvidence,
     },
 }
 
@@ -197,6 +216,9 @@ pub struct Placement {
     pub tags_kept: usize,
     /// The AcoustID check, when AcoustID answered for an automatic batch.
     pub fingerprint: Option<Check>,
+    /// Permanent whole-batch rejection (e.g. opt-in forensics or DR guard in
+    /// `Reject` mode), producing zero held files and zero library writes.
+    pub rejected: Option<Rejection>,
 }
 
 impl Placement {

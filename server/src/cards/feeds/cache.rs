@@ -76,15 +76,15 @@ impl CachedEntry {
     }
 }
 
-struct InFlight {
+pub(crate) struct InFlight {
     notify: Notify,
     result: Mutex<Option<Result<Bytes, CoalescedError>>>,
 }
 
 #[derive(Default)]
-struct CacheState {
+pub(crate) struct CacheState {
     entries: HashMap<(String, i64), CachedEntry>,
-    in_flight: HashMap<(String, i64), Arc<InFlight>>,
+    pub(crate) in_flight: HashMap<(String, i64), Arc<InFlight>>,
     telemetry: HashMap<String, FeedTelemetry>,
 }
 
@@ -115,7 +115,7 @@ impl Drop for InFlightGuard {
 /// Bounded in-memory TTL + negative + singleflight cache for named card feeds.
 #[derive(Clone, Default)]
 pub struct FeedCache {
-    state: Arc<Mutex<CacheState>>,
+    pub(crate) state: Arc<Mutex<CacheState>>,
 }
 
 impl FeedCache {

@@ -15,7 +15,6 @@ use std::sync::Arc;
 
 use axum::{
     Json,
-    body::Bytes,
     extract::{FromRef, Path, State},
     response::IntoResponse,
 };
@@ -23,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
 use super::journal::Journal;
+use super::landing_rows::ImportOutcome;
 use super::quarantine::{release_display_name, soulseek_display};
 use super::queue::{DownloadQueue, QueueError, TaskView};
 use super::queue_rows::{ListFilter, Viewer};
@@ -80,7 +80,7 @@ impl From<Reason> for DownloadTaskReason {
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct ImportDecisionView {
     /// `imported`, `partial`, `held`, `rejected` or `deferred`.
-    pub outcome: String,
+    pub outcome: ImportOutcome,
     /// Why, when the landing was not a clean import.
     pub reason_code: Option<Reason>,
     /// The reason as a plain sentence.
@@ -128,7 +128,6 @@ pub struct DownloadTaskResponse {
     pub source_username: Option<String>,
     pub search_job_id: Option<String>,
     pub candidate_index: Option<i64>,
-    pub final_path: Option<String>,
     /// The worker's last outcome. Show `reason` instead.
     pub outcome_code: Option<Reason>,
     pub retry_count: i64,
@@ -139,8 +138,6 @@ pub struct DownloadTaskResponse {
     pub next_retry_at: Option<f64>,
     /// Automatic retries allowed in all (0 when auto-retry is off).
     pub retry_max: i64,
-    /// The whole retry backoff schedule in minutes.
-    pub retry_ladder_minutes: Vec<i64>,
     /// `not_tracked`, `in_use`, `pending`, `complete`, `preserved` or
     /// `needs_attention`: how far cleanup of the source files got.
     pub acquisition_cleanup_state: String,
@@ -180,6 +177,24 @@ pub struct MaybeHaveView {
     pub title: String,
 }
 
+const DECISION_LOG_DETAIL: &str = "The server log has the details.";
+
+fn scrub_decision_detail(reason_code: Option<Reason>, detail: Option<String>) -> Option<String> {
+    let raw = detail.filter(|text| !text.trim().is_empty())?;
+    let internal = reason_code.is_some_and(|reason| {
+        reason.kind() == ReasonKind::Library
+            || matches!(
+                reason,
+                Reason::JournalUnreadable | Reason::SettingsUnreadable
+            )
+    });
+    if internal {
+        Some(DECISION_LOG_DETAIL.to_owned())
+    } else {
+        Some(raw)
+    }
+}
+
 impl From<TaskView> for DownloadTaskResponse {
     fn from(view: TaskView) -> Self {
         let TaskView {
@@ -187,7 +202,6 @@ impl From<TaskView> for DownloadTaskResponse {
             facts,
             next_retry_at,
             retry_max,
-            retry_ladder_minutes,
             attempt_total,
             reason,
             reason_text,
@@ -227,7 +241,6 @@ impl From<TaskView> for DownloadTaskResponse {
             source_username: task.source_username,
             search_job_id: task.search_job_id,
             candidate_index: task.candidate_index,
-            final_path: extras.final_path,
             outcome_code: task.outcome_code,
             retry_count: task.retry_count,
             created_at: task.created_at,
@@ -235,7 +248,6 @@ impl From<TaskView> for DownloadTaskResponse {
             completed_at: task.completed_at,
             next_retry_at,
             retry_max,
-            retry_ladder_minutes,
             acquisition_cleanup_state: facts
                 .cleanup_state
                 .unwrap_or_else(|| "not_tracked".to_owned()),
@@ -264,7 +276,7 @@ impl From<TaskView> for DownloadTaskResponse {
                 view
             }),
             decision: facts.decision.map(|decision| ImportDecisionView {
-                outcome: decision.outcome.as_str().to_owned(),
+                outcome: decision.outcome,
                 reason_code: decision.reason_code,
                 reason_text: decision
                     .reason_code
@@ -273,7 +285,7 @@ impl From<TaskView> for DownloadTaskResponse {
                     super::reasons::task_action(reason, task_status, will_retry, can_reimport)
                         .to_owned()
                 }),
-                detail: decision.detail,
+                detail: scrub_decision_detail(decision.reason_code, decision.detail),
                 files_total: decision.files_total,
                 files_imported: decision.files_imported,
                 files_held: decision.files_held,
@@ -296,6 +308,8 @@ pub struct DownloadListResponse {
     pub total: i64,
     /// True when further pages remain after this one.
     pub has_more: bool,
+    /// The whole retry backoff schedule in minutes.
+    pub retry_ladder_minutes: Vec<i64>,
     /// Enabled download clients with a blocking issue, admin only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub client_issues: Vec<DownloadClientIssue>,
@@ -304,12 +318,26 @@ pub struct DownloadListResponse {
     pub sources_paused: bool,
 }
 
+fn deserialize_optional_task_status<'de, D>(deserializer: D) -> Result<Option<TaskStatus>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<String>::deserialize(deserializer)?;
+    match raw.as_deref().map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(value) => serde_json::from_value(serde_json::Value::String(value.to_owned()))
+            .map(Some)
+            .map_err(serde::de::Error::custom),
+    }
+}
+
 /// Queue list filters.
 #[derive(Debug, Clone, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct DownloadListQuery {
     /// Only tasks in this status.
-    pub status: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_optional_task_status")]
+    pub status: Option<TaskStatus>,
     /// Only tasks for this release group.
     pub release_group_mbid: Option<String>,
     /// 1-based page (default 1).
@@ -561,16 +589,8 @@ pub async fn list_tasks_handler(
     User(principal): User,
     ValidQuery(query): ValidQuery<DownloadListQuery>,
 ) -> Result<Json<DownloadListResponse>, ApiError> {
-    let status = match query.status.as_deref() {
-        None | Some("") => None,
-        Some(text) => Some(TaskStatus::parse(text).ok_or_else(|| {
-            ApiError::from(RequestsError::InvalidInput {
-                message: format!("Unknown download status '{text}'"),
-            })
-        })?),
-    };
     let filter = ListFilter {
-        status,
+        status: query.status,
         release_group_mbid: query.release_group_mbid.filter(|mbid| !mbid.is_empty()),
         page: page_of(query.page, 1, i64::MAX, "page")?,
         page_size: page_of(query.page_size, 20, 100, "page_size")?,
@@ -580,12 +600,14 @@ pub async fn list_tasks_handler(
     let offset = (filter.page.max(1) - 1).saturating_mul(filter.page_size);
     let has_more = offset.saturating_add(filter.page_size) < total;
     let (client_issues, sources_paused) = state.queue.source_health(&viewer);
+    let retry_ladder_minutes = state.queue.retry_ladder_minutes();
     Ok(Json(DownloadListResponse {
         items: items.into_iter().map(Into::into).collect(),
         page: filter.page,
         page_size: filter.page_size,
         total,
         has_more,
+        retry_ladder_minutes,
         client_issues,
         sources_paused,
     }))
@@ -868,6 +890,7 @@ pub async fn reimport_task_handler(
         .await
         .map_err(|error| match error {
             ReimportError::Unavailable(message) => RequestsError::Conflict { message },
+            ReimportError::Busy(operation) => RequestsError::Busy { operation },
             ReimportError::Journal(cause) => RequestsError::internal(&cause),
         })?;
     let Some(row) = row else {
@@ -991,14 +1014,6 @@ fn upgrade_response(outcome: UpgradeOutcome) -> UpgradeRequestResponse {
     }
 }
 
-fn parse_body<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
-    serde_json::from_slice(body).map_err(|cause| {
-        ApiError::from(RequestsError::InvalidInput {
-            message: format!("Invalid request body: {cause}"),
-        })
-    })
-}
-
 fn required(value: &str, name: &str) -> Result<String, ApiError> {
     let value = value.trim();
     if value.is_empty() {
@@ -1021,11 +1036,10 @@ fn required(value: &str, name: &str) -> Result<String, ApiError> {
 pub async fn upgrade_album_handler(
     State(upgrades): State<Upgrades>,
     curator: Curator,
-    body: Bytes,
+    ValidJson(body): ValidJson<UpgradeAlbumRequest>,
 ) -> Result<Json<UpgradeRequestResponse>, ApiError> {
-    // The role check, in the extractor, comes before the body parse, so a
+    // Curator (FromRequestParts) runs before ValidJson (FromRequest), so a
     // plain user always hears 403 whatever they sent.
-    let body: UpgradeAlbumRequest = parse_body(&body)?;
     let outcome = upgrades
         .request(UpgradeAsk {
             user_id: curator.user_id().to_owned(),
@@ -1054,11 +1068,10 @@ pub async fn upgrade_album_handler(
 pub async fn upgrade_track_handler(
     State(upgrades): State<Upgrades>,
     curator: Curator,
-    body: Bytes,
+    ValidJson(body): ValidJson<UpgradeTrackRequest>,
 ) -> Result<Json<UpgradeRequestResponse>, ApiError> {
-    // The role check, in the extractor, comes before the body parse, so a
+    // Curator (FromRequestParts) runs before ValidJson (FromRequest), so a
     // plain user always hears 403 whatever they sent.
-    let body: UpgradeTrackRequest = parse_body(&body)?;
     let outcome = upgrades
         .request(UpgradeAsk {
             user_id: curator.user_id().to_owned(),

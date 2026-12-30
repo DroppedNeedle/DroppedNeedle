@@ -2,6 +2,7 @@
 	import { Database, HardDrive } from 'lucide-svelte';
 	import JellyfinIcon from '$lib/media/icons/JellyfinIcon.svelte';
 	import NavidromeIcon from '$lib/media/icons/NavidromeIcon.svelte';
+	import PlexIcon from '$lib/media/icons/PlexIcon.svelte';
 	import type { ProfileLibraryStats } from '$lib/features/profile/queries/profile.svelte';
 	import StatRow from '$lib/ui/StatRow.svelte';
 
@@ -14,6 +15,7 @@
 	function getSourceIcon(source: string) {
 		if (source === 'Jellyfin') return JellyfinIcon;
 		if (source === 'Navidrome') return NavidromeIcon;
+		if (source === 'Plex') return PlexIcon;
 		if (source === 'Local Files') return HardDrive;
 		return Database;
 	}
@@ -21,6 +23,7 @@
 	function getSourceColor(source: string): string {
 		if (source === 'Jellyfin') return 'text-jellyfin';
 		if (source === 'Navidrome') return 'text-navidrome';
+		if (source === 'Plex') return 'text-plex';
 		if (source === 'Local Files') return 'text-localfiles';
 		return 'text-base-content';
 	}

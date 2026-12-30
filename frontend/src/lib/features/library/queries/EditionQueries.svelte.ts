@@ -14,7 +14,8 @@ import {
 	favoritesChanged,
 	playlistsChanged,
 	ratingsChanged,
-	repairsChanged
+	repairsChanged,
+	reviewsChanged
 } from '$lib/queries/effects';
 import { playerStore } from '$lib/features/player/state/player.svelte';
 import { createInfiniteQuery, createQuery, skipToken } from '@tanstack/svelte-query';
@@ -278,11 +279,14 @@ export function createRemoveEditionExtrasMutation() {
 		mutationFn: ({
 			localId,
 			trackIds,
-			identityRevision
+			identityRevision,
+			forEveryone = false
 		}: {
 			localId: string;
 			trackIds: string[];
 			identityRevision: number;
+			/** An admin's word to remove what someone else has in their library. */
+			forEveryone?: boolean;
 		}) =>
 			api.v3.POST(
 				v3('/api/v3/library/albums/{album_id}/edition/extras/remove', {
@@ -290,7 +294,8 @@ export function createRemoveEditionExtrasMutation() {
 				}),
 				{
 					track_ids: trackIds,
-					expected_identity_revision: identityRevision
+					expected_identity_revision: identityRevision,
+					for_everyone: forEveryone
 				}
 			),
 		onSuccess: (result) => playerStore.dropTracks(result.removed_track_ids),
@@ -570,15 +575,6 @@ export function createLeaveAlbumUnmanagedMutation() {
 	}));
 }
 
-/**
- * Refresh every screen that shows the album's edition after a change made
- * elsewhere (an identity report's undo): the album page, its edition plate
- * and sheet, and the unconfirmed list.
- */
-export function albumEditionChanged(userId: EditionUserId, localId: string): Effect[] {
-	return editionScope({ userId, localId });
-}
-
 // Writing the chosen edition's tags into its files, in a folder the app
 // does not write by itself, as the folder's Library Management profile
 // writes them: a preview job the person reads once it is planned, then its
@@ -756,5 +752,33 @@ export function createUndoAlbumEditionMutation() {
 			),
 		// Identity reports list this album's change too.
 		effects: (_d, variables) => [...heldEditionScope(variables), repairsChanged()]
+	}));
+}
+
+export function createUndoAutomaticEditionMutation() {
+	return createAppMutation(() => ({
+		mutationFn: ({
+			localId,
+			expectedAlbumRevision,
+			expectedIdentityRevision
+		}: EditionTarget & {
+			expectedAlbumRevision: number;
+			expectedIdentityRevision: number;
+		}) =>
+			api.v3.POST(
+				v3('/api/v3/library/albums/{album_id}/undo-automatic-edition', {
+					path: { album_id: localId }
+				}),
+				{
+					expected_album_revision: expectedAlbumRevision,
+					expected_identity_revision: expectedIdentityRevision
+				}
+			),
+		onError: (error, variables) => {
+			if (error instanceof ApiError && (error.status === 409 || error.status === 404)) {
+				void applyEffects(editionChanged(variables.userId, variables.localId));
+			}
+		},
+		effects: (_d, variables) => [...heldEditionScope(variables), repairsChanged(), reviewsChanged()]
 	}));
 }

@@ -12,9 +12,7 @@ import { SettingsQueryKeyFactory } from './SettingsQueryKeyFactory';
 
 export type BackupView = components['schemas']['BackupView'];
 export type BackupKind = components['schemas']['BackupKind'];
-export type BackupRun = components['schemas']['BackupRunResponse'];
 export type BackupSettings = components['schemas']['Backups'];
-export type RestoreReport = components['schemas']['RestoreReport'];
 export type ServiceHealthItem = components['schemas']['ServiceHealthItem'];
 
 /** The database backups on disk, oldest first, and how many of each kind are kept. Admin only. */

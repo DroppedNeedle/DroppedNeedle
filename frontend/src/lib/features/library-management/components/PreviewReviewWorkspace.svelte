@@ -1,7 +1,8 @@
 <script lang="ts">
+	import type { Component } from 'svelte';
+	import { MediaQuery } from 'svelte/reactivity';
 	import { ChevronDown, Filter, Search, TriangleAlert } from 'lucide-svelte';
 
-	import EditionSheet from '$lib/features/library/components/edition/EditionSheet.svelte';
 	import type { AlbumView } from '$lib/features/library/queries/types';
 	import { ApiError } from '$lib/api/errors';
 	import { getLibraryActivityQuery } from '$lib/features/library-management/queries/LibraryActivityQueries.svelte';
@@ -42,6 +43,13 @@
 	import SaveBar from '$lib/ui/SaveBar.svelte';
 	import SelectField from '$lib/ui/SelectField.svelte';
 	import Tabs, { type TabItem } from '$lib/ui/Tabs.svelte';
+	import {
+		hasOpenModal,
+		hasShortcutModifier,
+		isSpaceInteractiveTarget,
+		isTypingOrScopedTarget,
+		resolveEventTarget
+	} from '$lib/utils/keyboard';
 	import { createUuid } from '$lib/utils/uuid';
 	import {
 		albumWarnings,
@@ -53,7 +61,9 @@
 		undoUntilDate
 	} from './LibraryManagementDisplay';
 	import PreviewAlbumRow from './PreviewAlbumRow.svelte';
+	import PreviewDiffSlip from './PreviewDiffSlip.svelte';
 	import PreviewTrackDrawer from './PreviewTrackDrawer.svelte';
+	import { firstChangedTrack } from './previewRowHelpers';
 
 	interface Props {
 		jobId: string;
@@ -85,19 +95,52 @@
 	let worthOpen = $state(true);
 	let routineOpen = $state(false);
 	let expandedBundle = $state<number | null>(null);
-	let excludedOrdinals = $state<number[]>([]);
+	let activeOrdinal = $state<number | null>(null);
+	let triageAnnouncement = $state('');
+	let listContainerEl = $state<HTMLElement | null>(null);
+	let diffSlipAsideEl = $state<HTMLElement | null>(null);
+	let excludedOrdinals = $state.raw<number[]>([]);
 	let masterUnchecked = $state(false);
-	let explicitlyIncluded = $state<number[]>([]);
+	let explicitlyIncluded = $state.raw<number[]>([]);
 	let replanningAlbumId = $state<string | null>(null);
+
+	const splitViewport = new MediaQuery('min-width: 80rem');
+	const isSplit = $derived(splitViewport.current);
 
 	let selectedTrack = $state<{ albumTitle: string; item: LibraryManagementPlanItem } | null>(null);
 	let trackDrawerOpen = $state(false);
 
 	let applyConfirmOpen = $state(false);
 
+	type EditionSheetComponent = Component<{
+		open: boolean;
+		copies: AlbumView[];
+		groupMbid: string;
+		backLabel?: string | null;
+		onsettled?: () => void;
+		onUseLocalTags?: () => Promise<void>;
+	}>;
+	let EditionSheetComp = $state.raw<EditionSheetComponent | null>(null);
 	let editionSheetOpen = $state(false);
 	let resolveAlbum = $state<LibraryManagementPlanAlbum | null>(null);
-	let resolveCopies = $state<AlbumView[]>([]);
+	let resolveCopies = $state.raw<AlbumView[]>([]);
+
+	$effect(() => {
+		if (!editionSheetOpen || EditionSheetComp) return;
+		let cancelled = false;
+		void import('$lib/features/library/components/edition/EditionSheet.svelte')
+			.then((mod) => {
+				if (!cancelled) EditionSheetComp = mod.default as EditionSheetComponent;
+			})
+			.catch((error: unknown) => {
+				if (cancelled) return;
+				editionSheetOpen = false;
+				toastStore.fromError(error, 'Could not load the edition sheet. Try again.');
+			});
+		return () => {
+			cancelled = true;
+		};
+	});
 
 	$effect(() => {
 		void jobId;
@@ -105,6 +148,16 @@
 		explicitlyIncluded = [];
 		masterUnchecked = false;
 		expandedBundle = null;
+		activeOrdinal = null;
+		triageAnnouncement = '';
+	});
+
+	$effect(() => {
+		void bucket;
+		void debouncedSearchText;
+		void rootFilter;
+		void changeKindFilter;
+		activeOrdinal = null;
 	});
 
 	const previewQuery = getLibraryManagementPreviewQuery(
@@ -169,10 +222,7 @@
 				expectedRevision: current.operation_row_revision
 			});
 		} catch (error) {
-			toastStore.show({
-				message: error instanceof Error ? error.message : 'Could not update the review build.',
-				type: 'error'
-			});
+			toastStore.fromError(error, 'Could not update the review build.');
 		}
 	}
 
@@ -186,6 +236,19 @@
 	const albums = $derived(albumsQuery.data?.pages.flatMap((page) => page.items) ?? []);
 	const worthAlbums = $derived(albums.filter((album) => album.risk === 'worth_a_look'));
 	const routineAlbums = $derived(albums.filter((album) => album.risk === 'routine'));
+	const visibleAlbums = $derived.by((): LibraryManagementPlanAlbum[] => {
+		if (bucket !== 'ready') return albums;
+		return [...(worthOpen ? worthAlbums : []), ...(routineOpen ? routineAlbums : [])];
+	});
+	const activeAlbum = $derived.by((): LibraryManagementPlanAlbum | null => {
+		if (visibleAlbums.length === 0) return null;
+		if (activeOrdinal !== null) {
+			const found = visibleAlbums.find((album) => album.bundle_ordinal === activeOrdinal);
+			if (found) return found;
+		}
+		return visibleAlbums[0] ?? null;
+	});
+	const effectiveActiveOrdinal = $derived(activeAlbum?.bundle_ordinal ?? null);
 
 	const isPlanning = $derived(
 		Boolean(
@@ -225,7 +288,7 @@
 	});
 
 	// A finished plan opens on its first tab that holds albums.
-	let openedOn = $state<string | null>(null);
+	let openedOn: string | null = null;
 	$effect(() => {
 		if (!preview?.ready_for_confirmation || openedOn === jobId) return;
 		openedOn = jobId;
@@ -411,10 +474,7 @@
 			}
 			ondiscard?.();
 		} catch (error) {
-			toastStore.show({
-				message: error instanceof Error ? error.message : 'Could not close this preview.',
-				type: 'error'
-			});
+			toastStore.fromError(error, 'Could not close this preview.');
 		}
 	}
 
@@ -423,10 +483,7 @@
 		try {
 			await onrefresh();
 		} catch (error) {
-			toastStore.show({
-				message: error instanceof Error ? error.message : 'Could not refresh this preview.',
-				type: 'error'
-			});
+			toastStore.fromError(error, 'Could not refresh this preview.');
 		}
 	}
 
@@ -448,11 +505,7 @@
 			await Promise.all([previewQuery.refetch(), albumsQuery.refetch()]);
 			toastStore.show({ message: `Updated plan for ${album.title}`, type: 'success' });
 		} catch (error) {
-			toastStore.show({
-				message:
-					error instanceof Error ? error.message : `Could not update plan for ${album.title}.`,
-				type: 'error'
-			});
+			toastStore.fromError(error, `Could not update plan for ${album.title}.`);
 		} finally {
 			replanningAlbumId = null;
 		}
@@ -509,21 +562,119 @@
 		selectedTrack = { albumTitle: album.title, item };
 		trackDrawerOpen = true;
 	}
+
+	function activateAlbum(album: LibraryManagementPlanAlbum): void {
+		activeOrdinal = album.bundle_ordinal;
+		triageAnnouncement = `Inspecting ${album.title}${album.album_artist_name ? ` by ${album.album_artist_name}` : ''}`;
+	}
+
+	function handleTriageKeydown(e: KeyboardEvent): void {
+		if (!isSplit || isPlanning || visibleAlbums.length === 0) return;
+		if (e.defaultPrevented || hasShortcutModifier(e)) return;
+		if (trackDrawerOpen || applyConfirmOpen || editionSheetOpen || hasOpenModal()) return;
+		const target = resolveEventTarget(e);
+		if (isTypingOrScopedTarget(target)) return;
+		if (document.querySelector('[role="dialog"]')) return;
+
+		const rowTriggerEl =
+			target instanceof Element ? target.closest<HTMLElement>('[data-preview-row-trigger]') : null;
+		const focusedOrdinalRaw =
+			rowTriggerEl?.closest<HTMLElement>('[data-album-ordinal]')?.dataset.albumOrdinal;
+		const onActiveRowTrigger =
+			focusedOrdinalRaw !== undefined && Number(focusedOrdinalRaw) === effectiveActiveOrdinal;
+		const key = e.key;
+
+		if (key === 'j' || key === 'ArrowDown' || key === 'k' || key === 'ArrowUp') {
+			const delta = key === 'j' || key === 'ArrowDown' ? 1 : -1;
+			const currentIndex = visibleAlbums.findIndex(
+				(album) => album.bundle_ordinal === effectiveActiveOrdinal
+			);
+			const startIndex = currentIndex >= 0 ? currentIndex : 0;
+			const nextIndex = Math.max(0, Math.min(visibleAlbums.length - 1, startIndex + delta));
+			const nextAlbum = visibleAlbums[nextIndex];
+			if (!nextAlbum) return;
+			e.preventDefault();
+			activateAlbum(nextAlbum);
+			const shouldMoveFocus = rowTriggerEl !== null;
+			requestAnimationFrame(() => {
+				const rowEl = listContainerEl?.querySelector<HTMLElement>(
+					`[data-album-ordinal="${nextAlbum.bundle_ordinal}"]`
+				);
+				rowEl?.scrollIntoView?.({ block: 'nearest' });
+				if (shouldMoveFocus) {
+					rowEl?.querySelector<HTMLElement>('[data-preview-row-trigger]')?.focus({
+						preventScroll: true
+					});
+				}
+			});
+			return;
+		}
+
+		if (key === ' ') {
+			if (bucket !== 'ready' || settledRun || !activeAlbum || e.repeat) return;
+			if (isSpaceInteractiveTarget(target) && !onActiveRowTrigger) return;
+			e.preventDefault();
+			const wasSelected = isAlbumSelected(activeAlbum.bundle_ordinal);
+			toggleAlbumSelection(activeAlbum.bundle_ordinal);
+			triageAnnouncement = `${activeAlbum.title} ${wasSelected ? 'skipped' : 'included'}`;
+			return;
+		}
+
+		if (key === 'Enter') {
+			if (!activeAlbum || e.repeat) return;
+			if (isSpaceInteractiveTarget(target) && !onActiveRowTrigger) return;
+			e.preventDefault();
+			const trackItem = firstChangedTrack(activeAlbum);
+			if (trackItem) {
+				openTrackDrawer(activeAlbum, trackItem);
+			} else {
+				diffSlipAsideEl?.querySelector<HTMLElement>('[data-diff-slip-body]')?.focus();
+			}
+		}
+	}
+
+	const claimedKeys = $derived(
+		isSplit && !isPlanning && visibleAlbums.length > 0
+			? bucket === 'ready' && !settledRun
+				? 'ArrowDown ArrowUp Space'
+				: 'ArrowDown ArrowUp'
+			: undefined
+	);
 </script>
+
+<svelte:window onkeydown={handleTriageKeydown} />
+
+{#snippet albumRow(album: LibraryManagementPlanAlbum, withSelection: boolean)}
+	<PreviewAlbumRow
+		{album}
+		{bucket}
+		checked={withSelection ? isAlbumSelected(album.bundle_ordinal) : true}
+		splitMode={isSplit}
+		active={isSplit && effectiveActiveOrdinal === album.bundle_ordinal}
+		hiddenWarnings={listWarnings}
+		expanded={!isSplit && expandedBundle === album.bundle_ordinal}
+		replanning={Boolean(album.local_album_id && replanningAlbumId === album.local_album_id)}
+		ontogglecheck={withSelection && !settledRun
+			? () => toggleAlbumSelection(album.bundle_ordinal)
+			: undefined}
+		ontoggleexpand={() =>
+			(expandedBundle = expandedBundle === album.bundle_ordinal ? null : album.bundle_ordinal)}
+		onactivate={() => activateAlbum(album)}
+		onselecttrack={(item) => openTrackDrawer(album, item)}
+		onresolveedition={!withSelection && bucket === 'needs_call' && !settledRun
+			? openResolveEdition
+			: undefined}
+		onreplan={!withSelection && bucket === 'needs_call' && !settledRun ? handleReplan : undefined}
+	/>
+{/snippet}
 
 {#snippet planningCard(controls: boolean)}
 	<Card variant="bordered" padding="md">
 		<div class="space-y-2.5 text-sm">
 			<div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
 				<div class="flex min-w-0 items-center gap-3">
-					<span
-						class="size-2 shrink-0 rounded-full bg-primary {buildWork?.state === 'paused'
-							? ''
-							: 'motion-keep animate-pulse'}"
-						aria-hidden="true"
-					></span>
 					<div class="min-w-0">
-						<p class="font-medium text-title" role="status">
+						<p class="font-medium text-base-content" role="status">
 							{buildWork?.state === 'paused'
 								? 'Review plan paused'
 								: buildWork?.state === 'pausing'
@@ -595,7 +746,12 @@
 	</Card>
 {/snippet}
 
-<section class="space-y-4 pb-24" aria-label="Album review workspace">
+<section
+	class="space-y-4 pb-24"
+	aria-label="Album review workspace"
+	data-keyboard-keys={claimedKeys}
+>
+	<p class="sr-only" role="status" aria-live="polite">{triageAnnouncement}</p>
 	<QueryBoundary query={previewQuery} what="this preview">
 		{#snippet loading()}
 			{@render planningCard(false)}
@@ -722,220 +878,219 @@
 						</div>
 					{/snippet}
 
-					<Card variant="bordered" padding="none">
-						{#if bucket === 'ready'}
-							<div
-								class="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3 text-sm"
-							>
-								<div class="min-w-0">
-									<p class="text-muted">
-										<strong class="text-title">
-											{#if scoped}
-												{readyTotalCount} of {planAlbumCount}
-												{planAlbumCount === 1 ? 'album' : 'albums'}
-											{:else}
-												{readyTotalCount}
-												{readyTotalCount === 1 ? 'album' : 'albums'}
-											{/if}
-										</strong>
-										{modeCopy.readyNoun}{#if hasActiveFilter}
-											<span> · showing {filteredBucketTotal}</span>
-										{/if}
-									</p>
-									{#if readyBreakdownNote}
-										<p class="mt-0.5 text-xs text-muted">{readyBreakdownNote}</p>
-									{/if}
-								</div>
-								{#if readyTotalCount > 0 && !settledRun}
-									<label
-										class="flex cursor-pointer items-center gap-2 text-xs font-medium text-title"
+					<div
+						class={isSplit
+							? 'grid items-start gap-6 xl:grid-cols-[minmax(0,1.35fr)_minmax(24rem,1fr)]'
+							: ''}
+					>
+						<div class="min-w-0" bind:this={listContainerEl}>
+							<Card variant="bordered" padding="none">
+								{#if bucket === 'ready'}
+									<div
+										class="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3 text-sm"
 									>
-										<input
-											type="checkbox"
-											class="checkbox checkbox-sm"
-											checked={readyTotalCount > 0 && selectedAlbumCount === readyTotalCount}
-											indeterminate={selectedAlbumCount > 0 && selectedAlbumCount < readyTotalCount}
-											onchange={toggleMasterSelection}
-										/>
-										<span>{selectedAlbumCount} of {readyTotalCount} selected</span>
-									</label>
-								{/if}
-							</div>
-						{/if}
-
-						<QueryBoundary query={albumsQuery} what="planned albums">
-							{#snippet loading()}
-								<div class="space-y-2 p-4">
-									<div class="skeleton h-16 w-full rounded-box"></div>
-									<div class="skeleton h-16 w-full rounded-box"></div>
-								</div>
-							{/snippet}
-							{#if listWarnings.length > 0}
-								<div
-									class="flex items-start gap-2 border-b border-line px-4 py-2.5 text-xs"
-									role="note"
-									aria-label="Warnings on every album"
-								>
-									<TriangleAlert class="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden="true" />
-									<div class="min-w-0 space-y-0.5">
-										{#each listWarnings as warning (warning)}
-											<p class="break-words">
-												<span class="font-medium">Every album here:</span>
-												<span class="text-muted">{warning}</span>
+										<div class="min-w-0">
+											<p class="text-muted">
+												<strong class="text-base-content">
+													{#if scoped}
+														{readyTotalCount} of {planAlbumCount}
+														{planAlbumCount === 1 ? 'album' : 'albums'}
+													{:else}
+														{readyTotalCount}
+														{readyTotalCount === 1 ? 'album' : 'albums'}
+													{/if}
+												</strong>
+												{modeCopy.readyNoun}{#if hasActiveFilter}
+													<span>
+														<span aria-hidden="true">&nbsp;·&nbsp;</span>showing {filteredBucketTotal}
+													</span>
+												{/if}
 											</p>
-										{/each}
+											{#if readyBreakdownNote}
+												<p class="mt-0.5 text-xs text-muted">{readyBreakdownNote}</p>
+											{/if}
+										</div>
+										{#if readyTotalCount > 0 && !settledRun}
+											<label
+												class="flex cursor-pointer items-center gap-2 text-xs font-medium text-base-content"
+											>
+												<input
+													type="checkbox"
+													class="checkbox checkbox-sm"
+													checked={readyTotalCount > 0 && selectedAlbumCount === readyTotalCount}
+													indeterminate={selectedAlbumCount > 0 &&
+														selectedAlbumCount < readyTotalCount}
+													onchange={toggleMasterSelection}
+												/>
+												<span>{selectedAlbumCount} of {readyTotalCount} selected</span>
+											</label>
+										{/if}
 									</div>
-								</div>
-							{/if}
-							{#if albums.length === 0}
-								<div class="p-8 text-center text-sm text-muted">
-									<Search class="mx-auto mb-2 size-5 opacity-60" aria-hidden="true" />
-									{#if hasActiveFilter}
-										No albums match your current filter.
-									{:else if bucket === 'ready' && needsCallCount > 0}
-										<p>
-											Nothing is ready yet. {needsCallCount}
-											{needsCallCount === 1 ? 'album needs' : 'albums need'} a check.
-										</p>
-										<Button
-											variant="outline"
-											size="xs"
-											class="mt-3"
-											onclick={() => {
-												bucket = 'needs_call';
-												expandedBundle = null;
-											}}
+								{/if}
+
+								<QueryBoundary query={albumsQuery} what="planned albums">
+									{#snippet loading()}
+										<div class="space-y-2 p-4">
+											<div class="skeleton h-16 w-full rounded-box"></div>
+											<div class="skeleton h-16 w-full rounded-box"></div>
+										</div>
+									{/snippet}
+									{#if listWarnings.length > 0}
+										<div
+											class="flex items-start gap-2 border-b border-line px-4 py-2.5 text-xs"
+											role="note"
+											aria-label="Warnings on every album"
 										>
-											Needs a check ({needsCallCount})
-										</Button>
+											<TriangleAlert
+												class="mt-0.5 size-3.5 shrink-0 text-warning"
+												aria-hidden="true"
+											/>
+											<div class="min-w-0 space-y-0.5">
+												{#each listWarnings as warning (warning)}
+													<p class="break-words">
+														<span class="font-medium">Every album here:</span>
+														<span class="text-muted">{warning}</span>
+													</p>
+												{/each}
+											</div>
+										</div>
+									{/if}
+									{#if albums.length === 0}
+										<div class="p-8 text-center text-sm text-muted">
+											<Search class="mx-auto mb-2 size-5 text-muted" aria-hidden="true" />
+											{#if hasActiveFilter}
+												No albums match your current filter.
+											{:else if bucket === 'ready' && needsCallCount > 0}
+												<p>
+													Nothing is ready yet. {needsCallCount}
+													{needsCallCount === 1 ? 'album needs' : 'albums need'} a check.
+												</p>
+												<Button
+													variant="outline"
+													size="xs"
+													class="mt-3"
+													onclick={() => {
+														bucket = 'needs_call';
+														expandedBundle = null;
+													}}
+												>
+													Needs a check ({needsCallCount})
+												</Button>
+											{:else if bucket === 'ready'}
+												No albums are waiting to be organized in this preview.
+											{:else if bucket === 'needs_call'}
+												Nothing needs a check in this preview.
+											{:else}
+												No unchanged albums are listed in this preview.
+											{/if}
+										</div>
 									{:else if bucket === 'ready'}
-										No albums are waiting to be organized in this preview.
-									{:else if bucket === 'needs_call'}
-										Nothing needs a check in this preview.
+										{#if worthAlbums.length > 0}
+											<button
+												type="button"
+												class="flex w-full items-center justify-between gap-3 border-b border-line bg-base-200/40 px-4 py-2.5 text-left"
+												aria-expanded={worthOpen}
+												onclick={() => (worthOpen = !worthOpen)}
+											>
+												<div>
+													<span class="text-xs font-semibold tracking-wider text-title uppercase">
+														Worth a look ({worthAlbums.length})
+													</span>
+													<span class="ml-2 text-xs text-muted">
+														Artist folder moves, cover replacements, or wide tag edits
+													</span>
+												</div>
+												<ChevronDown
+													class="size-4 shrink-0 text-muted transition-transform {worthOpen
+														? 'rotate-180'
+														: ''}"
+													aria-hidden="true"
+												/>
+											</button>
+											{#if worthOpen}
+												{#each worthAlbums as album (album.bundle_ordinal)}
+													{@render albumRow(album, true)}
+												{/each}
+											{/if}
+										{/if}
+
+										{#if routineAlbums.length > 0}
+											<button
+												type="button"
+												class="flex w-full items-center justify-between gap-3 border-b border-line bg-base-200/40 px-4 py-2.5 text-left"
+												aria-expanded={routineOpen}
+												onclick={() => (routineOpen = !routineOpen)}
+											>
+												<div>
+													<span class="text-xs font-semibold tracking-wider text-title uppercase">
+														Routine ({routineAlbums.length})
+													</span>
+													<span class="ml-2 text-xs text-muted">
+														Standard filename and tag tidy-ups
+													</span>
+												</div>
+												<ChevronDown
+													class="size-4 shrink-0 text-muted transition-transform {routineOpen
+														? 'rotate-180'
+														: ''}"
+													aria-hidden="true"
+												/>
+											</button>
+											{#if routineOpen}
+												{#each routineAlbums as album (album.bundle_ordinal)}
+													{@render albumRow(album, true)}
+												{/each}
+											{/if}
+										{/if}
 									{:else}
-										No unchanged albums are listed in this preview.
+										{#each albums as album (album.bundle_ordinal)}
+											{@render albumRow(album, false)}
+										{/each}
 									{/if}
+								</QueryBoundary>
+							</Card>
+
+							{#if albumsQuery.hasNextPage}
+								<div class="mt-3 flex justify-center">
+									<Button
+										variant="ghost"
+										size="sm"
+										loading={albumsQuery.isFetchingNextPage}
+										onclick={() => albumsQuery.fetchNextPage()}
+									>
+										Load more albums
+									</Button>
 								</div>
-							{:else if bucket === 'ready'}
-								{#if worthAlbums.length > 0}
-									<button
-										type="button"
-										class="flex w-full items-center justify-between gap-3 border-b border-line bg-base-200/40 px-4 py-2.5 text-left"
-										aria-expanded={worthOpen}
-										onclick={() => (worthOpen = !worthOpen)}
-									>
-										<div>
-											<span class="text-xs font-semibold tracking-wider text-title uppercase">
-												Worth a look ({worthAlbums.length})
-											</span>
-											<span class="ml-2 text-xs text-muted">
-												Artist folder moves, cover replacements, or wide tag edits
-											</span>
-										</div>
-										<ChevronDown
-											class="size-4 shrink-0 text-muted transition-transform {worthOpen
-												? 'rotate-180'
-												: ''}"
-											aria-hidden="true"
-										/>
-									</button>
-									{#if worthOpen}
-										{#each worthAlbums as album (album.bundle_ordinal)}
-											<PreviewAlbumRow
-												{album}
-												{bucket}
-												checked={isAlbumSelected(album.bundle_ordinal)}
-												hiddenWarnings={listWarnings}
-												expanded={expandedBundle === album.bundle_ordinal}
-												ontogglecheck={settledRun
-													? undefined
-													: () => toggleAlbumSelection(album.bundle_ordinal)}
-												ontoggleexpand={() =>
-													(expandedBundle =
-														expandedBundle === album.bundle_ordinal ? null : album.bundle_ordinal)}
-												onselecttrack={(item) => openTrackDrawer(album, item)}
-											/>
-										{/each}
-									{/if}
-								{/if}
-
-								{#if routineAlbums.length > 0}
-									<button
-										type="button"
-										class="flex w-full items-center justify-between gap-3 border-b border-line bg-base-200/40 px-4 py-2.5 text-left"
-										aria-expanded={routineOpen}
-										onclick={() => (routineOpen = !routineOpen)}
-									>
-										<div>
-											<span class="text-xs font-semibold tracking-wider text-title uppercase">
-												Routine ({routineAlbums.length})
-											</span>
-											<span class="ml-2 text-xs text-muted">
-												Standard filename and tag tidy-ups
-											</span>
-										</div>
-										<ChevronDown
-											class="size-4 shrink-0 text-muted transition-transform {routineOpen
-												? 'rotate-180'
-												: ''}"
-											aria-hidden="true"
-										/>
-									</button>
-									{#if routineOpen}
-										{#each routineAlbums as album (album.bundle_ordinal)}
-											<PreviewAlbumRow
-												{album}
-												{bucket}
-												checked={isAlbumSelected(album.bundle_ordinal)}
-												hiddenWarnings={listWarnings}
-												expanded={expandedBundle === album.bundle_ordinal}
-												ontogglecheck={settledRun
-													? undefined
-													: () => toggleAlbumSelection(album.bundle_ordinal)}
-												ontoggleexpand={() =>
-													(expandedBundle =
-														expandedBundle === album.bundle_ordinal ? null : album.bundle_ordinal)}
-												onselecttrack={(item) => openTrackDrawer(album, item)}
-											/>
-										{/each}
-									{/if}
-								{/if}
-							{:else}
-								{#each albums as album (album.bundle_ordinal)}
-									<PreviewAlbumRow
-										{album}
-										{bucket}
-										hiddenWarnings={listWarnings}
-										expanded={expandedBundle === album.bundle_ordinal}
-										replanning={Boolean(
-											album.local_album_id && replanningAlbumId === album.local_album_id
-										)}
-										ontoggleexpand={() =>
-											(expandedBundle =
-												expandedBundle === album.bundle_ordinal ? null : album.bundle_ordinal)}
-										onselecttrack={(item) => openTrackDrawer(album, item)}
-										onresolveedition={bucket === 'needs_call' && !settledRun
-											? openResolveEdition
-											: undefined}
-										onreplan={bucket === 'needs_call' && !settledRun ? handleReplan : undefined}
-									/>
-								{/each}
 							{/if}
-						</QueryBoundary>
-					</Card>
-
-					{#if albumsQuery.hasNextPage}
-						<div class="mt-3 flex justify-center">
-							<Button
-								variant="ghost"
-								size="sm"
-								loading={albumsQuery.isFetchingNextPage}
-								onclick={() => albumsQuery.fetchNextPage()}
-							>
-								Load more albums
-							</Button>
 						</div>
-					{/if}
+
+						{#if isSplit}
+							<aside
+								class="sticky top-20 self-start"
+								aria-label="Selected album diff slip"
+								bind:this={diffSlipAsideEl}
+							>
+								<PreviewDiffSlip
+									album={activeAlbum}
+									{bucket}
+									checked={activeAlbum ? isAlbumSelected(activeAlbum.bundle_ordinal) : false}
+									{settledRun}
+									replanning={Boolean(
+										activeAlbum?.local_album_id && replanningAlbumId === activeAlbum.local_album_id
+									)}
+									hiddenWarnings={listWarnings}
+									pinnedMaxHeight="max-h-[calc(100dvh-10rem-var(--ms-player-clearance,0px))]"
+									onselecttrack={(item) => {
+										if (activeAlbum) openTrackDrawer(activeAlbum, item);
+									}}
+									onresolveedition={bucket === 'needs_call' && !settledRun
+										? openResolveEdition
+										: undefined}
+									onreplan={bucket === 'needs_call' && !settledRun ? handleReplan : undefined}
+								/>
+							</aside>
+						{/if}
+					</div>
 				</Tabs>
 
 				{#if loadedPreview.ready_for_confirmation && !loadedPreview.stale && !loadedPreview.expired && readyTotalCount === 0}
@@ -987,11 +1142,13 @@
 	onconfirm={runApply}
 />
 
-<EditionSheet
-	bind:open={editionSheetOpen}
-	copies={resolveCopies}
-	groupMbid=""
-	backLabel="Back to preview"
-	onsettled={() => void handleEditionSettled()}
-	onUseLocalTags={handleUseLocalTagsFromSheet}
-/>
+{#if EditionSheetComp}
+	<EditionSheetComp
+		bind:open={editionSheetOpen}
+		copies={resolveCopies}
+		groupMbid=""
+		backLabel="Back to preview"
+		onsettled={() => void handleEditionSettled()}
+		onUseLocalTags={handleUseLocalTagsFromSheet}
+	/>
+{/if}

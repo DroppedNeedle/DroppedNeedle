@@ -21,10 +21,12 @@ use axum::extract::FromRef;
 
 use super::activity::Activity;
 use super::adapters::LoftyTagReader;
+use super::audio_health::AudioHealth;
 use super::contrib::ContribProviders;
 use super::contrib::service::ContributionService;
 use super::contrib::worker::VerificationWorker;
 use super::corrections::service::Corrections;
+use super::covers::AlbumCovers;
 use super::duplicates::Duplicates;
 use super::identify::service::{IdentifyDeps, IdentifyService};
 use super::identify::sqlite::SqliteIdentifyStore;
@@ -59,124 +61,7 @@ use droppedneedle_kernel::runtime_config::{Live, Plain};
 /// Scan coordinator over the wired seams.
 pub type ScanCoordinator = LibraryScanCoordinator<LoftyTagReader>;
 
-#[derive(Debug, Default)]
-struct RootCounts {
-    scanning: usize,
-    publishing: usize,
-}
-
-/// Per-root activity tracker coordinating scans, publishes, and the folder
-/// watcher so activity on one root never blocks unrelated roots.
-#[derive(Debug, Clone, Default)]
-pub struct RootActivityGate {
-    inner: Arc<std::sync::Mutex<HashMap<String, RootCounts>>>,
-}
-
-/// RAII guard decrementing `publishing` counts for a bundle's roots on drop.
-pub struct PublishRootGuard {
-    gate: RootActivityGate,
-    roots: Vec<String>,
-}
-
-/// RAII guard decrementing `scanning` counts for a scan's roots on drop.
-pub struct ScanRootGuard {
-    gate: RootActivityGate,
-    roots: Vec<String>,
-}
-
-impl RootActivityGate {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn enter_publish(&self, roots: impl IntoIterator<Item = String>) -> PublishRootGuard {
-        let mut unique: Vec<String> = roots.into_iter().collect();
-        unique.sort();
-        unique.dedup();
-        let mut map = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        for root in &unique {
-            map.entry(root.clone()).or_default().publishing += 1;
-        }
-        PublishRootGuard {
-            gate: self.clone(),
-            roots: unique,
-        }
-    }
-
-    pub fn enter_scan(&self, roots: impl IntoIterator<Item = String>) -> ScanRootGuard {
-        let mut unique: Vec<String> = roots.into_iter().collect();
-        unique.sort();
-        unique.dedup();
-        let mut map = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        for root in &unique {
-            map.entry(root.clone()).or_default().scanning += 1;
-        }
-        ScanRootGuard {
-            gate: self.clone(),
-            roots: unique,
-        }
-    }
-
-    pub fn is_scanning_any(&self, roots: &[String]) -> bool {
-        let map = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        roots
-            .iter()
-            .any(|root| map.get(root).is_some_and(|counts| counts.scanning > 0))
-    }
-
-    pub fn is_publishing(&self, root_id: &str) -> bool {
-        let map = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        map.get(root_id).is_some_and(|counts| counts.publishing > 0)
-    }
-}
-
-impl Drop for PublishRootGuard {
-    fn drop(&mut self) {
-        let mut map = self
-            .gate
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        for root in &self.roots {
-            if let Some(counts) = map.get_mut(root) {
-                counts.publishing = counts.publishing.saturating_sub(1);
-                if counts.scanning == 0 && counts.publishing == 0 {
-                    map.remove(root);
-                }
-            }
-        }
-    }
-}
-
-impl Drop for ScanRootGuard {
-    fn drop(&mut self) {
-        let mut map = self
-            .gate
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        for root in &self.roots {
-            if let Some(counts) = map.get_mut(root) {
-                counts.scanning = counts.scanning.saturating_sub(1);
-                if counts.scanning == 0 && counts.publishing == 0 {
-                    map.remove(root);
-                }
-            }
-        }
-    }
-}
+pub use crate::scan::root_activity::{PublishRootGuard, RootActivityGate, ScanRootGuard};
 
 /// Folded `(collision_key, exact_prefix)` pairs for every non-empty ancestor
 /// directory prefix of `rel` under `root_id` (for example, `"a/b/c.flac"`
@@ -541,6 +426,7 @@ impl Endpoints {
             cached(RequestPriority::UserInitiated),
         );
         let acoustid = providers.acoustid.clone();
+        let acoustid_cache = providers.cache.clone();
         let mb_client =
             |priority: RequestPriority| providers.musicbrainz.live(mb_source.clone(), priority);
         // Contributions read MusicBrainz on both lanes (the curator's page
@@ -560,6 +446,7 @@ impl Endpoints {
             identify: Box::new(move |parts| {
                 let fingerprints = super::identify::sources::AcoustIdFingerprints::new(
                     acoustid,
+                    acoustid_cache,
                     parts.library,
                     parts.roots,
                     parts.cpu.clone(),
@@ -628,6 +515,37 @@ pub struct LibraryPorts {
     pub core: LibraryCore,
 }
 
+/// Session snapshot prepared lock-free outside `PublishCell`'s `RwLock`.
+pub(crate) struct PreparedSession {
+    pub(crate) session: crate::publish::session::SessionRoots,
+    pub(crate) gen_before: u64,
+    pub(crate) revs: (u64, i64),
+}
+
+/// Outcome of applying a lock-free [`PreparedSession`] under a held
+/// `RwLockWriteGuard<PublishCell>`.
+pub(crate) enum ApplyPrepared {
+    /// Cell already matched `prep.session` (and `applied_revs` was merged).
+    Matched,
+    /// Cell was refreshed to `prep.session` and `publish_generation` bumped.
+    Installed {
+        recoveries: Vec<crate::publish::recovery::BundleRecovery>,
+        reopened: bool,
+    },
+    /// `prep` was stale relative to the live registry, `applied_revs`, or
+    /// `publish_generation`; the cell was left untouched.
+    Stale,
+}
+
+/// Exclusive write guard on `PublishCell` after lock-free session preparation
+/// and (when needed) reconciliation.
+pub(crate) struct OpenedWrite<'a> {
+    pub(crate) guard: std::sync::RwLockWriteGuard<'a, PublishCell>,
+    pub(crate) registry: RootRegistry,
+    pub(crate) recoveries: Vec<crate::publish::recovery::BundleRecovery>,
+    pub(crate) reopened: bool,
+}
+
 /// The library's write side: the publish cell, the roots it opens over
 /// (with the dirty marks and wakeups a change to them sends the scan)
 /// and the recycle bins. Built once, before the plugin
@@ -646,10 +564,22 @@ pub struct LibraryCore {
     pub(crate) root_activity: RootActivityGate,
     pub(crate) in_flight: InFlightRegistry,
     pub(crate) track_retargeter: Arc<dyn TrackRetargeter>,
+    /// Shared IO blocking pool with per-root wedged tracking, used by scans,
+    /// folder watcher, and lock-free `prepare_session` wedged-root skips.
+    pub(crate) io_pool: BlockingPool,
     pub(crate) publish: Arc<std::sync::RwLock<PublishCell>>,
     pub(crate) placement: crate::publish::session::RootPlacement,
     pub(crate) held_bundles: crate::publish::session::HeldBundles,
     pub(crate) bins: super::publish::bin::BinSource,
+    /// The roots last left out of a publish session, so each change logs once.
+    pub(crate) left_out: Arc<std::sync::Mutex<Vec<String>>>,
+    /// Paired `(live_registry_fingerprint, monotonic_epoch)` updated atomically
+    /// with `self.registry.update(...)` so `prepare_session` never observes a
+    /// split between the live registry and its epoch. Starts at epoch 1;
+    /// epoch 0 is reserved strictly for stale caller-supplied registries.
+    pub(crate) registry_state: Arc<std::sync::RwLock<(String, u64)>>,
+    /// Monotonic generation bumped under `publish.write()` whenever `cell` updates.
+    pub(crate) publish_generation: Arc<std::sync::atomic::AtomicU64>,
     /// Wall time: the kernel clock.
     pub(crate) clock: Arc<dyn droppedneedle_kernel::clock::Clock>,
     /// The undo copies, in the folder beside the database.
@@ -682,6 +612,7 @@ impl LibraryCore {
         let (roots, problems) = super::settings::build_registry(&section);
         let root_problems_at = Arc::new(std::sync::atomic::AtomicI64::new(-1));
         super::settings::log_root_problems(&root_problems_at, revision, &problems);
+        let initial_fp = roots.fingerprint().to_owned();
         let registry: Arc<SharedResolver> = Arc::new(SharedResolver::new(roots));
         let root_dirs: RootDirs = {
             let registry = registry.clone();
@@ -700,13 +631,17 @@ impl LibraryCore {
         let watcher_sync = WatcherSync::new();
         let root_activity = RootActivityGate::new();
         let in_flight = InFlightRegistry::new();
+        let dirty = DirtyScopes::new();
+        let wakeups = WorkWakeups::from_shared(platform.db.topic_wakeups());
+        let io_pool = BlockingPool::new(IO_WORKERS);
         let publish = PublishCell::new(
             platform.db.clone(),
-            bins.clone(),
             queue,
             platform.clock.clone(),
             blobs.clone(),
             watcher_sync.clone(),
+            dirty.clone(),
+            wakeups.clone(),
             track_retargeter.clone(),
         );
         Ok(Self {
@@ -714,16 +649,20 @@ impl LibraryCore {
             library: settings.library,
             registry,
             root_dirs,
-            dirty: DirtyScopes::new(),
-            wakeups: WorkWakeups::from_shared(platform.db.topic_wakeups()),
+            dirty,
+            wakeups,
             watcher_sync,
             root_activity,
             in_flight,
             track_retargeter,
+            io_pool,
             placement: publish.placement(),
             publish: Arc::new(std::sync::RwLock::new(publish)),
             held_bundles: crate::publish::session::HeldBundles::new(platform.db.clone()),
             bins,
+            left_out: Arc::default(),
+            registry_state: Arc::new(std::sync::RwLock::new((initial_fp, 1))),
+            publish_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             clock: platform.clock.clone(),
             blobs,
             root_problems_at,
@@ -745,51 +684,192 @@ impl LibraryCore {
         &self.in_flight
     }
 
-    /// Acquire a shared read guard on `publish`, briefly upgrading to a write
-    /// lock only when `registry` calls for a session refresh. Concurrent
-    /// non-overlapping publishes share the read guard.
+    fn log_left_out(&self, ids: &[String]) {
+        let mut logged = self
+            .left_out
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if logged.as_slice() == ids {
+            return;
+        }
+        if !ids.is_empty() {
+            tracing::warn!(
+                roots = ids.join(", "),
+                "library folders reached through a link into another library folder take no file changes"
+            );
+        }
+        *logged = ids.to_vec();
+    }
+
+    /// Return the current live registry epoch when `fingerprint` matches the
+    /// live registry, or `0` (strictly below every live epoch `>= 1`) when
+    /// `fingerprint` is stale. Read atomically under `registry_state`.
+    fn registry_epoch_for(&self, fingerprint: &str) -> u64 {
+        let state = self
+            .registry_state
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.0 == fingerprint { state.1 } else { 0 }
+    }
+
+    fn current_registry_epoch(&self) -> u64 {
+        self.registry_state
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .1
+    }
+
+    fn current_registry(&self) -> RootRegistry {
+        let _state = self
+            .registry_state
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.registry.resolver().registry().clone()
+    }
+
+    /// Prepare the publish session snapshot completely outside `publish`'s
+    /// `RwLock`, skipping any root already isolated as wedged in `io_pool`.
+    pub(crate) fn prepare_session(&self, registry: &RootRegistry) -> PreparedSession {
+        use std::sync::atomic::Ordering;
+        loop {
+            let gen_before = self.publish_generation.load(Ordering::Acquire);
+            let reg_epoch_before = self.registry_epoch_for(registry.fingerprint());
+            let mgmt_rev_before = self.bins.management_revision();
+
+            let resolved = crate::publish::paths::resolve_roots_skipping(registry, &|path| {
+                self.io_pool.is_root_wedged(path)
+            });
+            let left_out = crate::publish::paths::left_out(&resolved);
+            self.log_left_out(&left_out);
+            let bins = self.bins.current_over(&resolved).map(|choice| choice.roots);
+
+            let mgmt_rev_after = self.bins.management_revision();
+            if mgmt_rev_after != mgmt_rev_before {
+                continue;
+            }
+            let reg_epoch_after = self.registry_epoch_for(registry.fingerprint());
+            let effective_reg_epoch = if reg_epoch_before == 0 || reg_epoch_after == 0 {
+                0
+            } else {
+                reg_epoch_after
+            };
+            let session =
+                crate::publish::session::SessionRoots::build(registry, resolved, &left_out, bins);
+            return PreparedSession {
+                session,
+                gen_before,
+                revs: (effective_reg_epoch, mgmt_rev_before),
+            };
+        }
+    }
+
+    /// Apply a lock-free [`PreparedSession`] under a held `PublishCell` write
+    /// guard, rejecting stale snapshots component-wise and never installing a
+    /// stale registry (`prep.revs.0 == 0`) over either an open or unopened cell.
+    pub(crate) fn apply_prepared_session(
+        &self,
+        guard: &mut PublishCell,
+        prep: &PreparedSession,
+    ) -> Result<ApplyPrepared, crate::publish::PublishError> {
+        use std::sync::atomic::Ordering;
+        let stale_input = prep.revs.0 < self.current_registry_epoch()
+            || prep.revs.1 < self.bins.management_revision();
+        let stale_applied = guard
+            .applied_revs()
+            .is_some_and(|applied| applied.0 > prep.revs.0 || applied.1 > prep.revs.1);
+        if guard.matches_session(&prep.session) {
+            if stale_input || stale_applied {
+                return Ok(ApplyPrepared::Stale);
+            }
+            guard.merge_applied_revs(prep.revs);
+            return Ok(ApplyPrepared::Matched);
+        }
+        if stale_input
+            || stale_applied
+            || self.publish_generation.load(Ordering::Acquire) != prep.gen_before
+        {
+            return Ok(ApplyPrepared::Stale);
+        }
+        let reopened = guard.needs_refresh(&prep.session);
+        let recoveries = guard.refresh_to(prep.session.clone(), &self.root_dirs)?;
+        guard.merge_applied_revs(prep.revs);
+        self.publish_generation.fetch_add(1, Ordering::AcqRel);
+        Ok(ApplyPrepared::Installed {
+            recoveries,
+            reopened,
+        })
+    }
+
+    /// Acquire a shared read guard on `publish`, computing session roots and
+    /// recycle bins lock-free before touching the `RwLock` and briefly
+    /// upgrading to a write lock only when `registry` calls for a refresh.
     pub(crate) fn read_open_publish(
         &self,
         registry: &RootRegistry,
     ) -> Result<std::sync::RwLockReadGuard<'_, PublishCell>, crate::publish::PublishError> {
+        use std::borrow::Cow;
+        let mut target_registry = Cow::Borrowed(registry);
         loop {
+            let prep = self.prepare_session(&target_registry);
             {
                 let guard = self
                     .publish
                     .read()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                let session = guard.session(registry);
-                if !guard.needs_refresh(&session) && !(session.is_empty() && guard.cell.is_some()) {
+                if prep.revs.0 > 0 && guard.matches_session(&prep.session) {
                     return Ok(guard);
                 }
             }
-            {
+            let applied = {
                 let mut guard = self
                     .publish
                     .write()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                let session = guard.session(registry);
-                guard.refresh_to(session, &self.root_dirs)?;
+                self.apply_prepared_session(&mut guard, &prep)?
+            };
+            if matches!(applied, ApplyPrepared::Stale) {
+                if self.current_registry_epoch() > prep.revs.0 {
+                    target_registry = Cow::Owned(self.current_registry());
+                }
+                continue;
+            }
+            let guard = self
+                .publish
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if guard.matches_session(&prep.session) {
+                return Ok(guard);
+            }
+            if self.current_registry_epoch() > prep.revs.0 {
+                target_registry = Cow::Owned(self.current_registry());
             }
         }
     }
 
-    /// Non-blocking counterpart to [`Self::read_open_publish`]: returns
+    /// Non-blocking counterpart to [`Self::read_open_publish`]: checks lock
+    /// contention before running lock-free session preparation, and returns
     /// `Ok(None)` when another caller holds the exclusive write lock or
-    /// refreshed the session concurrently between the write and read re-acquire.
+    /// updated the session concurrently.
     pub(crate) fn try_read_open_publish(
         &self,
         registry: &RootRegistry,
     ) -> Result<Option<std::sync::RwLockReadGuard<'_, PublishCell>>, crate::publish::PublishError>
     {
+        // Fast contention pre-check: avoid FS/SQLite prep while a writer holds
+        // the exclusive lock.
+        match self.publish.try_read() {
+            Ok(guard) => drop(guard),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => drop(poisoned.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
+        }
+        let prep = self.prepare_session(registry);
         {
             let guard = match self.publish.try_read() {
                 Ok(guard) => guard,
                 Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
                 Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
             };
-            let session = guard.session(registry);
-            if !guard.needs_refresh(&session) && !(session.is_empty() && guard.cell.is_some()) {
+            if prep.revs.0 > 0 && guard.matches_session(&prep.session) {
                 return Ok(Some(guard));
             }
         }
@@ -799,19 +879,113 @@ impl LibraryCore {
                 Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
                 Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
             };
-            let session = guard.session(registry);
-            guard.refresh_to(session, &self.root_dirs)?;
+            if matches!(
+                self.apply_prepared_session(&mut guard, &prep)?,
+                ApplyPrepared::Stale
+            ) {
+                return Ok(None);
+            }
         }
         let guard = match self.publish.try_read() {
             Ok(guard) => guard,
             Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
             Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
         };
-        let session = guard.session(registry);
-        if !guard.needs_refresh(&session) && !(session.is_empty() && guard.cell.is_some()) {
+        if guard.matches_session(&prep.session) {
             Ok(Some(guard))
         } else {
             Ok(None)
+        }
+    }
+
+    /// Acquire an exclusive write guard on `publish`, preparing session roots
+    /// and recycle bins lock-free before acquiring `.write()`.
+    pub(crate) fn write_open_publish(
+        &self,
+        registry: &RootRegistry,
+    ) -> Result<OpenedWrite<'_>, crate::publish::PublishError> {
+        use std::borrow::Cow;
+        let mut target_registry = Cow::Borrowed(registry);
+        loop {
+            let prep = self.prepare_session(&target_registry);
+            let mut guard = self
+                .publish
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match self.apply_prepared_session(&mut guard, &prep)? {
+                ApplyPrepared::Matched => {
+                    return Ok(OpenedWrite {
+                        guard,
+                        registry: target_registry.into_owned(),
+                        recoveries: Vec::new(),
+                        reopened: false,
+                    });
+                }
+                ApplyPrepared::Installed {
+                    recoveries,
+                    reopened,
+                } => {
+                    return Ok(OpenedWrite {
+                        guard,
+                        registry: target_registry.into_owned(),
+                        recoveries,
+                        reopened,
+                    });
+                }
+                ApplyPrepared::Stale => {
+                    drop(guard);
+                    if self.current_registry_epoch() > prep.revs.0 {
+                        target_registry = Cow::Owned(self.current_registry());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Like [`Self::write_open_publish`], reading `live_registry()` lock-free
+    /// and re-checking the saved library/management revisions under `.write()`
+    /// so operations that wait out a writer still run against the settings
+    /// saved when they get their turn.
+    pub(crate) fn write_open_live_publish(
+        &self,
+    ) -> Result<OpenedWrite<'_>, crate::publish::PublishError> {
+        loop {
+            let lib_rev = self.library.revision();
+            let registry = self.live_registry();
+            let prep = self.prepare_session(&registry);
+            let mut guard = self
+                .publish
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if self.library.revision() != lib_rev || self.bins.management_revision() != prep.revs.1
+            {
+                drop(guard);
+                continue;
+            }
+            match self.apply_prepared_session(&mut guard, &prep)? {
+                ApplyPrepared::Matched => {
+                    return Ok(OpenedWrite {
+                        guard,
+                        registry,
+                        recoveries: Vec::new(),
+                        reopened: false,
+                    });
+                }
+                ApplyPrepared::Installed {
+                    recoveries,
+                    reopened,
+                } => {
+                    return Ok(OpenedWrite {
+                        guard,
+                        registry,
+                        recoveries,
+                        reopened,
+                    });
+                }
+                ApplyPrepared::Stale => {
+                    drop(guard);
+                }
+            }
         }
     }
 
@@ -820,30 +994,46 @@ impl LibraryCore {
     /// next scan pass walks them. A settings read that fails keeps the
     /// current registry.
     pub fn refresh_registry(&self) -> RootRegistry {
-        let current = self.registry.resolver().registry().clone();
-        let revision = *self.library.subscribe().borrow();
-        // An unreadable section keeps the current set; `Live::read` logs it
-        // once per revision.
-        let Some(section) = self.library.read() else {
-            return current;
-        };
-        let (fresh, problems) = super::settings::build_registry(&section);
-        super::settings::log_root_problems(&self.root_problems_at, revision, &problems);
-        if fresh.fingerprint() == current.fingerprint() {
-            return current;
-        }
-        self.registry.update(fresh.clone());
-        let mut marked = false;
-        for root in fresh.roots() {
-            if current.resolve(&root.id) != Some(root) {
-                self.dirty.mark(&root.id);
-                marked = true;
+        loop {
+            let rev_before = self.library.revision();
+            let current = self.current_registry();
+            let revision = *self.library.subscribe().borrow();
+            // An unreadable section keeps the current set; `Live::read` logs it
+            // once per revision.
+            let Some(section) = self.library.read() else {
+                return current;
+            };
+            let (fresh, problems) = super::settings::build_registry(&section);
+            super::settings::log_root_problems(&self.root_problems_at, revision, &problems);
+            let changed_from = {
+                let mut state = self
+                    .registry_state
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if self.library.revision() != rev_before {
+                    continue;
+                }
+                let live = self.registry.resolver().registry().clone();
+                if fresh.fingerprint() == state.0 {
+                    return live;
+                }
+                self.registry.update(fresh.clone());
+                state.0 = fresh.fingerprint().to_owned();
+                state.1 = state.1.saturating_add(1);
+                live
+            };
+            let mut marked = false;
+            for root in fresh.roots() {
+                if changed_from.resolve(&root.id) != Some(root) {
+                    self.dirty.mark(&root.id);
+                    marked = true;
+                }
             }
+            if marked {
+                self.wakeups.notify("scan");
+            }
+            return fresh;
         }
-        if marked {
-            self.wakeups.notify("scan");
-        }
-        fresh
     }
 
     /// Have the scan loop look at album art and lyrics again soon, so art
@@ -908,6 +1098,16 @@ impl LibraryCore {
     }
 }
 
+/// Trusted proxy and stated public-address config for building MusicBrainz
+/// contribution callback URLs without trusting caller-controlled headers.
+#[derive(Clone)]
+pub struct ContribOrigin {
+    /// Proxies whose `X-Forwarded-Host` and `X-Forwarded-Proto` headers are trusted.
+    pub trusted_proxies: droppedneedle_kernel::config::TrustedProxies,
+    /// Admin-stated public addresses for upgrading TLS-terminating proxies.
+    pub stated: droppedneedle_auth::session::stated::StatedAddresses,
+}
+
 /// Everything `create_app` needs to mount the library engine, built once.
 #[derive(Clone)]
 pub struct LibrarySetup {
@@ -937,6 +1137,8 @@ pub struct LibrarySetup {
     pub identify: Arc<IdentifyService>,
     /// Contribution service.
     pub contrib: Arc<ContributionService>,
+    /// Origin config for MusicBrainz contribution callbacks.
+    pub contrib_origin: ContribOrigin,
     /// Contribution verification worker.
     pub contrib_worker: Arc<VerificationWorker>,
     /// Publish cell (empty until a usable root exists).
@@ -984,6 +1186,8 @@ pub struct LibrarySetup {
     pub loudness: Loudness,
     /// Each track's sound, the loop's passes and its status.
     pub sound: SoundAnalysis,
+    /// Curator album cover picker (`ArtworkSource::Manual`).
+    pub covers: AlbumCovers,
     /// Consecutive recovery-wait deferrals per management job id, for
     /// bounded exponential backoff when publish recovery holds an album.
     pub(crate) recovery_defers: Arc<std::sync::Mutex<HashMap<String, usize>>>,
@@ -1026,6 +1230,8 @@ impl LibrarySetup {
             Arc::new(cached(RequestPriority::UserInitiated)),
         );
         let import_acoustid = providers.acoustid.clone();
+        let coverart = providers.coverart.clone();
+        let provider_cache = providers.cache.clone();
         Self::assemble(
             platform,
             endpoints.identify,
@@ -1034,9 +1240,12 @@ impl LibrarySetup {
             ports,
             imports,
             import_acoustid,
+            coverart,
+            provider_cache,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn assemble(
         platform: &droppedneedle_kernel::platform::Platform,
         make_providers: IdentifyFactory,
@@ -1047,6 +1256,8 @@ impl LibrarySetup {
             Arc<dyn super::identify::sources::ReleaseSource>,
         >,
         import_acoustid: droppedneedle_providers::acoustid::AcoustIdClient,
+        coverart: droppedneedle_providers::coverart::CaaClient,
+        provider_cache: droppedneedle_providers::cache::ProviderCacheStore,
     ) -> Result<Self, String> {
         let db = &platform.db;
         let settings =
@@ -1068,10 +1279,10 @@ impl LibrarySetup {
             platform.clock.clone(),
             core.track_retargeter.clone(),
         ));
-        // Walks, watcher snapshots and tag reads on one pool; Chromaprint
-        // and release matching on another, so identification never holds
-        // the permits a scan waits on.
-        let io = BlockingPool::new(IO_WORKERS);
+        // Walks, watcher snapshots and tag reads share the one IO pool (and
+        // its per-root wedged tracker) built on `LibraryCore`; Chromaprint and
+        // release matching stay on a separate CPU pool.
+        let io = core.io_pool.clone();
         let cpu = BlockingPool::new(cpu_workers());
         let wakeups = core.wakeups.clone();
         let scan_changed = wakeups.clone();
@@ -1122,6 +1333,7 @@ impl LibrarySetup {
         let fingerprints: Arc<dyn super::identify::sources::FingerprintSource> =
             Arc::new(super::identify::sources::AcoustIdFingerprints::new(
                 import_acoustid,
+                provider_cache.clone(),
                 settings.library.clone(),
                 (*registry).clone(),
                 cpu,
@@ -1145,7 +1357,6 @@ impl LibrarySetup {
             identify_store: identify_store.clone(),
             identify: identify.clone(),
             settings: settings.clone(),
-            ids: platform.ids.clone(),
             clock: platform.clock.clone(),
         };
         let publishing = Publishing {
@@ -1181,6 +1392,14 @@ impl LibrarySetup {
             settings.sound.clone(),
             platform.clock.clone(),
         );
+        let covers = AlbumCovers::new(
+            db.clone(),
+            scan_store.clone(),
+            platform.config.manual_covers_dir(),
+            coverart,
+            provider_cache,
+            platform.clock.clone(),
+        );
         Ok(Self {
             ids: platform.ids.clone(),
             management_settings: Arc::new(LibraryManagementService::with_library(
@@ -1198,6 +1417,12 @@ impl LibrarySetup {
             identify_store,
             identify,
             contrib,
+            contrib_origin: ContribOrigin {
+                trusted_proxies: platform.config.trusted_proxies.clone(),
+                stated: droppedneedle_auth::session::stated::StatedAddresses::new(
+                    platform.settings.live(),
+                ),
+            },
             contrib_worker,
             publish: core.publish.clone(),
             placement: core.placement.clone(),
@@ -1219,6 +1444,7 @@ impl LibrarySetup {
             imports,
             loudness,
             sound,
+            covers,
             recovery_defers: Arc::new(std::sync::Mutex::new(HashMap::new())),
         })
     }
@@ -1240,11 +1466,14 @@ pub struct LibraryServices {
     pub corrections: Corrections,
     pub reconcile: Reconcile,
     pub duplicates: Duplicates,
+    pub audio_health: AudioHealth,
     pub management: Management,
     pub mutations: Mutations,
     pub contrib: Arc<ContributionService>,
+    pub contrib_origin: ContribOrigin,
     pub loudness: Loudness,
     pub sound: SoundAnalysis,
+    pub covers: AlbumCovers,
 }
 
 impl LibraryServices {
@@ -1265,11 +1494,14 @@ impl LibraryServices {
             ),
             reconcile: Reconcile::new(setup.db.clone(), setup.clock.clone()),
             duplicates: Duplicates::new(setup.db.clone()),
+            audio_health: AudioHealth::with_clock(setup.db.clone(), setup.clock.clone()),
             management: Management::new(setup),
             mutations: Mutations::new(setup),
             contrib: setup.contrib.clone(),
+            contrib_origin: setup.contrib_origin.clone(),
             loudness: setup.loudness.clone(),
             sound: setup.sound.clone(),
+            covers: setup.covers.clone(),
             scans: setup.scans.clone(),
             activity: setup.activity.clone(),
             identification: setup.identification.clone(),
@@ -1302,7 +1534,6 @@ impl LibraryServices {
             setup.identify_store.clone(),
             setup.identify.clone(),
             setup.coordinator.clone(),
-            setup.settings.management.clone(),
             setup.settings.library.clone(),
         )
     }
@@ -1363,11 +1594,14 @@ substate!(
     corrections: Corrections,
     reconcile: Reconcile,
     duplicates: Duplicates,
+    audio_health: AudioHealth,
     management: Management,
     mutations: Mutations,
     contrib: Arc<ContributionService>,
+    contrib_origin: ContribOrigin,
     loudness: Loudness,
     sound: SoundAnalysis,
+    covers: AlbumCovers,
 );
 
 #[cfg(test)]
@@ -1410,6 +1644,7 @@ mod tests {
             outputs: Vec::new(),
             removals: Vec::new(),
             sealed: None,
+            source_stat_revision: None,
             normalize_tags: false,
             raw_header_restore: None,
         }
@@ -1571,6 +1806,7 @@ mod tests {
             undo: None,
             album_removed: None,
             guard: None,
+            holder_check: crate::publish::planner::HolderCheck::None,
         };
         let removal_bundle = sample_bundle(Vec::new(), Some(removal));
         let _g_rem = registry

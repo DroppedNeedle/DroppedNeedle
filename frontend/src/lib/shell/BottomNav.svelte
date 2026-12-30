@@ -51,11 +51,13 @@
 				class:active
 				aria-current={active ? 'page' : undefined}
 			>
-				<item.icon />
+				<span class="droppedneedle-bottom-nav__icon">
+					<item.icon />
+					{#if item.badge}
+						<NavItemBadge badge={item.badge} place="bottom" {updateAvailable} />
+					{/if}
+				</span>
 				<span>{item.label}</span>
-				{#if item.badge}
-					<NavItemBadge badge={item.badge} place="bottom" {updateAvailable} />
-				{/if}
 			</a>
 		{/if}
 	{/each}
@@ -112,7 +114,15 @@
 			color 150ms;
 	}
 
-	.droppedneedle-bottom-nav__item :global(svg) {
+	.droppedneedle-bottom-nav__icon {
+		position: relative;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.droppedneedle-bottom-nav__item > :global(svg),
+	.droppedneedle-bottom-nav__icon > :global(svg) {
 		width: 1.25rem;
 		height: 1.25rem;
 	}
@@ -129,7 +139,7 @@
 		}
 
 		.droppedneedle-bottom-nav__item {
-			font-size: 0.6875rem;
+			font-size: 0.75rem;
 			min-height: 3.25rem;
 		}
 	}

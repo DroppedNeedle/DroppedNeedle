@@ -20,14 +20,19 @@ vi.mock('$lib/stores/toast', () => ({ toastStore: { show: h.toast } }));
 
 import type { MuxEventListener, MuxEventStream } from './MuxEventStream';
 import { createEventDispatcher, EVENT_TABLE } from './dispatcher';
+import { DiscoverQueryKeyFactory } from '$lib/features/discover/queries/DiscoverQueryKeyFactory';
+import { FollowQueryKeyFactory } from '$lib/features/following/queries/FollowQueryKeyFactory';
 import { LibraryQueryKeyFactory } from '$lib/features/library/queries/LibraryQueryKeyFactory';
+import { PlaylistQueryKeyFactory } from '$lib/features/playlists/queries/PlaylistQueryKeyFactory';
 import { DownloadQueryKeyFactory } from '$lib/features/downloads/queries/DownloadQueryKeyFactory';
 import { RequestQueryKeyFactory } from '$lib/features/requests/queries/RequestQueryKeyFactory';
 import {
 	CardQueryKeyFactory,
 	HomeQueryKeyFactory,
 	JamQueryKeyFactory,
-	LayoutQueryKeyFactory
+	LayoutQueryKeyFactory,
+	PlaylistSyncApprovalsQueryKeyFactory,
+	ScrobblePreferencesQueryKeyFactory
 } from '$lib/queries/featureKeys';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -184,6 +189,70 @@ describe('event dispatcher', () => {
 		);
 	});
 
+	it('says what a saved-albums import did, refreshes library places, and handles waiting approval and storage full', () => {
+		const { mux, emit } = fakeMux();
+		const events = createEventDispatcher(mux);
+		events.start({ userId: 'user-1', isAdmin: false });
+		emit('saved_albums_imported', {
+			event_id: 's1',
+			requested: 2,
+			favorited: 1,
+			in_library: 3,
+			waiting_approval: 0,
+			skipped: 0,
+			over_quota: 0,
+			storage_full: 0,
+			not_found: ['A - One', 'B - Two', 'C - Three'],
+			not_found_count: 4
+		});
+		expect(swept(LibraryQueryKeyFactory.catalog.root('user-1'))).toBe(true);
+		expect(h.toast).toHaveBeenCalledWith({
+			message:
+				'Saved albums: 2 requested, 3 already in your library. ' +
+				'Not found on MusicBrainz: A - One; B - Two; C - Three and 1 more.',
+			type: 'info'
+		});
+
+		emit('saved_albums_imported', {
+			event_id: 's2',
+			requested: 0,
+			favorited: 0,
+			in_library: 0,
+			waiting_approval: 2,
+			skipped: 0,
+			over_quota: 0,
+			storage_full: 1,
+			not_found: [],
+			not_found_count: 0
+		});
+		expect(h.toast).toHaveBeenLastCalledWith({
+			message:
+				'Saved albums: 0 requested, 2 waiting for approval, 1 skipped because storage is full.',
+			type: 'info'
+		});
+		events.stop();
+	});
+
+	it('says what a followed-artists import did', () => {
+		const { mux, emit } = fakeMux();
+		const events = createEventDispatcher(mux);
+		events.start({ userId: 'user-1', isAdmin: false });
+		emit('followed_artists_imported', {
+			event_id: 'f1',
+			followed: 2,
+			already_following: 1,
+			not_found: ['Artist 901', 'Artist 902', 'Artist 903'],
+			not_found_count: 5
+		});
+		expect(h.toast).toHaveBeenCalledWith({
+			message:
+				'Followed artists: 2 followed, 1 already followed. ' +
+				'Not linked on MusicBrainz: Artist 901; Artist 902; Artist 903 and 2 more.',
+			type: 'info'
+		});
+		events.stop();
+	});
+
 	it('refreshes library activity, and the admin views, when a revision moves', () => {
 		const { mux, emit } = fakeMux();
 		const events = createEventDispatcher(mux);
@@ -244,12 +313,15 @@ describe('event dispatcher', () => {
 		expect(live).toHaveBeenCalledWith({ task_id: 't1' }, false);
 	});
 
-	it("refreshes an admin's personalization mode on a stale reconnect", () => {
+	it("refreshes an admin's personalization mode and approval queues on a stale reconnect", () => {
 		const { mux, open } = fakeMux();
 		const events = createEventDispatcher(mux);
 		events.start({ userId: 'admin-1', isAdmin: true });
 		open(true);
 		expect(swept(LayoutQueryKeyFactory.personalization())).toBe(true);
+		expect(swept(FollowQueryKeyFactory.pendingApprovalCount('admin-1'))).toBe(true);
+		expect(swept(RequestQueryKeyFactory.approvals('admin-1'))).toBe(true);
+		expect(swept(RequestQueryKeyFactory.approvalBatches('admin-1'))).toBe(true);
 	});
 
 	it('refreshes what a hidden tab may have missed on stale reconnect, and skips when unchanged', () => {
@@ -326,5 +398,48 @@ describe('event dispatcher', () => {
 				type: 'info'
 			})
 		);
+	});
+
+	it('refreshes Discover week, taste, and pick evidence on discover.pool_ready', () => {
+		const { mux, emit } = fakeMux();
+		const events = createEventDispatcher(mux);
+		events.start({ userId: 'user-1', isAdmin: false });
+
+		emit('discover.pool_ready', { event_id: 'pool-1' });
+		expect(swept(DiscoverQueryKeyFactory.v3.week('user-1'))).toBe(true);
+		expect(swept(DiscoverQueryKeyFactory.v3.weekMore('user-1'))).toBe(true);
+		expect(swept(DiscoverQueryKeyFactory.v3.taste('user-1'))).toBe(true);
+		expect(swept(DiscoverQueryKeyFactory.v3.allPickEvidence('user-1'))).toBe(true);
+	});
+
+	it('refreshes approval badge and queues on approvals.changed for admins only', () => {
+		const { mux, emit } = fakeMux();
+		const events = createEventDispatcher(mux);
+		events.start({ userId: 'user-1', isAdmin: false });
+		emit('approvals.changed', { event_id: 'approvals:1' });
+		expect(h.invalidate).not.toHaveBeenCalled();
+
+		events.start({ userId: 'admin-1', isAdmin: true });
+		emit('approvals.changed', { event_id: 'approvals:2' });
+		expect(swept(FollowQueryKeyFactory.pendingApprovalCount('admin-1'))).toBe(true);
+		expect(swept(RequestQueryKeyFactory.approvals('admin-1'))).toBe(true);
+		expect(swept(RequestQueryKeyFactory.approvalBatches('admin-1'))).toBe(true);
+		expect(swept(FollowQueryKeyFactory.adminApprovals('admin-1'))).toBe(true);
+		expect(swept(PlaylistSyncApprovalsQueryKeyFactory.list())).toBe(true);
+		expect(swept(ScrobblePreferencesQueryKeyFactory.personalMixApprovals())).toBe(true);
+	});
+
+	it('refreshes caller requests on requests.changed and playlists on profile.display_name_changed', () => {
+		const { mux, emit } = fakeMux();
+		const events = createEventDispatcher(mux);
+		events.start({ userId: 'user-1', isAdmin: false });
+
+		emit('requests.changed', { event_id: 'req-1' });
+		expect(swept(RequestQueryKeyFactory.active('user-1'))).toBe(true);
+		expect(swept(PlaylistQueryKeyFactory.requestState('user-1', 'pl-1'))).toBe(true);
+
+		h.invalidate.mockClear();
+		emit('profile.display_name_changed', { user_id: 'user-2', display_name: 'New Name' });
+		expect(swept(PlaylistQueryKeyFactory.list('user-1'))).toBe(true);
 	});
 });

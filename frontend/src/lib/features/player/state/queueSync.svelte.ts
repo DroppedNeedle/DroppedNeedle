@@ -140,18 +140,33 @@ function placed(session: StoredSession): { save: PlayQueueSave; at: number[] } |
 	for (const index of order) {
 		const item = queue[index];
 		const id = item?.sourceType === 'local' ? item.trackSourceId : item?.sourceIds?.local;
-		if (!id || item?.isPreview) continue;
+		if (!id || item?.isPreview || item?.sourceType === 'preview') continue;
 		ids.push(id);
 		at.push(index);
 	}
-	const current = at.indexOf(session.currentIndex);
-	if (current < 0) return null;
+	let current = at.indexOf(session.currentIndex);
+	let positionMs = Math.max(0, Math.round(session.progress * 1000));
+	if (current < 0) {
+		const curItem = queue[session.currentIndex];
+		const isScoutPreview = Boolean(curItem?.isPreview || curItem?.sourceType === 'preview');
+		if (!isScoutPreview || ids.length === 0) return null;
+		const curPos = order.indexOf(session.currentIndex);
+		let fallback = -1;
+		for (let i = at.length - 1; i >= 0; i--) {
+			if (order.indexOf(at[i]) < curPos) {
+				fallback = i;
+				break;
+			}
+		}
+		current = fallback >= 0 ? fallback : 0;
+		positionMs = 0;
+	}
 	const start = Math.min(current, Math.max(0, ids.length - MAX_SONGS));
 	return {
 		save: {
 			track_ids: ids.slice(start, start + MAX_SONGS),
 			current_index: current - start,
-			position_ms: Math.max(0, Math.round(session.progress * 1000))
+			position_ms: positionMs
 		},
 		at: at.slice(start, start + MAX_SONGS)
 	};
@@ -202,7 +217,11 @@ export function queueChanged(session: StoredSession | null): void {
 			shape = save ? shapeOf(save) : '';
 			placement = { of: [queue, shuffleOrder, shuffleEnabled, currentIndex], save, shape };
 		}
-		if (save) save.position_ms = Math.max(0, Math.round(session.progress * 1000));
+		if (save) {
+			const curItem = queue[currentIndex];
+			const isScoutPreview = Boolean(curItem?.isPreview || curItem?.sourceType === 'preview');
+			save.position_ms = isScoutPreview ? 0 : Math.max(0, Math.round(session.progress * 1000));
+		}
 	} else {
 		placement = null;
 	}

@@ -246,6 +246,29 @@ pub struct AdminCssTheme {
     pub disabled: bool,
 }
 
+/// A portable CSS theme package (schema v1): one exact snapshot plus its
+/// source identity. Import validates the version, source id, revision and
+/// content hash, then creates a new private local theme; unknown extra
+/// fields are ignored and never stored. The package carries no visibility,
+/// disabled state or other metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, ToSchema)]
+pub struct CssThemePackage {
+    /// The package schema version; only 1 is understood.
+    pub schema_version: i64,
+    /// The source theme's id, kept for provenance checks only: an import
+    /// never reuses it as a local theme id.
+    pub id: String,
+    /// The source theme's revision at export; validated, never kept as the
+    /// local theme's revision.
+    pub revision: i64,
+    /// The lower-case SHA-256 of the exact `css` sheet.
+    pub content_hash: String,
+    /// The theme's name; an import may edit it before submitting.
+    pub name: String,
+    /// The sheet the package holds.
+    pub css: String,
+}
+
 /// Save the caller's current CSS under a name, as a new theme.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, ToSchema)]
 pub struct CssThemeCreate {

@@ -13,6 +13,7 @@ const MINE: &str = "/api/v3/me/appearance";
 const IMPORT: &str = "/api/v3/me/appearance/import";
 const SAVES: &str = "/api/v3/me/appearance/css-saves";
 const THEMES: &str = "/api/v3/me/appearance/css-themes";
+const THEME_IMPORT: &str = "/api/v3/me/appearance/css-themes/import";
 const SHARED_THEMES: &str = "/api/v3/me/appearance/shared-css-themes";
 const ADMIN_THEMES: &str = "/api/v3/admin/css-themes";
 const SITE: &str = "/api/v3/settings/appearance";
@@ -60,6 +61,7 @@ async fn appearance_preferences_css_history_imports_and_admin_controls() {
     phase_sidebar_expanded(&app, &admin).await;
     phase_css_themes(&app, &admin).await;
     phase_css_theme_sharing(&app, &admin).await;
+    phase_css_theme_packages(&app, &admin).await;
     let app = phase_direct_remote_images(app, &admin).await;
     app.stop().await;
 }
@@ -823,6 +825,181 @@ async fn phase_css_themes(app: &TestApp, admin: &str) {
     assert_eq!(status, StatusCode::OK, "site reset: {body}");
 }
 
+/// Portable theme packages: a valid schema-v1 package imports as a new
+/// private local theme through the usual create rules; a bad version, id,
+/// revision or hash is refused before anything is written, and no import
+/// mutates an existing theme, the caller's appearance, saves or site CSS.
+async fn phase_css_theme_packages(app: &TestApp, admin: &str) {
+    const CSS_X: &str = ":root { --x: 1px; }";
+    const CSS_Y: &str = ":root { --y: 2px; }";
+    const PKG_CSS: &str = "[data-part=\"shell\"] { --x: 1px; }";
+    const SITE_CSS: &str = ":root { --site: 1px; }";
+
+    fn sha256_hex(css: &str) -> String {
+        use sha2::Digest as _;
+        hex::encode(sha2::Sha256::digest(css.as_bytes()))
+    }
+
+    let make_pkg = |id: &str, rev: i64, name: &str, css: &str| {
+        json!({
+            "schema_version": 1, "id": id, "revision": rev,
+            "content_hash": sha256_hex(css), "name": name, "css": css,
+        })
+    };
+    let import =
+        async |auth: &str, pkg: Value| call(app, auth, "POST", THEME_IMPORT, Some(pkg)).await;
+    let get = async |auth: &str, uri: &str| call(app, auth, "GET", uri, None).await;
+    let set_allow = async |allow: bool| {
+        let body = json!({"site_css": SITE_CSS, "allow_user_css": allow});
+        call(app, admin, "PUT", SITE, Some(body)).await
+    };
+
+    assert_eq!(set_allow(true).await.0, StatusCode::OK);
+    let ada = app.login_user("pkg-ada").await;
+    let bob = app.login_user("pkg-bob").await;
+    let ada_auth = ada.authorization.as_str();
+    let bob_auth = bob.authorization.as_str();
+    let create = async |name: &str, css: &str| {
+        call(
+            app,
+            ada_auth,
+            "POST",
+            THEMES,
+            Some(json!({"name": name, "css": css})),
+        )
+        .await
+    };
+
+    let (st, orig) = create("Café", CSS_X).await;
+    assert_eq!(st, StatusCode::OK, "{orig}");
+    let orig_url = format!("{THEMES}/{}", orig["id"].as_str().unwrap());
+    let (_, orig_before) = get(ada_auth, &orig_url).await;
+    let (_, appearance_before) = get(ada_auth, MINE).await;
+    let (_, saves_before) = get(ada_auth, SAVES).await;
+
+    // Valid package imports as a new private theme (fresh id, rev 1, server hash).
+    let pkg = make_pkg("pkg-theme-001", 3, "Package Theme", PKG_CSS);
+    let (st, imp) = import(ada_auth, pkg.clone()).await;
+    assert_eq!(st, StatusCode::OK, "{imp}");
+    assert_ne!(imp["id"], json!("pkg-theme-001"), "{imp}");
+    assert_eq!(imp["revision"], json!(1));
+    assert_eq!(imp["visibility"], json!("private"));
+    assert_eq!(imp["disabled"], json!(false));
+    assert_eq!(imp["name"], json!("Package Theme"));
+    assert_eq!(imp["css"], json!(PKG_CSS));
+    assert_eq!(imp["content_hash"], json!(sha256_hex(PKG_CSS)));
+    let imp_url = format!("{THEMES}/{}", imp["id"].as_str().unwrap());
+
+    // Renamed re-import creates a distinct private theme; extra fields are stripped.
+    let mut extras = pkg.clone();
+    extras["name"] = json!("Extras Theme");
+    extras["description"] = json!("x");
+    extras["tags"] = json!(["a"]);
+    extras["visibility"] = json!("shared");
+    extras["disabled"] = json!(true);
+    let (st, body) = import(ada_auth, extras).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_ne!(body["id"], imp["id"]);
+    assert_eq!(body["revision"], json!(1));
+    assert_eq!(body["visibility"], json!("private"));
+    assert_eq!(body["disabled"], json!(false));
+    assert!(body.get("description").is_none() && body.get("tags").is_none());
+
+    let stable_count = get(ada_auth, THEMES).await.1.as_array().unwrap().len();
+
+    // Bad version/id/revision/hash and missing required field write nothing.
+    let upper_hash = sha256_hex(PKG_CSS).to_uppercase();
+    assert_ne!(upper_hash, sha256_hex(PKG_CSS));
+    for (field, key, val) in [
+        ("schema_version", "schema_version", json!(2)),
+        ("id", "id", json!(" ")),
+        ("revision", "revision", json!(0)),
+        ("content_hash", "content_hash", json!("not-a-sha256")),
+        ("content_hash", "content_hash", json!(upper_hash)),
+        ("content_hash", "css", json!(":root { --tampered: 1px; }")),
+    ] {
+        let mut bad = pkg.clone();
+        bad[key] = val;
+        let (st, body) = import(ada_auth, bad).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"]["code"], json!("CSS_THEME_PACKAGE_INVALID"));
+        assert_eq!(body["error"]["details"]["field"], json!(field));
+    }
+    let mut missing = pkg.clone();
+    missing.as_object_mut().unwrap().remove("css").unwrap();
+    let (st, body) = import(ada_auth, missing).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], json!("INVALID_INPUT"));
+
+    // Delegation smoke check: refused CSS and folded-name collision answer through create_theme.
+    let refused = make_pkg(
+        "pkg-bad",
+        1,
+        "Bad",
+        "body { background: url(https://x.invalid/a); }",
+    );
+    let (st, body) = import(ada_auth, refused).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], json!("CUSTOM_CSS_REFUSED"));
+    let (st, body) = import(ada_auth, make_pkg("pkg-fold", 1, "CAFE", CSS_Y)).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(body["error"]["code"], json!("CSS_THEME_NAME_TAKEN"));
+    assert_eq!(
+        get(ada_auth, THEMES).await.1.as_array().unwrap().len(),
+        stable_count
+    );
+
+    // Disabled shared theme stays readable in full for export and imports as private/enabled.
+    let (st, exp) = create("Exportable", CSS_Y).await;
+    assert_eq!(st, StatusCode::OK, "{exp}");
+    let exp_id = exp["id"].as_str().unwrap().to_owned();
+    let exp_url = format!("{THEMES}/{exp_id}");
+    let share = Some(json!({"visibility": "shared"}));
+    assert_eq!(
+        call(app, ada_auth, "PUT", &exp_url, share).await.0,
+        StatusCode::OK
+    );
+    let dis_url = format!("{ADMIN_THEMES}/{exp_id}/disable");
+    assert_eq!(
+        call(app, admin, "POST", &dis_url, None).await.1["disabled"],
+        json!(true)
+    );
+    let (st, detail) = get(ada_auth, &exp_url).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(detail["visibility"], json!("shared"));
+    assert_eq!(detail["disabled"], json!(true));
+    let exported = json!({
+        "schema_version": 1, "id": detail["id"], "revision": detail["revision"],
+        "content_hash": detail["content_hash"], "name": "Exported Copy", "css": detail["css"],
+    });
+    let (st, body) = import(bob_auth, exported).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_ne!(body["id"], detail["id"]);
+    assert_eq!(body["revision"], json!(1));
+    assert_eq!(body["visibility"], json!("private"));
+    assert_eq!(body["disabled"], json!(false));
+    assert_eq!(body["css"], json!(CSS_Y));
+
+    // With allow_user_css off, import is refused while list and single-theme reads keep working.
+    assert_eq!(set_allow(false).await.0, StatusCode::OK);
+    let (st, body) = import(ada_auth, make_pkg("pkg-off", 1, "Off", CSS_X)).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"]["code"], json!("CUSTOM_CSS_TURNED_OFF"));
+    assert_eq!(get(ada_auth, THEMES).await.0, StatusCode::OK);
+    assert_eq!(get(ada_auth, &imp_url).await.0, StatusCode::OK);
+    assert_eq!(set_allow(true).await.0, StatusCode::OK);
+
+    // Side-effect isolation: existing theme, caller appearance, site CSS, and saves are untouched.
+    assert_eq!(get(ada_auth, &orig_url).await.1, orig_before);
+    let (_, appearance_after) = get(ada_auth, MINE).await;
+    assert_eq!(
+        appearance_after["custom_css"],
+        appearance_before["custom_css"]
+    );
+    assert_eq!(appearance_after["site"], appearance_before["site"]);
+    assert_eq!(get(ada_auth, SAVES).await.1, saves_before);
+}
+
 /// Shared themes: visibility, display-name privacy (`shown_name!`), apply,
 /// fork (name rules and cap), admin moderation (list, review, disable,
 /// re-enable, delete), `read_only` API key denial, and `allow_user_css: false`.
@@ -1492,4 +1669,67 @@ async fn phase_css_theme_sharing(app: &TestApp, admin: &str) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "site reset: {body}");
+}
+
+/// An unreadable `appearance` settings row fails closed on `allow_user_css`:
+/// reads report `allow_user_css == false` and custom CSS writes/enables are
+/// refused with `403 CUSTOM_CSS_TURNED_OFF`, while non-CSS preferences still save.
+#[tokio::test]
+async fn unreadable_appearance_fails_closed_for_user_css() {
+    let app = TestApp::start("appearance-corrupt-fail-closed").await;
+    let admin = app.login_admin().await;
+
+    // Seed an appearance row, then corrupt its JSON while stopped.
+    let (status, body) = call(
+        &app,
+        &admin,
+        "PUT",
+        SITE,
+        Some(json!({"site_css": "", "allow_user_css": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (app, ()) = app
+        .while_stopped(|config| {
+            let db = rusqlite::Connection::open(&config.library_db_path).unwrap();
+            db.execute(
+                "UPDATE config_sections SET value_json = ?1 WHERE key = 'appearance'",
+                [r#"{"allow_user_css": "not-a-bool"}"#],
+            )
+            .unwrap();
+        })
+        .await;
+
+    let member = app.login_user("corrupt-css-ada").await.authorization;
+
+    let (status, body) = call(&app, &member, "GET", MINE, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["site"]["allow_user_css"],
+        json!(false),
+        "unreadable appearance section must fail closed: {body}"
+    );
+
+    let (status, body) = call(&app, &member, "PUT", MINE, Some(css(":root { --x: 1px; }"))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["code"], json!("CUSTOM_CSS_TURNED_OFF"));
+
+    let (status, body) = call(
+        &app,
+        &member,
+        "PUT",
+        MINE,
+        Some(json!({ "custom_css": { "enabled": true } })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["code"], json!("CUSTOM_CSS_TURNED_OFF"));
+
+    // Non-CSS theme updates remain allowed.
+    let (status, body) = call(&app, &member, "PUT", MINE, Some(json!({ "theme": "dark" }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["theme"], json!("dark"));
+
+    app.stop().await;
 }

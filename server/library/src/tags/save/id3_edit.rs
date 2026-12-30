@@ -13,8 +13,8 @@ use lofty::tag::{TagExt as _, TagType};
 use super::document::FieldRead;
 use super::edit::{foreign, supersede};
 use super::id3::{
-    Id3, date_parts, existing_txxx, frame_key, id3_pair, id3_read, is_raw_native_id, raw_after,
-    raw_after_comm_desc, split_v23_date, year_of,
+    Id3, date_parts, existing_txxx, field_legacy_id3_keys, frame_key, id3_pair, id3_read,
+    is_raw_native_id, raw_after, raw_after_comm_desc, split_v23_date, year_of,
 };
 use super::id3_bytes::{
     DeepId3, FrameStatus, People, comment_owned, comment_payload, decode_lang_text, decode_people,
@@ -259,6 +259,27 @@ pub(super) fn resolve_fields(
                 }
             }
             Id3Target::People(..) | Id3Target::Comment => {}
+        }
+        // On ID3v2.4, a field edit also clears any duplicate conflicting legacy
+        // v2.3 frames owned by that field so check_edits, apply, and verify_id3
+        // agree while single non-conflicting legacy frames stay untouched.
+        if !v23 && let Some(tag) = tag {
+            for &legacy in field_legacy_id3_keys(edit.field) {
+                if !tag.is_conflicting_key(legacy) {
+                    continue;
+                }
+                if let Some(desc) = legacy.strip_prefix("TXXX:") {
+                    push(Id3Edit::User {
+                        desc: desc.to_owned(),
+                        values: Vec::new(),
+                    });
+                } else {
+                    push(Id3Edit::Text {
+                        id: legacy.to_owned(),
+                        values: Vec::new(),
+                    });
+                }
+            }
         }
     }
     for (id, pairs, field) in people {

@@ -1,8 +1,5 @@
 //! The SQL of the identify module.
 
-// `sql!` needs a macro call in parentheses to take it as one part.
-#![allow(unused_parens, clippy::double_parens)]
-
 use droppedneedle_kernel::db::time::Millis;
 
 use super::artist_links::ProofSubject;
@@ -243,7 +240,7 @@ droppedneedle_kernel::sql! {
     pub(super) MATCH_FLAG = "SELECT state, reason_code, release_mbid, candidates_json \
                      FROM library_album_match_state WHERE local_album_id = ?1";
     pub(super) ALBUM_FACTS = "SELECT title, COALESCE(album_artist_name, '') AS album_artist_name, is_compilation, year \
-                     FROM local_albums WHERE id = ?1";
+                     FROM local_albums WHERE id = ?1 AND retired_into_album_id IS NULL";
     pub(super) ALBUM_FACT_TRACKS = "SELECT t.id, t.title, COALESCE(t.artist_name, '') AS artist_name, t.track_number, \
                  t.disc_number, t.duration_seconds, t.embedded_recording_mbid, \
                  t.embedded_release_track_mbid, t.embedded_release_mbid, \
@@ -450,8 +447,8 @@ droppedneedle_kernel::sql! {
     /// Job `j` ran out of deferrals on an outage and is due again: it is
     /// in Attention with code `?1`, `?3` or `?5`, landed at or before that
     /// code's cutoff (`?2`, `?4`, `?6`), and is its album's newest job with
-    /// no other job live on the album. A person's own job on an album
-    /// whose match they have since taken off waits for them.
+    /// no other job live on the album. An album whose match a person declined
+    /// waits for them.
     pub(super) fragment WAITED_OUT = "j.state = 'attention' \
      AND ((j.failure_code = ?1 AND j.updated_at <= ?2) OR (j.failure_code = ?3 AND j.updated_at <= ?4) \
       OR (j.failure_code = ?5 AND j.updated_at <= ?6)) \
@@ -459,7 +456,7 @@ droppedneedle_kernel::sql! {
       WHERE o.local_album_id = j.local_album_id AND o.id <> j.id \
       AND (o.state IN ('queued','running','deferred') OR o.updated_at > j.updated_at \
        OR (o.updated_at = j.updated_at AND o.rowid > j.rowid))) \
-     AND NOT (j.kind = 'manual' AND " + (crate::declined_flag!("j.local_album_id")) + ")";
+     AND NOT " + (crate::declined_flag!("j.local_album_id"));
     /// The job to try first after an outage: the one waiting longest, while
     /// no job on an outage code is live and none landed after `?7`.
     pub(super) OUTAGE_PROBE = "SELECT j.id, j.failure_code FROM library_identify_jobs j \
@@ -603,13 +600,16 @@ droppedneedle_kernel::sql! {
         id: Option<String>,
         selected_at: Millis,
     }
-    /// The live ordinary records (sentinels `?2`, `?3`) with record `?1`'s
-    /// folded name, `?1` among them while it is one.
-    pub(super) NAMESAKES = "SELECT n.id, n.display_name FROM local_artists a \
-         JOIN local_artists n ON n.folded_name = a.folded_name \
-         WHERE a.id = ?1 AND n.retired_into_artist_id IS NULL AND n.kind <> 'various_artists' \
-         AND n.id NOT IN (?2, ?3) ORDER BY n.created_at, n.id";
-    pub(super) row NamedArtist for [SHARING, FOLLOWS_OUT, FOLLOWS_IN, NAMESAKES] {
+    /// The display and folded name of live ordinary record `?1`
+    /// (sentinels `?2`, `?3`).
+    pub(super) ARTIST_NAME_FOLDED = "SELECT display_name, folded_name FROM local_artists \
+         WHERE id = ?1 AND retired_into_artist_id IS NULL AND kind <> 'various_artists' \
+         AND id NOT IN (?2, ?3)";
+    pub(super) row ArtistNameFolded for [ARTIST_NAME_FOLDED] {
+        display_name: String,
+        folded_name: String,
+    }
+    pub(super) row NamedArtist for [SHARING, FOLLOWS_OUT, FOLLOWS_IN] {
         id: String,
         display_name: String,
     }

@@ -106,6 +106,7 @@ const REASON: &str = "TRACK_CONTINUED";
 /// rows for one file on disk, or one file moved to another folder.
 pub(crate) const SAME_FILE: &str = "same_file";
 const MOVED_FILE: &str = "moved_file";
+const SAME_GROUP: &str = "same_group";
 
 /// Which albums a pass looks at for new pairs. Aliases are kept current
 /// and swept over the whole library whatever the scope.
@@ -220,11 +221,42 @@ pub(crate) fn continue_same_files(
     now: f64,
     retargeter: &dyn TrackRetargeter,
 ) -> rusqlite::Result<()> {
-    continue_given(tx, "continue_same_files", SAME_FILE, pairs, now, retargeter)
+    continue_given(
+        tx,
+        Scope::Library,
+        "continue_same_files",
+        SAME_FILE,
+        pairs,
+        now,
+        retargeter,
+    )
+}
+
+/// Continue each `(old, new)` pair proven across editions of the same release
+/// group after [`merge_retagged`](super::retag_merge::merge_retagged) moved
+/// the old tracks onto `album`. Uses [`Scope::Album`] so every pair made on
+/// `album` sweeps in full in the same commit.
+pub(crate) fn continue_same_group(
+    tx: &Transaction<'_>,
+    album: &str,
+    pairs: &[(String, String)],
+    now: f64,
+    retargeter: &dyn TrackRetargeter,
+) -> rusqlite::Result<()> {
+    continue_given(
+        tx,
+        Scope::Album(album),
+        "continue_same_group",
+        SAME_GROUP,
+        pairs,
+        now,
+        retargeter,
+    )
 }
 
 fn continue_given(
     tx: &Transaction<'_>,
+    scope: Scope<'_>,
     name: &'static str,
     basis: &'static str,
     pairs: &[(String, String)],
@@ -244,7 +276,7 @@ fn continue_given(
     })??;
     run(
         tx,
-        Scope::Library,
+        scope,
         &[],
         Some(Proven { pairs: made, basis }),
         false,
@@ -461,7 +493,6 @@ fn pass(
             log.pairs.push(pair_json(old, new, true));
         }
     }
-    let mut moved_albums: Vec<(String, String)> = Vec::new();
     for old in &moving {
         let (new, moves_overrides): (String, bool) = tx.query_row(
             crate::corrections::sql::TRACK_ALIAS_TARGET.text(),
@@ -471,10 +502,6 @@ fn pass(
         at.old = Some(old.clone());
         at.new = Some(new.clone());
         let album = album_of(tx, old)?;
-        let new_album = album_of(tx, &new)?;
-        if album != new_album {
-            moved_albums.push((album.clone(), new_album));
-        }
         at.album = Some(album.clone());
         let log = logs.entry(album).or_default();
         let is_new = new_pairs.contains(&(old.clone(), new.clone()));
@@ -496,8 +523,6 @@ fn pass(
         }
         log.pairs.push(pair);
     }
-    moved_albums.dedup();
-    crate::holdings::follow_moved_albums(tx, moved_albums)?;
 
     record_logs(tx, logs, now)?;
     Ok(more)
@@ -586,13 +611,8 @@ pub(crate) fn continue_albums(
         return Ok(());
     }
     let mut logs: BTreeMap<String, AlbumLog> = BTreeMap::new();
-    let mut moved_albums: Vec<(String, String)> = Vec::new();
     for (old, new) in &made {
         let album = album_of(tx, old)?;
-        let new_album = album_of(tx, new)?;
-        if album != new_album {
-            moved_albums.push((album.clone(), new_album));
-        }
         let log = logs.entry(album).or_default();
         log.new_pairs += 1;
         let entry = sweep(tx, old, new, true, now, &mut log.moved, retargeter)?;
@@ -606,8 +626,6 @@ pub(crate) fn continue_albums(
         }
         log.pairs.push(pair);
     }
-    moved_albums.dedup();
-    crate::holdings::follow_moved_albums(tx, moved_albums)?;
     record_logs(tx, logs, now)
 }
 
@@ -621,7 +639,6 @@ pub(crate) fn sweep_aliases(
     retargeter: &dyn TrackRetargeter,
 ) -> rusqlite::Result<()> {
     let mut logs: BTreeMap<String, AlbumLog> = BTreeMap::new();
-    let mut moved_albums: Vec<(String, String)> = Vec::new();
     for old in aliases {
         let target: Option<(String, bool)> = tx
             .prepare_cached(crate::corrections::sql::DEAD_ALIAS_TARGET.text())?
@@ -631,10 +648,6 @@ pub(crate) fn sweep_aliases(
             continue;
         };
         let album = album_of(tx, old)?;
-        let new_album = album_of(tx, &new)?;
-        if album != new_album {
-            moved_albums.push((album.clone(), new_album));
-        }
         let log = logs.entry(album).or_default();
         let entry = sweep(
             tx,
@@ -655,8 +668,6 @@ pub(crate) fn sweep_aliases(
         }
         log.pairs.push(pair);
     }
-    moved_albums.dedup();
-    crate::holdings::follow_moved_albums(tx, moved_albums)?;
     record_logs(tx, logs, now)
 }
 
@@ -678,13 +689,8 @@ pub(crate) fn continue_moved_chunk(
         }
     }
     let mut logs: BTreeMap<String, AlbumLog> = BTreeMap::new();
-    let mut moved_albums: Vec<(String, String)> = Vec::new();
     for (old, new) in &made {
         let album = album_of(tx, old)?;
-        let new_album = album_of(tx, new)?;
-        if album != new_album {
-            moved_albums.push((album.clone(), new_album));
-        }
         let log = logs.entry(album).or_default();
         log.new_pairs += 1;
         let entry = sweep(tx, old, new, true, now, &mut log.moved, retargeter)?;
@@ -699,8 +705,6 @@ pub(crate) fn continue_moved_chunk(
         }
         log.pairs.push(pair);
     }
-    moved_albums.dedup();
-    crate::holdings::follow_moved_albums(tx, moved_albums)?;
     record_logs(tx, logs, now)
 }
 
@@ -839,7 +843,7 @@ fn sweep(
         params![old, new],
     )?;
     let stars_deleted: Vec<Value> = tx
-        .prepare(crate::corrections::sql::FAVORITES_IN_BOTH.text())?
+        .prepare_cached(crate::corrections::sql::FAVORITES_IN_BOTH.text())?
         .query_map(params![old, new], |row| {
             let star = crate::corrections::sql::FavoriteInBoth::read(row)?;
             Ok(json!({
@@ -852,7 +856,7 @@ fn sweep(
     // A star the user already has on the new row with no name takes the
     // old star's name.
     let names_copied: Vec<Value> = tx
-        .prepare(crate::corrections::sql::FAVORITE_NAMES_IN_BOTH.text())?
+        .prepare_cached(crate::corrections::sql::FAVORITE_NAMES_IN_BOTH.text())?
         .query_map(params![old, new], |row| {
             Ok(json!({
                 "user_id": row.get::<_, String>(0)?,
@@ -868,7 +872,7 @@ fn sweep(
         params![old, new],
     )?;
     let ratings_deleted: Vec<Value> = tx
-        .prepare(crate::corrections::sql::RATINGS_IN_BOTH.text())?
+        .prepare_cached(crate::corrections::sql::RATINGS_IN_BOTH.text())?
         .query_map(params![old, new], |row| {
             Ok(json!({
                 "user_id": row.get::<_, String>(0)?,
@@ -878,6 +882,9 @@ fn sweep(
         })?
         .collect::<rusqlite::Result<_>>()?;
     retarget_references(tx, "track", old, new)?;
+    // What each person had of the old row they have of the new one, on
+    // whichever album it is.
+    crate::holdings::songs::follow_track(tx, old, new, false)?;
     let playback_events = retargeter.retarget_track_in_tx(tx, old, new)?;
 
     let entries = strings(
@@ -894,7 +901,7 @@ fn sweep(
     let mut bookmarks_moved = Vec::new();
     let mut bookmarks_deleted = Vec::new();
     let bookmarks: Vec<(String, i64, Option<i64>)> = tx
-        .prepare(crate::corrections::sql::BOOKMARKS_OF_TRACK.text())?
+        .prepare_cached(crate::corrections::sql::BOOKMARKS_OF_TRACK.text())?
         .query_map(params![old, new], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         })?
@@ -943,7 +950,7 @@ fn sweep(
     let mut marks_deleted = Vec::new();
     type Mark = (Option<i64>, Option<i64>);
     let marks: Vec<(String, Mark, Option<Mark>)> = tx
-        .prepare(crate::corrections::sql::PLAY_MARKS_OF_TRACK.text())?
+        .prepare_cached(crate::corrections::sql::PLAY_MARKS_OF_TRACK.text())?
         .query_map(params![old, new], |row| {
             let theirs: bool = row.get(3)?;
             Ok((
@@ -990,7 +997,7 @@ fn sweep(
     }
 
     let queue: Vec<Value> = tx
-        .prepare(crate::corrections::sql::QUEUE_ITEMS_OF_TRACK.text())?
+        .prepare_cached(crate::corrections::sql::QUEUE_ITEMS_OF_TRACK.text())?
         .query_map(params![old], |row| {
             Ok(json!({
                 "user_id": row.get::<_, String>(0)?,
@@ -1006,7 +1013,7 @@ fn sweep(
     // The new row's own override for a field wins; the old one stays on
     // the old row.
     let overrides: Vec<(String, f64, i64)> = if moves_overrides {
-        tx.prepare(crate::corrections::sql::OVERRIDES_TO_MOVE.text())?
+        tx.prepare_cached(crate::corrections::sql::OVERRIDES_TO_MOVE.text())?
             .query_map(params![old, new], |row| {
                 let row = crate::corrections::sql::OverrideToMove::read(row)?;
                 Ok((

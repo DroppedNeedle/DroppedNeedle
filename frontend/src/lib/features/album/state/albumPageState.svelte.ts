@@ -1,6 +1,6 @@
-import { mayPlay } from '$lib/features/library/state/place';
+import { FOR_EVERYONE, mayPlay, songsToPlay } from '$lib/features/library/state/place';
 import { untrack } from 'svelte';
-import { SvelteMap, SvelteSet } from 'svelte/reactivity';
+import { readonlyMap, readonlySet } from '$lib/utils/collections';
 import { useQueryClient } from '@tanstack/svelte-query';
 import type {
 	AlbumBasicInfo,
@@ -10,18 +10,18 @@ import type {
 	LibraryStatusTrack,
 	HeldFileInEntry
 } from '$lib/features/album/queries/types';
-import type {
-	YouTubeTrackLink,
-	YouTubeLink,
-	YouTubeQuotaStatus
-} from '$lib/features/youtube/queries/types';
+import type { YouTubeTrackLink, YouTubeLink } from '$lib/features/youtube/queries/types';
 import type { LibraryAlbumStatus } from '$lib/features/library/queries/types';
 import type { DownloadTask } from '$lib/features/downloads/queries/types';
 import type { RemoteTrack } from '$lib/features/remote-library/queries/types';
 import { libraryStore } from '$lib/stores/library';
 import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
 import { ApiError } from '$lib/api/errors';
-import { compareDiscTrack, getDiscTrackKey } from '$lib/features/player/playback/queueHelpers';
+import {
+	compareDiscTrack,
+	getDiscTrackKey,
+	normalizeDiscNumber
+} from '$lib/features/player/playback/queueHelpers';
 import type { QueueItem } from '$lib/features/player/playback/types';
 import { launchRemotePlayback } from '$lib/features/player/playback/launchRemotePlayback';
 import { launchLocalPlayback } from '$lib/features/player/playback/launchLocalPlayback';
@@ -56,7 +56,7 @@ import { authStore } from '$lib/stores/authStore.svelte';
 import { getDownloadAccessQuery } from '$lib/features/album/queries/DownloadAccessQuery.svelte';
 import { createRemoveLibraryTrackMutation } from '$lib/features/library/queries/LibraryMutations.svelte';
 import { toastStore } from '$lib/stores/toast';
-import { isStaleRevision } from '$lib/api/errors';
+import { isOthersHaveIt, isStaleRevision } from '$lib/api/errors';
 import { getActiveRequestsQuery } from '$lib/features/requests/queries/RequestQueries.svelte';
 import { createSwitchRequestedEditionMutation } from '$lib/features/library/queries/EditionQueries.svelte';
 import type { EditionRequestPick } from '$lib/features/library/components/edition/editionSheetState.svelte';
@@ -139,13 +139,11 @@ export function createAlbumPageState(
 	const integrations = $derived(integrationStatus.current);
 	let requesting = $state(false);
 	let showDeleteModal = $state(false);
-	let quota = $state<YouTubeQuotaStatus | null>(null);
-	let playlistModalRef = $state<{ open: (tracks: QueueItem[]) => void } | null>(null);
 	let externalRecheckTimers: ReturnType<typeof setTimeout>[] = [];
 	// task ids we've watched go active this session, and the ones whose completion we've already
 	// handled - so an already-finished download present on first load doesn't trigger a spurious refresh
-	const seenActiveTaskIds = new SvelteSet<string>();
-	const settledTaskIds = new SvelteSet<string>();
+	const seenActiveTaskIds = readonlySet<string>();
+	const settledTaskIds = readonlySet<string>();
 
 	const downloadClientConfigured = $derived(integrations.download_client);
 	const requestedCopyId = $derived(selectedCopyIdGetter().trim());
@@ -249,7 +247,7 @@ export function createAlbumPageState(
 	});
 	// per-recording active task for the track rows (most recent active wins)
 	const trackDownloadTasks = $derived.by(() => {
-		const m = new SvelteMap<string, DownloadTask>();
+		const m = readonlyMap<string, DownloadTask>();
 		for (const t of albumDownloadTasks) {
 			if (!t.recording_mbid || !isActiveDownloadStatus(t.status)) continue;
 			const existing = m.get(t.recording_mbid);
@@ -284,8 +282,8 @@ export function createAlbumPageState(
 		});
 	});
 
-	const trackLinkMap = $derived.by(
-		() => new SvelteMap(trackLinks.map((tl) => [getDiscTrackKey(tl), tl]))
+	const trackLinkMap = $derived.by(() =>
+		readonlyMap(trackLinks.map((tl) => [getDiscTrackKey(tl), tl]))
 	);
 	const jellyfinTracks = $derived([...(jellyfinMatch?.tracks ?? [])].sort(compareDiscTrack));
 	const navidromeTracks = $derived([...(navidromeMatch?.tracks ?? [])].sort(compareDiscTrack));
@@ -301,7 +299,7 @@ export function createAlbumPageState(
 		!!(album && !inLibrary && (album.requested || libraryStore.isRequested(album.musicbrainz_id)))
 	);
 	const libraryTracksByRecording = $derived.by(() => {
-		const m = new SvelteMap<string, LibraryStatusTrack>();
+		const m = readonlyMap<string, LibraryStatusTrack>();
 		for (const t of libraryStatus?.tracks ?? []) {
 			if (t.recording_mbid) m.set(t.recording_mbid, t);
 		}
@@ -309,7 +307,7 @@ export function createAlbumPageState(
 	});
 	// positional fallback (disc:track): downloaded files often lack a recording MBID, and the same song has different recording MBIDs across releases, so MBID-only matching misses in-library tracks
 	const libraryTracksByPosition = $derived.by(() => {
-		const m = new SvelteMap<string, LibraryStatusTrack>();
+		const m = readonlyMap<string, LibraryStatusTrack>();
 		for (const t of libraryStatus?.tracks ?? []) {
 			m.set(getDiscTrackKey({ disc_number: t.disc_number, track_number: t.track_number }), t);
 		}
@@ -323,7 +321,7 @@ export function createAlbumPageState(
 		() => !!albumIdGetter()
 	);
 	const heldFiles = $derived(
-		(heldQuery.data?.entries ?? []).flatMap((entry) =>
+		(heldQuery.data?.items ?? []).flatMap((entry) =>
 			entry.files.map((file): HeldFileInEntry => ({ entry, file }))
 		)
 	);
@@ -334,14 +332,14 @@ export function createAlbumPageState(
 			.map((held) => held.file);
 	});
 	const heldByRecording = $derived.by(() => {
-		const m = new SvelteMap<string, HeldFileInEntry>();
+		const m = readonlyMap<string, HeldFileInEntry>();
 		for (const held of heldFiles) {
 			if (held.file.recording_mbid) m.set(held.file.recording_mbid, held);
 		}
 		return m;
 	});
 	const heldByPosition = $derived.by(() => {
-		const m = new SvelteMap<string, HeldFileInEntry>();
+		const m = readonlyMap<string, HeldFileInEntry>();
 		for (const held of heldFiles) {
 			m.set(
 				getDiscTrackKey({
@@ -421,12 +419,16 @@ export function createAlbumPageState(
 		if (editionStatusQuery.data.edition_kind !== 'release') return true;
 		return editionPlanQuery.data?.album_id === localAlbumId || editionPlanQuery.isError;
 	});
-	const tracksError = $derived(tracksQuery.isError && !tracksInfo);
+	const tracksError = $derived<unknown>(
+		tracksQuery.isError && !tracksInfo
+			? (tracksQuery.error ?? new Error("Couldn't load the track list."))
+			: null
+	);
 	const renderedTrackSections = $derived(
 		tracksInfo ? buildRenderedTrackSections(tracksInfo.tracks) : []
 	);
 	const libraryTracksById = $derived(
-		new SvelteMap((libraryStatus?.tracks ?? []).map((track) => [track.id, track]))
+		readonlyMap((libraryStatus?.tracks ?? []).map((track) => [track.id, track]))
 	);
 	// The edition's tracks a fetch asked for, while it runs or after it
 	// failed: their rows say fetching, failed or held instead of missing.
@@ -440,7 +442,7 @@ export function createAlbumPageState(
 		const edition = editionFetchQuery.data?.latest;
 		if (!edition || !editionPlan || edition.release_mbid !== editionPlan.release_mbid) return null;
 		if (!editionFetchLive(edition) && edition.state !== 'failed') return null;
-		return new SvelteMap(
+		return readonlyMap(
 			edition.tracks.map((track) => [
 				getDiscTrackKey({ disc_number: track.disc, position: track.position }),
 				track.state
@@ -450,7 +452,7 @@ export function createAlbumPageState(
 	// The rows follow the plan only while the page lists the same edition.
 	const editionRows = $derived.by((): Map<string, FetchedEditionRow> | null => {
 		if (!editionPlan || editionPlan.release_mbid !== tracksInfo?.selected_release_mbid) return null;
-		const rows = new SvelteMap<string, FetchedEditionRow>();
+		const rows = readonlyMap<string, FetchedEditionRow>();
 		for (const [key, row] of editionTrackRows(editionPlan, libraryTracksById)) {
 			rows.set(key, { ...row, fetchState: fetchStates?.get(key) ?? null });
 		}
@@ -536,7 +538,6 @@ export function createAlbumPageState(
 		if (!albumId) return;
 		untrack(() => {
 			pickedRelease = null;
-			quota = null;
 			clearExternalRecheck();
 			seenActiveTaskIds.clear();
 			settledTaskIds.clear();
@@ -550,11 +551,12 @@ export function createAlbumPageState(
 	// request's, which a pick switches until its download starts. Only a
 	// pick holds the request to its edition.
 	let pickedRelease = $state<string | null>(null);
-	const activeRequestsQuery = getActiveRequestsQuery(() => isRequested && authStore.isTrusted);
+	const activeRequestsQuery = getActiveRequestsQuery(() => isRequested);
 	const liveRequest = $derived(
 		activeRequestsQuery.data?.items.find(
 			(item) =>
-				item.request_kind === 'album' && item.musicbrainz_id === album?.musicbrainz_id.toLowerCase()
+				item.request_kind === 'album' &&
+				item.musicbrainz_id.toLowerCase() === album?.musicbrainz_id.toLowerCase()
 		) ?? null
 	);
 	const switchEdition = createSwitchRequestedEditionMutation();
@@ -614,7 +616,6 @@ export function createAlbumPageState(
 				undefined,
 				client
 			),
-		setQuota: (q) => (quota = q),
 		setRequesting: (v) => (requesting = v),
 		getRequesting: () => requesting,
 		setShowDeleteModal: (v) => (showDeleteModal = v),
@@ -636,13 +637,13 @@ export function createAlbumPageState(
 	// another version, an extra) plays individually from its own section, and
 	// while the rows follow the plan the files carry the edition's numbering.
 	// With no plan, or a plan that keeps nothing, every held file plays.
-	const localMatchForPlayback = $derived.by(() => {
+	const localPlayable = $derived.by(() => {
 		// Waiting for approval, or theirs only to ask for: nothing plays yet.
 		if (!mayPlay(libraryStatus?.place)) return null;
 		if (localMatch && editionRows && localOnEdition.length > 0) {
 			return { ...localMatch, tracks: localOnEdition };
 		}
-		const kept = new SvelteSet(
+		const kept = readonlySet(
 			editionPlan?.files.filter((file) => file.fate === 'keep').map((file) => file.local_track_id)
 		);
 		if (!localMatch || kept.size === 0) return localMatch;
@@ -651,6 +652,10 @@ export function createAlbumPageState(
 			tracks: localMatch.tracks.filter((t) => kept.has(String(t.track_file_id)))
 		};
 	});
+	// Of an album of theirs, the songs they have.
+	const localMatchForPlayback = $derived(
+		localPlayable && { ...localPlayable, tracks: songsToPlay(localPlayable.tracks) }
+	);
 	const localTracksForPlayback = $derived(localMatchForPlayback?.tracks ?? []);
 
 	const tracksGetters = {
@@ -660,7 +665,6 @@ export function createAlbumPageState(
 		plex: () => plexTracks
 	};
 	const albumGetter = () => album;
-	const playlistRefGetter = () => playlistModalRef;
 
 	function playSourceTrack(
 		source: 'jellyfin' | 'local' | 'navidrome' | 'plex',
@@ -669,6 +673,11 @@ export function createAlbumPageState(
 		title: string
 	): void {
 		if (!album) return;
+		const pressed = localPlayable?.tracks.find(
+			(track) =>
+				track.track_number === trackPosition &&
+				normalizeDiscNumber(track.disc_number) === discNumber
+		);
 		playSourceTrackImpl(
 			source,
 			trackPosition,
@@ -676,7 +685,7 @@ export function createAlbumPageState(
 			title,
 			album,
 			jellyfinMatch,
-			localMatchForPlayback,
+			localPlayable && { ...localPlayable, tracks: songsToPlay(localPlayable.tracks, pressed) },
 			navidromeMatch,
 			plexMatch,
 			tracksInfo?.tracks ?? []
@@ -690,7 +699,8 @@ export function createAlbumPageState(
 		resolvedNavidrome: RemoteTrack | null = null,
 		resolvedPlex: RemoteTrack | null = null,
 		onShare?: () => void,
-		onFindCopies?: () => void
+		onFindCopies?: () => void,
+		placeItems?: MenuItem[]
 	): MenuItem[] {
 		if (!album) return [];
 		return getTrackContextMenuItemsImpl(
@@ -700,13 +710,14 @@ export function createAlbumPageState(
 			resolvedJellyfin,
 			resolvedNavidrome,
 			resolvedPlex,
-			playlistModalRef,
 			downloadAllowed,
 			authStore.isTrusted
 				? (fileId: string) => openRemoveFileDialog(fileId, track.title)
 				: undefined,
 			onShare,
-			onFindCopies
+			onFindCopies,
+			integrations.sound_analysis,
+			placeItems
 		);
 	}
 
@@ -718,14 +729,15 @@ export function createAlbumPageState(
 		albumCacheId: string;
 		title: string;
 	} | null>(null);
-	let removeFileError = $state<string | null>(null);
+	// Someone else has the song: an admin's next Remove takes it from everyone.
+	let removeFileForEveryone = $state(false);
 
 	// A route change must not leave the old dialog (and its stale ids) on screen.
 	$effect(() => {
 		const activeAlbumId = albumIdGetter();
 		if (removeFileTarget && removeFileTarget.albumCacheId !== activeAlbumId) {
 			removeFileTarget = null;
-			removeFileError = null;
+			removeFileForEveryone = false;
 		}
 	});
 
@@ -734,44 +746,45 @@ export function createAlbumPageState(
 		const albumCacheId = albumIdGetter();
 		const revision = localMatch?.tracks.find((t) => t.track_file_id === fileId)?.row_revision;
 		if (!albumMbid || !fileId || !albumCacheId || revision === undefined) return;
-		removeFileError = null;
+		removeFileForEveryone = false;
 		removeFileTarget = { fileId, revision, albumMbid, albumCacheId, title };
 	}
 
 	function closeRemoveFileDialog(): void {
 		if (removeTrack.isPending) return;
 		removeFileTarget = null;
-		removeFileError = null;
+		removeFileForEveryone = false;
 	}
 
-	function confirmRemoveFile(): void {
+	async function confirmRemoveFile(): Promise<void> {
 		const target = removeFileTarget;
 		if (!target || removeTrack.isPending) return;
-		removeTrack.mutate(
-			{
+		try {
+			await removeTrack.mutateAsync({
 				fileId: target.fileId,
 				expectedRevision: target.revision,
-				albumMbid: target.albumMbid
-			},
-			{
-				onSuccess: () => {
-					removeFileTarget = null;
-					removeFileError = null;
-					toastStore.show({ message: 'File removed', type: 'success' });
-				},
-				onError: (error) => {
-					if (isStaleRevision(error)) {
-						// The list refreshes; removing again reads the new revision.
-						removeFileTarget = null;
-						removeFileError = null;
-						toastStore.show({ message: error.message, type: 'error' });
-						return;
-					}
-					removeFileError = "Couldn't remove this file";
-					toastStore.show({ message: "Couldn't remove this file", type: 'error' });
-				}
+				albumMbid: target.albumMbid,
+				forEveryone: removeFileForEveryone
+			});
+			removeFileTarget = null;
+			removeFileForEveryone = false;
+			toastStore.show({ message: 'File removed', type: 'success' });
+		} catch (error) {
+			if (isStaleRevision(error)) {
+				// The list refreshes; removing again reads the new revision.
+				removeFileTarget = null;
+				removeFileForEveryone = false;
+				toastStore.fromError(error, "Couldn't remove this file");
+				return;
 			}
-		);
+			if (isOthersHaveIt(error)) {
+				removeFileForEveryone = authStore.isAdmin;
+				const message = authStore.isAdmin ? FOR_EVERYONE : error.message;
+				throw new Error(message, { cause: error });
+			}
+			toastStore.fromError(error, "Couldn't remove this file");
+			throw new Error("Couldn't remove this file", { cause: error });
+		}
 	}
 
 	const localDownloadCallback = $derived<{ callback: (() => void) | undefined }>({
@@ -784,8 +797,7 @@ export function createAlbumPageState(
 		'jellyfin',
 		albumGetter,
 		tracksGetters,
-		() => tracksInfo?.tracks ?? [],
-		playlistRefGetter
+		() => tracksInfo?.tracks ?? []
 	);
 	const localCallbacks: SourceCallbacks = buildSourceCallbacks(
 		() => localMatchForPlayback,
@@ -793,8 +805,7 @@ export function createAlbumPageState(
 		'local',
 		albumGetter,
 		tracksGetters,
-		() => tracksInfo?.tracks ?? [],
-		playlistRefGetter
+		() => tracksInfo?.tracks ?? []
 	);
 	const navidromeCallbacks: SourceCallbacks = buildSourceCallbacks(
 		() => navidromeMatch,
@@ -802,8 +813,7 @@ export function createAlbumPageState(
 		'navidrome',
 		albumGetter,
 		tracksGetters,
-		() => tracksInfo?.tracks ?? [],
-		playlistRefGetter
+		() => tracksInfo?.tracks ?? []
 	);
 	const plexCallbacks: SourceCallbacks = buildSourceCallbacks(
 		() => plexMatch,
@@ -811,8 +821,7 @@ export function createAlbumPageState(
 		'plex',
 		albumGetter,
 		tracksGetters,
-		() => tracksInfo?.tracks ?? [],
-		playlistRefGetter
+		() => tracksInfo?.tracks ?? []
 	);
 
 	return {
@@ -855,8 +864,8 @@ export function createAlbumPageState(
 		get removeFilePending() {
 			return removeTrack.isPending;
 		},
-		get removeFileError() {
-			return removeFileError;
+		get removeFileForEveryone() {
+			return removeFileForEveryone;
 		},
 		openRemoveFileDialog,
 		closeRemoveFileDialog,
@@ -875,9 +884,6 @@ export function createAlbumPageState(
 		},
 		get albumLink() {
 			return youtubeLinkQuery.data ?? null;
-		},
-		get quota() {
-			return quota;
 		},
 		get jellyfinMatch() {
 			return jellyfinMatch;
@@ -947,6 +953,9 @@ export function createAlbumPageState(
 		get isRequested() {
 			return isRequested;
 		},
+		get liveRequest() {
+			return liveRequest;
+		},
 		get editionPick() {
 			return editionPick;
 		},
@@ -1006,12 +1015,6 @@ export function createAlbumPageState(
 		},
 		get trackDownloadTasks() {
 			return trackDownloadTasks;
-		},
-		get playlistModalRef() {
-			return playlistModalRef;
-		},
-		set playlistModalRef(v) {
-			playlistModalRef = v;
 		},
 		jellyfinCallbacks,
 		localCallbacks,

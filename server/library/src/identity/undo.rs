@@ -637,7 +637,11 @@ pub fn undo(
         tx.prepare_cached(statement.text())?
             .execute(params![album_id])?;
     }
-    crate::management::automatic::queue(tx, album_id, now)?;
+    if super::declined(tx, album_id)? {
+        crate::management::automatic::drop_unstamped(tx, album_id)?;
+    } else {
+        crate::management::automatic::queue(tx, album_id, now)?;
+    }
     record_action(
         tx,
         CatalogAction {
@@ -700,19 +704,16 @@ pub fn undo_automatic(
     let Some(undo) = undo else {
         return Err(Refusal::NoAutomaticEdition.into());
     };
-    let (undo_id, post_album_revision, post_identity_revision) = (
-        undo.id,
-        undo.expected_post_album_revision,
-        undo.expected_post_identity_revision,
-    );
+    let (undo_id, post_identity_revision) = (undo.id, undo.expected_post_identity_revision);
     let album_revision: Option<i64> = tx
         .prepare_cached(sql::ALBUM_REVISION.text())?
         .query_row(params![album_id], |row| row.get(0))
         .optional()?;
     let current = album_identity_row(tx, album_id)?;
-    // Only the row the automatic seal wrote is undone here.
+    // Only the identity row the automatic seal wrote is undone here; unrelated
+    // album metadata edits bumping `local_albums.row_revision` do not invalidate
+    // the undo, while callers must still echo the current album revision.
     let fresh = album_revision == Some(asked.expected_album_revision)
-        && asked.expected_album_revision == post_album_revision
         && current.as_ref().is_some_and(|identity| {
             identity.decision_source == Some(DecisionSource::Automatic)
                 && identity.row_revision == Some(asked.expected_identity_revision)
@@ -763,9 +764,10 @@ pub fn undo_automatic(
             tx.prepare_cached(sql::MARK_UNMATCHED_KEEPING_CANDIDATES.text())?
                 .execute(params![
                     album_id,
-                    "AUTOMATIC_EDITION_UNDONE",
+                    super::AUTOMATIC_EDITION_UNDONE,
                     crate::clock::ms(now)
                 ])?;
+            crate::management::automatic::drop_unstamped(tx, album_id)?;
         }
     }
     for track_id in indexed_track_ids(tx, album_id)? {
@@ -806,7 +808,7 @@ pub fn undo_automatic(
                 "review_id": review_id,
                 "undo_snapshot_id": undo_id,
             }),
-            reason: "AUTOMATIC_EDITION_UNDONE",
+            reason: super::AUTOMATIC_EDITION_UNDONE,
         },
         now,
     )?;
@@ -826,7 +828,10 @@ pub fn undo_automatic(
 
 #[cfg(test)]
 mod tests {
-    use super::ExclusionRow;
+    use droppedneedle_kernel::db::{Db, DbError, Lane};
+    use droppedneedle_kernel::test_support::{ScratchDir, template};
+
+    use super::{ExclusionRow, undo};
 
     /// An undo kept before times were whole milliseconds still matches the
     /// row the upgrade rounded, so undoing it lifts the "leave unmanaged".
@@ -840,5 +845,51 @@ mod tests {
         };
         assert_eq!(row(1_760_000_000.123_456), row(1_760_000_000.123));
         assert_ne!(row(1_760_000_000.123), row(1_760_000_000.124));
+    }
+
+    /// Undoing an edition choice back to a prior decline drops any unstamped
+    /// automatic-management queue row instead of re-queuing the declined album,
+    /// and `stamp_retag_followed` returns `false` on a declined album.
+    #[test]
+    fn undo_back_to_declined_drops_unstamped_management_queue() {
+        let dir = ScratchDir::new("undo-back-to-declined").unwrap();
+        let path = dir.path().join("app.db");
+        template::copy_to(&path).unwrap();
+        let db = Db::open_for_tests(&path).unwrap();
+
+        db.write_blocking(Lane::Background, "test.undo-declined", |tx| {
+            tx.execute_batch(
+                "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+                 album_artist_id, grouping_source, created_at, updated_at) VALUES \
+                 ('alb', 'r', 'alb', 'T', 't', '00000000-0000-4000-8000-000000000002', \
+                  'automatic', 1, 1); \
+                 INSERT INTO local_album_external_identities (local_album_id, provider, \
+                 release_group_mbid, release_mbid, decision_source, selected_at, row_revision) \
+                 VALUES ('alb', 'musicbrainz', 'rg-1', 'rel-1', 'manual', 1, 2); \
+                 INSERT INTO library_edition_choice_undo (id, local_album_id, action_id, \
+                 prior_identity_json, prior_tracks_json, prior_match_state_json, \
+                 expected_identity_revision, created_at) VALUES \
+                 ('undo-1', 'alb', 'act-1', NULL, '[]', \
+                  '{\"state\":\"unmatched\",\"reason_code\":\"DETACHED_BY_PERSON\",\"release_mbid\":null,\"candidates_json\":\"[]\",\"updated_at\":1.0}', \
+                  2, 1); \
+                 INSERT INTO library_management_automatic_queue \
+                 (local_album_id, queued_at, not_before_at) VALUES ('alb', 1, 1);",
+            )?;
+
+            undo(tx, "alb", "admin", 5.0).unwrap();
+
+            let queued: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM library_management_automatic_queue \
+                 WHERE local_album_id = 'alb'",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(queued, 0, "undo back to decline must drop unstamped queue row");
+
+            let stamped = crate::management::automatic::stamp_retag_followed(tx, "alb", 6.0)?;
+            assert!(!stamped, "stamp_retag_followed must return false on declined album");
+            Ok::<_, DbError>(())
+        })
+        .unwrap();
     }
 }

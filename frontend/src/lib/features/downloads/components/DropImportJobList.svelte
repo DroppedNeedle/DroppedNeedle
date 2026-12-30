@@ -4,18 +4,21 @@
 		CircleAlert,
 		CircleQuestionMark,
 		LoaderCircle,
-		SkipForward
+		SkipForward,
+		Upload
 	} from 'lucide-svelte';
 	import { untrack } from 'svelte';
-	import { SvelteMap } from 'svelte/reactivity';
+	import { readonlyMap } from '$lib/utils/collections';
 	import HeldEntryCard from '$lib/features/downloads/components/HeldEntryCard.svelte';
-	import { getHeldEntriesQuery } from '$lib/features/downloads/queries/HeldQueries.svelte';
+	import { getHeldEntriesInfiniteQuery } from '$lib/features/downloads/queries/HeldQueries.svelte';
 	import { getDropImportJobsQuery } from '$lib/features/downloads/queries/import.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { formatLastUpdated } from '$lib/utils/formatting';
 	import type { DropImportItemStatus } from '$lib/features/downloads/queries/import.svelte';
 	import type { HeldEntry } from '$lib/features/downloads/queries/types';
 	import Card from '$lib/ui/Card.svelte';
+	import EmptyState from '$lib/ui/EmptyState.svelte';
+	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 
 	interface Props {
@@ -35,25 +38,35 @@
 			job.items.filter((item) => item.status === 'needs_review').map((item) => item.id)
 		)
 	);
-	const heldQuery = getHeldEntriesQuery(
-		() => ({ all: showAll && authStore.isAdmin }),
+	const heldQuery = getHeldEntriesInfiniteQuery(
+		() => ({ all: showAll && authStore.isAdmin, limit: 200 }),
 		() => authStore.isTrusted && reviewIds.length > 0
 	);
 	const entryByItem = $derived.by(() => {
-		const byItem = new SvelteMap<number, HeldEntry>();
-		for (const entry of heldQuery.data?.entries ?? []) {
-			if (entry.drop_item_id != null) byItem.set(entry.drop_item_id, entry);
+		const byItem = readonlyMap<number, HeldEntry>();
+		for (const page of heldQuery.data?.pages ?? []) {
+			for (const entry of page.items) {
+				if (entry.drop_item_id != null) byItem.set(entry.drop_item_id, entry);
+			}
 		}
 		return byItem;
 	});
-	// An item that has just gone into review made a new entry: fetch the list again,
-	// once for each new set of items in review.
+	// An item that has just gone into review made a new entry: walk any extra
+	// held pages first, then refetch once for each new set of items in review.
 	let fetchedFor = '';
 	$effect(() => {
 		const key = reviewIds.join(',');
 		const missing = reviewIds.some((id) => !entryByItem.has(id));
+		const hasNext = heldQuery.hasNextPage;
+		const fetchingNext = heldQuery.isFetchingNextPage;
+		const ready = heldQuery.isSuccess;
 		untrack(() => {
-			if (!missing || key === fetchedFor || !heldQuery.isSuccess) return;
+			if (!missing || !ready) return;
+			if (hasNext) {
+				if (!fetchingNext) void heldQuery.fetchNextPage();
+				return;
+			}
+			if (key === fetchedFor) return;
 			fetchedFor = key;
 			void heldQuery.refetch();
 		});
@@ -70,28 +83,35 @@
 	};
 </script>
 
-{#if jobsQuery.isLoading}
-	<div class="space-y-3">
-		<div class="skeleton h-16 w-full rounded-2xl"></div>
-		<div class="skeleton h-16 w-full rounded-2xl"></div>
-	</div>
-{:else if jobs.length === 0}
-	<p class="dl-import-empty">Nothing imported yet. Drop a purchase above to get started.</p>
-{:else}
+<QueryBoundary query={jobsQuery} what="your imports" isEmpty={() => jobs.length === 0}>
+	{#snippet loading()}
+		<div class="space-y-3">
+			<div class="skeleton h-16 w-full rounded-box"></div>
+			<div class="skeleton h-16 w-full rounded-box"></div>
+		</div>
+	{/snippet}
+	{#snippet empty()}
+		<EmptyState
+			icon={Upload}
+			title="Nothing imported yet"
+			description="Drop a purchase above to get started."
+		/>
+	{/snippet}
 	<div class="space-y-3">
 		{#each jobs as job (job.id)}
-			<Card variant="bordered" padding="md">
-				<div>
+			<Card variant="bordered" padding="none">
+				<div class="px-4 py-3.5 sm:px-5">
 					<div class="flex flex-wrap items-center justify-between gap-2">
 						<div class="min-w-0">
-							<p class="truncate text-lg font-bold" title={job.upload_name}>
+							<p class="truncate text-base font-semibold sm:text-lg" title={job.upload_name}>
 								{job.upload_name}
 							</p>
-							<p class="font-mono text-xs tracking-wide text-muted uppercase">
-								{formatLastUpdated(new Date(job.created_at * 1000))}
-								{#if showAll && job.user_id !== authStore.user?.id}
-									· by {job.user_name}
-								{/if}
+							<p class="font-mono text-xs tracking-wide text-muted uppercase tabular-nums">
+								{formatLastUpdated(
+									new Date(job.created_at * 1000)
+								)}{#if showAll && job.user_id !== authStore.user?.id}<span aria-hidden="true">
+										&nbsp;·&nbsp;
+									</span>by {job.user_name}{/if}
 							</p>
 						</div>
 						{#if job.status === 'processing'}
@@ -107,85 +127,72 @@
 
 					{#if job.error}
 						<!-- a completed job carries notes here (a skipped corrupt archive),
-					     a failed one carries the reason - only the latter is an error -->
+						     a failed one carries the reason - only the latter is an error -->
 						<p class="mt-2 text-xs {job.status === 'failed' ? 'text-error' : 'text-warning'}">
 							{job.error}
 						</p>
 					{/if}
-
-					{#if job.items.length}
-						<ul class="mt-3 space-y-2">
-							{#each job.items as item (item.id)}
-								{@const badge = badges[item.status]}
-								{@const entry =
-									item.status === 'needs_review' ? entryByItem.get(item.id) : undefined}
-								<li class="rounded-field border border-line bg-base-100 px-3 py-2.5">
-									<div class="min-w-0">
-										<div class="flex min-w-0 items-center gap-2">
-											{#if item.status === 'imported'}
-												<CircleCheckBig class="h-4 w-4 shrink-0 text-success" aria-hidden="true" />
-											{:else if item.status === 'needs_review'}
-												<CircleQuestionMark
-													class="h-4 w-4 shrink-0 text-warning"
-													aria-hidden="true"
-												/>
-											{:else if item.status === 'failed'}
-												<CircleAlert class="h-4 w-4 shrink-0 text-error" aria-hidden="true" />
-											{:else if item.status === 'skipped' || item.status === 'discarded'}
-												<SkipForward class="h-4 w-4 shrink-0 text-muted" aria-hidden="true" />
-											{:else}
-												<LoaderCircle
-													class="h-4 w-4 shrink-0 animate-spin motion-keep text-info"
-													aria-hidden="true"
-												/>
-											{/if}
-											<p class="grow-0 truncate text-sm font-medium">
-												{#if item.album_title}
-													{item.artist_name ? `${item.artist_name} - ` : ''}{item.album_title}
-												{:else}
-													{item.folder_name}
-												{/if}
-											</p>
-											<StatusChip tone={badge.tone} size="xs">{badge.label}</StatusChip>
-										</div>
-										{#if item.detail && !entry}
-											<p class="mt-0.5 truncate text-xs text-muted" title={item.detail}>
-												{item.detail}
-											</p>
-										{/if}
-										{#if item.reason_action && item.status !== 'imported' && !entry}
-											<p
-												class="mt-0.5 truncate text-xs text-muted"
-												data-testid="drop-import-reason-action"
-												title={item.reason_action}
-											>
-												{item.reason_action}
-											</p>
-										{/if}
-									</div>
-									{#if entry}
-										<div class="mt-2">
-											<HeldEntryCard {entry} name={item.folder_name} compact />
-										</div>
-									{/if}
-								</li>
-							{/each}
-						</ul>
-					{/if}
 				</div>
+
+				{#if job.items.length}
+					<ul class="divide-y divide-line border-t border-line">
+						{#each job.items as item (item.id)}
+							{@const badge = badges[item.status]}
+							{@const entry = item.status === 'needs_review' ? entryByItem.get(item.id) : undefined}
+							<li class="px-4 py-3 sm:px-5">
+								<div class="min-w-0">
+									<div class="flex min-w-0 items-center gap-2">
+										{#if item.status === 'imported'}
+											<CircleCheckBig class="h-4 w-4 shrink-0 text-success" aria-hidden="true" />
+										{:else if item.status === 'needs_review'}
+											<CircleQuestionMark
+												class="h-4 w-4 shrink-0 text-warning"
+												aria-hidden="true"
+											/>
+										{:else if item.status === 'failed'}
+											<CircleAlert class="h-4 w-4 shrink-0 text-error" aria-hidden="true" />
+										{:else if item.status === 'skipped' || item.status === 'discarded'}
+											<SkipForward class="h-4 w-4 shrink-0 text-muted" aria-hidden="true" />
+										{:else}
+											<LoaderCircle
+												class="h-4 w-4 shrink-0 animate-spin motion-keep text-info"
+												aria-hidden="true"
+											/>
+										{/if}
+										<p class="grow-0 truncate text-sm font-medium">
+											{#if item.album_title}
+												{item.artist_name ? `${item.artist_name} - ` : ''}{item.album_title}
+											{:else}
+												{item.folder_name}
+											{/if}
+										</p>
+										<StatusChip tone={badge.tone} size="xs">{badge.label}</StatusChip>
+									</div>
+									{#if item.detail && !entry}
+										<p class="mt-0.5 truncate text-xs text-muted" title={item.detail}>
+											{item.detail}
+										</p>
+									{/if}
+									{#if item.reason_action && item.status !== 'imported' && !entry}
+										<p
+											class="mt-0.5 truncate text-xs text-muted"
+											data-testid="drop-import-reason-action"
+											title={item.reason_action}
+										>
+											{item.reason_action}
+										</p>
+									{/if}
+								</div>
+								{#if entry}
+									<div class="mt-2.5">
+										<HeldEntryCard {entry} name={item.folder_name} compact embedded />
+									</div>
+								{/if}
+							</li>
+						{/each}
+					</ul>
+				{/if}
 			</Card>
 		{/each}
 	</div>
-{/if}
-
-<style>
-	.dl-import-empty {
-		padding-block: 2rem;
-		font-family: var(--font-mono);
-		font-size: 0.875rem;
-		letter-spacing: 0.08em;
-		text-align: center;
-		text-transform: uppercase;
-		color: var(--dn-muted);
-	}
-</style>
+</QueryBoundary>

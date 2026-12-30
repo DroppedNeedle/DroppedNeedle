@@ -216,7 +216,7 @@ async fn journey_settings_admin_crud_ssrf_and_live_tests() {
     assert_eq!(saved["settings"]["ntfy_token"], "********");
     assert_eq!(saved["paused_user_ntfy_count"], 0);
 
-    // 4b. Probing a different/unsaved ntfy host with SECRET_MASK must NOT leak stored ntfy_token.
+    // 4b. Probing a different/unsaved ntfy host with SECRET_MASK must fail closed 400 and never dial it.
     let (st, probe_other) = app
         .call(
             "POST",
@@ -230,12 +230,13 @@ async fn journey_settings_admin_crud_ssrf_and_live_tests() {
             })),
         )
         .await;
-    assert_eq!(st, StatusCode::OK, "{probe_other}");
-    assert_eq!(probe_other["ok"], true, "{probe_other}");
-    let other_posts = mock2.take_posts();
-    assert_eq!(other_posts.len(), 1);
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{probe_other}");
+    assert_eq!(
+        probe_other["error"]["details"]["field"], "ntfy_token",
+        "{probe_other}"
+    );
     assert!(
-        !other_posts[0].headers.contains_key("authorization"),
+        mock2.take_posts().is_empty(),
         "stored ntfy_token must never be sent to an unsaved different host"
     );
 
@@ -477,7 +478,8 @@ async fn journey_settings_admin_crud_ssrf_and_live_tests() {
         .await
         .unwrap();
 
-    let (st, switched) = app
+    // Switching host with masked token fails closed 400 without pausing Alice or sweeping outbox.
+    let (st, refused) = app
         .call(
             "PUT",
             "/api/v3/settings/notifications",
@@ -487,6 +489,31 @@ async fn journey_settings_admin_crud_ssrf_and_live_tests() {
                 "ntfy_server": format!("http://127.0.0.1:{port2}"),
                 "ntfy_allow_lan": true,
                 "ntfy_token": "********",
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(
+        refused["error"]["details"]["field"], "ntfy_token",
+        "{refused}"
+    );
+    let (st, alice_untouched) = app
+        .call("GET", "/api/v3/me/notifications", &alice_h, None)
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(alice_untouched["ntfy"]["enabled"], true);
+
+    // Explicitly clearing the token allows switching host, pauses user ntfy, and sweeps outbox.
+    let (st, switched) = app
+        .call(
+            "PUT",
+            "/api/v3/settings/notifications",
+            &admin_h,
+            Some(json!({
+                "enabled": true,
+                "ntfy_server": format!("http://127.0.0.1:{port2}"),
+                "ntfy_allow_lan": true,
+                "ntfy_token": "",
             })),
         )
         .await;
@@ -1368,6 +1395,7 @@ async fn journey_acquire_transactional_event_hooks() {
                     auto_download_artist: false,
                     reviewed_by_name: None,
                     reviewed_at: None,
+                    scheduled_for: None,
                 },
                 None,
             )],
@@ -1492,6 +1520,37 @@ async fn journey_acquire_transactional_event_hooks() {
         approval_before_held + 1
     );
 
+    // A single song asked for alerts once, and asking for it again does not.
+    app.seed(
+        "INSERT INTO local_albums \
+         (id, root_id, grouping_key, title, title_folded, album_artist_id, grouping_source, created_at, updated_at) \
+         VALUES ('alb-carol-3', 'r', 'gk-carol-3', 'Premiers', 'premiers', '00000000-0000-4000-8000-000000000002', 'automatic', 1, 1); \
+         INSERT INTO local_tracks \
+         (id, local_album_id, root_id, file_path, relative_path, path_hash, file_size_bytes, file_mtime_ns, \
+          stat_revision, title, title_folded, album_title, album_title_folded, file_format, ingest_source, \
+          imported_at, membership_source, availability) \
+         VALUES ('trk-carol-3', 'alb-carol-3', 'r', '/m/c3.flac', 'c3.flac', 'hc3', 1, 1, 's', 'T3', 't3', 'Premiers', 'premiers', 'flac', 'scan', 1, 'automatic', 'indexed');",
+    )
+    .await;
+    let approval_before_song = count_outbox(&admin_target_id, "approval_waiting");
+    for _ in 0..2 {
+        let (st, res) = app
+            .call(
+                "POST",
+                "/api/v3/me/library/tracks",
+                &carol_h,
+                Some(json!({ "track_ids": ["trk-carol-3"] })),
+            )
+            .await;
+        assert_eq!(st, StatusCode::OK, "{res}");
+        assert_eq!(res["tracks"][0]["place"], "waiting", "{res}");
+        assert_eq!(
+            count_outbox(&admin_target_id, "approval_waiting"),
+            approval_before_song + 1
+        );
+    }
+    let approval_before_held = count_outbox(&admin_target_id, "approval_waiting") - 1;
+
     // holdings::land via on_task_settled for restricted user carol:
     // Partial -> Completed lands 'alb-carol-2' as 'asked', suppresses request_ready, emits approval_waiting.
     app.seed_with(
@@ -1598,4 +1657,535 @@ async fn journey_acquire_transactional_event_hooks() {
 
     handle.abort();
     app.stop().await;
+}
+
+#[tokio::test]
+async fn ntfy_and_webhook_refuse_masked_secret_on_origin_change() {
+    let (port1, mock1, h1) = start_mock_receiver().await;
+    let (port2, mock2, h2) = start_mock_receiver().await;
+    let app = TestApp::start_configured("notify-origin-guard", |c| c.with_test_hooks()).await;
+    let admin = app.login_admin().await;
+    let admin_h = [("authorization", admin.as_str())];
+    let alice = app.login_user("alice").await;
+    let alice_h = [("authorization", alice.authorization.as_str())];
+
+    let ntfy_secret = "tok-ntfy-origin-secret";
+    let (st, saved) = app
+        .call(
+            "PUT",
+            "/api/v3/settings/notifications",
+            &admin_h,
+            Some(json!({
+                "enabled": true,
+                "ntfy_server": format!("http://127.0.0.1:{port1}"),
+                "ntfy_allow_lan": true,
+                "ntfy_token": ntfy_secret,
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{saved}");
+
+    // Configure Alice's ntfy target and enqueue an outbox row.
+    let (st, view) = app
+        .call(
+            "PUT",
+            "/api/v3/me/notifications/targets/ntfy",
+            &alice_h,
+            Some(json!({ "ntfy_topic": "alice-origin-topic" })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{view}");
+    let sink = app.state().notifications.sink();
+    let uid = alice.user_id.clone();
+    app.state()
+        .library
+        .db
+        .write(Lane::Foreground, "test.enqueue_origin_guard", move |tx| {
+            sink.record(
+                tx,
+                NotificationEvent {
+                    kind: NotificationEventKind::RequestReady,
+                    audience: NotificationAudience::Users(vec![uid]),
+                    dedupe_key: "origin-guard-row".to_owned(),
+                    payload: NotificationPayload {
+                        artist: Some("Sun Ra".to_owned()),
+                        title: Some("Lanquidity".to_owned()),
+                        ..Default::default()
+                    },
+                },
+            )
+        })
+        .await
+        .unwrap();
+
+    // Cross-origin ntfy probe with mask (and padded mask) must fail closed 400 with 0 hits on port2.
+    for masked in ["********", "  ********  "] {
+        let (st, err) = app
+            .call(
+                "POST",
+                "/api/v3/settings/notifications/test",
+                &admin_h,
+                Some(json!({
+                    "ntfy_server": format!("http://127.0.0.1:{port2}"),
+                    "ntfy_allow_lan": true,
+                    "ntfy_token": masked,
+                    "topic": "probe-topic",
+                })),
+            )
+            .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{err}");
+        assert_eq!(err["error"]["details"]["field"], "ntfy_token", "{err}");
+        assert!(!err.to_string().contains(ntfy_secret));
+        assert!(!err.to_string().contains(&port2.to_string()));
+    }
+    assert!(
+        mock2.take_posts().is_empty(),
+        "attacker ntfy host must receive zero HTTP requests"
+    );
+
+    // Cross-origin ntfy save with mask must fail closed 400 and NEVER pause Alice's target or sweep outbox.
+    let (st, err) = app
+        .call(
+            "PUT",
+            "/api/v3/settings/notifications",
+            &admin_h,
+            Some(json!({
+                "enabled": true,
+                "ntfy_server": format!("http://127.0.0.1:{port2}"),
+                "ntfy_allow_lan": true,
+                "ntfy_token": "********",
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{err}");
+    assert_eq!(err["error"]["details"]["field"], "ntfy_token", "{err}");
+    let (st, alice_view) = app
+        .call("GET", "/api/v3/me/notifications", &alice_h, None)
+        .await;
+    assert_eq!(st, StatusCode::OK, "{alice_view}");
+    assert_eq!(
+        alice_view["ntfy"]["enabled"], true,
+        "rejected 400 save must not pause user ntfy targets"
+    );
+    let outbox_rows: i64 = app
+        .db()
+        .query_row("SELECT COUNT(*) FROM app_notification_outbox", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(
+        outbox_rows, 1,
+        "rejected 400 save must not sweep pending ntfy outbox"
+    );
+
+    // Same-origin ntfy probe with mask succeeds and sends the stored Bearer token.
+    app.state().auth.limits.reset();
+    let (st, ok_probe) = app
+        .call(
+            "POST",
+            "/api/v3/settings/notifications/test",
+            &admin_h,
+            Some(json!({
+                "ntfy_server": format!("http://127.0.0.1:{port1}/"),
+                "ntfy_allow_lan": true,
+                "ntfy_token": "********",
+                "topic": "same-origin",
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{ok_probe}");
+    assert_eq!(ok_probe["ok"], true, "{ok_probe}");
+    let posts = mock1.take_posts();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(
+        posts[0].headers.get(header::AUTHORIZATION).unwrap(),
+        &format!("Bearer {ntfy_secret}")
+    );
+
+    // Admin webhook: cross-origin URL update with masked signing secret must fail closed 400.
+    let hook_secret = "hmac-origin-secret-1";
+    let (st, created) = app
+        .call(
+            "POST",
+            "/api/v3/admin/notifications",
+            &admin_h,
+            Some(json!({
+                "name": "Signed Hook",
+                "kind": "webhook",
+                "url": format!("http://127.0.0.1:{port1}/ops"),
+                "secret": hook_secret,
+                "allow_lan": true,
+                "enabled": true,
+                "events": { "approval_waiting": true, "import_held": false, "album_upgraded": false }
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{created}");
+    let hook_id = created["id"].as_str().unwrap().to_owned();
+
+    let (st, err) = app
+        .call(
+            "PUT",
+            &format!("/api/v3/admin/notifications/{hook_id}"),
+            &admin_h,
+            Some(json!({
+                "name": "Signed Hook",
+                "kind": "webhook",
+                "url": format!("http://127.0.0.1:{port2}/steal"),
+                "secret": "********",
+                "allow_lan": true,
+                "enabled": true,
+                "events": { "approval_waiting": true, "import_held": false, "album_upgraded": false }
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{err}");
+    assert_eq!(err["error"]["details"]["field"], "secret", "{err}");
+    assert!(!err.to_string().contains(hook_secret));
+    assert!(!err.to_string().contains(&port2.to_string()));
+
+    // Same-origin webhook path update with masked secret succeeds and preserves HMAC signing.
+    let (st, updated) = app
+        .call(
+            "PUT",
+            &format!("/api/v3/admin/notifications/{hook_id}"),
+            &admin_h,
+            Some(json!({
+                "name": "Signed Hook",
+                "kind": "webhook",
+                "url": format!("http://127.0.0.1:{port1}/ops-v2"),
+                "secret": "********",
+                "allow_lan": true,
+                "enabled": true,
+                "events": { "approval_waiting": true, "import_held": false, "album_upgraded": false }
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{updated}");
+    assert_eq!(updated["has_secret"], true);
+
+    let (st, test_hook) = app
+        .call(
+            "POST",
+            &format!("/api/v3/admin/notifications/test/{hook_id}"),
+            &admin_h,
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{test_hook}");
+    assert_eq!(test_hook["ok"], true, "{test_hook}");
+    let hook_posts = mock1.take_posts();
+    assert_eq!(hook_posts.len(), 1);
+    assert_eq!(hook_posts[0].path, "/ops-v2");
+    assert!(
+        hook_posts[0]
+            .headers
+            .contains_key("x-droppedneedle-signature")
+    );
+
+    // Cross-origin webhook update clearing the secret succeeds.
+    let (st, moved) = app
+        .call(
+            "PUT",
+            &format!("/api/v3/admin/notifications/{hook_id}"),
+            &admin_h,
+            Some(json!({
+                "name": "Signed Hook",
+                "kind": "webhook",
+                "url": format!("http://127.0.0.1:{port2}/moved"),
+                "secret": "",
+                "allow_lan": true,
+                "enabled": true,
+                "events": { "approval_waiting": true, "import_held": false, "album_upgraded": false }
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{moved}");
+    assert_eq!(moved["has_secret"], false);
+
+    h1.abort();
+    h2.abort();
+    app.stop().await;
+}
+
+/// Verifies notification store error hygiene:
+/// 1. Non-busy DB failure in commit_delivered after HTTP 200 fails with
+///    DELIVERY_COMMIT_FAILED and never re-POSTs duplicate webhooks.
+/// 2. record_failure errors on 404/401 propagate instead of silently dropping
+///    strikes/auto-pause while marking the job TARGET_REFUSED.
+/// 3. jobs.cancel errors during target deletion roll back the transaction so
+///    the target is not deleted while leaving an orphaned live job.
+#[tokio::test]
+async fn deliver_preserves_busy_record_failure_and_avoids_non_busy_spin() {
+    let (port, mock, handle) = start_mock_receiver().await;
+    let app = TestApp::start_configured("notify-hygiene", |c| c.with_test_hooks()).await;
+    let admin = app.login_admin().await;
+    let admin_h = [("authorization", admin.as_str())];
+
+    let (st, _) = app
+        .call(
+            "PUT",
+            "/api/v3/settings/notifications",
+            &admin_h,
+            Some(json!({
+                "enabled": true,
+                "ntfy_server": format!("http://127.0.0.1:{port}"),
+                "ntfy_allow_lan": true,
+                "ntfy_token": "",
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Helper to create an admin webhook target.
+    let create_hook = |name: &'static str, path: &'static str| {
+        let app = &app;
+        async move {
+            let (st, body) = app
+                .call(
+                    "POST",
+                    "/api/v3/admin/notifications",
+                    &admin_h,
+                    Some(json!({
+                        "name": name,
+                        "kind": "webhook",
+                        "url": format!("http://127.0.0.1:{port}{path}"),
+                        "allow_lan": true,
+                        "enabled": true,
+                        "events": {
+                            "approval_waiting": true,
+                            "import_held": false,
+                            "album_upgraded": false
+                        }
+                    })),
+                )
+                .await;
+            assert_eq!(st, StatusCode::CREATED, "{body}");
+            body["id"].as_str().unwrap().to_owned()
+        }
+    };
+
+    let kit = app.state().jobs.scripted().unwrap();
+    let queue = app.state().jobs.queue().clone();
+    let exec_sql = |sql: &'static str| {
+        let db = app.state().library.db.clone();
+        async move {
+            db.write(Lane::Foreground, "test.ddl", move |tx| {
+                tx.execute_batch(sql)?;
+                Ok::<_, DbError>(())
+            })
+            .await
+            .unwrap();
+        }
+    };
+
+    // Case 1: Non-busy error during commit_delivered after HTTP 200 halts retries
+    // with DELIVERY_COMMIT_FAILED and sends only 1 HTTP POST.
+    let commit_id = create_hook("Commit Fail Hook", "/commit-fail").await;
+    exec_sql(
+        "CREATE TRIGGER test_fail_commit_delivered \
+         BEFORE UPDATE OF last_sent_at ON app_notification_targets \
+         WHEN NEW.id = (SELECT id FROM app_notification_targets WHERE name = 'Commit Fail Hook') \
+         BEGIN SELECT RAISE(ABORT, 'simulated commit failure'); END;",
+    )
+    .await;
+
+    mock.set_response(StatusCode::OK, "application/json", None);
+    let sink = app.state().notifications.sink();
+    app.state()
+        .library
+        .db
+        .write(Lane::Foreground, "test.commit_fail", move |tx| {
+            sink.record(
+                tx,
+                NotificationEvent {
+                    kind: NotificationEventKind::ApprovalWaiting,
+                    audience: NotificationAudience::Admins,
+                    dedupe_key: "commit-fail-1".to_owned(),
+                    payload: NotificationPayload::default(),
+                },
+            )
+        })
+        .await
+        .unwrap();
+
+    kit.clock().set(kit.clock().now_ms() + 3_000);
+    queue.wake();
+
+    app.until(
+        "commit failure halts job with DELIVERY_COMMIT_FAILED",
+        || async {
+            let status = queue
+                .latest(NOTIFY_DELIVER_KIND, &commit_id)
+                .await
+                .ok()
+                .flatten()?;
+            (status.state == JobState::Failed).then_some(status)
+        },
+    )
+    .await;
+    let failed_job = queue
+        .latest(NOTIFY_DELIVER_KIND, &commit_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        failed_job.last_error.as_deref(),
+        Some("DELIVERY_COMMIT_FAILED")
+    );
+    assert_eq!(
+        mock.take_posts().len(),
+        1,
+        "non-busy commit error after HTTP 200 must never re-POST duplicate webhooks"
+    );
+    exec_sql("DROP TRIGGER test_fail_commit_delivered;").await;
+    let (st, _) = app
+        .call(
+            "DELETE",
+            &format!("/api/v3/admin/notifications/{commit_id}"),
+            &admin_h,
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+
+    // Case 2: record_failure error on HTTP 404 must not be swallowed into
+    // TARGET_REFUSED while leaving the target enabled.
+    let fail_rec_id = create_hook("Record Fail Hook", "/record-fail").await;
+    exec_sql(
+        "CREATE TRIGGER test_fail_record_failure \
+         BEFORE UPDATE OF consecutive_failures ON app_notification_targets \
+         WHEN NEW.id = (SELECT id FROM app_notification_targets WHERE name = 'Record Fail Hook') \
+         BEGIN SELECT RAISE(ABORT, 'simulated record_failure error'); END;",
+    )
+    .await;
+
+    mock.set_response(StatusCode::NOT_FOUND, "text/plain", None);
+    let sink = app.state().notifications.sink();
+    app.state()
+        .library
+        .db
+        .write(Lane::Foreground, "test.record_fail", move |tx| {
+            sink.record(
+                tx,
+                NotificationEvent {
+                    kind: NotificationEventKind::ApprovalWaiting,
+                    audience: NotificationAudience::Admins,
+                    dedupe_key: "record-fail-1".to_owned(),
+                    payload: NotificationPayload::default(),
+                },
+            )
+        })
+        .await
+        .unwrap();
+
+    kit.clock().set(kit.clock().now_ms() + 3_000);
+    queue.wake();
+
+    app.until(
+        "record_failure error surfaces as STORE_ERROR retry",
+        || async {
+            let status = queue
+                .latest(NOTIFY_DELIVER_KIND, &fail_rec_id)
+                .await
+                .ok()
+                .flatten()?;
+            (status.attempts >= 1 && status.last_error.is_some()).then_some(status)
+        },
+    )
+    .await;
+    let after_err = queue
+        .latest(NOTIFY_DELIVER_KIND, &fail_rec_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        after_err.state,
+        JobState::Queued,
+        "propagated record_failure error must retry rather than silently finishing as TARGET_REFUSED: {after_err:?}"
+    );
+    assert_eq!(
+        after_err.last_error.as_deref(),
+        Some("STORE_ERROR"),
+        "non-busy record_failure error must spend bounded retry attempt: {after_err:?}"
+    );
+    exec_sql("DROP TRIGGER test_fail_record_failure;").await;
+
+    // Case 3: jobs.cancel failure during delete_admin_target must roll back
+    // the transaction rather than deleting the target with a live orphaned job.
+    exec_sql(
+        "CREATE TRIGGER test_fail_job_cancel \
+         BEFORE DELETE ON durable_jobs \
+         BEGIN SELECT RAISE(ABORT, 'simulated cancel failure'); END;",
+    )
+    .await;
+    let (st, _) = app
+        .call(
+            "DELETE",
+            &format!("/api/v3/admin/notifications/{fail_rec_id}"),
+            &admin_h,
+            None,
+        )
+        .await;
+    assert_eq!(
+        st,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "jobs.cancel error must fail target deletion instead of being ignored"
+    );
+    let still_present: i64 = app
+        .db()
+        .query_row(
+            "SELECT COUNT(*) FROM app_notification_targets WHERE id = ?1",
+            [&fail_rec_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        still_present, 1,
+        "failed jobs.cancel must roll back target deletion"
+    );
+    exec_sql("DROP TRIGGER test_fail_job_cancel;").await;
+
+    handle.abort();
+    app.stop().await;
+}
+
+/// `ImportHeld` notifications surface the forensic hold reason and detail
+/// across ntfy, Discord, and generic webhook payloads.
+#[test]
+fn import_held_notification_includes_forensic_reason_and_detail() {
+    use droppedneedle::notifications::format::{
+        DecodedOutboxItem, format_discord, format_ntfy, format_webhook,
+    };
+
+    let item = DecodedOutboxItem {
+        kind: NotificationEventKind::ImportHeld,
+        payload: NotificationPayload {
+            artist: Some("Test Artist".to_owned()),
+            title: Some("Forensics Album".to_owned()),
+            reason: Some("suspect_transcode".to_owned()),
+            detail: Some("cutoff around 16.0 kHz (88% confidence)".to_owned()),
+            ..Default::default()
+        },
+    };
+    let ntfy = format_ntfy(std::slice::from_ref(&item));
+    assert!(
+        ntfy.body.contains("suspect lossy transcode") && ntfy.body.contains("16.0 kHz"),
+        "ntfy body must include forensic reason and detail: {}",
+        ntfy.body
+    );
+
+    let discord = format_discord(std::slice::from_ref(&item));
+    assert!(
+        discord.content.contains("suspect lossy transcode") && discord.content.contains("16.0 kHz"),
+        "discord content must include forensic reason and detail: {}",
+        discord.content
+    );
+
+    let webhook = format_webhook(&[item], 1_700_000_000);
+    let summary = webhook["summary"].as_str().unwrap_or_default();
+    assert!(
+        summary.contains("suspect lossy transcode") && summary.contains("16.0 kHz"),
+        "webhook summary must include forensic reason and detail: {summary}"
+    );
 }

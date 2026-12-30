@@ -1,7 +1,7 @@
 <!--
-	The deck's title plate: the room's name and the library's counts. It lies
-	across the top, and stands beside the platter with a badge and a model
-	line where the deck has the width.
+	The deck's title plate: the room's name and the library's counts.
+	It lies across the top, and stands beside the platter with a badge and a
+	model line where the deck has the width.
 -->
 <script lang="ts">
 	import { Headphones } from 'lucide-svelte';

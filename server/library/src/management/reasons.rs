@@ -582,6 +582,44 @@ pub fn undo_block(block: &UndoBlock) -> ItemReason {
     }
 }
 
+/// Post-write verification found an unexpected change outside the planned tags,
+/// so the file was left untouched.
+pub fn tag_verify_mismatch(path: Option<&str>) -> ItemReason {
+    let path = path.filter(|p| is_safe_relative_display(p));
+    let message = match path {
+        Some(p) => format!(
+            "The file {p} was left untouched because post-write verification detected an unexpected change outside the planned tags."
+        ),
+        None => "The file was left untouched because post-write verification detected an unexpected change outside the planned tags.".to_owned(),
+    };
+    ItemReason::new(
+        "TAG_VERIFY_MISMATCH",
+        message,
+        "Check the server log for verification details, or turn off tag writing for this run.",
+    )
+}
+
+/// Map a failed [`crate::publish::session::Publishing::publish_sandbox`] call
+/// onto a scrubbed [`super::models::ManagementError`], logging the raw cause.
+pub fn sandbox_conflict(error: PublishError) -> super::models::ManagementError {
+    tracing::warn!(%error, "management publish sandbox unavailable");
+    match error {
+        PublishError::Interrupted(cause) => super::models::ManagementError::Busy(cause),
+        PublishError::BinsUnknown(cause) => super::models::ManagementError::BinsUnknown(
+            crate::removal::bins_unknown(cause, crate::removal::BinUse::Run),
+        ),
+        PublishError::Journal(ref detail)
+            if detail.message == "no usable library root is configured" =>
+        {
+            super::models::ManagementError::Conflict(
+                "No usable library folder is available right now. Check Settings > Library."
+                    .to_owned(),
+            )
+        }
+        other => super::models::ManagementError::Conflict(from_publish(&other).message),
+    }
+}
+
 /// A publish failure as the reason for every file in its album.
 /// Never echoes raw upstream diagnostics, host paths, or internal IDs.
 pub fn from_publish(error: &PublishError) -> ItemReason {
@@ -600,6 +638,9 @@ pub fn from_publish(error: &PublishError) -> ItemReason {
                     .to_owned(),
             };
             tags_not_kept(&message)
+        }
+        PublishError::VerifyMismatch(detail) => {
+            tag_verify_mismatch(extract_safe_rel_path(detail).as_deref())
         }
         PublishError::Collision(detail) => {
             if let Some(folder) = &detail.folder_case {

@@ -1,8 +1,15 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { get, set } from 'idb-keyval';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { entries, get, set } from 'idb-keyval';
+import { notifyManager } from '@tanstack/svelte-query';
 import { PERSISTER_KEY_PREFIX } from '@tanstack/svelte-query-persist-client';
+import { fakeApi, type FakeRoutes } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
+import { mountQueryHook } from '$lib/test/render';
 import { clearPersistedQueryCache } from './IndexedDbPersister.svelte';
 import { anyArtistChanged, applyEffects, createAppMutation } from './effects';
+import { createRevokeSessionMutation } from '$lib/features/profile/queries/sessions.svelte';
+import { createSourcePlaylistImportMutation } from '$lib/features/remote-library/queries/source-playlists.svelte';
+import { createCancelRequestMutation } from '$lib/features/requests/queries/RequestMutations.svelte';
 import {
 	invalidateMusicBrainzProviderQueries,
 	invalidateQueriesWithPersister,
@@ -151,6 +158,155 @@ it('clears memory and persisted user data on account switch', async () => {
 	expect(await get(storageKey)).toBeUndefined();
 });
 
+it('fences an unawaited scheduled save when clearUserSessionState runs before it flushes', async () => {
+	const key = LibraryQueryKeyFactory.catalog.stats('user-a-race');
+	await queryClient.fetchQuery({
+		queryKey: key,
+		meta: PERSIST,
+		queryFn: async () => ({ albums: 7 })
+	});
+	const hash = queryClient.getQueryCache().find({ queryKey: key, exact: true })?.queryHash;
+	const storageKey = `${keyPrefix}${hash}`;
+
+	// Do NOT wait for notifyManager.schedule's setTimeout(0) save: switch accounts immediately.
+	await clearUserSessionState();
+	await new Promise<void>((resolve) => notifyManager.schedule(resolve));
+	await Promise.resolve();
+
+	expect(await get(storageKey)).toBeUndefined();
+	expect(await entries()).toEqual([]);
+});
+
+it('serializes rapid A -> B -> A switches while an IndexedDB write is in flight without deadlocking', async () => {
+	const keyA1 = LibraryQueryKeyFactory.catalog.stats('rapid-a1');
+	const keyB = LibraryQueryKeyFactory.catalog.stats('rapid-b');
+	const keyA2 = LibraryQueryKeyFactory.catalog.stats('rapid-a2');
+
+	// Register queries in memory with PERSIST meta so setQueryDataWithPersister saves them.
+	for (const [k, v] of [
+		[keyA1, { v: 'seed' }],
+		[keyB, { v: 'seed' }],
+		[keyA2, { v: 'seed' }]
+	] as const) {
+		await queryClient.fetchQuery({ queryKey: k, meta: PERSIST, queryFn: async () => v });
+	}
+	await clearPersistedQueryCache();
+	await new Promise<void>((resolve) => notifyManager.schedule(resolve));
+
+	const hashA1 = queryClient.getQueryCache().find({ queryKey: keyA1, exact: true })!.queryHash;
+	const hashB = queryClient.getQueryCache().find({ queryKey: keyB, exact: true })!.queryHash;
+	const hashA2 = queryClient.getQueryCache().find({ queryKey: keyA2, exact: true })!.queryHash;
+	const storageA1 = `${keyPrefix}${hashA1}`;
+	const storageB = `${keyPrefix}${hashB}`;
+	const storageA2 = `${keyPrefix}${hashA2}`;
+
+	const putStarted = Promise.withResolvers<void>();
+	let released = false;
+	const originalPut = IDBObjectStore.prototype.put;
+	vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (
+		this: IDBObjectStore,
+		value: unknown,
+		key?: IDBValidKey
+	) {
+		const req = originalPut.call(this, value, key);
+		if (key === storageA1 && !released) {
+			putStarted.resolve();
+			const hold = () => {
+				if (!released) this.get('__hold__').onsuccess = hold;
+			};
+			this.get('__hold__').onsuccess = hold;
+		}
+		return req;
+	});
+
+	const writeA1 = setQueryDataWithPersister(keyA1, { v: 'a1' });
+	await putStarted.promise;
+
+	const clear1 = clearPersistedQueryCache();
+	const writeB = setQueryDataWithPersister(keyB, { v: 'b' });
+	const clear2 = clearPersistedQueryCache();
+	const writeA2 = setQueryDataWithPersister(keyA2, { v: 'a2' });
+
+	await Promise.resolve();
+	released = true;
+
+	await Promise.all([writeA1, clear1, writeB, clear2, writeA2]);
+
+	expect(await get(storageA1)).toBeUndefined();
+	expect(await get(storageB)).toBeUndefined();
+	expect(await get(storageA2)).toEqual(
+		expect.objectContaining({ state: expect.objectContaining({ data: { v: 'a2' } }) })
+	);
+});
+
+it('recovers cleanly when an IDB write or clear throws during concurrent clear barriers', async () => {
+	const key = LibraryQueryKeyFactory.catalog.stats('quota-user');
+	await queryClient.fetchQuery({ queryKey: key, meta: PERSIST, queryFn: async () => ({ n: 0 }) });
+	await new Promise<void>((resolve) => notifyManager.schedule(resolve));
+	await clearPersistedQueryCache();
+
+	const hash = queryClient.getQueryCache().find({ queryKey: key, exact: true })!.queryHash;
+	const storageKey = `${keyPrefix}${hash}`;
+
+	const unhandled: unknown[] = [];
+	const onUnhandled = (event: PromiseRejectionEvent) => {
+		event.preventDefault();
+		unhandled.push(event.reason);
+	};
+	window.addEventListener('unhandledrejection', onUnhandled);
+	try {
+		const quotaError = new DOMException('Quota exceeded', 'QuotaExceededError');
+		const originalPut = IDBObjectStore.prototype.put;
+		let failedPutOnce = false;
+		let concurrentClear: Promise<void> | undefined;
+		const putSpy = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (
+			this: IDBObjectStore,
+			value: unknown,
+			k?: IDBValidKey
+		) {
+			if (!failedPutOnce && k === storageKey) {
+				failedPutOnce = true;
+				concurrentClear = clearPersistedQueryCache();
+				throw quotaError;
+			}
+			return originalPut.call(this, value, k);
+		});
+
+		const failingWrite = setQueryDataWithPersister(key, { n: 1 });
+		await expect(failingWrite).rejects.toBe(quotaError);
+		expect(concurrentClear).toBeDefined();
+		await expect(concurrentClear).resolves.toBeUndefined();
+		putSpy.mockRestore();
+
+		const clearError = new DOMException('Clear failed', 'UnknownError');
+		const originalClear = IDBObjectStore.prototype.clear;
+		let failedClearOnce = false;
+		const clearSpy = vi.spyOn(IDBObjectStore.prototype, 'clear').mockImplementation(function (
+			this: IDBObjectStore
+		) {
+			if (!failedClearOnce) {
+				failedClearOnce = true;
+				throw clearError;
+			}
+			return originalClear.call(this);
+		});
+
+		await expect(clearPersistedQueryCache()).rejects.toBe(clearError);
+		clearSpy.mockRestore();
+
+		// Subsequent write and clear both succeed; the barrier is not wedged.
+		await setQueryDataWithPersister(key, { n: 2 });
+		expect(await get(storageKey)).toEqual(
+			expect.objectContaining({ state: expect.objectContaining({ data: { n: 2 } }) })
+		);
+		await clearPersistedQueryCache();
+		expect(await get(storageKey)).toBeUndefined();
+		expect(unhandled).toEqual([]);
+	} finally {
+		window.removeEventListener('unhandledrejection', onUnhandled);
+	}
+});
+
 it('continues selective cleanup and invalidates memory after an individual deletion fails', async () => {
 	const retained = `${keyPrefix}a-failed`;
 	const removed = `${keyPrefix}b-removed`;
@@ -255,5 +411,103 @@ it('drops persisted artist releases from IndexedDB when anyArtistChanged runs', 
 	expect(await get(releasesStorageKey)).toBeUndefined();
 	expect(await get(unrelatedStorageKey)).toEqual(
 		expect.objectContaining({ queryKey: unrelatedKey })
+	);
+});
+
+describe('mid-flight user-switch mutation guards', () => {
+	type GuardCase = {
+		name: string;
+		routes: (gate: Promise<void>) => FakeRoutes;
+		mount: () => Promise<{ fire: () => Promise<unknown>; unmount: () => void }>;
+	};
+
+	const CASES: GuardCase[] = [
+		{
+			name: 'revoke session',
+			routes: (gate) => ({
+				'DELETE /api/v3/auth/sessions/{id}': async () => {
+					await gate;
+					return undefined;
+				}
+			}),
+			mount: async () => {
+				const { result, unmount } = await mountQueryHook(() => createRevokeSessionMutation(), {
+					client: queryClient
+				});
+				return {
+					fire: () => result.mutateAsync({ id: 'sess-9', label: 'Office laptop' }),
+					unmount
+				};
+			}
+		},
+		{
+			name: 'import source playlist',
+			routes: (gate) => ({
+				'POST /api/v3/remotes/{source}/playlists/{id}/import': async () => {
+					await gate;
+					return {
+						already_imported: false,
+						local_playlist_id: 'pl-local-1',
+						tracks_imported: 1,
+						tracks_failed: 0
+					};
+				}
+			}),
+			mount: async () => {
+				const { result, unmount } = await mountQueryHook(
+					() => createSourcePlaylistImportMutation(() => 'plex'),
+					{ client: queryClient }
+				);
+				return {
+					fire: () => result.mutateAsync('pl-1'),
+					unmount
+				};
+			}
+		},
+		{
+			name: 'cancel request',
+			routes: (gate) => ({
+				'DELETE /api/v3/requests/active/{musicbrainz_id}': async () => {
+					await gate;
+					return { success: true, message: 'Cancelled' };
+				}
+			}),
+			mount: async () => {
+				const { result, unmount } = await mountQueryHook(() => createCancelRequestMutation(), {
+					client: queryClient
+				});
+				return {
+					fire: () => result.mutateAsync({ mbid: 'mbid-1', kind: 'album' }),
+					unmount
+				};
+			}
+		}
+	];
+
+	it.each(CASES)(
+		'$name skips cache invalidations when the signed-in user changes mid-flight, and sweeps when unchanged',
+		async ({ routes, mount }) => {
+			for (const switched of [true, false]) {
+				const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+				const gate = Promise.withResolvers<void>();
+				const api = fakeApi(routes(gate.promise));
+				signInAs('user', { id: 'user-a' });
+
+				const { fire, unmount } = await mount();
+				try {
+					const pending = fire();
+					await vi.waitFor(() => expect(api.calls()).toHaveLength(1));
+					if (switched) signInAs('user', { id: 'user-b' });
+					gate.resolve();
+					await pending;
+
+					if (switched) expect(invalidateSpy).not.toHaveBeenCalled();
+					else expect(invalidateSpy).toHaveBeenCalled();
+				} finally {
+					unmount();
+					invalidateSpy.mockRestore();
+				}
+			}
+		}
 	);
 });

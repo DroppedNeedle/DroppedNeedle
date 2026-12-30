@@ -17,8 +17,11 @@ use super::error::SubsonicError;
 use super::media::client_info::{CodecLimitation, DirectPlayProfile};
 use super::records::{ClientInfo, StreamDetailsData, TranscodeDecisionData};
 use super::views::ViewTrack;
+use crate::audio_format::{FormatSpec, format_spec};
 use droppedneedle_kernel::runtime_config::{Crypto, crypto::CIPHER_PREFIX};
-use droppedneedle_media::stream::transcode::{MIN_BITRATE_KBPS, OutFormat};
+use droppedneedle_media::stream::transcode::{
+    MIN_BITRATE_KBPS, OutFormat, UNCAPPED_SENTINEL_KBPS, effective_bitrate_kbps,
+};
 
 /// How long sealed parameters stay valid.
 const TOKEN_TTL_SECONDS: i64 = 5 * 60;
@@ -147,12 +150,27 @@ fn channels(track: &ViewTrack) -> i64 {
     track.channels.unwrap_or(2)
 }
 
-fn direct_profile_matches(profile: &DirectPlayProfile, track: &ViewTrack, format: &str) -> bool {
-    let listed = |values: &[String]| {
-        values.is_empty() || values.iter().any(|value| value.to_lowercase() == format)
-    };
-    listed(&profile.containers)
-        && listed(&profile.audio_codecs)
+fn direct_profile_matches(
+    profile: &DirectPlayProfile,
+    track: &ViewTrack,
+    spec: Option<FormatSpec<'_>>,
+) -> bool {
+    let container_ok = profile.containers.is_empty()
+        || spec.is_some_and(|spec| {
+            profile
+                .containers
+                .iter()
+                .any(|candidate| spec.matches_container(candidate))
+        });
+    let codec_ok = profile.audio_codecs.is_empty()
+        || spec.is_some_and(|spec| {
+            profile
+                .audio_codecs
+                .iter()
+                .any(|candidate| spec.matches_codec(candidate))
+        });
+    container_ok
+        && codec_ok
         && (profile.protocols.is_empty()
             || profile
                 .protocols
@@ -161,10 +179,15 @@ fn direct_profile_matches(profile: &DirectPlayProfile, track: &ViewTrack, format
         && max_channels(profile.max_audio_channels).is_none_or(|max| channels(track) <= max)
 }
 
+fn track_effective_kbps(track: &ViewTrack) -> Option<i64> {
+    let size = (track.file_size_bytes > 0).then_some(track.file_size_bytes as u64);
+    effective_bitrate_kbps(track.bitrate, size, track.duration_seconds)
+}
+
 fn limitation_allows(limitation: &CodecLimitation, track: &ViewTrack) -> bool {
     let actual = match limitation.name.as_str() {
         "audioChannels" => track.channels,
-        "audioBitrate" => track.bitrate.map(|kbps| kbps * 1000),
+        "audioBitrate" => track_effective_kbps(track).map(|kbps| kbps.saturating_mul(1000)),
         "audioSamplerate" => track.sample_rate,
         "audioBitdepth" => track.bit_depth,
         _ => None,
@@ -194,11 +217,15 @@ fn limitation_allows(limitation: &CodecLimitation, track: &ViewTrack) -> bool {
     }
 }
 
-fn codec_profiles_allow(client: &ClientInfo, track: &ViewTrack, format: &str) -> bool {
+fn codec_profiles_allow(
+    client: &ClientInfo,
+    track: &ViewTrack,
+    spec: Option<FormatSpec<'_>>,
+) -> bool {
     client
         .codec_profiles
         .iter()
-        .filter(|profile| profile.name.to_lowercase() == format)
+        .filter(|profile| spec.is_some_and(|spec| spec.matches_codec(&profile.name)))
         .flat_map(|profile| profile.limitations.iter())
         .filter(|limitation| limitation.required)
         .all(|limitation| limitation_allows(limitation, track))
@@ -217,18 +244,27 @@ pub struct Decision {
 /// play, or the output format and ceiling a transcode asks the stream
 /// gateway for.
 pub fn negotiate(track: &ViewTrack, client: &ClientInfo, policy: Policy) -> Decision {
-    let format = track.file_format.clone().unwrap_or_default().to_lowercase();
+    let spec = track
+        .file_format
+        .as_deref()
+        .and_then(|raw| format_spec(raw, track.bit_depth));
     let mut direct = client
         .direct_play_profiles
         .iter()
-        .any(|profile| direct_profile_matches(profile, track, &format))
-        && codec_profiles_allow(client, track, &format);
+        .any(|profile| direct_profile_matches(profile, track, spec))
+        && codec_profiles_allow(client, track, spec);
     if direct
-        && let (Some(max), Some(kbps)) = (client.max_audio_bitrate, track.bitrate)
+        && let Some(max) = client.max_audio_bitrate
         && max > 0
-        && kbps * 1000 > max
+        && max.saturating_add(500) / 1000 < UNCAPPED_SENTINEL_KBPS
     {
-        direct = false;
+        let over_cap = match track_effective_kbps(track) {
+            Some(kbps) => kbps.saturating_mul(1000) > max,
+            None => true,
+        };
+        if over_cap {
+            direct = false;
+        }
     }
     let matched = client.transcoding_profiles.iter().find_map(|profile| {
         if !profile.protocol.eq_ignore_ascii_case("http") {
@@ -245,18 +281,10 @@ pub fn negotiate(track: &ViewTrack, client: &ClientInfo, policy: Policy) -> Deci
     let unknown = || "unknown".to_owned();
     let source = StreamDetailsData {
         protocol: "http".to_owned(),
-        container: if format.is_empty() {
-            unknown()
-        } else {
-            format.clone()
-        },
-        codec: if format.is_empty() {
-            unknown()
-        } else {
-            format.clone()
-        },
+        container: spec.map_or_else(unknown, |spec| spec.container.to_ascii_lowercase()),
+        codec: spec.map_or_else(unknown, |spec| spec.codec.to_ascii_lowercase()),
         audio_channels: track.channels,
-        audio_bitrate: track.bitrate.map(|kbps| kbps * 1000),
+        audio_bitrate: track.bitrate.map(|kbps| kbps.saturating_mul(1000)),
         audio_samplerate: track.sample_rate,
         audio_bitdepth: track.bit_depth,
     };
@@ -284,7 +312,7 @@ pub fn negotiate(track: &ViewTrack, client: &ClientInfo, policy: Policy) -> Deci
             grant: None,
         };
     };
-    let to_kbps = |bps: i64| (bps + 500) / 1000;
+    let to_kbps = |bps: i64| bps.saturating_add(500) / 1000;
     let mut ceilings = vec![policy.max_bitrate_kbps];
     for limit in [
         client.max_audio_bitrate,
@@ -315,7 +343,7 @@ pub fn negotiate(track: &ViewTrack, client: &ClientInfo, policy: Policy) -> Deci
                 audio_channels: Some(
                     channel_cap.map_or_else(|| channels(track), |max| channels(track).min(max)),
                 ),
-                audio_bitrate: Some(bitrate * 1000),
+                audio_bitrate: Some(bitrate.saturating_mul(1000)),
                 audio_samplerate: None,
                 audio_bitdepth: None,
             }),

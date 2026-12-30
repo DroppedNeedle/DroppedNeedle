@@ -62,6 +62,14 @@ pub fn normalize_ntfy_server(raw: &str, allow_lan: bool) -> Result<String, &'sta
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("The ntfy server address cannot include a username or password.");
     }
+    if let Err(err) = crate::runtime_config::origin::TargetOrigin::parse(trimmed) {
+        return Err(match err {
+            crate::runtime_config::origin::TargetOriginError::UserinfoOrBackslash => {
+                "The ntfy server address cannot include a username or password."
+            }
+            _ => "The ntfy server must be a valid URL.",
+        });
+    }
     if parsed.query().is_some() || parsed.fragment().is_some() {
         return Err("The ntfy server address cannot include a query or fragment.");
     }
@@ -87,20 +95,6 @@ pub fn normalize_ntfy_server(raw: &str, allow_lan: bool) -> Result<String, &'sta
         return Err("The ntfy server address is too long.");
     }
     Ok(normalized)
-}
-
-/// Canonical `(scheme, lowercase host, port)` origin key for detecting `ntfy_server`
-/// host/origin switches. Returns `None` when empty or unparseable.
-#[must_use]
-pub fn ntfy_origin_key(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let url = Url::parse(trimmed).ok()?;
-    let host = url.host_str()?.trim_end_matches('.').to_ascii_lowercase();
-    let port = url.port_or_known_default()?;
-    Some(format!("{}://{host}:{port}", url.scheme()))
 }
 
 impl Section for NotificationSettings {
@@ -129,8 +123,13 @@ impl Section for NotificationSettings {
 impl SecretSection for NotificationSettings {
     fn secret_fields(&mut self) -> Vec<SecretField<'_>> {
         vec![SecretField {
+            field: "ntfy_token",
             value: &mut self.ntfy_token,
             strip: true,
+            binding: SecretBinding::Origin {
+                url: &self.ntfy_server,
+                url_field: "ntfy_server",
+            },
         }]
     }
 

@@ -40,6 +40,7 @@ use droppedneedle_kernel::mount::{Routes, routes};
 use droppedneedle_kernel::problems_ring::{FieldValue, ProblemLevel, RecentProblems};
 use droppedneedle_kernel::runtime_config::Live;
 use droppedneedle_kernel::runtime_config::sections::Backups;
+use droppedneedle_library::audio_health::AudioHealth;
 use droppedneedle_library::management::service::Management;
 use droppedneedle_providers::health::ServiceHealth;
 
@@ -92,6 +93,9 @@ pub enum ProblemKind {
     DatabaseInMemory,
     /// An outside service is not answering.
     ProviderDegraded,
+    /// Indexed library tracks have corrupt FLAC MD5 checksums, unmeasurable
+    /// audio, or repeated unrecovered playback failures.
+    AudioHealthAttention,
     /// Something the list reads did not answer in time or could not be
     /// read, so it may be missing rows.
     CouldNotCheck,
@@ -128,6 +132,7 @@ impl ProblemKind {
             | Self::DiskLow
             | Self::BackupOld
             | Self::DatabaseInMemory
+            | Self::AudioHealthAttention
             | Self::CouldNotCheck => ProblemSeverity::Warning,
             Self::ProviderDegraded => ProblemSeverity::Info,
         }
@@ -223,6 +228,8 @@ struct SlowFacts {
     import_folder: Option<ImportFolderState>,
     /// Publish journal rows that need a person.
     needs_attention: i64,
+    /// Distinct indexed tracks needing Audio Health attention.
+    audio_health_attention: u64,
     /// When the newest nightly backup was taken.
     newest_nightly_at: Option<i64>,
 }
@@ -254,6 +261,7 @@ pub struct Problems {
     pub(crate) probes: Arc<ProbeCache>,
     import_status: ImportStatus,
     management: Management,
+    audio_health: AudioHealth,
     pub(crate) disk: DiskWatch,
     pub(crate) backups: Arc<BackupService>,
     nightly: Live<Backups>,
@@ -294,6 +302,7 @@ impl Problems {
             probes: state.acquire.probe_cache.clone(),
             import_status,
             management: state.library_services.management.clone(),
+            audio_health: state.library_services.audio_health.clone(),
             disk: state.admin.disk.clone(),
             backups: state.admin.backups.clone(),
             nightly: state.settings.service().store.live(),
@@ -447,6 +456,12 @@ impl Problems {
                     .count(u64::try_from(slow.needs_attention).unwrap_or(0)),
             );
         }
+        if slow.audio_health_attention > 0 {
+            problems.push(
+                Problem::new(ProblemKind::AudioHealthAttention, None)
+                    .count(slow.audio_health_attention),
+            );
+        }
         let nightly_on = self.nightly.read().is_some_and(|section| section.nightly);
         if nightly_on
             && let Some(at) = slow.newest_nightly_at
@@ -534,9 +549,10 @@ impl Problems {
                 | ImportFolderState::Overlaps
         )
         .then_some(state);
-        let (settings, management, backups) = (
+        let (settings, management, audio_health, backups) = (
             self.settings.clone(),
             self.management.clone(),
+            self.audio_health.clone(),
             Arc::clone(&self.backups),
         );
         let blocking = tokio::task::spawn_blocking(move || {
@@ -550,18 +566,28 @@ impl Problems {
                     tracing::warn!(%error, "problems: the publish journal was not read");
                     0
                 });
+            let audio_health_attention = audio_health.attention_count().unwrap_or_else(|error| {
+                tracing::warn!(%error, "problems: audio health attention count was not read");
+                0
+            });
             let newest_nightly_at = backups.newest_scheduled_at().unwrap_or_else(|error| {
                 tracing::warn!(%error, "problems: the backups folder was not read");
                 None
             });
-            (bin, needs_attention, newest_nightly_at)
+            (
+                bin,
+                needs_attention,
+                audio_health_attention,
+                newest_nightly_at,
+            )
         })
         .await;
         match blocking {
-            Ok((bin, needs_attention, newest_nightly_at)) => SlowFacts {
+            Ok((bin, needs_attention, audio_health_attention, newest_nightly_at)) => SlowFacts {
                 bin,
                 import_folder,
                 needs_attention,
+                audio_health_attention,
                 newest_nightly_at,
             },
             Err(error) => {

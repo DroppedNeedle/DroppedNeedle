@@ -190,6 +190,8 @@ pub struct SoundAnalysisSettings {
 
 impl Section for SoundAnalysisSettings {
     const KEY: &'static str = "library_sound_analysis";
+    const EFFECTS: &'static [super::super::effects::Effect] =
+        &[super::super::effects::Effect::RefreshSoundAppLists];
 }
 
 // --- edition_preferences ----------------------------------------------------

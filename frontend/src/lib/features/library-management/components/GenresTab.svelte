@@ -6,10 +6,13 @@
 	SaveBar (with Sample Check when saving widens active automatic folders).
 -->
 <script lang="ts">
-	import { Ban, ChevronDown, Disc3, FileCode2, Search, Sparkles, Tags } from 'lucide-svelte';
-	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
+	import { browser } from '$app/environment';
+	import { Ban, ChevronDown, Disc3, FileCode2, Package, Search, Tags } from 'lucide-svelte';
+	import { SvelteURL } from 'svelte/reactivity';
+	import { readonlyMap, readonlySet } from '$lib/utils/collections';
 
 	import {
+		createClassifyLibraryManagementDriftMutation,
 		createPreviewLibraryManagementSettingsImpactMutation,
 		createValidateLibraryManagementSettingsMutation
 	} from '$lib/features/library-management/queries/LibraryManagementMutations.svelte';
@@ -70,38 +73,69 @@
 
 	const validateMutation = createValidateLibraryManagementSettingsMutation();
 	const impactMutation = createPreviewLibraryManagementSettingsImpactMutation();
+	const classifyDriftMutation = createClassifyLibraryManagementDriftMutation();
 
 	const CATALOG_PAGE_SIZE = 100;
 
 	let selectedProfileId = $state('');
 	let selectedRootId = $state('');
-	let activeSubtab = $state<'mapping' | 'albums'>('mapping');
-	let searchQuery = $state('');
-	let statusFilter = $state<'all' | 'unmapped' | 'mapped' | 'blocked'>('all');
+	type GenreStatusFilter = 'all' | 'unmapped' | 'mapped' | 'blocked';
+
+	function parseStatusFilter(value: string | null): GenreStatusFilter {
+		return value === 'unmapped' || value === 'mapped' || value === 'blocked' ? value : 'all';
+	}
+
+	const initialParams = browser ? new SvelteURL(window.location.href).searchParams : null;
+	let activeSubtab = $state<'mapping' | 'albums'>(
+		initialParams?.get('view') === 'albums' ? 'albums' : 'mapping'
+	);
+	let searchQuery = $state(initialParams?.get('q') ?? '');
+	let statusFilter = $state<GenreStatusFilter>(
+		parseStatusFilter(initialParams?.get('status') ?? null)
+	);
+
+	function syncUrlParams(patch: Record<string, string | null>): void {
+		if (!browser) return;
+		const url = new SvelteURL(window.location.href);
+		if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
+		for (const [key, value] of Object.entries(patch)) {
+			if (!value) url.searchParams.delete(key);
+			else url.searchParams.set(key, value);
+		}
+		window.history.replaceState(window.history.state, '', url);
+	}
+
+	function selectSubtab(next: 'mapping' | 'albums'): void {
+		activeSubtab = next;
+		syncUrlParams({ view: next === 'mapping' ? null : next });
+	}
+
+	function setSearchQuery(next: string): void {
+		searchQuery = next;
+		visibleCount = CATALOG_PAGE_SIZE;
+		syncUrlParams({ q: next.trim() || null });
+	}
+
+	function setStatusFilter(next: GenreStatusFilter): void {
+		statusFilter = next;
+		visibleCount = CATALOG_PAGE_SIZE;
+		syncUrlParams({ status: next === 'all' ? null : next });
+	}
 	let visibleCount = $state(CATALOG_PAGE_SIZE);
-	let selectedSources = $state<string[]>([]);
+	let selectedSources = $state.raw<string[]>([]);
 	let testInput = $state('Pop/Rock, hip hop, indie pop, r&b, seen live');
 
 	let mapModalOpen = $state(false);
-	let mapModalSources = $state<string[]>([]);
-	let mapModalInitialTargets = $state<string[]>([]);
+	let mapModalSources = $state.raw<string[]>([]);
+	let mapModalInitialTargets = $state.raw<string[]>([]);
 	let mapModalHasExisting = $state(false);
 
 	let startersOpen = $state(false);
 	let importExportOpen = $state(false);
 
 	let sampleSheetOpen = $state(false);
-	let sampleSheetSettings = $state<LibraryManagementSettings | null>(null);
-	let sampleSheetRootIds = $state<string[]>([]);
-
-	$effect(() => {
-		const draft = settings.draft;
-		if (!draft) return;
-		const exists = draft.profiles.some((profile) => profile.id === selectedProfileId);
-		if (!exists) {
-			selectedProfileId = draft.default_profile_id || draft.profiles[0]?.id || '';
-		}
-	});
+	let sampleSheetSettings = $state.raw<LibraryManagementSettings | null>(null);
+	let sampleSheetRootIds = $state.raw<string[]>([]);
 
 	const activeProfile = $derived.by((): LibraryManagementProfile | null => {
 		const draft = settings.draft;
@@ -113,6 +147,7 @@
 			null
 		);
 	});
+	const effectiveProfileId = $derived(activeProfile?.id ?? '');
 
 	const profileOptions = $derived(
 		settings.profiles.map((profile) => ({
@@ -231,14 +266,14 @@
 	const visibleItems = $derived(filteredItems.slice(0, visibleCount));
 	const hasMoreItems = $derived(filteredItems.length > visibleCount);
 
-	const selectedSet = $derived(new Set(selectedSources));
+	const selectedSet = $derived(readonlySet(selectedSources));
 
 	const allVisibleSelected = $derived(
 		visibleItems.length > 0 && visibleItems.every((item) => selectedSet.has(item.name))
 	);
 
 	const canonicalSuggestions = $derived.by((): string[] => {
-		const seen = new SvelteSet<string>();
+		const seen = readonlySet<string>();
 		const out: string[] = [];
 		const add = (value: string) => {
 			const trimmed = value.trim();
@@ -270,7 +305,7 @@
 	}
 
 	const aliasesByFolded = $derived.by(() => {
-		const map = new SvelteMap<string, GenreAlias>();
+		const map = readonlyMap<string, GenreAlias>();
 		for (const alias of activeProfile?.genres.aliases ?? []) {
 			const key = alias.source.trim().toLowerCase();
 			if (key && !map.has(key)) map.set(key, alias);
@@ -290,7 +325,7 @@
 
 	const savedMappingGroups = $derived.by((): MappingGroup[] => {
 		const aliases = activeProfile?.genres.aliases ?? [];
-		const map = new SvelteMap<string, MappingGroup>();
+		const map = readonlyMap<string, MappingGroup>();
 		for (const alias of aliases) {
 			const targets = aliasTargets(alias);
 			if (targets.length === 0) continue;
@@ -337,7 +372,7 @@
 			const visible = new Set(visibleItems.map((item) => item.name));
 			selectedSources = selectedSources.filter((name) => !visible.has(name));
 		} else {
-			const next = new SvelteSet(selectedSources);
+			const next = readonlySet(selectedSources);
 			for (const item of visibleItems) next.add(item.name);
 			selectedSources = [...next];
 		}
@@ -398,7 +433,7 @@
 
 	function blockSelected(): void {
 		if (!activeProfile || selectedSources.length === 0) return;
-		const existing = new SvelteSet(
+		const existing = readonlySet(
 			activeProfile.genres.denylist.map((entry) => entry.trim().toLowerCase())
 		);
 		const nextDeny = [...activeProfile.genres.denylist];
@@ -415,7 +450,7 @@
 	}
 
 	function mergeStringList(current: string[], incoming: string[]): string[] {
-		const seen = new SvelteSet(current.map((item) => item.trim().toLowerCase()));
+		const seen = readonlySet(current.map((item) => item.trim().toLowerCase()));
 		const out = [...current];
 		for (const item of incoming) {
 			const trimmed = item.trim();
@@ -520,7 +555,12 @@
 	}
 
 	const unreadable = $derived(settings.query.data?.settings_unreadable ?? false);
-	const saving = $derived(section.saving || validateMutation.isPending || impactMutation.isPending);
+	const saving = $derived(
+		section.saving ||
+			validateMutation.isPending ||
+			impactMutation.isPending ||
+			classifyDriftMutation.isPending
+	);
 
 	const saveBarStatus = $derived.by(() => {
 		if (settings.error) return { tone: 'error' as const, message: settings.error };
@@ -554,6 +594,7 @@
 			unreadable,
 			validate: (req) => validateMutation.mutateAsync(req),
 			previewImpact: (req) => impactMutation.mutateAsync(req),
+			classifyDrift: (req) => classifyDriftMutation.mutateAsync(req),
 			onNeedsSampleCheck: openSampleSheetFor,
 			failureFallback: 'Could not save genre rule changes. Try again.'
 		});
@@ -612,7 +653,7 @@
 							size="sm"
 							options={profileOptions}
 							bind:value={
-								() => selectedProfileId,
+								() => effectiveProfileId,
 								(next) => {
 									selectedProfileId = next;
 									selectedSources = [];
@@ -648,7 +689,7 @@
 						{ id: 'albums', label: 'Album queue', icon: Disc3 }
 					]}
 					selected={activeSubtab}
-					onselect={(id) => (activeSubtab = id)}
+					onselect={selectSubtab}
 				>
 					{#if activeSubtab === 'albums'}
 						<GenreAlbumQueue profileId={activeProfile.id} rootId={selectedRootId || null} />
@@ -683,13 +724,7 @@
 														label="Filter genres"
 														placeholder="Filter genres..."
 														icon={Search}
-														bind:value={
-															() => searchQuery,
-															(next) => {
-																searchQuery = next;
-																visibleCount = CATALOG_PAGE_SIZE;
-															}
-														}
+														bind:value={() => searchQuery, setSearchQuery}
 													/>
 												</div>
 												<div class="min-w-0 flex-1 sm:w-36 sm:flex-none">
@@ -698,13 +733,7 @@
 														size="sm"
 														label="Status"
 														options={statusFilterOptions}
-														bind:value={
-															() => statusFilter,
-															(next) => {
-																statusFilter = next;
-																visibleCount = CATALOG_PAGE_SIZE;
-															}
-														}
+														bind:value={() => statusFilter, setStatusFilter}
 													/>
 												</div>
 												<Button
@@ -937,7 +966,7 @@
 												<Button
 													variant="outline"
 													size="sm"
-													icon={Sparkles}
+													icon={Package}
 													onclick={() => (startersOpen = true)}
 												>
 													Starter packs...
@@ -1015,7 +1044,7 @@
 														}
 													/>
 													<TextAreaField
-														label="Denylist (one per line)"
+														label="Blocked genres (one per line)"
 														rows={2}
 														value={activeProfile.genres.denylist.join('\n')}
 														oninput={(text) => {
@@ -1023,7 +1052,7 @@
 														}}
 													/>
 													<TextAreaField
-														label="Allowlist (one per line)"
+														label="Always allow (one per line)"
 														rows={2}
 														value={activeProfile.genres.allowlist.join('\n')}
 														oninput={(text) => {
@@ -1098,7 +1127,7 @@
 														</ol>
 													{/if}
 													{#if liveTestPreview.excluded_by_limit.length > 0}
-														<p class="text-xs text-warning">
+														<p class="text-xs text-paper-warning">
 															Excluded by limit: {liveTestPreview.excluded_by_limit.join(', ')}
 														</p>
 													{/if}

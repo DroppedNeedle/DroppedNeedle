@@ -9,7 +9,6 @@
 	import { TriangleAlert } from 'lucide-svelte';
 	import { toastStore } from '$lib/stores/toast';
 	import Button from '$lib/ui/Button.svelte';
-	import Card from '$lib/ui/Card.svelte';
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 	import Modal from '$lib/ui/Modal.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
@@ -77,7 +76,7 @@
 	}
 </script>
 
-<Card variant="bordered" padding="md" class="mt-6">
+<section class="mt-6 border-t border-line pt-4">
 	<div class="dn-shared-themes__head">
 		<h4 class="dn-set-kicker">Shared CSS themes</h4>
 		{#if themes.data}
@@ -182,7 +181,7 @@
 			</ul>
 		{/snippet}
 	</QueryBoundary>
-</Card>
+</section>
 
 <Modal
 	bind:open={

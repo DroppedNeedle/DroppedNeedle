@@ -66,6 +66,67 @@ impl TagFormat for Mp4 {
         a.same_target(b)
     }
 
+    fn check_edits(
+        truth: Option<&Vec<Mp4AtomTruth>>,
+        edits: &[Mp4Edit],
+        pictures_edited: bool,
+    ) -> Result<(), Refusal> {
+        let Some(atoms) = truth else {
+            return Ok(());
+        };
+        let mut edited_codes: Vec<[u8; 4]> = edits.iter().filter_map(Mp4Edit::code).collect();
+        if edited_codes.contains(b"\xa9gen") {
+            edited_codes.push(*b"gnre");
+        }
+        if pictures_edited {
+            edited_codes.push(*b"covr");
+        }
+        let edited_names: Vec<&str> = edits
+            .iter()
+            .filter_map(|edit| match edit {
+                Mp4Edit::Freeform { name, .. } => Some(name.as_str()),
+                Mp4Edit::Text { .. }
+                | Mp4Edit::Pair { .. }
+                | Mp4Edit::Flag { .. }
+                | Mp4Edit::Integer { .. } => None,
+            })
+            .collect();
+        for atom in atoms {
+            if atom.kind != *b"----" && edited_codes.contains(&atom.kind) {
+                continue;
+            }
+            for (item, ty) in atom.items.iter().zip(&atom.types) {
+                if ty.is_some() {
+                    continue;
+                }
+                if atom.kind == *b"----" {
+                    if let Mp4Item::Freeform { mean, name, .. } = item {
+                        let covered = mean == MP4_MEAN && edited_names.contains(&name.as_str());
+                        if covered {
+                            continue;
+                        }
+                        return Err(Refusal::NoByteInventory {
+                            detail: format!(
+                                "dataless MP4 freeform atom '{mean}:{name}' cannot be preserved"
+                            ),
+                        });
+                    }
+                    return Err(Refusal::NoByteInventory {
+                        detail: "dataless MP4 freeform atom cannot be preserved".to_owned(),
+                    });
+                }
+                let label = format!(
+                    "{:02x}{:02x}{:02x}{:02x}",
+                    atom.kind[0], atom.kind[1], atom.kind[2], atom.kind[3]
+                );
+                return Err(Refusal::NoByteInventory {
+                    detail: format!("dataless MP4 atom '{label}' cannot be preserved"),
+                });
+            }
+        }
+        Ok(())
+    }
+
     fn apply(
         atoms: Option<&Vec<Mp4AtomTruth>>,
         tagged: &TaggedFile,
@@ -308,6 +369,19 @@ fn mp4_child_items(bytes: &[u8], kid: &Mp4Box) -> Vec<(Mp4Item, Option<u32>)> {
                 items.push((mean.clone(), name.clone(), grandkid));
             }
         }
+        if items.is_empty() {
+            return match (mean, name) {
+                (Some(mean), Some(name)) => vec![(
+                    Mp4Item::Freeform {
+                        mean,
+                        name,
+                        data: Vec::new(),
+                    },
+                    None,
+                )],
+                _ => vec![(Mp4Item::Bytes(bytes[kid.start..kid.end].to_vec()), None)],
+            };
+        }
         // Mean/name boxes precede the data boxes; pair positionally.
         return items
             .into_iter()
@@ -342,6 +416,9 @@ fn mp4_child_items(bytes: &[u8], kid: &Mp4Box) -> Vec<(Mp4Item, Option<u32>)> {
 /// implicit type 0, can be text: an integer whose bytes happen to be
 /// printable stays an integer.
 fn mp4_data_item(kind: [u8; 4], data_type: Option<u32>, payload: &[u8]) -> Mp4Item {
+    if kind == *b"covr" {
+        return Mp4Item::Bytes(payload.to_vec());
+    }
     if (kind == *b"trkn" || kind == *b"disk") && payload.len() >= 6 {
         return Mp4Item::Pair(
             u32::from(u16::from_be_bytes([payload[2], payload[3]])),
@@ -528,7 +605,13 @@ pub(super) fn mp4_read(atoms: &[Mp4AtomTruth], field: TagField) -> FieldRead {
         }
         Mp4Target::Freeform(name) => {
             let mut values = Vec::new();
-            for item in atoms.iter().flat_map(|atom| atom.items.iter()) {
+            for (item, ty) in atoms
+                .iter()
+                .flat_map(|atom| atom.items.iter().zip(&atom.types))
+            {
+                if ty.is_none() {
+                    continue;
+                }
                 if let Mp4Item::Freeform {
                     mean,
                     name: existing,

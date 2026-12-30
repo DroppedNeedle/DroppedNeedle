@@ -209,12 +209,14 @@ impl PluginHost {
         artist_name: &str,
         track_title: &str,
         album_title: Option<&str>,
+        duration_seconds: Option<f64>,
     ) -> Gathered<Vec<PluginSearchResult>> {
+        let duration_seconds = duration_seconds.filter(|secs| secs.is_finite() && *secs > 0.0);
         let params = json!({
             "artist_name": artist_name,
             "track_title": track_title,
             "album_title": album_title,
-            "duration_seconds": Value::Null,
+            "duration_seconds": duration_seconds,
             "timeout": SEARCH_BUDGET.as_secs_f64(),
         });
         self.search(source_key, methods::SEARCH_TRACK, params).await

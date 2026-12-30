@@ -43,7 +43,9 @@ use crate::scan::sql::{FailureRow, InventoryRow, RunRow, ScopeRow};
 pub use artwork::ArtworkSweep;
 use droppedneedle_kernel::db::writer::Lane;
 use droppedneedle_kernel::db::{ChunkedError, Db, fold_text};
-pub(crate) use held_scopes::{holds_new_files, judge_remembered, remembered};
+pub(crate) use held_scopes::{
+    albums_holding_new_files, holds_new_files, judge_remembered, remembered,
+};
 pub use lyrics::LyricsSweep;
 
 /// Terminal runs kept past cleanup before history pruning.
@@ -387,7 +389,7 @@ fn map_failure(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScanFailureRecord> {
 }
 
 fn load_scopes(conn: &Connection, run_id: &str) -> rusqlite::Result<Vec<ScanScope>> {
-    let mut stmt = conn.prepare(crate::scan::sql::LOAD_SCOPES.text())?;
+    let mut stmt = conn.prepare_cached(crate::scan::sql::LOAD_SCOPES.text())?;
     stmt.query_map(params![run_id], map_scope)?.collect()
 }
 
@@ -419,7 +421,7 @@ fn scope_covers(existing: &ScanScope, requested_root: &str, requested: &ScanScop
 }
 
 pub(crate) mod artists;
-mod artwork;
+pub(crate) mod artwork;
 mod catalog;
 mod commit;
 mod folder_digests;
@@ -433,8 +435,8 @@ mod runs;
 pub(crate) mod sql;
 
 pub(crate) use commit::{
-    Adopted, PublishedAlbumTrack, RetagPair, adopt_file, adoptable_track_id, automatic_album_for,
-    awaits_retag, refresh_published_track, sync_published_album_groupings, tried,
-    waits_for_the_rest,
+    Adopted, PublishedAlbumTrack, PublishedStatAction, RetagPair, adopt_file, adoptable_track_id,
+    automatic_album_for, awaits_retag, refresh_published_track, sync_published_album_groupings,
+    tried, waits_for_the_rest,
 };
 pub(crate) use folder_digests::patch_folder_digests_if_baselined;

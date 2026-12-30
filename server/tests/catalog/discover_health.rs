@@ -24,7 +24,6 @@ fn chart(kind: SectionKind, items: Vec<SectionItem>) -> ChartSection {
         items,
         source: None,
         fallback_message: None,
-        connect_service: None,
         radio_seed_type: None,
         radio_seed_id: None,
     }

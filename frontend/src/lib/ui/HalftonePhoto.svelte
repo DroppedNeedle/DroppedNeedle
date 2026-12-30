@@ -169,7 +169,8 @@
 	}
 
 	@media (prefers-contrast: more), (forced-colors: active) {
-		.dn-halftone__print {
+		.dn-halftone .dn-halftone__print,
+		.dn-halftone[data-fade] .dn-halftone__print {
 			mask-image: none;
 			-webkit-mask-image: none;
 		}

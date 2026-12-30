@@ -82,7 +82,7 @@
 		<div class="overflow-hidden rounded-box border border-line bg-base-100">
 			<QueryBoundary query={genresQuery} what="genres" isEmpty={() => eligibleGenres.length === 0}>
 				{#snippet loading()}
-					<div class="space-y-1 p-2" role="status" aria-label="Loading genres">
+					<div class="space-y-1 p-2">
 						<div class="skeleton h-9 w-full"></div>
 						<div class="skeleton h-9 w-full"></div>
 					</div>

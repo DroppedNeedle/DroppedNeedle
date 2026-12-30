@@ -1,11 +1,10 @@
 import { page } from 'vitest/browser';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fakeApi, type RouteData } from '$lib/test/api';
+import { apiError, fakeApi, type RouteData } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
 import { clearCoverRefresh, coverRefreshToken } from '$lib/media/coverRefresh.svelte';
-import { authStore } from '$lib/stores/authStore.svelte';
 import { toastStore } from '$lib/stores/toast';
-import { toAuthUser } from '$lib/features/auth/queries/types';
 import type { AlbumBasicInfo } from '$lib/features/album/queries/types';
 import type { EditionRequestPick } from '$lib/features/library/components/edition/editionSheetState.svelte';
 
@@ -31,20 +30,6 @@ const baseAlbum: AlbumBasicInfo = {
 	disambiguation: null
 };
 
-function signIn(role: 'admin' | 'trusted' | 'user') {
-	authStore.setUser(
-		toAuthUser({
-			id: 'user-1',
-			display_name: 'Someone',
-			role,
-			email: null,
-			avatar_url: null,
-			username: 'someone',
-			username_display: 'Someone'
-		})
-	);
-}
-
 function defaultProps() {
 	return {
 		album: baseAlbum,
@@ -67,7 +52,7 @@ function defaultProps() {
 beforeEach(async () => {
 	await page.viewport(1280, 900);
 	clearCoverRefresh();
-	signIn('admin');
+	signInAs('admin');
 });
 
 describe('AlbumHeader cover refresh', () => {
@@ -192,7 +177,7 @@ describe('AlbumHeader cover refresh', () => {
 	});
 
 	it('hides Refresh cover for non-admins', async () => {
-		signIn('trusted');
+		signInAs('trusted');
 		fakeApi({
 			'GET /api/v3/discover/found': { items: [] }
 		});
@@ -207,7 +192,7 @@ describe('AlbumHeader cover refresh', () => {
 	});
 
 	it('hides Refresh cover when the album id is not a valid MBID', async () => {
-		signIn('admin');
+		signInAs('admin');
 		fakeApi({
 			'GET /api/v3/discover/found': { items: [] }
 		});
@@ -279,7 +264,7 @@ describe('AlbumHeader unowned edition picker', () => {
 		};
 
 	it('preserves existing unowned controls, makes 0 /editions calls on mount, and pins + clears lazily', async () => {
-		signIn('trusted');
+		signInAs('trusted');
 		const api = fakeApi({
 			'GET /api/v3/discover/found': { items: [] },
 			'GET /api/v3/albums/{album_id}/editions': editionsResponse,
@@ -348,7 +333,7 @@ describe('AlbumHeader unowned edition picker', () => {
 	});
 
 	it('hides edition picking for non-trusted users and makes 0 /editions calls', async () => {
-		signIn('user');
+		signInAs('user');
 		const api = fakeApi({
 			'GET /api/v3/discover/found': { items: [] },
 			'GET /api/v3/albums/{album_id}/editions': editionsResponse
@@ -373,5 +358,180 @@ describe('AlbumHeader unowned edition picker', () => {
 		await expect.element(page.getByRole('button', { name: 'Later' })).toBeVisible();
 		await expect.element(page.getByRole('button', { name: /Any edition/ })).not.toBeInTheDocument();
 		expect(api.calls('GET /api/v3/albums/{album_id}/editions')).toHaveLength(0);
+	});
+});
+
+describe('AlbumHeader matched local album features', () => {
+	it('shows Choose cover when onchoosecover is provided, calls it on click, and hides it when omitted', async () => {
+		signInAs('trusted');
+		fakeApi({ 'GET /api/v3/discover/found': { items: [] } });
+		const onchoosecover = vi.fn();
+
+		const withCallback = await renderWithQuery(AlbumHeader, {
+			...defaultProps(),
+			libraryInLibrary: true,
+			localAlbumId: 'local-album-1',
+			onchoosecover
+		});
+
+		await page.getByLabelText('More album actions').click();
+		const chooseItem = page.getByRole('menuitem', { name: 'Choose cover...' });
+		await expect.element(chooseItem).toBeVisible();
+		await chooseItem.click();
+		expect(onchoosecover).toHaveBeenCalledTimes(1);
+		withCallback.unmount();
+
+		await renderWithQuery(AlbumHeader, {
+			...defaultProps(),
+			libraryInLibrary: true,
+			localAlbumId: 'local-album-1'
+		});
+		await page.getByLabelText('More album actions').click();
+		await expect.element(page.getByRole('menuitem', { name: 'Start radio' })).toBeVisible();
+		expect(page.getByRole('menuitem', { name: 'Choose cover...' }).elements()).toHaveLength(0);
+	});
+
+	it('forwards localAlbumId and coverVersion to the hero AlbumImage URL', async () => {
+		fakeApi({ 'GET /api/v3/discover/found': { items: [] } });
+
+		await renderWithQuery(AlbumHeader, {
+			...defaultProps(),
+			libraryInLibrary: true,
+			localAlbumId: 'local-album-42',
+			coverVersion: 7
+		});
+
+		const heroImg = page.getByAltText(
+			`Album cover for ${baseAlbum.title} by ${baseAlbum.artist_name}`
+		);
+		await expect
+			.element(heroImg)
+			.toHaveAttribute('src', expect.stringContaining('/api/v3/covers/album/local-album-42'));
+		await expect.element(heroImg).toHaveAttribute('src', expect.stringContaining('v=7'));
+	});
+
+	it('renders techReceiptParts mono strip and suppresses duplicate formats in meta', async () => {
+		fakeApi({ 'GET /api/v3/discover/found': { items: [] } });
+
+		const withReceipt = await renderWithQuery(AlbumHeader, {
+			...defaultProps(),
+			formats: 'FLAC',
+			techReceiptParts: ['FLAC', '24-bit / 96 kHz', '-8.2 LUFS']
+		});
+
+		const strip = page.getByLabelText('Audio specifications');
+		await expect.element(strip).toBeVisible();
+		await expect.element(strip).toHaveTextContent('FLAC');
+		await expect.element(strip).toHaveTextContent('24-bit / 96 kHz');
+		await expect.element(strip).toHaveTextContent('-8.2 LUFS');
+		expect(page.getByText('FLAC', { exact: true }).elements()).toHaveLength(1);
+		withReceipt.unmount();
+
+		await renderWithQuery(AlbumHeader, {
+			...defaultProps(),
+			formats: 'FLAC',
+			techReceiptParts: []
+		});
+		expect(page.getByLabelText('Audio specifications').elements()).toHaveLength(0);
+		await expect.element(page.getByText('FLAC', { exact: true })).toBeVisible();
+	});
+
+	it('renders the torn-paper automatic-edition undo ReceiptStrip when provided and wires Undo + Keep', async () => {
+		fakeApi({ 'GET /api/v3/discover/found': { items: [] } });
+		const onundo = vi.fn();
+		const ondismiss = vi.fn();
+
+		const view = await renderWithQuery(AlbumHeader, {
+			...defaultProps(),
+			automaticUndo: { pending: false, onundo, ondismiss }
+		});
+
+		await expect.element(page.getByText('MATCHED AUTOMATICALLY')).toBeVisible();
+		await page.getByRole('button', { name: 'Undo match' }).click();
+		expect(onundo).toHaveBeenCalledTimes(1);
+		await page.getByRole('button', { name: 'Keep', exact: true }).click();
+		expect(ondismiss).toHaveBeenCalledTimes(1);
+		view.unmount();
+
+		await renderWithQuery(AlbumHeader, {
+			...defaultProps(),
+			automaticUndo: null
+		});
+		expect(page.getByText('MATCHED AUTOMATICALLY').elements()).toHaveLength(0);
+	});
+
+	it('renders genre chips in a row beneath meta and omits them when empty', async () => {
+		fakeApi({ 'GET /api/v3/discover/found': { items: [] } });
+
+		const withGenres = await renderWithQuery(AlbumHeader, {
+			...defaultProps(),
+			genres: ['Post-Punk', 'New Wave', 'Shoegaze']
+		});
+		const artistBtn = page.getByRole('button', { name: baseAlbum.artist_name });
+		await expect.element(artistBtn).toBeVisible();
+		const artistRect = artistBtn.element().getBoundingClientRect();
+		for (const name of ['Post-Punk', 'New Wave', 'Shoegaze']) {
+			const link = page.getByRole('link', { name });
+			await expect.element(link).toHaveAttribute('href', `/genre?name=${encodeURIComponent(name)}`);
+			expect(link.element().getBoundingClientRect().top).toBeGreaterThanOrEqual(
+				artistRect.bottom - 1
+			);
+		}
+		withGenres.unmount();
+
+		await renderWithQuery(AlbumHeader, {
+			...defaultProps(),
+			genres: []
+		});
+		expect(page.getByRole('link', { name: 'Post-Punk' }).query()).toBeNull();
+	});
+
+	it('shows visible Option A hero actions on owned partial albums and incomplete server copies', async () => {
+		signInAs('user');
+		const api = fakeApi({
+			'GET /api/v3/discover/found': { items: [] },
+			'GET /api/v3/library/albums/{album_id}/edition': apiError(404, 'NOT_FOUND', 'No edition'),
+			'POST /api/v3/me/library/albums': { albums: [{ id: 'local-part-1', place: 'yours' }] },
+			'POST /api/v3/me/library/tracks': { tracks: [{ id: 'tr-1', place: 'yours' }] }
+		});
+
+		const ownedPartial = await renderWithQuery(AlbumHeader, {
+			...defaultProps(),
+			libraryInLibrary: true,
+			localAlbumId: 'local-part-1',
+			place: 'yours',
+			localCopies: [
+				{
+					id: 'local-part-1',
+					title: baseAlbum.title,
+					artist_name: baseAlbum.artist_name,
+					track_count: 12,
+					mine_track_count: 3,
+					total_size_bytes: 1024,
+					place: 'yours',
+					formats: ['FLAC']
+				} as never
+			]
+		});
+		await expect.element(page.getByText(/3 of 12 tracks/)).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Add whole album' })).toBeVisible();
+		await page.getByRole('button', { name: 'Add whole album' }).click();
+		await vi.waitFor(() =>
+			expect(api.calls('POST /api/v3/me/library/albums').map((c) => c.body)).toEqual([
+				{ album_ids: ['local-part-1'] }
+			])
+		);
+		ownedPartial.unmount();
+
+		const singleTrackHere = await renderWithQuery(AlbumHeader, {
+			...defaultProps(),
+			libraryInLibrary: true,
+			localAlbumId: 'local-part-2',
+			place: 'on_server',
+			songsHere: ['tr-1']
+		});
+		await expect.element(page.getByRole('button', { name: 'Add only this track' })).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Add whole album' })).toBeVisible();
+		singleTrackHere.unmount();
 	});
 });

@@ -3,6 +3,7 @@ import { page, type Locator } from 'vitest/browser';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { toastStore } from '$lib/stores/toast';
 import { apiError, fakeApi, type FakeApi, type RouteData } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
 
 const h = vi.hoisted(() => ({
@@ -24,6 +25,7 @@ vi.mock('$lib/features/player/state/player.svelte', () => ({
 		isPlaying: false,
 		nowPlaying: null,
 		currentQueueItem: null,
+		playQueue: vi.fn(),
 		playMultipleNext: vi.fn(),
 		addMultipleToQueue: vi.fn(),
 		dropTracks: vi.fn()
@@ -31,14 +33,17 @@ vi.mock('$lib/features/player/state/player.svelte', () => ({
 }));
 
 import { editionSheet } from '$lib/features/library/components/edition/editionSheetState.svelte';
+import AlbumCard from '$lib/features/album/components/AlbumCard.svelte';
 import AlbumPage from '$lib/features/album/components/ProviderAlbumPage.svelte';
 import AlbumRoute from './+page.svelte';
+import type { Album } from '$lib/features/album/queries/types';
 import { authStore } from '$lib/stores/authStore.svelte';
+import { playerStore } from '$lib/features/player/state/player.svelte';
 import { AppearanceQueryKeyFactory, HomeQueryKeyFactory } from '$lib/queries/featureKeys';
 import { setQueryDataWithPersister } from '$lib/queries/QueryClient';
 import { STALE_DEFAULT } from '$lib/queries/staleTime';
 import { libraryStore } from '$lib/stores/library';
-import { toAuthUser } from '$lib/features/auth/queries/types';
+import { localAlbumHref } from '$lib/utils/entityRoutes';
 
 const albumId = '3f3a6d95-326e-4384-80b0-0744f20f24ff';
 const localAlbumId = 'local-album-1';
@@ -251,6 +256,7 @@ function routes(): FakeApi {
 		'GET /api/v3/library/albums/{album_id}/edition/plan': () =>
 			plan ?? apiError(404, 'NOT_FOUND', 'No edition chosen'),
 		'GET /api/v3/library/albums/{album_id}/history': () => history,
+		'GET /api/v3/library/tracks/{id}/loudness': {},
 		'GET /api/v3/albums/{album_id}/edition/acquire': () => ({ latest: editionFetch }),
 		'GET /api/v3/albums/{album_id}/about': { summary: null, source_url: null, tags: [] },
 		'GET /api/v3/albums/{album_id}/plugin-details': { links: [], tags: [] },
@@ -265,23 +271,18 @@ function routes(): FakeApi {
 		'GET /api/v3/covers/release-group/{release_group_id}': undefined,
 		'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: {} },
 		'GET /api/v3/library/retag-pairs': { items: [], next_cursor: null, total: 0 },
-		'GET /api/v3/held': { entries: [] },
+		'GET /api/v3/held': { items: [], next_cursor: null, total: 0 },
 		'DELETE /api/v3/library/tracks/{id}': ({ params }) => removed(params.id)
 	});
 }
 
 function signIn(role: 'admin' | 'trusted' | 'user'): void {
-	authStore.setUser(
-		toAuthUser({
-			id: 'user-1',
-			display_name: 'Someone',
-			role,
-			email: null,
-			avatar_url: null,
-			username: 'someone',
-			username_display: 'Someone'
-		})
-	);
+	signInAs(role, {
+		id: 'user-1',
+		display_name: 'Someone',
+		username: 'someone',
+		username_display: 'Someone'
+	});
 }
 
 async function renderPage(id = albumId) {
@@ -588,6 +589,38 @@ describe('album detail page track removal', () => {
 		await vi.waitFor(() => expect(api.calls(matchRoute).length).toBe(before + 1));
 	});
 
+	it('asks an admin whether to remove a file someone else has, and tells a curator', async () => {
+		const refusal = 'Someone else has this music in their library, so nothing was removed.';
+		api.use({
+			[removeRoute]: ({ params, query }) =>
+				query.get('for_everyone') === 'true'
+					? removed(params.id)
+					: apiError(409, 'OTHERS_HAVE_IT', refusal)
+		});
+		signIn('trusted');
+		const curators = await renderPage();
+		await openRemoveFileDialog();
+		await page.getByRole('dialog').getByRole('button', { name: 'Remove', exact: true }).click();
+		await expect.element(page.getByRole('alert')).toHaveTextContent(refusal);
+		expect(page.getByRole('button', { name: 'Remove for everyone' }).elements()).toHaveLength(0);
+		curators.unmount();
+
+		signIn('admin');
+		await renderPage();
+		await openRemoveFileDialog();
+		await page.getByRole('dialog').getByRole('button', { name: 'Remove', exact: true }).click();
+		await expect
+			.element(page.getByRole('heading', { name: 'Remove for everyone?' }))
+			.toBeVisible();
+		await expect
+			.element(page.getByRole('alert'))
+			.toHaveTextContent(
+				"Other listeners hold tracks here in their libraries. Removing these files from the server takes them out of everyone's library."
+			);
+		await page.getByRole('button', { name: 'Remove for everyone' }).click();
+		await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+	});
+
 	it('drops the dialog on navigation and never refetches the old album', async () => {
 		const view = await renderPage();
 		await openRemoveFileDialog();
@@ -609,6 +642,58 @@ describe('album detail page track removal', () => {
 		finishRemoval();
 		await vi.waitFor(() => expect(view.client.isMutating()).toBe(0));
 		expect(oldAlbumReads()).toBe(before);
+	});
+});
+
+describe('a matched album they have a part of', () => {
+	it('marks a song they lack, adds it alone, and plays only theirs', async () => {
+		const tracks = songs.map((_, i) => ({
+			...localTrack(i, localAlbumId),
+			place: i === 1 ? ('on_server' as const) : ('yours' as const),
+			below_cutoff: false,
+			current_tier: 'lossless'
+		}));
+		status = (id) =>
+			id === albumId
+				? { album_id: localAlbumId, in_library: true, place: 'yours', track_count: 4, tracks }
+				: notHeld(id);
+		api.use({
+			'GET /api/v3/library/albums/{id}': { ...localAlbum(), mine_track_count: 3 },
+			'GET /api/v3/library/albums/match/{mbid}': {
+				items: tracks,
+				total: 4,
+				offset: 0,
+				limit: 500,
+				verified_track_ids: []
+			},
+			'POST /api/v3/me/library/tracks': { tracks: [{ id: 'file-1', place: 'yours' }] },
+			'DELETE /api/v3/me/library/tracks': { tracks: [{ id: 'file-2', place: 'on_server' }] }
+		});
+		const played = vi.mocked(playerStore.playQueue);
+		played.mockClear();
+		const playedIds = () => played.mock.calls.at(-1)?.[0].map((item) => item.trackSourceId);
+		await renderPage();
+
+		await expect.element(page.getByText(/In your library\s+·\s+3 of 4 tracks/)).toBeVisible();
+		await page.getByRole('button', { name: 'Play', exact: true }).first().click();
+		expect(playedIds()).toEqual(['file-0', 'file-2', 'file-3']);
+
+		const lacked = trackRow('Circumambient');
+		await expect.element(lacked.getByText('On the server')).toBeVisible();
+		await lacked.getByRole('button', { name: 'Play local file' }).click();
+		expect(playedIds()).toEqual(['file-0', 'file-1', 'file-2', 'file-3']);
+		expect(played.mock.calls.at(-1)?.[1]).toBe(1);
+
+		await lacked.getByRole('button', { name: 'Add Circumambient to your library' }).click();
+		await expect
+			.poll(() => api.calls('POST /api/v3/me/library/tracks').map((call) => call.body))
+			.toEqual([{ track_ids: ['file-1'] }]);
+
+		await trackRow('Ambrosia').getByLabelText('More actions').click();
+		await page.getByRole('menuitem', { name: 'Remove from my library' }).click();
+		await expect
+			.poll(() => api.calls('DELETE /api/v3/me/library/tracks').map((call) => call.body))
+			.toEqual([{ track_ids: ['file-2'] }]);
 	});
 });
 
@@ -754,7 +839,8 @@ describe('choosing the edition to request', () => {
 				page: 1,
 				page_size: 100,
 				total: 0,
-				has_more: false
+				has_more: false,
+				retry_ladder_minutes: []
 			},
 			'GET /api/v3/albums/{album_id}/basic': ({ params }) => ({
 				...basic(params.album_id),
@@ -975,7 +1061,8 @@ describe('a copy the library holds under the same name', () => {
 				page: 1,
 				page_size: 100,
 				total: 0,
-				has_more: false
+				has_more: false,
+				retry_ladder_minutes: []
 			},
 			[unlinkedRoute]: {
 				copies: [{ id: 'local-only-1', title: 'Daylight Hours', track_count: 4, format: 'flac' }]
@@ -1912,17 +1999,12 @@ describe('per-copy album switcher and admin merge', () => {
 			.not.toBeInTheDocument();
 		keptView.unmount();
 
-		authStore.setUser(
-			toAuthUser({
-				id: 'user-2',
-				display_name: 'Trusted',
-				role: 'trusted',
-				email: null,
-				avatar_url: null,
-				username: 'trusted',
-				username_display: 'Trusted'
-			})
-		);
+		signInAs('trusted', {
+			id: 'user-2',
+			display_name: 'Trusted',
+			username: 'trusted',
+			username_display: 'Trusted'
+		});
 		api.use({
 			'GET /api/v3/library/albums/{album_id}/edition': ({ params }) => ({
 				album_id: params.album_id,
@@ -2020,5 +2102,379 @@ describe('album about card', () => {
 		await expect
 			.element(pluginRegion.getByText('dream pop', { exact: true }))
 			.not.toBeInTheDocument();
+	});
+});
+
+describe('track requests, video discs, and album cards', () => {
+	it('sends the displayed selected edition when requesting a missing track', async () => {
+		const requestTrackRoute = 'POST /api/v3/requests/tracks' as const;
+		await setQueryDataWithPersister(HomeQueryKeyFactory.integrationStatus('user-1'), {
+			download_client: true,
+			jellyfin: false,
+			lastfm: false,
+			library: true,
+			listenbrainz: false,
+			localfiles: false,
+			navidrome: false,
+			plex: false,
+			youtube: false,
+			youtube_api: false
+		});
+		api.use({
+			'GET /api/v3/albums/{album_id}/tracks': {
+				tracks: [
+					{
+						position: 1,
+						disc_number: 1,
+						title: 'Matched By MBID',
+						length: 100_000,
+						recording_id: 'rec-1'
+					},
+					{
+						position: 2,
+						disc_number: 1,
+						title: 'Matched By Position',
+						length: 100_000,
+						recording_id: 'rec-2'
+					},
+					{
+						position: 3,
+						disc_number: 1,
+						title: 'Genuinely Missing',
+						length: 100_000,
+						recording_id: 'rec-3'
+					}
+				],
+				total_tracks: 3,
+				total_length: 300_000,
+				selected_release_mbid: 'release-20'
+			},
+			'GET /api/v3/library/albums/match/{mbid}': {
+				items: [],
+				total: 0,
+				offset: 0,
+				limit: 500,
+				verified_track_ids: []
+			},
+			'GET /api/v3/downloads/tasks': {
+				items: [],
+				page: 1,
+				page_size: 100,
+				total: 0,
+				has_more: false,
+				retry_ladder_minutes: []
+			},
+			[requestTrackRoute]: {
+				status: 'pending',
+				task_id: 'task-1'
+			}
+		});
+		status = (id) =>
+			id === albumId
+				? {
+						album_id: localAlbumId,
+						in_library: true,
+						place: 'yours',
+						track_count: 2,
+						tracks: [
+							{
+								...localTrack(0, localAlbumId),
+								id: 'a',
+								recording_mbid: 'rec-1',
+								track_number: 1,
+								artist_id: 'artist-1',
+								album_artist_id: 'artist-1',
+								release_group_mbid: albumId,
+								artist_mbid: null,
+								album_artist_mbid: null,
+								year: null,
+								genre: null,
+								bit_rate: null,
+								sample_rate: null,
+								bit_depth: null,
+								channels: null,
+								date_added: 1,
+								current_tier: 'lossless',
+								below_cutoff: false
+							},
+							{
+								...localTrack(1, localAlbumId),
+								id: 'b',
+								recording_mbid: null,
+								track_number: 2,
+								artist_id: 'artist-1',
+								album_artist_id: 'artist-1',
+								release_group_mbid: albumId,
+								artist_mbid: null,
+								album_artist_mbid: null,
+								year: null,
+								genre: null,
+								bit_rate: null,
+								sample_rate: null,
+								bit_depth: null,
+								channels: null,
+								date_added: 1,
+								current_tier: 'lossless',
+								below_cutoff: false
+							}
+						]
+					}
+				: notHeld(id);
+
+		await renderPage();
+		const requestButtons = page.getByRole('button', { name: 'Request this track' });
+		await expect.element(requestButtons).toBeVisible();
+		expect(requestButtons.elements()).toHaveLength(1);
+		await requestButtons.click();
+
+		await expect.poll(() => api.calls(requestTrackRoute).length).toBe(1);
+		expect(api.calls(requestTrackRoute)[0]?.body).toMatchObject({
+			recording_mbid: 'rec-3',
+			release_group_mbid: albumId,
+			release_mbid: 'release-20'
+		});
+	});
+
+	it("lists a CD + DVD edition's DVD dimmed and not counted, with no Missing badge or request action", async () => {
+		status = (id) =>
+			id === albumId
+				? { album_id: localAlbumId, in_library: true, place: 'yours', track_count: 0, tracks: [] }
+				: notHeld(id);
+		plan = {
+			album_id: localAlbumId,
+			artist_name: 'Lumen',
+			title: 'Daylight Hours',
+			release_group_mbid: albumId,
+			release_mbid: 'release-cd-dvd',
+			identity_revision: 0,
+			is_current: true,
+			same_album: true,
+			edition: {
+				title: 'Daylight Hours',
+				disc_count: 2,
+				track_count: 1,
+				video_discs: [{ disc_number: 2, format: 'DVD-Video' }],
+				formats: ['CD', 'DVD-Video']
+			},
+			kept_count: 0,
+			missing_count: 1,
+			other_version_count: 0,
+			unowned_count: 1,
+			duplicate_count: 0,
+			extra_count: 0,
+			files: [],
+			tracks: [
+				{
+					disc_number: 1,
+					position: 1,
+					title: 'Opener',
+					length_ms: 200_000,
+					local_track_id: null,
+					recording_mbid: 'rec-cd',
+					release_track_mbid: 'rt-1'
+				},
+				{
+					disc_number: 2,
+					position: 1,
+					title: 'Video One',
+					length_ms: null,
+					local_track_id: null,
+					recording_mbid: 'rec-v1',
+					release_track_mbid: 'rt-2'
+				},
+				{
+					disc_number: 2,
+					position: 2,
+					title: 'Video Two',
+					length_ms: null,
+					local_track_id: null,
+					recording_mbid: 'rec-v2',
+					release_track_mbid: 'rt-3'
+				}
+			]
+		};
+
+		await renderPage();
+
+		await expect.element(page.getByText('Disc 2 · DVD-Video · not counted')).toBeVisible();
+		await expect.element(page.getByText('Video Two')).toBeVisible();
+		expect(page.getByText('Missing', { exact: true }).elements()).toHaveLength(1);
+		expect(page.getByRole('button', { name: 'Request this track' }).elements()).toHaveLength(1);
+	});
+
+	it('offers the album card request with no download source set up, since the request waits for one', async () => {
+		const album: Album = {
+			title: 'OK Computer',
+			artist: 'Radiohead',
+			year: 1997,
+			musicbrainz_id: 'b1392450-e666-3926-a536-22c65f834433',
+			in_library: false,
+			requested: false
+		} as Album;
+		await renderWithQuery(AlbumCard, { album });
+
+		await expect
+			.element(page.getByRole('button', { name: 'Request OK Computer' }))
+			.toBeInTheDocument();
+	});
+
+	it('fires MusicBrainz basic read in parallel with library status without duplicate GETs', async () => {
+		const statusGate = Promise.withResolvers<Status>();
+		api.use({
+			'GET /api/v3/library/albums/{id}/status': () => statusGate.promise
+		});
+		await renderWithQuery(AlbumRoute, { data: { albumId } });
+
+		// Basic read starts while library status is still pending.
+		await vi.waitFor(() => {
+			expect(api.calls('GET /api/v3/albums/{album_id}/basic')).toHaveLength(1);
+		});
+		expect(api.calls('GET /api/v3/library/albums/{id}/status')).toHaveLength(1);
+
+		statusGate.resolve(notHeld(albumId));
+		await expect
+			.element(page.getByRole('heading', { name: 'Daylight Hours', level: 1 }))
+			.toBeVisible();
+		// ProviderAlbumPage hydrates from the shared TanStack cache with zero duplicate GETs.
+		expect(api.calls('GET /api/v3/albums/{album_id}/basic')).toHaveLength(1);
+	});
+
+	it('skips MusicBrainz basic read for non-MBID ids and known local album UUID links', async () => {
+		const nonMbidView = await renderWithQuery(AlbumRoute, { data: { albumId: localAlbumId } });
+		await vi.waitFor(() => {
+			expect(api.calls('GET /api/v3/library/albums/{id}/status')).toHaveLength(1);
+		});
+		expect(api.calls('GET /api/v3/albums/{album_id}/basic')).toHaveLength(0);
+		nonMbidView.unmount();
+
+		const localUuid = '8a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
+		localAlbumHref(localUuid);
+		const statusGate = Promise.withResolvers<Status>();
+		api.use({
+			'GET /api/v3/library/albums/{id}/status': () => statusGate.promise
+		});
+		await renderWithQuery(AlbumRoute, { data: { albumId: localUuid } });
+		await vi.waitFor(() => {
+			expect(
+				api.calls('GET /api/v3/library/albums/{id}/status').some((c) => c.params.id === localUuid)
+			).toBe(true);
+		});
+		expect(api.calls('GET /api/v3/albums/{album_id}/basic')).toHaveLength(0);
+	});
+
+	it('wires cover picker, cover_version, automatic-edition undo, and tech receipt on matched albums', async () => {
+		const undoRoute = 'POST /api/v3/library/albums/{album_id}/undo-automatic-edition' as const;
+		const matchedTrack = {
+			...localTrack(0, localAlbumId),
+			bit_depth: 24,
+			sample_rate: 96000,
+			below_cutoff: false,
+			current_tier: 'lossless'
+		};
+		let undone = false;
+		const autoEdition: RouteData<'GET /api/v3/library/albums/{album_id}/edition'> = {
+			album_id: localAlbumId,
+			candidates: [],
+			edition_kind: 'release',
+			files_by_itself: true,
+			keeps_own_tags: false,
+			identifying: false,
+			identity_revision: 5,
+			placing: null,
+			reason: { code: 'SUPPORTED', message: 'Matched automatically.', action: '' },
+			release_mbid: 'release-remaster',
+			release_group_mbid: albumId,
+			state: 'confirmed',
+			undo_available: false,
+			automatic_undo: {
+				expected_album_revision: 2,
+				expected_identity_revision: 5
+			},
+			writing: false,
+			disputed_tracks: [],
+			looks_wrong: false,
+			looks_wrong_count: 0
+		};
+
+		status = () => ({
+			album_id: localAlbumId,
+			in_library: true,
+			place: 'yours',
+			track_count: 1,
+			tracks: [matchedTrack]
+		});
+		api.use({
+			'GET /api/v3/library/albums/{id}': () => ({
+				...localAlbum(),
+				format: 'flac',
+				track_count: 1,
+				cover_available: true,
+				cover_version: 7,
+				release_mbid: 'release-remaster'
+			}),
+			'GET /api/v3/library/tracks/{id}/loudness': { album_gain_db: -9.8 },
+			'GET /api/v3/library/albums/{album_id}/edition': () =>
+				undone ? { ...autoEdition, automatic_undo: undefined } : autoEdition,
+			'GET /api/v3/library/albums/{id}/cover-candidates': {
+				album_id: localAlbumId,
+				active: {
+					source: 'manual',
+					is_manual: true,
+					cover_version: 7,
+					content_hash: 'manual-7',
+					width: 1000,
+					height: 1000,
+					format: 'PNG',
+					byte_size: 204_800,
+					locator_label: null
+				},
+				embedded: [],
+				folder: [],
+				archive_status: 'empty',
+				archive: []
+			},
+			'GET /api/v3/library/retag-pairs': { items: [], next_cursor: null, total: 0 },
+			[undoRoute]: () => {
+				undone = true;
+				return {
+					local_album_id: localAlbumId,
+					outcome: 'cleared_to_review',
+					review_id: 'review-1'
+				};
+			}
+		});
+
+		// Curator sees tech receipt, cover_version v=7, and Choose cover... (without Organize or automatic undo).
+		signInAs('trusted');
+		const curatorView = await renderPage();
+		const heroImg = page.getByAltText('Album cover for Daylight Hours by Lumen');
+		await expect.element(heroImg).toHaveAttribute('src', expect.stringContaining('v=7'));
+		const strip = page.getByLabelText('Audio specifications');
+		await expect.element(strip).toBeVisible();
+		await expect.element(strip).toHaveTextContent('FLAC');
+		await expect.element(strip).toHaveTextContent('24-bit / 96 kHz');
+		await expect.element(strip).toHaveTextContent('-8.2 LUFS');
+		expect(api.calls('GET /api/v3/library/tracks/{id}/loudness')).toHaveLength(1);
+		expect(page.getByText('MATCHED AUTOMATICALLY').elements()).toHaveLength(0);
+
+		await page.getByLabelText('More album actions').click();
+		await page.getByRole('menuitem', { name: 'Choose cover...' }).click();
+		await expect.element(page.getByRole('heading', { name: 'Choose cover' })).toBeVisible();
+		expect(page.getByRole('button', { name: 'Open Organize...' }).elements()).toHaveLength(0);
+		curatorView.unmount();
+
+		// Admin sees Open Organize... inside cover picker and the torn-paper automatic-edition undo strip.
+		signInAs('admin');
+		await renderPage();
+		await expect.element(page.getByText('MATCHED AUTOMATICALLY')).toBeVisible();
+		await page.getByRole('button', { name: 'Undo match' }).click();
+		await vi.waitFor(() => expect(api.calls(undoRoute)).toHaveLength(1));
+		expect(api.calls(undoRoute)[0].body).toEqual({
+			expected_album_revision: 2,
+			expected_identity_revision: 5
+		});
+		await page.getByLabelText('More album actions').click();
+		await page.getByRole('menuitem', { name: 'Choose cover...' }).click();
+		await expect.element(page.getByRole('button', { name: 'Open Organize...' })).toBeVisible();
 	});
 });

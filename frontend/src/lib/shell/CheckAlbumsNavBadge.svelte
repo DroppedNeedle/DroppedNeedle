@@ -12,7 +12,7 @@
 
 {#if count > 0}
 	<span
-		class="pointer-events-none absolute -top-2 -right-2 badge badge-xs h-4 min-w-4 border-0 bg-base-content/25 px-1 text-[10px] font-semibold text-base-content tabular-nums"
+		class="pointer-events-none absolute -top-2 -right-2 inline-flex h-[1.125rem] min-w-[1.125rem] items-center justify-center rounded-full border border-edge bg-neutral px-1 text-xs leading-none font-semibold text-base-content tabular-nums"
 		aria-label="{count} albums to check"
 	>
 		{count > 99 ? '99+' : count}

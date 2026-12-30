@@ -6,7 +6,9 @@
 	import SearchArtistCard from './SearchArtistCard.svelte';
 	import SearchEmpty from './SearchEmpty.svelte';
 	import SearchHeader from './SearchHeader.svelte';
+	import SearchLanding from './SearchLanding.svelte';
 	import SearchNotice from './SearchNotice.svelte';
+	import { recentSearches } from '../state/recentSearches.svelte';
 	import SearchShelf from './SearchShelf.svelte';
 	import SearchSongList from './SearchSongList.svelte';
 	import SearchTopResults from './SearchTopResults.svelte';
@@ -49,7 +51,7 @@
 	// even if they resolve out of order. Identity comparison against the raw
 	// response tells a fresh answer from an already-filed one on retries.
 	let pages = new SvelteMap<number, SearchBucketResponseV3>();
-	let enrichment: EnrichmentResponseV3 | null = $state(null);
+	let enrichment: EnrichmentResponseV3 | null = $state.raw(null);
 	let enrichmentSource: EnrichmentSource = $state(null);
 	let sentinel = $state<HTMLElement>();
 
@@ -157,6 +159,13 @@
 	}
 
 	$effect(() => {
+		if (normalizedQuery.length >= 2) {
+			const queryToSave = normalizedQuery;
+			untrack(() => recentSearches.record(queryToSave));
+		}
+	});
+
+	$effect(() => {
 		void normalizedQuery;
 		void bucket;
 		offset = 0;
@@ -187,7 +196,9 @@
 		if (!browser || !sentinel) return;
 		const current = new IntersectionObserver(
 			(entries) => {
-				if (entries[0].isIntersecting) loadMore();
+				const entry = entries.at(-1);
+				if (!entry) return;
+				if (entry.isIntersecting) loadMore();
 			},
 			{ threshold: 0.1 }
 		);
@@ -226,7 +237,7 @@
 		</div>
 	{/if}
 	{#if !normalizedQuery}
-		<p class="mt-12 text-center text-lg text-muted">Enter a search query to get started.</p>
+		<SearchLanding {bucket} />
 	{:else if bucket === 'tracks'}
 		<QueryBoundary query={firstPage} what="songs">
 			{#snippet loading()}

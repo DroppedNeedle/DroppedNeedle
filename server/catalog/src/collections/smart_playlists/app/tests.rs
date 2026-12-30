@@ -76,10 +76,16 @@ async fn daily_random_reshuffle_refreshes_seconds_at_utc_midnight() {
         .await
         .expect("seed");
     let catalog = LocalCatalog::new(runtime.db().clone());
+    let config = droppedneedle_kernel::runtime_config::ConfigStore::scratch(
+        dir.path(),
+        droppedneedle_kernel::runtime_config::Crypto::from_key_bytes(&[1u8; 32]).expect("test key"),
+    )
+    .expect("scratch config");
     let port = AppSmartPlaylists::for_test(
         catalog,
         Arc::clone(&clock),
         Arc::new(super::SmartSummaryCache::new()),
+        config.live(),
     );
     let view = LibraryView::of_app("day-user", Role::User, LibrarySetting::WHOLE);
     let (first, first_ids) = port

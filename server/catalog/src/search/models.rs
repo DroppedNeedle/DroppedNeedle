@@ -133,6 +133,18 @@ pub struct SearchTrackDetail {
     pub duration_seconds: Option<f64>,
     /// Container or codec label, e.g. `flac`.
     pub format: String,
+    /// Bit depth for lossless files, when probed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bit_depth: Option<i64>,
+    /// Bit rate in kbps, when probed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bit_rate: Option<i64>,
+    /// Sample rate in Hz, when probed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_rate: Option<i64>,
+    /// Audio channel count, when probed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channels: Option<i64>,
     /// True when the owning album has artwork.
     pub cover_available: bool,
 }

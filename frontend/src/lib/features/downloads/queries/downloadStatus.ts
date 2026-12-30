@@ -33,9 +33,16 @@ export function hasActiveTask(tasks: DownloadTask[]): boolean {
 }
 
 // Stopped by the app because nothing was left to do (no better copy, already
-// downloading, already in the library): finished, not a failure.
+// downloading, already in the library): finished, not a failure. User-cancelled
+// tasks carry `Reason::Cancelled` (which also has kind `settled`) and stay
+// "Cancelled" rather than "Done".
 export function isSettled(task: DownloadTask): boolean {
-	return task.status === 'cancelled' && task.reason?.kind === 'settled';
+	return (
+		task.status === 'cancelled' &&
+		task.reason?.kind === 'settled' &&
+		task.reason.code !== 'cancelled' &&
+		task.outcome_code !== 'cancelled'
+	);
 }
 
 function liveTwinKey(task: DownloadTask): string | null {
@@ -212,19 +219,20 @@ export interface RetryLadderState {
 
 export function retryLadderState(
 	task: DownloadTask,
+	rungs: readonly number[] = [],
 	nowSeconds: number = Date.now() / 1000
 ): RetryLadderState | null {
-	const rungs = task.retry_ladder_minutes ?? [];
-	if (task.next_retry_at == null || rungs.length === 0) return null;
-	const index = Math.min(Math.max(task.retry_count, 0), rungs.length - 1);
-	const rungSeconds = Math.max(1, rungs[index] * 60);
+	const effectiveRungs = task.retry_max > 0 ? rungs.slice(0, task.retry_max) : rungs;
+	if (task.next_retry_at == null || effectiveRungs.length === 0) return null;
+	const index = Math.min(Math.max(task.retry_count, 0), effectiveRungs.length - 1);
+	const rungSeconds = Math.max(1, effectiveRungs[index] * 60);
 	const secondsUntilNext = Math.max(0, task.next_retry_at - nowSeconds);
 	const fractionElapsed = Math.min(1, Math.max(0, 1 - secondsUntilNext / rungSeconds));
 	return {
-		rungs,
+		rungs: [...effectiveRungs],
 		index,
 		attempt: index + 1,
-		total: rungs.length,
+		total: effectiveRungs.length,
 		secondsUntilNext,
 		fractionElapsed
 	};

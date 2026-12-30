@@ -174,6 +174,7 @@ async fn seed_request_with_release(
         auto_download_artist: false,
         reviewed_by_name: None,
         reviewed_at: None,
+        scheduled_for: None,
     };
     let outcomes = store
         .begin_batch(vec![record], "user-1", None)
@@ -281,6 +282,7 @@ async fn ticks(db: &AcquireDb, events: &EventHub) -> Arc<dyn TickSink> {
 
 struct Wanted {
     deps: WantedDeps,
+    settings: ConfigStore,
     library: Arc<LibraryPresence>,
     events: EventHub,
     slskd: MockSlskd,
@@ -361,6 +363,7 @@ async fn wanted_with_slskd(db: &AcquireDb, slskd_on: bool) -> Wanted {
             )),
             ticks: ticks(db, &events).await,
         },
+        settings,
         library,
         events,
         slskd,
@@ -889,7 +892,7 @@ async fn follow_poll_baselines_then_emits() {
     })
     .await
     .unwrap();
-    let follows = Follows::new(db.clone());
+    let follows = Follows::new(db.clone(), EventHub::new());
     // The first poll reads the old page; every later poll the new one.
     const MB: &str = "http://musicbrainz.test/ws/2";
     let wire = Arc::new(ScriptedWire::new());
@@ -1178,12 +1181,21 @@ async fn prune_drops_only_settled_rows_past_retention() {
     seed_request(&ledger, "rg-done", "imported", None).await;
     seed_request(&ledger, "rg-failed", "failed", None).await;
     seed_request(&ledger, "rg-live", "pending", None).await;
+    let dir = db.path().parent().expect("scratch").to_path_buf();
+    let config = Arc::new(settings(&db));
+    let platform = crate::common::TestPlatform::on(db.db(), &dir)
+        .settings(config.clone())
+        .build()
+        .await;
+    let (library, _) = crate::common::library::library_at(&platform);
     let deps = PruneDeps {
         db: db.clone(),
-        settings: settings(&db).live(),
+        settings: config.live(),
         ledger: ledger.clone(),
         watches: WantedStore::new(db.clone()),
         search_jobs: JobStore::new(db.clone()),
+        albums: droppedneedle_library::removal::Mutations::new(&library),
+        unheld_clean_while_off: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     };
 
     let summary = prune_tick(NOW + 200 * 86_400, &deps).await.unwrap();
@@ -1277,7 +1289,7 @@ async fn follow_rig(
         ..requests_over(db).await
     }));
     let deps = FollowDeps {
-        follows: Follows::new(db.clone()),
+        follows: Follows::new(db.clone(), EventHub::new()),
         poll: Arc::new(poll),
         downloads,
         requests: requests.clone(),
@@ -1397,6 +1409,7 @@ async fn follow_downloads_wait_and_start_by_themselves() {
             auto_download_artist: false,
             reviewed_by_name: None,
             reviewed_at: None,
+            scheduled_for: None,
         };
         ledger
             .begin_batch(vec![record], "user-2", None)
@@ -1501,6 +1514,7 @@ async fn follow_downloads_wait_and_start_by_themselves() {
             auto_download_artist: false,
             reviewed_by_name: None,
             reviewed_at: None,
+            scheduled_for: None,
         };
         ledger
             .begin_batch(vec![asked], "user-3", None)
@@ -1663,6 +1677,8 @@ async fn a_rejected_re_ask_stops_its_watch() {
         monitor_artist: false,
         auto_download_artist: false,
         made_from: None,
+        release_date: None,
+        search_now: false,
     };
     requests.request_album(&owner, &ask).await.unwrap();
     requests
@@ -1765,7 +1781,7 @@ async fn follow_poll_reads_fresh_feed_without_musicbrainz_calls_and_caches_fallb
     })
     .await
     .unwrap();
-    let follows = Follows::new(db.clone());
+    let follows = Follows::new(db.clone(), EventHub::new());
 
     let wire = Arc::new(ScriptedWire::new());
     let json = [("content-type", "application/json")];
@@ -1910,4 +1926,829 @@ async fn follow_poll_reads_fresh_feed_without_musicbrainz_calls_and_caches_fallb
         3,
         "weekly MB fallback runs once after 7 days"
     );
+}
+
+/// Partial album watches check edition completeness rather than plain album
+/// ownership: a partial album with missing audio tracks enrols and stays
+/// watching until its missing tracks land, records unread MusicBrainz target
+/// lookups cleanly as an error outcome without inflating `check_count`, and
+/// settles as fulfilled only once zero audio tracks remain missing.
+#[tokio::test]
+async fn partial_watch_enrols_and_waits_for_missing_tracks() {
+    use droppedneedle_acquire::requests::ledger::WatchKind;
+    use droppedneedle_kernel::db::Lane;
+    use droppedneedle_library::identify::sqlite::SqliteIdentifyStore;
+    use droppedneedle_library::matching::{CreditedArtist, Release, ReleaseMedium, ReleaseTrack};
+
+    const RG: &str = "11111111-2222-4333-8444-555555555555";
+    const REL: &str = "aaaaaaaa-2222-4333-8444-555555555555";
+
+    let db = AcquireDb::scratch().unwrap();
+    let rig = wanted(&db).await;
+    // Enable partial-album watching on the live watcher settings store.
+    rig.settings
+        .save_blocking(WantedWatcher {
+            enabled: true,
+            watch_partial_albums: true,
+            max_checks_per_sweep: 20,
+            auto_download_on_find: true,
+        })
+        .expect("watcher settings save");
+
+    // Seed a 2-track MusicBrainz release document and a library copy holding
+    // only track 1 of 2 (owned by the library, yet incomplete).
+    let release = Release {
+        id: REL.to_owned(),
+        release_group_id: RG.to_owned(),
+        title: "Partial Record".to_owned(),
+        artists: vec![CreditedArtist {
+            id: "cccccccc-2222-4333-8444-555555555555".to_owned(),
+            name: "Massive Attack".to_owned(),
+            ..CreditedArtist::default()
+        }],
+        media: vec![ReleaseMedium {
+            position: 1,
+            format: Some("CD".to_owned()),
+            title: None,
+            track_count: 2,
+        }],
+        tracks: vec![
+            ReleaseTrack {
+                id: "dddddddd-0001-4333-8444-555555555555".to_owned(),
+                recording_id: "eeeeeeee-0001-4333-8444-555555555555".to_owned(),
+                title: "Safe From Harm".to_owned(),
+                disc: 1,
+                position: 1,
+                absolute_position: 1,
+                length_ms: Some(331_000),
+                ..ReleaseTrack::default()
+            },
+            ReleaseTrack {
+                id: "dddddddd-0002-4333-8444-555555555555".to_owned(),
+                recording_id: "eeeeeeee-0002-4333-8444-555555555555".to_owned(),
+                title: "One Love".to_owned(),
+                disc: 1,
+                position: 2,
+                absolute_position: 2,
+                length_ms: Some(288_000),
+                ..ReleaseTrack::default()
+            },
+        ],
+        ..Release::default()
+    };
+    SqliteIdentifyStore::new(db.db().clone(), db.clock().clone())
+        .save_release(&release, Lane::Background)
+        .expect("release document saves");
+
+    db.write("test.seed_partial_album", move |tx| {
+        tx.execute(
+            "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) \
+             VALUES ('art-1', 'Massive Attack', 'massive attack', 'group', 1, 1)",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+             album_artist_id, album_artist_name, grouping_source, created_at, updated_at) \
+             VALUES ('alb-partial', 'r1', 'alb-partial', 'Partial Record', 'partial record', \
+             'art-1', 'Massive Attack', 'automatic', 1, 1)",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO local_album_external_identities (local_album_id, provider, \
+             release_group_mbid, release_mbid, decision_source, selected_at) \
+             VALUES ('alb-partial', 'musicbrainz', ?1, ?2, 'manual', 1)",
+            rusqlite::params![RG, REL],
+        )?;
+        tx.execute(
+            "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+             path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+             artist_name, album_title, album_title_folded, disc_number, track_number, \
+             duration_seconds, duration_measured, file_format, availability, ingest_source, \
+             imported_at, membership_source) \
+             VALUES ('trk-1', 'alb-partial', 'r1', '/music/01.flac', '01.flac', 'h1', 100, 1, \
+             's1', 'Safe From Harm', 'safe from harm', 'Massive Attack', 'Partial Record', \
+             'partial record', 1, 1, 331.0, 1, 'flac', 'indexed', 'scan', 1, 'automatic')",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO local_track_external_identities (local_track_id, provider, \
+             recording_mbid, release_mbid, release_track_mbid, decision_source, selected_at) \
+             VALUES ('trk-1', 'musicbrainz', 'eeeeeeee-0001-4333-8444-555555555555', ?1, \
+             'dddddddd-0001-4333-8444-555555555555', 'manual', 1)",
+            rusqlite::params![REL],
+        )?;
+        Ok(())
+    })
+    .await
+    .expect("partial library copy seeded");
+
+    // Incomplete album request must enrol even though the library owns 1 track.
+    seed_request(&rig.deps.ledger, RG, "incomplete", None).await;
+    // A second failed request with no stored release document exercises
+    // persistent MusicBrainz target-lookup failure handling on Wanted rows.
+    const RG_UNREAD: &str = "99999999-2222-4333-8444-555555555555";
+    seed_request(&rig.deps.ledger, RG_UNREAD, "failed", None).await;
+    let first = wanted_tick(NOW, &rig.deps).await;
+    assert_eq!(
+        first.enrolled, 2,
+        "partial album with missing tracks and missing album must both enrol"
+    );
+    let watch = rig.deps.watches.get(RG).await.unwrap().expect("enrolled");
+    assert_eq!(watch.kind, WatchKind::Partial);
+    assert_eq!(watch.state, WatchState::Watching);
+
+    // When due while track 2 is still missing:
+    // - the partial watch must stay Watching (never settled early as InLibrary)
+    // - the unread missing watch must record WatchOutcome::Error and increment
+    //   summary.errors without inflating check_count.
+    let due = watch.next_check_at as i64;
+    let checked = wanted_tick(due, &rig.deps).await;
+    assert_eq!(
+        checked.fulfilled, 0,
+        "still partial: must not settle as fulfilled"
+    );
+    assert_eq!(
+        checked.errors, 1,
+        "unread MB tracklist must count as an error"
+    );
+    let after_partial = rig.deps.watches.get(RG).await.unwrap().expect("watch kept");
+    assert_eq!(after_partial.state, WatchState::Watching);
+    let after_unread = rig
+        .deps
+        .watches
+        .get(RG_UNREAD)
+        .await
+        .unwrap()
+        .expect("unread watch kept");
+    assert_eq!(after_unread.state, WatchState::Watching);
+    assert_eq!(after_unread.last_outcome, Some(WatchOutcome::Error));
+    assert_eq!(
+        after_unread.check_count, 0,
+        "unread target must not inflate check_count"
+    );
+    assert_eq!(after_unread.next_check_at as i64, due + 86_400);
+
+    // Land the missing second track so zero audio tracks remain missing.
+    db.write("test.complete_partial_album", move |tx| {
+        tx.execute(
+            "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+             path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+             artist_name, album_title, album_title_folded, disc_number, track_number, \
+             duration_seconds, duration_measured, file_format, availability, ingest_source, \
+             imported_at, membership_source) \
+             VALUES ('trk-2', 'alb-partial', 'r1', '/music/02.flac', '02.flac', 'h2', 100, 1, \
+             's2', 'One Love', 'one love', 'Massive Attack', 'Partial Record', \
+             'partial record', 1, 2, 288.0, 1, 'flac', 'indexed', 'scan', 1, 'automatic')",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO local_track_external_identities (local_track_id, provider, \
+             recording_mbid, release_mbid, release_track_mbid, decision_source, selected_at) \
+             VALUES ('trk-2', 'musicbrainz', 'eeeeeeee-0002-4333-8444-555555555555', ?1, \
+             'dddddddd-0002-4333-8444-555555555555', 'manual', 1)",
+            rusqlite::params![REL],
+        )?;
+        Ok(())
+    })
+    .await
+    .expect("missing track landed");
+
+    let next_due = after_partial.next_check_at as i64;
+    let settled = wanted_tick(next_due, &rig.deps).await;
+    assert_eq!(
+        settled.fulfilled, 1,
+        "complete album must settle partial watch"
+    );
+    let done = rig
+        .deps
+        .watches
+        .get(RG)
+        .await
+        .unwrap()
+        .expect("fulfilled watch");
+    assert_eq!(done.state, WatchState::Fulfilled);
+    assert_eq!(status_of(&rig.deps.ledger, RG).await, "imported");
+}
+
+/// Stopping a failed album task before the Wanted sweep runs must tombstone
+/// the request's watch generation so the sweep does not enrol a fresh watch,
+/// while a later explicit re-request bumps generation and enrols cleanly.
+#[tokio::test]
+async fn stop_task_tombstones_before_wanted_sweep() {
+    let db = AcquireDb::scratch().unwrap();
+    let rig = wanted(&db).await;
+    seed_task(&db, "t-stop-tombstone", "rg-stop", TaskStatus::Failed).await;
+    seed_request(
+        &rig.deps.ledger,
+        "rg-stop",
+        "failed",
+        Some("t-stop-tombstone"),
+    )
+    .await;
+
+    // User stops the failed task before any Wanted sweep has enrolled a watch.
+    let journal = Journal::new(db.clone(), quiet_ticks());
+    let task = journal
+        .read_task("t-stop-tombstone")
+        .await
+        .expect("reads task")
+        .expect("task present");
+    journal
+        .run("test.stop_task", move |store| {
+            store.stop_task(&task, NOW as f64)
+        })
+        .await
+        .expect("stop_task succeeds");
+
+    // The 15-minute Wanted sweep runs and must not enrol a watch.
+    let sweep = wanted_tick(NOW + 900, &rig.deps).await;
+    assert_eq!(
+        sweep.enrolled, 0,
+        "stopped task must tombstone request_history before Wanted sweep runs"
+    );
+    assert!(
+        rig.deps.watches.get("rg-stop").await.unwrap().is_none(),
+        "no watch should be created for a stopped request"
+    );
+
+    // A later explicit re-request bumps request_history.generation, so if it
+    // fails again it enrols cleanly.
+    assert!(
+        rig.deps
+            .ledger
+            .update_status(
+                RequestKind::Album,
+                "rg-stop",
+                RequestStatus::Failed,
+                None,
+                None
+            )
+            .await
+            .unwrap()
+    );
+    let reenrol = wanted_tick(NOW + 1_800, &rig.deps).await;
+    assert_eq!(
+        reenrol.enrolled, 1,
+        "explicit re-request after stop must enrol cleanly"
+    );
+
+    // Stopping a failed background upgrade task must NOT tombstone an
+    // incomplete user request watch for the same album.
+    rig.settings
+        .save_blocking(WantedWatcher {
+            enabled: true,
+            watch_partial_albums: true,
+            max_checks_per_sweep: 20,
+            auto_download_on_find: true,
+        })
+        .expect("watcher settings save");
+    seed_request(&rig.deps.ledger, "rg-upgrade-stop", "incomplete", None).await;
+    let upgrade_task = NewTask {
+        id: "t-upgrade-stop".to_owned(),
+        user_id: "user-1".to_owned(),
+        artist_name: "Massive Attack".to_owned(),
+        album_title: "rg-upgrade-stop".to_owned(),
+        release_group_mbid: "rg-upgrade-stop".to_owned(),
+        origin: "upgrade".to_owned(),
+        retry_count: 0,
+    };
+    journal
+        .run("test.seed_upgrade_task", move |store| {
+            store.insert_task(&upgrade_task, NOW as f64)
+        })
+        .await
+        .expect("upgrade task seeds");
+    behind(&db, "t-upgrade-stop", TaskStatus::Failed).await;
+    let upgrade_row = journal
+        .read_task("t-upgrade-stop")
+        .await
+        .expect("reads upgrade task")
+        .expect("upgrade task present");
+    journal
+        .run("test.stop_upgrade_task", move |store| {
+            store.stop_task(&upgrade_row, (NOW + 1_900) as f64)
+        })
+        .await
+        .expect("stop_task on upgrade succeeds");
+
+    let after_upgrade_stop = wanted_tick(NOW + 2_700, &rig.deps).await;
+    assert_eq!(
+        after_upgrade_stop.enrolled, 1,
+        "stopping a background upgrade task must not tombstone an incomplete user request"
+    );
+    assert!(
+        rig.deps
+            .watches
+            .get("rg-upgrade-stop")
+            .await
+            .unwrap()
+            .is_some(),
+        "incomplete user request watch must still enrol after stopping an upgrade task"
+    );
+}
+
+#[tokio::test]
+async fn canonical_mb_cache_shared_across_catalog_acquire_identify_and_follow_poll() {
+    use droppedneedle_acquire::search::MusicBrainzReleasePoll;
+    use droppedneedle_acquire::target::lookup::{AlbumLookup as _, MusicBrainzAlbums};
+    use droppedneedle_catalog::enrichment::library::LiveEnrichment;
+    use droppedneedle_catalog::metadata::{
+        Catalog, library::LocalCatalog, upstream::LiveCatalogSettings, upstream::Upstream,
+    };
+    use droppedneedle_kernel::runtime_config::sections::{MbSourceMode, MusicBrainzSettings};
+    use droppedneedle_library::identify::sources::{
+        CachedMusicBrainz, ReleaseAnswer, ReleaseSource as _,
+    };
+    use droppedneedle_library::management::enrich::{CachePeek, EnrichmentPort as _};
+    use droppedneedle_providers::ProviderEndpoints;
+
+    const MB: &str = "http://mb.shared.test/ws/2";
+    const ARTIST: &str = "a74b1b7f-71a5-4011-9441-d0b5e4122711";
+    const RG: &str = "b1392450-e666-3926-a536-22c65f834433";
+    const REL: &str = "7ce871a0-34b2-40e0-a77e-39b1268f1f61";
+
+    let dir = crate::common::ScratchDir::new("canonical-mb-shared");
+    let clock = Arc::new(droppedneedle_kernel::test_support::ManualClock::at(
+        NOW * 1_000,
+    ));
+    let db = droppedneedle_kernel::db::Db::scratch("canonical-mb-shared").unwrap();
+    let config = ConfigStore::scratch(
+        &dir.join("cfg"),
+        droppedneedle_kernel::runtime_config::Crypto::from_key_bytes(&[5u8; 32]).unwrap(),
+    )
+    .unwrap();
+    let crypto = droppedneedle_kernel::runtime_config::Crypto::from_key_bytes(&[5u8; 32]).unwrap();
+    config
+        .save(MusicBrainzSettings {
+            source_mode: MbSourceMode::Official,
+            selected_source_mode: MbSourceMode::Official,
+            ..MusicBrainzSettings::default()
+        })
+        .await
+        .unwrap();
+
+    let wire = Arc::new(ScriptedWire::new());
+    let json_hdr = [("content-type", "application/json")];
+    wire.answer(
+        &format!("{MB}/release/{REL}"),
+        200,
+        &json_hdr,
+        include_str!("../fixtures/musicbrainz/release_lookup_classical.json"),
+    );
+    wire.answer(
+        &format!("{MB}/release-group/{RG}"),
+        200,
+        &json_hdr,
+        serde_json::json!({
+            "id": RG,
+            "title": "OK Computer",
+            "first-release-date": "1997-05-21",
+            "primary-type": "Album",
+            "artist-credit": [{"name": "Radiohead", "joinphrase": "", "artist": {"id": ARTIST, "name": "Radiohead"}}],
+            "releases": [{"id": REL, "title": "OK Computer", "status": "Official", "date": "1997-05-21", "media": [{"format": "CD", "track-count": 7}]}],
+            "tags": [{"name": "alternative rock", "count": 42}],
+            "genres": [{"id": "g-1", "name": "art rock", "count": 55}],
+            "relations": []
+        })
+        .to_string(),
+    );
+    wire.answer(
+        &format!("{MB}/artist/{ARTIST}"),
+        200,
+        &json_hdr,
+        serde_json::json!({
+            "id": ARTIST,
+            "name": "Radiohead",
+            "disambiguation": "UK rock band",
+            "aliases": [],
+            "tags": [],
+            "relations": []
+        })
+        .to_string(),
+    );
+    wire.answer(
+        &format!("{MB}/release-group"),
+        200,
+        &json_hdr,
+        serde_json::json!({
+            "release-group-count": 1,
+            "release-group-offset": 0,
+            "release-groups": [{
+                "id": RG,
+                "title": "OK Computer",
+                "primary-type": "Album",
+                "secondary-types": [],
+                "first-release-date": "1997-05-21",
+                "artist-credit": [{"name": "Radiohead", "joinphrase": "", "artist": {"id": ARTIST, "name": "Radiohead"}}]
+            }]
+        })
+        .to_string(),
+    );
+    // Second browse response after day 7 expiry:
+    wire.answer(
+        &format!("{MB}/release-group"),
+        200,
+        &json_hdr,
+        serde_json::json!({
+            "release-group-count": 1,
+            "release-group-offset": 0,
+            "release-groups": [{
+                "id": RG,
+                "title": "OK Computer",
+                "primary-type": "Album",
+                "secondary-types": [],
+                "first-release-date": "1997-05-21",
+                "artist-credit": [{"name": "Radiohead", "joinphrase": "", "artist": {"id": ARTIST, "name": "Radiohead"}}]
+            }]
+        })
+        .to_string(),
+    );
+
+    let providers = Arc::new(droppedneedle_providers::Providers::unpaced_on(
+        wire.clone(),
+        clock.clone(),
+        ProviderEndpoints {
+            musicbrainz: MB.to_owned(),
+            ..ProviderEndpoints::closed()
+        },
+    ));
+    let mb_source = providers.musicbrainz.live_source(config.live());
+    let listening = droppedneedle_media::playback::listening::ListeningStore::new(
+        db.clone(),
+        Arc::new(crypto),
+        clock.clone(),
+    );
+    let upstream = Upstream::new(
+        providers.clone(),
+        Arc::new(LiveCatalogSettings::new(&config)),
+        listening,
+    );
+    let catalog = Catalog::new(
+        upstream.clone(),
+        LocalCatalog::new(db.clone()),
+        crate::common::bundles::quiet_page_sources(&db, clock.clone()),
+    );
+    let acquire_albums = MusicBrainzAlbums::new(
+        providers
+            .musicbrainz
+            .live(mb_source.clone(), RequestPriority::BackgroundSync),
+        providers.cache.clone(),
+    );
+    let identify_mb = CachedMusicBrainz::new(
+        &providers.musicbrainz,
+        mb_source.clone(),
+        providers.cache.clone(),
+        RequestPriority::BackgroundSync,
+    );
+    let poll = MusicBrainzReleasePoll::new(
+        providers
+            .musicbrainz
+            .live(mb_source, RequestPriority::BackgroundSync),
+        providers.cache.clone(),
+        clock.clone(),
+    );
+    let artwork = droppedneedle_catalog::artwork::ArtworkService::new(
+        droppedneedle_catalog::artwork::cache::ArtworkCache::new(
+            dir.join("covers"),
+            1024 * 1024,
+            clock.clone(),
+        ),
+        droppedneedle_catalog::artwork::local::LocalArtwork::new(
+            db.clone(),
+            droppedneedle_kernel::db::manual_covers::beside(db.path()),
+        ),
+        Arc::new(providers.coverart.clone()),
+        config.live(),
+        Arc::new(providers.images.clone()),
+        Arc::new(droppedneedle_catalog::metadata::precache::CatalogArtistImages(catalog.clone())),
+    );
+    let enrichment = LiveEnrichment::new(
+        upstream,
+        artwork,
+        droppedneedle_catalog::lyrics::OnlineLyrics::new(&providers, config.live()),
+        providers.acoustid.clone(),
+        config.live(),
+    );
+
+    let view = droppedneedle_catalog::local::view::LibraryView::of_app(
+        "user-1",
+        Role::User,
+        LibrarySetting::WHOLE,
+    );
+
+    // 1. Release group shared across catalog -> enrichment -> acquire -> identify = 1 HTTP call.
+    let _basic = catalog.album_basic(&view, RG).await.unwrap();
+    let peeked = enrichment.peek_musicbrainz_release_group_tags(RG).await;
+    assert!(
+        matches!(peeked, CachePeek::Hit(ref tags) if !tags.is_empty()),
+        "enrichment must read canonical rg cache: {peeked:?}"
+    );
+    let first_date = acquire_albums.first_release_date(RG).await.unwrap();
+    assert_eq!(first_date.as_deref(), Some("1997-05-21"));
+    let canonical_rg = identify_mb.canonical_release_group(RG).await.unwrap();
+    assert_eq!(canonical_rg.as_deref(), Some(RG));
+    let rg_calls = wire
+        .sent()
+        .iter()
+        .filter(|r| r.url.path() == format!("/ws/2/release-group/{RG}"))
+        .count();
+    assert_eq!(
+        rg_calls, 1,
+        "catalog + enrichment + acquire + identify must share 1 release-group call"
+    );
+
+    // 2. Release shared across catalog -> acquire -> identify = 1 HTTP call with canonical 7 includes.
+    let _tracks = catalog.edition_tracks(REL).await.unwrap();
+    let purchase = catalog.album_purchase_options(RG).await.unwrap();
+    assert!(
+        !purchase.digital.is_empty(),
+        "canonical release cache must retain url-rels for release-level purchase options"
+    );
+    let acq_rel = acquire_albums
+        .release(REL)
+        .await
+        .unwrap()
+        .expect("acquire release");
+    assert_eq!(acq_rel.barcode.as_deref(), Some("888880520562"));
+    assert_eq!(acq_rel.tracks[0].isrcs, vec!["DEE860800220"]);
+    let id_rel = identify_mb.release_answer(REL).await.unwrap();
+    let ReleaseAnswer::Found(identified) = id_rel else {
+        panic!("expected ReleaseAnswer::Found, got {id_rel:?}");
+    };
+    assert_eq!(
+        identified.release_group_id,
+        "94416ade-2459-4d90-af9e-0a8615e9177f"
+    );
+    let rel_calls: Vec<_> = wire
+        .sent()
+        .iter()
+        .filter(|r| r.url.path() == format!("/ws/2/release/{REL}"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        rel_calls.len(),
+        1,
+        "catalog + acquire + identify must share 1 release call"
+    );
+    assert_eq!(
+        rel_calls[0].query("inc").as_deref(),
+        Some("artist-credits+genres+isrcs+labels+recordings+release-groups+url-rels")
+    );
+
+    // 2b. Merged/redirected release MBID follows real 301 Location hops
+    // (OLD_REL -> MID_REL -> REL) and persists intermediate hops in
+    // `CachedLookup.redirects` through `metadata-cache.db`.
+    const OLD_REL: &str = "11111111-1111-4111-8111-111111111111";
+    const MID_REL: &str = "22222222-2222-4222-8222-222222222222";
+    let loc_mid = format!("{MB}/release/{MID_REL}");
+    let loc_rel = format!("{MB}/release/{REL}");
+    wire.answer(
+        &format!("{MB}/release/{OLD_REL}"),
+        301,
+        &[("location", loc_mid.as_str())],
+        "",
+    );
+    wire.answer(
+        &format!("{MB}/release/{MID_REL}"),
+        301,
+        &[("location", loc_rel.as_str())],
+        "",
+    );
+    let _ = catalog.edition_tracks(OLD_REL).await.unwrap();
+    let calls_before_identify = wire.sent().len();
+    let redirected = identify_mb.release_answer(OLD_REL).await.unwrap();
+    let ReleaseAnswer::Found(redirected_rel) = redirected else {
+        panic!("expected ReleaseAnswer::Found on merged release, got {redirected:?}");
+    };
+    assert_eq!(redirected_rel.id, REL);
+    assert!(
+        redirected_rel.old_ids.contains(&OLD_REL.to_owned()),
+        "canonical cache must preserve initial redirect id: {:?}",
+        redirected_rel.old_ids
+    );
+    assert!(
+        redirected_rel.old_ids.contains(&MID_REL.to_owned()),
+        "canonical cache must persist intermediate 301 hop in CachedLookup.redirects: {:?}",
+        redirected_rel.old_ids
+    );
+    assert_eq!(
+        wire.sent().len(),
+        calls_before_identify,
+        "identify must read merged release + redirect hops from metadata-cache.db with 0 HTTP calls"
+    );
+    let old_rel_calls = wire
+        .sent()
+        .iter()
+        .filter(|r| r.url.path() == format!("/ws/2/release/{OLD_REL}"))
+        .count();
+    let mid_rel_calls = wire
+        .sent()
+        .iter()
+        .filter(|r| r.url.path() == format!("/ws/2/release/{MID_REL}"))
+        .count();
+    assert_eq!(old_rel_calls, 1);
+    assert_eq!(mid_rel_calls, 1);
+
+    // 3. Artist detail shared across catalog -> identify = 1 HTTP call, and
+    // artist discography shared with follow_poll at day 4 (stale for 3d DISCOGRAPHY, fresh for 7d follow_poll).
+    let _artist = catalog.artist(&view, ARTIST).await.unwrap();
+    let id_artist = identify_mb.canonical_artist(ARTIST).await.unwrap();
+    assert!(
+        matches!(
+            id_artist,
+            droppedneedle_library::identify::sources::ArtistAnswer::Current {
+                disambiguation: Some(ref d)
+            } if d == "UK rock band"
+        ),
+        "identify must reuse canonical artist cache: {id_artist:?}"
+    );
+    let artist_calls = wire
+        .sent()
+        .iter()
+        .filter(|r| r.url.path() == format!("/ws/2/artist/{ARTIST}"))
+        .count();
+    assert_eq!(
+        artist_calls, 1,
+        "catalog + identify must share 1 canonical artist call"
+    );
+    let browse_after_catalog = wire
+        .sent()
+        .iter()
+        .filter(|r| r.url.path() == "/ws/2/release-group")
+        .count();
+    assert_eq!(browse_after_catalog, 1);
+
+    clock.advance(4 * 86_400 * 1_000);
+    let polled_day4 = poll.poll_releases(ARTIST).await.unwrap();
+    assert!(
+        polled_day4.from_cache,
+        "day-4 follow_poll must hit canonical artist_rgs"
+    );
+    assert_eq!(polled_day4.artist_name.as_deref(), Some("Radiohead"));
+    assert_eq!(polled_day4.releases.len(), 1);
+    let browse_day4 = wire
+        .sent()
+        .iter()
+        .filter(|r| r.url.path() == "/ws/2/release-group")
+        .count();
+    assert_eq!(browse_day4, 1, "day-4 follow_poll must make 0 MB calls");
+
+    // Day 8 (past 7d): follow_poll refreshes from MusicBrainz.
+    clock.advance(4 * 86_400 * 1_000);
+    let polled_day8 = poll.poll_releases(ARTIST).await.unwrap();
+    assert!(!polled_day8.from_cache, "day-8 follow_poll must refresh");
+    let browse_day8 = wire
+        .sent()
+        .iter()
+        .filter(|r| r.url.path() == "/ws/2/release-group")
+        .count();
+    assert_eq!(browse_day8, 2, "day-8 follow_poll refreshes once");
+}
+
+/// Baseline follow polls seed strictly future releases (`YYYY-MM-DD` and
+/// future `YYYY-MM`) into `acquire_new_release_feed` without auto-downloading
+/// them, while excluding non-future partial dates; operational retention
+/// never prunes future-dated feed rows even past 180 days after discovery.
+#[tokio::test]
+async fn follow_baseline_seeds_future_releases_and_retention_preserves_future_rows() {
+    let db = AcquireDb::scratch().unwrap();
+    db.write("seed follows", |tx| {
+        tx.execute_batch(
+            "INSERT INTO auth_users (id, display_name, role, created_at) VALUES \
+               ('user-1', 'Ada', 'admin', 0); \
+             INSERT INTO auth_tokens (id, user_id, token_hash, issued_at, expires_at, last_seen_at) VALUES \
+               ('tok-1', 'user-1', 'hash-1', 1, 9999999999000, 9999999999000); \
+             INSERT INTO acquire_followed_artists (user_id, artist_mbid, artist_mbid_lower, \
+               artist_name, auto_download, followed_at, updated_at) VALUES \
+               ('user-1', 'artist-1', 'artist-1', 'The Band', 1, 1, 1);",
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let follows = Follows::new(db.clone(), EventHub::new());
+
+    const MB: &str = "http://musicbrainz.test/ws/2";
+    let wire = Arc::new(ScriptedWire::new());
+    let json = [("content-type", "application/json")];
+    wire.answer(
+        &format!("{MB}/release-group"),
+        200,
+        &json,
+        browse_page(&[
+            ("rg-past", "2020-01-01", "Album", &[]),
+            ("rg-cur-month", "2024-06", "Album", &[]),
+            ("rg-year-only", "2027", "Album", &[]),
+            ("rg-future-day", "2025-10-16", "Album", &[]),
+            ("rg-future-month", "2025-11", "Album", &[]),
+            ("rg-future-owned", "2025-12-01", "Album", &[]),
+        ]),
+    );
+    let clock = droppedneedle_kernel::test_support::ManualClock::at(NOW * 1_000);
+    let providers = droppedneedle_providers::Providers::unpaced_on(
+        wire,
+        Arc::new(clock.clone()),
+        droppedneedle_providers::ProviderEndpoints::closed(),
+    );
+    let poll = droppedneedle_acquire::search::MusicBrainzReleasePoll::new(
+        providers.musicbrainz.fixed(
+            MbSource::Mirror {
+                base_url: MB.to_owned(),
+                rate_per_sec: 0.0,
+            },
+            RequestPriority::BackgroundSync,
+        ),
+        providers.cache.clone(),
+        providers.cache.clock(),
+    );
+    let library = Arc::new(LibraryPresence::over_catalog(db.db().clone()));
+    library.add(&["rg-future-owned"]);
+    let settings = settings(&db);
+    let downloads = dispatch(&db, &settings);
+    let requests = Arc::new(RequestsService::new(&RequestsState {
+        quota: Arc::new(QuotaLedger::new(settings.live(), db.clone())),
+        dispatch: downloads.clone(),
+        ..requests_over(&db).await
+    }));
+    let deps = FollowDeps {
+        follows: follows.clone(),
+        poll: Arc::new(poll),
+        downloads,
+        requests,
+        library,
+        ticks: ticks(&db, &EventHub::new()).await,
+        preferences: settings.live(),
+        today: Arc::new(|| "2024-06-01".to_owned()),
+    };
+
+    let first = follow_tick(NOW, &deps).await;
+    assert_eq!(first.baselined, 1);
+    assert!(
+        tasks(&db).await.is_empty(),
+        "baseline poll must never auto-download"
+    );
+    let cursor = follows.cursor("artist-1").await.unwrap().unwrap();
+    assert!(
+        cursor.pending.is_empty(),
+        "baseline poll must not enqueue auto-download pending holds"
+    );
+
+    let feed: Vec<(String, Option<String>)> = db
+        .db()
+        .read("test.feed", |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT release_group_mbid, first_release_date \
+                 FROM acquire_new_release_feed ORDER BY release_group_mbid",
+            )?;
+            let rows = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok::<_, droppedneedle_kernel::db::DbError>(rows)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        feed,
+        vec![
+            ("rg-future-day".to_owned(), Some("2025-10-16".to_owned())),
+            ("rg-future-month".to_owned(), Some("2025-11".to_owned())),
+        ],
+        "baseline seeds only unowned strictly future YYYY-MM-DD and YYYY-MM releases with raw dates"
+    );
+
+    // Retention prune 200 days later (still in 2024-12-18, before 2025-10-16)
+    // must preserve future-dated rows while pruning old past/undated rows.
+    db.write("test.seed_old_past", |tx| {
+        tx.execute(
+            "INSERT INTO acquire_new_release_feed (
+               release_group_mbid_lower, release_group_mbid, artist_mbid_lower,
+               artist_name, title, primary_type, first_release_date, discovered_at
+             ) VALUES ('rg-old-past', 'rg-old-past', 'artist-1', 'The Band',
+               'Old Past', 'Album', '2024-01-01', 1000)",
+            [],
+        )?;
+        tx.execute(
+            "UPDATE acquire_new_release_feed SET discovered_at = 1000",
+            [],
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+
+    let late_2024 = time::Date::from_calendar_date(2024, time::Month::December, 18)
+        .unwrap()
+        .with_hms(0, 0, 0)
+        .unwrap()
+        .assume_utc()
+        .unix_timestamp();
+    let pruned = droppedneedle_acquire::flows::retention::prune_operational_history(&db, late_2024)
+        .await
+        .unwrap();
+    assert_eq!(pruned.new_release_feed, 1, "only rg-old-past is pruned");
+    let remaining: Vec<String> = db.db().column(
+        "SELECT release_group_mbid FROM acquire_new_release_feed ORDER BY release_group_mbid",
+        [],
+    );
+    assert_eq!(remaining, vec!["rg-future-day", "rg-future-month"]);
 }

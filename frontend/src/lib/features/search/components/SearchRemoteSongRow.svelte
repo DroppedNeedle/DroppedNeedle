@@ -85,7 +85,7 @@
 	<div class="search-song__action">
 		<IconButton label="Add to Playlist" icon={ListMusic} size="xs" onclick={addToPlaylist} />
 		{#if song.requested}
-			<StatusChip tone="warning" size="xs" icon={Clock}>Requested</StatusChip>
+			<StatusChip tone="info" size="xs" icon={Clock}>Requested</StatusChip>
 		{:else}
 			<TrackRequestButton
 				recordingMbid={song.musicbrainz_id}

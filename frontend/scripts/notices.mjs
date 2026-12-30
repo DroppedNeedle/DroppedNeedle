@@ -118,7 +118,18 @@ for (const entry of entries) {
 	}
 	for (const text of entry.texts) lines.push('', text);
 }
+const autoEqLicense = readFileSync(
+	join(ROOT, 'src/lib/features/player/dsp/AUTOEQ-LICENSE.txt'),
+	'utf8'
+).trim();
 lines.push(
+	'',
+	'-'.repeat(80),
+	'AutoEq headphone equalization profiles (embedded catalog)',
+	'Licence: MIT',
+	'Source: https://github.com/jaakkopasanen/AutoEq',
+	'',
+	autoEqLicense,
 	'',
 	'-'.repeat(80),
 	"The web UI's fonts are under the SIL Open Font License 1.1. Their licence files",

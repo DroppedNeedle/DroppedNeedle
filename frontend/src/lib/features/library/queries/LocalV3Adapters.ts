@@ -65,7 +65,13 @@ export function searchTrackToCrateTrack(item: SearchItemV3): CrateTrack | null {
 			item.art_missing || (!albumMbid && !detail.cover_available)
 		),
 		format: detail.format,
+		bit_depth: detail.bit_depth ?? null,
+		bit_rate: detail.bit_rate ?? null,
+		sample_rate: detail.sample_rate ?? null,
+		channels: detail.channels ?? null,
 		year: item.year,
+		track_number: detail.track_number,
+		disc_number: detail.disc_number,
 		duration_seconds: detail.duration_seconds,
 		reason: 'surprise'
 	};
@@ -83,7 +89,13 @@ export function suggestionToCrateTrack(suggestion: SuggestionTrackV3): CrateTrac
 		album_mbid: albumMbid,
 		cover_url: libraryCoverPath(suggestion.album_id, suggestion.art_missing),
 		format: suggestion.format,
+		bit_depth: suggestion.bit_depth ?? null,
+		bit_rate: suggestion.bit_rate ?? null,
+		sample_rate: suggestion.sample_rate ?? null,
+		channels: suggestion.channels ?? null,
 		year: suggestion.year,
+		track_number: suggestion.track_number ?? null,
+		disc_number: suggestion.disc_number ?? null,
 		duration_seconds: suggestion.duration_seconds,
 		reason: suggestion.reason
 	};
@@ -105,10 +117,13 @@ export function matchTrackToQueueItem(track: TrackView, coverUrl: string | null)
 		sourceType: 'local',
 		artistId: track.artist_id ?? undefined,
 		format: track.format.toLowerCase(),
+		bitDepth: track.bit_depth ?? null,
 		bitRate: track.bit_rate ?? null,
 		sampleRate: track.sample_rate ?? null,
 		audioChannels: track.channels ?? null,
 		availableSources: ['local'] as SourceType[],
-		duration: track.duration_seconds ?? undefined
+		duration: track.duration_seconds ?? undefined,
+		localAlbumId: track.album_id,
+		artMissing: track.art_missing
 	};
 }

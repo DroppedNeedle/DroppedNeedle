@@ -2,8 +2,8 @@
 	import { ArrowRight, ChevronDown, X } from 'lucide-svelte';
 
 	import { authStore } from '$lib/stores/authStore.svelte';
+	import { createUserChoice } from '$lib/stores/userChoice.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
-	import { getLibraryActivityQuery } from '$lib/features/library-management/queries/LibraryActivityQueries.svelte';
 	import type {
 		LibraryActivityResponse,
 		LibraryWorkItem
@@ -20,23 +20,28 @@
 	} from './LibraryWorkPresentation';
 
 	interface Props {
-		activityOverride?: LibraryActivityResponse | null;
+		activity?: LibraryActivityResponse | null;
 		now?: number;
-		userIdOverride?: string;
-		adminOverride?: boolean;
 	}
 
-	let {
-		activityOverride = null,
-		now = undefined,
-		userIdOverride = undefined,
-		adminOverride = undefined
-	}: Props = $props();
+	let { activity = null, now = undefined }: Props = $props();
 	let currentTime = $state(Date.now() / 1000);
 	let activityShell: HTMLDivElement | null = $state(null);
 	let expanded = $state(false);
-	let dismissedFailureKeys = $state<string[]>([]);
 	const effectiveNow = $derived(now ?? currentTime);
+
+	const MAX_DISMISSED_FAILURES = 50;
+	const dismissedFailures = createUserChoice<string[]>({
+		keyPrefix: 'droppedneedle:library-failure',
+		fallback: [],
+		parse: (raw) => {
+			if (!raw) return [];
+			const parsed: unknown = JSON.parse(raw);
+			return Array.isArray(parsed)
+				? parsed.filter((id): id is string => typeof id === 'string')
+				: [];
+		}
+	});
 
 	$effect(() => {
 		if (now !== undefined || rawWorkItems.length === 0) return;
@@ -86,31 +91,18 @@
 		};
 	});
 
-	const userId = $derived(userIdOverride ?? authStore.user?.id);
-	const isAdmin = $derived(adminOverride ?? authStore.isAdmin);
-	const activityQuery = getLibraryActivityQuery(() => userId);
-	const activity = $derived(activityOverride ?? activityQuery.data);
+	const userId = $derived(authStore.user?.id);
+	const isAdmin = $derived(authStore.isAdmin);
 	const rawWorkItems = $derived(activity?.work_items ?? []);
 
-	$effect(() => {
-		const currentUserId = userId;
-		const keys = rawWorkItems
-			.map((item) => failureStorageKey(currentUserId, item))
-			.filter((key): key is string => key !== null);
-		if (typeof localStorage === 'undefined') {
-			dismissedFailureKeys = [];
-			return;
-		}
-		dismissedFailureKeys = keys.filter((key) => localStorage.getItem(key) === '1');
-	});
+	const dismissedFailureIds = $derived(dismissedFailures.valueFor(userId));
 
 	const workItems = $derived(
 		rawWorkItems.filter((item) => {
 			if (item.kind === 'recovery') return true;
 			if (!item.failure_event_id || !item.failure_at) return true;
 			if (effectiveNow - item.failure_at >= 24 * 60 * 60) return false;
-			const key = failureStorageKey(userId, item);
-			return key === null || !dismissedFailureKeys.includes(key);
+			return !dismissedFailureIds.includes(item.failure_event_id);
 		})
 	);
 	const primary = $derived(workItems[0] ?? null);
@@ -132,24 +124,12 @@
 		if (additional.length === 0) expanded = false;
 	});
 
-	function failureStorageKey(
-		currentUserId: string | undefined,
-		item: LibraryWorkItem
-	): string | null {
-		return currentUserId && item.failure_event_id
-			? `droppedneedle:library-failure:${currentUserId}:${item.failure_event_id}`
-			: null;
-	}
-
 	function dismissFailure(item: LibraryWorkItem): void {
-		const key = failureStorageKey(userId, item);
-		if (!key) return;
-		dismissedFailureKeys = [...dismissedFailureKeys, key];
-		try {
-			localStorage.setItem(key, '1');
-		} catch {
-			// local dismissal still works when browser storage is unavailable
-		}
+		const eventId = item.failure_event_id;
+		if (!userId || !eventId) return;
+		const current = dismissedFailures.valueFor(userId);
+		if (current.includes(eventId)) return;
+		dismissedFailures.setFor(userId, [...current, eventId].slice(-MAX_DISMISSED_FAILURES));
 	}
 </script>
 
@@ -232,32 +212,16 @@
 		position: sticky;
 		top: var(--droppedneedle-topbar-height, 4rem);
 		z-index: 45;
-		border-block: 1px solid color-mix(in oklab, var(--color-library-index) 24%, transparent);
-		background: linear-gradient(
-			90deg,
-			color-mix(in oklab, var(--color-library-index) 8%, var(--color-base-100)),
-			color-mix(in oklab, var(--color-base-100) 96%, transparent) 48%
-		);
-		backdrop-filter: blur(0.75rem);
-		box-shadow: 0 14px 34px -32px color-mix(in oklab, var(--color-base-content) 60%, transparent);
+		border-block: 1px solid var(--dn-line);
+		background-color: var(--color-base-200);
 	}
 
 	.library-activity-shell[data-effect='file_writing'] {
-		border-color: color-mix(in oklab, var(--color-library-manage) 30%, transparent);
-		background: linear-gradient(
-			90deg,
-			color-mix(in oklab, var(--color-library-manage) 12%, var(--color-base-100)),
-			color-mix(in oklab, var(--color-base-100) 96%, transparent) 48%
-		);
+		border-color: var(--color-library-manage);
 	}
 
 	.library-activity-shell[data-effect='attention'] {
-		border-color: color-mix(in oklab, var(--color-error) 32%, transparent);
-		background: linear-gradient(
-			90deg,
-			color-mix(in oklab, var(--color-error) 11%, var(--color-base-100)),
-			color-mix(in oklab, var(--color-base-100) 96%, transparent) 48%
-		);
+		border-color: var(--color-error);
 	}
 
 	.library-activity-primary {
@@ -285,7 +249,7 @@
 
 	.library-activity-primary__link:focus-visible,
 	.library-activity-stack__item:focus-visible {
-		outline: 2px solid var(--color-primary);
+		outline: 2px solid var(--dn-focus);
 		outline-offset: 2px;
 	}
 
@@ -296,7 +260,7 @@
 		height: 2.35rem;
 		width: 2.35rem;
 		place-items: center;
-		border-radius: 0.85rem;
+		border-radius: var(--radius-field);
 		background: color-mix(in oklab, var(--color-library-index) 13%, transparent);
 		color: var(--color-library-index);
 	}
@@ -322,11 +286,11 @@
 	.library-activity-primary__heading > span {
 		flex: none;
 		font-family: var(--font-mono);
-		font-size: 0.62rem;
+		font-size: 0.75rem;
 		font-weight: 700;
 		letter-spacing: 0.09em;
 		text-transform: uppercase;
-		color: var(--color-muted);
+		color: var(--dn-muted);
 	}
 
 	.library-activity-primary__heading strong {
@@ -340,8 +304,8 @@
 	.library-activity-primary__heading small {
 		min-width: 0;
 		overflow: hidden;
-		font-size: 0.7rem;
-		color: var(--color-muted);
+		font-size: 0.75rem;
+		color: var(--dn-muted);
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
@@ -350,7 +314,7 @@
 		display: grid;
 		grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
 		gap: 0.5rem;
-		border-top: 1px solid color-mix(in oklab, var(--color-base-content) 8%, transparent);
+		border-top: 1px solid var(--dn-line);
 		padding: 0.65rem clamp(0.75rem, 2.5vw, 2rem) 0.8rem;
 	}
 
@@ -359,8 +323,9 @@
 		min-width: 0;
 		align-items: center;
 		gap: 0.65rem;
-		border-radius: 0.85rem;
-		background: color-mix(in oklab, var(--color-base-200) 68%, transparent);
+		border: 1px solid var(--dn-line);
+		border-radius: var(--radius-field);
+		background-color: var(--color-base-300);
 		padding: 0.65rem 0.75rem;
 		color: inherit;
 		text-decoration: none;
@@ -379,14 +344,14 @@
 	.library-activity-stack__item strong {
 		font-family: var(--font-sans);
 		font-weight: 700;
-		font-size: 0.78rem;
+		font-size: 0.8125rem;
 		transition: color 160ms ease;
 	}
 
 	.library-activity-stack__item small {
 		margin-bottom: 0.2rem;
-		font-size: 0.65rem;
-		color: var(--color-muted);
+		font-size: 0.75rem;
+		color: var(--dn-muted);
 	}
 
 	@media (max-width: 640px) {

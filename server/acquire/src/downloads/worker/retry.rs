@@ -125,6 +125,8 @@ impl DownloadWorker {
                 u32::try_from(task.retry_count.max(0)).unwrap_or(u32::MAX),
                 anchor,
                 task.status.as_str(),
+                task.outcome_code,
+                task.origin,
             );
             if due.is_none_or(|at| at > now) {
                 continue;
@@ -148,7 +150,7 @@ impl DownloadWorker {
                     // Claim the in-flight slot before moving the task to
                     // `processing` so no pass can observe a processing task
                     // without its landing.
-                    let Some(slot) = self.claim(&task.id) else {
+                    let Some(slot) = self.claim(&task.id, Some(&handle)) else {
                         continue;
                     };
                     let source_task = task.clone();
@@ -179,21 +181,16 @@ impl DownloadWorker {
                                 store.stop_retries(&fresh_task, &stop, now)?;
                                 return Ok(ReimportRetry::Stopped(stop));
                             }
-                            let was_partial = fresh_task.status == TaskStatus::Partial;
                             match store.begin_auto_reimport(&source_task.id, &attempt_id, now)? {
-                                ReimportStart::Begun => {
-                                    let refreshed_task =
-                                        store.get_task(&source_task.id)?.unwrap_or(fresh_task);
-                                    let Some(refreshed_attempt) = store.get_attempt(&attempt_id)?
-                                    else {
-                                        return Ok(ReimportRetry::FilesGone);
-                                    };
-                                    Ok(ReimportRetry::Begun {
-                                        task: Box::new(refreshed_task),
-                                        attempt: Box::new(refreshed_attempt),
-                                        was_partial,
-                                    })
-                                }
+                                ReimportStart::Begun {
+                                    task,
+                                    attempt,
+                                    was_partial,
+                                } => Ok(ReimportRetry::Begun {
+                                    task,
+                                    attempt,
+                                    was_partial,
+                                }),
                                 ReimportStart::FilesGone => Ok(ReimportRetry::FilesGone),
                                 ReimportStart::NotReimportable => Ok(ReimportRetry::Skip),
                             }
@@ -298,10 +295,10 @@ impl DownloadWorker {
     }
 
     /// Close failed album tasks the retry pass never looks at again, once
-    /// the library holds their album: the ones past the retry ceiling and
-    /// the ones a newer task superseded. They would otherwise stay failed
-    /// for good when the album arrived another way, and Clear leaves them.
-    /// Runs in the hourly slot: it only matters after such an arrival.
+    /// the library holds their album: the ones past their effective retry
+    /// ceiling and the ones a newer task superseded. They would otherwise stay
+    /// failed for good when the album arrived another way, and Clear leaves
+    /// them. Runs in the hourly slot: it only matters after such an arrival.
     pub(super) async fn settle_pass(&self, pass: &Pass) {
         let now = pass.now;
         let max = i64::from(pass.config.retry.auto_retry_max());

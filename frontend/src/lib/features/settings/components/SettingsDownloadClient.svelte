@@ -1,7 +1,7 @@
 <!--
 	The slskd connection, setup first: the address and key, where its
 	downloads land, Test, then the switch that turns it on. On Settings >
-	Download Client it is the slskd row's body and saves with the page; in
+	Sources it is the slskd row's body and saves with the page; in
 	the setup guide it has its own Save.
 -->
 <script lang="ts">
@@ -139,99 +139,95 @@
 				</p>
 			</Card>
 
-			<Card variant="bordered" padding="md" as="section">
-				<div class="flex flex-col gap-3">
-					<h4 class="dn-set-kicker">
-						<FolderTree class="size-4 text-muted" aria-hidden="true" /> Downloads mount
-					</h4>
-					{#if mount?.path}
-						<p class="text-xs text-muted">
-							DroppedNeedle looks in
-							<code data-testid="effective-downloads-path">
-								{joinSubpath(mount.path, draft.downloads_subpath ?? '')}
-							</code>. The mount comes from <code>SLSKD_DOWNLOADS_PATH</code> in docker-compose; recreate
-							the container after changing it.
+			<section class="flex flex-col gap-3 border-t border-line pt-4">
+				<h4 class="dn-set-kicker">
+					<FolderTree class="size-4 text-muted" aria-hidden="true" /> Downloads mount
+				</h4>
+				{#if mount?.path}
+					<p class="text-xs text-muted">
+						DroppedNeedle looks in
+						<code data-testid="effective-downloads-path">
+							{joinSubpath(mount.path, draft.downloads_subpath ?? '')}
+						</code>. The mount comes from <code>SLSKD_DOWNLOADS_PATH</code> in docker-compose; recreate
+						the container after changing it.
+					</p>
+				{/if}
+				<!-- The subfolder stays editable before the first mount check has run. -->
+				{#if (mount?.ok && mountAdvisory) || !mount}
+					{#if mountAdvisory}
+						{#snippet advisory()}
+							{mountAdvisory}
+							{#if mount?.path}<code class="block">{mount.path}</code>{/if}
+						{/snippet}
+						{@render note(TriangleAlert, 'warning', advisory)}
+					{/if}
+					<TextField
+						label="Downloads subfolder"
+						mono
+						placeholder="downloads/slskd/complete"
+						help={slskdDownloadsDir
+							? `Inside the mount, where slskd saves finished downloads. slskd saves to ${slskdDownloadsDir}.`
+							: 'Inside the mount, where slskd saves finished downloads.'}
+						bind:value={draft.downloads_subpath}
+						error={section.fieldError('downloads_subpath', 'Downloads subfolder')}
+					/>
+					{#if slskdDownloadsDir && slskdDownloadsDir === mount?.path && !draft.downloads_subpath?.trim()}
+						<p class="text-xs text-success">
+							Leave this empty. Your mount already points where slskd saves.
 						</p>
 					{/if}
-					<!-- The subfolder stays editable before the first mount check has run. -->
-					{#if (mount?.ok && mountAdvisory) || !mount}
-						{#if mountAdvisory}
-							{#snippet advisory()}
-								{mountAdvisory}
-								{#if mount?.path}<code class="block">{mount.path}</code>{/if}
-							{/snippet}
-							{@render note(TriangleAlert, 'warning', advisory)}
-						{/if}
-						<TextField
-							label="Downloads subfolder"
-							mono
-							placeholder="downloads/slskd/complete"
-							help={slskdDownloadsDir
-								? `Inside the mount, where slskd saves finished downloads. slskd saves to ${slskdDownloadsDir}.`
-								: 'Inside the mount, where slskd saves finished downloads.'}
-							bind:value={draft.downloads_subpath}
-							error={section.fieldError('downloads_subpath', 'Downloads subfolder')}
-						/>
-						{#if slskdDownloadsDir && slskdDownloadsDir === mount?.path && !draft.downloads_subpath?.trim()}
-							<p class="text-xs text-success">
-								Leave this empty. Your mount already points where slskd saves.
-							</p>
-						{/if}
-						{#if draft.downloads_subpath?.trim().startsWith('/')}
-							<div class="flex flex-wrap items-center gap-2 text-xs">
-								<TriangleAlert class="size-4 shrink-0 text-warning" aria-hidden="true" />
-								<span class="min-w-0 flex-1">
-									This looks like a full path. Type only the part after the mount, or leave it
-									empty.
-								</span>
-								<Button size="xs" onclick={() => trimSubpathToRelative(draft)}>
-									Trim to relative
-								</Button>
-							</div>
-						{/if}
-					{:else if mount?.ok && mount.move_supported}
-						<p class="flex items-center gap-2 text-sm text-success">
-							<CircleCheck class="size-4" aria-hidden="true" />
-							Fast move available
-							{#if mount.path}<code class="text-muted">{mount.path}</code>{/if}
-						</p>
-					{:else if mount?.reason === 'different_mount' || mount?.reason === 'different_filesystem'}
-						{#snippet copies()}
-							Downloads and the library are on separate mounts, so each file is copied into the
-							library and the download removed after. That is slower and briefly needs room for
-							both. For fast moves, put both under one shared parent mount.
-							{#if mount?.path}<code class="block text-muted">{mount.path}</code>{/if}
-						{/snippet}
-						{@render note(Info, 'info', copies)}
-					{:else if mount?.reason === 'stat_error'}
-						{#snippet unknown()}
-							The downloads path is writable, but whether a fast move works couldn't be checked.
-							Imports try a move first and copy when needed.
-						{/snippet}
-						{@render note(Info, 'info', unknown)}
-					{:else if mount?.ok}
-						{#snippet ready()}
-							The downloads path is ready. Add a library folder so fast moves can be checked.
-						{/snippet}
-						{@render note(Info, 'info', ready)}
-					{:else if mount}
-						{#snippet unreachable()}
-							DroppedNeedle can't reach slskd's downloads folder, so finished downloads won't
-							import.
-							{MOUNT_REASONS[mount?.reason ?? ''] ?? mount?.reason}
-							<a
-								class="link"
-								href={outsideLink(docsUrl('connect-slskd'))}
-								target="_blank"
-								rel="noopener noreferrer"
-							>
-								How to set it up
-							</a>
-						{/snippet}
-						{@render note(TriangleAlert, 'warning', unreachable)}
+					{#if draft.downloads_subpath?.trim().startsWith('/')}
+						<div class="flex flex-wrap items-center gap-2 text-xs">
+							<TriangleAlert class="size-4 shrink-0 text-warning" aria-hidden="true" />
+							<span class="min-w-0 flex-1">
+								This looks like a full path. Type only the part after the mount, or leave it empty.
+							</span>
+							<Button size="xs" onclick={() => trimSubpathToRelative(draft)}>
+								Trim to relative
+							</Button>
+						</div>
 					{/if}
-				</div>
-			</Card>
+				{:else if mount?.ok && mount.move_supported}
+					<p class="flex items-center gap-2 text-sm text-success">
+						<CircleCheck class="size-4" aria-hidden="true" />
+						Fast move available
+						{#if mount.path}<code class="text-muted">{mount.path}</code>{/if}
+					</p>
+				{:else if mount?.reason === 'different_mount' || mount?.reason === 'different_filesystem'}
+					{#snippet copies()}
+						Downloads and the library are on separate mounts, so each file is copied into the
+						library and the download removed after. That is slower and briefly needs room for both.
+						For fast moves, put both under one shared parent mount.
+						{#if mount?.path}<code class="block text-muted">{mount.path}</code>{/if}
+					{/snippet}
+					{@render note(Info, 'info', copies)}
+				{:else if mount?.reason === 'stat_error'}
+					{#snippet unknown()}
+						The downloads path is writable, but whether a fast move works couldn't be checked.
+						Imports try a move first and copy when needed.
+					{/snippet}
+					{@render note(Info, 'info', unknown)}
+				{:else if mount?.ok}
+					{#snippet ready()}
+						The downloads path is ready. Add a library folder so fast moves can be checked.
+					{/snippet}
+					{@render note(Info, 'info', ready)}
+				{:else if mount}
+					{#snippet unreachable()}
+						DroppedNeedle can't reach slskd's downloads folder, so finished downloads won't import.
+						{MOUNT_REASONS[mount?.reason ?? ''] ?? mount?.reason}
+						<a
+							class="link"
+							href={outsideLink(docsUrl('download-clients', 'slskd'))}
+							target="_blank"
+							rel="noopener noreferrer"
+						>
+							How to set it up
+						</a>
+					{/snippet}
+					{@render note(TriangleAlert, 'warning', unreachable)}
+				{/if}
+			</section>
 
 			<TextField
 				label="Incomplete folder (optional)"

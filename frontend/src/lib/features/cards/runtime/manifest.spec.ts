@@ -13,17 +13,23 @@ function wrapHtml(manifest: unknown, body = '<div>Hello</div>'): string {
 }
 
 describe('READ_FEED_REGISTRY', () => {
-	it('registers all 27 canonical snake_case read feeds matching server validate.rs', () => {
-		expect(READ_FEED_LIST).toHaveLength(27);
-		expect(Object.keys(READ_FEED_REGISTRY)).toHaveLength(27);
+	it('registers all 30 canonical snake_case read feeds matching server validate/mod.rs', () => {
+		expect(READ_FEED_LIST).toHaveLength(30);
+		expect(Object.keys(READ_FEED_REGISTRY)).toHaveLength(30);
 		expect(isCanonicalReadId('library.stats')).toBe(true);
 		expect(isCanonicalReadId('listening.top_albums')).toBe(true);
 		expect(isCanonicalReadId('smart_playlists.tracks')).toBe(true);
+		expect(isCanonicalReadId('sound.clock')).toBe(true);
+		expect(isCanonicalReadId('sound.tags')).toBe(true);
 		expect(isCanonicalReadId('admin.downloads')).toBe(true);
 		expect(isCanonicalReadId('admin.health')).toBe(true);
+		expect(isCanonicalReadId('admin.audio_health')).toBe(true);
 		expect(isCanonicalReadId('library.unknown')).toBe(false);
 		expect(READ_FEED_REGISTRY['smart_playlists.list'].personalOnly).toBe(true);
+		expect(READ_FEED_REGISTRY['sound.clock'].personalOnly).toBe(true);
+		expect(READ_FEED_REGISTRY['sound.tags'].personalOnly).toBe(false);
 		expect(READ_FEED_REGISTRY['admin.downloads'].adminOnly).toBe(true);
+		expect(READ_FEED_REGISTRY['admin.audio_health'].adminOnly).toBe(true);
 		expect(Object.keys(ACTION_REGISTRY)).toEqual([
 			'play',
 			'queue',

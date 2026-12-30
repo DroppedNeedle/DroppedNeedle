@@ -18,7 +18,6 @@
 	import { toastStore } from '$lib/stores/toast';
 	import AsyncButton from '$lib/ui/AsyncButton.svelte';
 	import Button from '$lib/ui/Button.svelte';
-	import Card from '$lib/ui/Card.svelte';
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 	import EmptyState from '$lib/ui/EmptyState.svelte';
 	import Field from '$lib/ui/Field.svelte';
@@ -154,8 +153,8 @@
 			await writeText.call(navigator.clipboard, revealed.token);
 			copied = true;
 			toastStore.notify('API key copied', 'success');
-		} catch {
-			toastStore.notify('Could not copy key. Select and copy it manually.', 'error');
+		} catch (error) {
+			toastStore.fromError(error, 'Could not copy key. Select and copy it manually.');
 		}
 	}
 
@@ -195,7 +194,7 @@
 		</div>
 
 		{#if showCreate}
-			<Card variant="bordered" padding="md">
+			<section class="rounded-box border border-line bg-base-100 p-4">
 				<form class="flex flex-col gap-4" onsubmit={handleCreate}>
 					<h4 class="dn-set-kicker">Create API key</h4>
 
@@ -249,10 +248,10 @@
 						</AsyncButton>
 					</div>
 				</form>
-			</Card>
+			</section>
 		{/if}
 
-		<Card variant="bordered" padding="md">
+		<section class="flex flex-col gap-3 border-t border-line pt-4">
 			<div class="flex items-center justify-between gap-2">
 				<h4 class="dn-set-kicker">Keys</h4>
 				{#if keysQuery.data}
@@ -285,7 +284,9 @@
 								<div class="min-w-0">
 									<div class="truncate text-sm font-semibold">{item.name}</div>
 									<div class="mt-0.5 truncate font-mono text-xs text-muted">
-										{item.key_prefix}... · {item.created_by}
+										{item.key_prefix}...<span aria-hidden="true">
+											&nbsp;·&nbsp;
+										</span>{item.created_by}
 									</div>
 								</div>
 								<div class="api-key-scope">
@@ -293,7 +294,7 @@
 										{scopeLabel(item.scope)}
 									</StatusChip>
 								</div>
-								<div class="api-key-used font-mono text-xs text-muted">
+								<div class="api-key-used font-mono text-xs tabular-nums text-muted">
 									<span class="api-key-mobile-label">Used </span>
 									{#if item.last_used_at}
 										{formatRelativeTime(new Date(item.last_used_at * 1000))}
@@ -301,7 +302,7 @@
 										Never
 									{/if}
 								</div>
-								<div class="api-key-exp font-mono text-xs text-muted">
+								<div class="api-key-exp font-mono text-xs tabular-nums text-muted">
 									<span class="api-key-mobile-label">Expires </span>
 									{#if item.expired}
 										<StatusChip tone="error" size="xs">Expired</StatusChip>
@@ -321,7 +322,7 @@
 					</div>
 				{/snippet}
 			</QueryBoundary>
-		</Card>
+		</section>
 	</div>
 
 	<Modal
@@ -354,7 +355,7 @@
 					>
 						{revealed.token}
 					</code>
-					<Button variant="primary" size="sm" icon={copied ? Check : Copy} onclick={copyToken}>
+					<Button variant="outline" size="sm" icon={copied ? Check : Copy} onclick={copyToken}>
 						{copied ? 'Copied' : 'Copy'}
 					</Button>
 				</div>
@@ -387,6 +388,7 @@
 	.api-key-list {
 		display: flex;
 		flex-direction: column;
+		container-type: inline-size;
 	}
 
 	.api-key-head,
@@ -402,7 +404,7 @@
 		padding-top: 0;
 		border-bottom: 1px solid var(--color-line);
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-weight: 600;
 		letter-spacing: 0.08em;
 		text-transform: uppercase;
@@ -438,7 +440,7 @@
 		color: var(--color-warning);
 	}
 
-	@media (max-width: 639px) {
+	@container (max-width: 42rem) {
 		.api-key-mobile-label {
 			display: inline;
 			color: var(--color-muted);

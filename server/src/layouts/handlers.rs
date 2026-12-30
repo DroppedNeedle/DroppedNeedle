@@ -7,14 +7,15 @@ use axum::{
 };
 use droppedneedle_auth::{Admin, User};
 use droppedneedle_kernel::db::DbError;
+pub use droppedneedle_kernel::error::STALE_REVISION;
 use droppedneedle_kernel::error::{ApiError, Unavailable};
 use droppedneedle_kernel::extract::ValidJson;
 use droppedneedle_kernel::layouts::PageKey;
 use serde_json::json;
 
 use super::models::{
-    InheritedPageLayoutResponse, PageLayoutResponse, ResetAllPersonalLayoutsResponse,
-    SavePageLayoutRequest, SharedPageLayoutResponse,
+    InheritedPageLayoutResponse, LayoutStatMetricsResponse, PageLayoutResponse,
+    ResetAllPersonalLayoutsResponse, SavePageLayoutRequest, SharedPageLayoutResponse,
 };
 use super::service::{LayoutError, LayoutService};
 use super::wiring::LayoutsSetup;
@@ -30,8 +31,6 @@ pub const PRIVATE_WIDGET_NOT_SHARED: &str = "PRIVATE_WIDGET_NOT_SHARED";
 pub const LAYOUT_LOCKED: &str = "LAYOUT_LOCKED";
 /// Non-admin attempted to add an admin-only custom widget.
 pub const ADMIN_WIDGET_FORBIDDEN: &str = "ADMIN_WIDGET_FORBIDDEN";
-/// Optimistic concurrency revision mismatch on PUT.
-pub const STALE_REVISION: &str = "STALE_REVISION";
 
 impl From<LayoutError> for ApiError {
     fn from(error: LayoutError) -> Self {
@@ -93,6 +92,28 @@ impl From<LayoutError> for ApiError {
             }
         }
     }
+}
+
+/// Sound and mastering figures for Home board `stat_ticket` metrics, scoped to caller's view.
+#[utoipa::path(
+    get,
+    tag = "layouts",
+    path = "/api/v3/me/layouts/stat-metrics",
+    responses(
+        (status = 200, description = "Sound and audio health stat ticket metrics", body = LayoutStatMetricsResponse),
+        (status = 503, description = "Server busy (`SERVER_BUSY`)"),
+    )
+)]
+pub async fn get_layout_stat_metrics(
+    State(setup): State<LayoutsSetup>,
+    User(caller): User,
+) -> Result<Json<LayoutStatMetricsResponse>, ApiError> {
+    setup
+        .service()
+        .stat_metrics(&caller)
+        .await
+        .map(Json)
+        .map_err(ApiError::from)
 }
 
 /// Read the caller's effective layout for one page.

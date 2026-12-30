@@ -258,10 +258,3 @@ export const TEMPLATES: readonly StudioTemplate[] = [
 		})
 	}
 ];
-
-export function templateById(id: TemplateId): StudioTemplate {
-	return (
-		TEMPLATES.find((template) => template.id === id) ??
-		(TEMPLATES[TEMPLATES.length - 1] as StudioTemplate)
-	);
-}

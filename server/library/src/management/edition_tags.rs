@@ -121,7 +121,7 @@ struct Album {
 }
 
 fn album(conn: &Connection, album_id: &str, release_mbid: &str) -> rusqlite::Result<Option<Album>> {
-    let mut statement = conn.prepare(crate::management::sql::ALBUM_TRACK_PATHS.text())?;
+    let mut statement = conn.prepare_cached(crate::management::sql::ALBUM_TRACK_PATHS.text())?;
     let files = statement
         .query_map(params![album_id], super::sql::TrackPath::read)?
         .map(|row| row.map(|row| (row.root_id, row.relative_path)))

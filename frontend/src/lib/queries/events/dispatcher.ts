@@ -8,11 +8,15 @@ import { albumHref } from '$lib/utils/entityRoutes';
 import {
 	applyEffects,
 	applyEffectsIn,
+	autoDownloadApprovalsChanged,
 	catalogChanged,
 	concertsChanged,
+	discoverPoolReady,
 	downloadRequestsChanged,
 	downloadsChanged,
 	dropImportsChanged,
+	favoritesChanged,
+	followedArtistsChanged,
 	jamChanged,
 	layoutChanged,
 	libraryActivityChanged,
@@ -23,14 +27,18 @@ import {
 	anyRequestChanged,
 	newReleasesChanged,
 	pendingApprovalsChanged,
+	personalMixApprovalsChanged,
 	personalizationChanged,
 	playlistChanged,
 	playlistRequestStatesChanged,
+	playlistSyncApprovalsChanged,
 	playlistSyncChanged,
 	playlistsChanged,
+	requestApprovalsChanged,
 	requestsChanged,
 	searchJobChanged,
 	searchJobsChanged,
+	spotifyPlaylistsChanged,
 	wantedChanged,
 	type Effect
 } from '$lib/queries/effects';
@@ -101,6 +109,29 @@ export const EVENT_TABLE: { [N in ServerEventName]: EventEntry<N> } = {
 	'layout.shared_changed': {
 		effects: (data, { userId }) => [layoutChanged(userId, data.page)]
 	},
+	'discover.pool_ready': {
+		effects: (_, { userId }) => [discoverPoolReady(userId)]
+	},
+	'approvals.changed': {
+		effects: (_, { userId, isAdmin }) =>
+			isAdmin
+				? [
+						pendingApprovalsChanged(userId),
+						requestApprovalsChanged(userId),
+						autoDownloadApprovalsChanged(userId),
+						playlistSyncApprovalsChanged(),
+						personalMixApprovalsChanged()
+					]
+				: []
+	},
+	'requests.changed': {
+		effects: (_, { userId }) => [requestsChanged(userId), playlistRequestStatesChanged()]
+	},
+	// Now Playing patches live sessions in place via `serverEvents.on(...)`;
+	// playlists (and user directory) refresh here for shared owner labels.
+	'profile.display_name_changed': {
+		effects: (_, { userId }) => [playlistsChanged(userId)]
+	},
 	wanted_new_candidates: {
 		effects: (_, { userId }) => [wantedChanged(userId)]
 	},
@@ -146,6 +177,30 @@ export const EVENT_TABLE: { [N in ServerEventName]: EventEntry<N> } = {
 			anyRequestChanged(),
 			pendingApprovalsChanged(userId)
 		]
+	},
+	saved_albums_imported: {
+		effects: (_, { userId }) => [
+			spotifyPlaylistsChanged(userId),
+			libraryPlacesChanged(userId),
+			requestsChanged(userId),
+			favoritesChanged(userId)
+		],
+		toast: (data) => ({
+			id: `saved-albums:${data.event_id}`,
+			message: savedAlbumsMessage(data),
+			type:
+				data.not_found_count > 0 || data.over_quota > 0 || data.storage_full > 0
+					? 'info'
+					: 'success'
+		})
+	},
+	followed_artists_imported: {
+		effects: (_, { userId }) => [spotifyPlaylistsChanged(userId), followedArtistsChanged(userId)],
+		toast: (data) => ({
+			id: `followed-artists:${data.event_id}`,
+			message: followedArtistsMessage(data),
+			type: data.not_found_count > 0 ? 'info' : 'success'
+		})
 	},
 	drop_import_updated: {
 		effects: (_, { userId }) => [dropImportsChanged(userId)]
@@ -248,6 +303,42 @@ function decidedMessage(data: ServerEventData<'requests_decided'>): string {
 	return `${data.name}: ${data.approved} of ${total} ${noun} approved.`;
 }
 
+/** What a saved-albums import did, naming up to three albums it couldn't find. */
+export function savedAlbumsMessage(data: ServerEventData<'saved_albums_imported'>): string {
+	const parts = [`${data.requested} requested`];
+	if (data.in_library > 0 || data.waiting_approval === 0) {
+		parts.push(`${data.in_library} already in your library`);
+	}
+	if (data.waiting_approval > 0) parts.push(`${data.waiting_approval} waiting for approval`);
+	if (data.skipped > 0) parts.push(`${data.skipped} requested before`);
+	if (data.over_quota > 0) parts.push(`${data.over_quota} over your request limit`);
+	if (data.storage_full > 0) parts.push(`${data.storage_full} skipped because storage is full`);
+	let message = `Saved albums: ${parts.join(', ')}.`;
+	if (data.not_found_count > 0) {
+		const sample = data.not_found.slice(0, 3);
+		const extra = Math.max(0, data.not_found_count - sample.length);
+		const more = extra > 0 ? ` and ${extra} more` : '';
+		message += ` Not found on MusicBrainz: ${sample.join('; ')}${more}.`;
+	}
+	return message;
+}
+
+/** What a followed-artists import did, naming up to three artists it couldn't match. */
+export function followedArtistsMessage(data: ServerEventData<'followed_artists_imported'>): string {
+	let message = `Followed artists: ${data.followed} followed, ${data.already_following} already followed.`;
+	if (data.not_found_count > 0) {
+		const sample = data.not_found.slice(0, 3);
+		const extra = Math.max(0, data.not_found_count - sample.length);
+		if (sample.length > 0) {
+			const more = extra > 0 ? ` and ${extra} more` : '';
+			message += ` Not linked on MusicBrainz: ${sample.join('; ')}${more}.`;
+		} else {
+			message += ` ${data.not_found_count} not linked on MusicBrainz.`;
+		}
+	}
+	return message;
+}
+
 function mixMessage(data: ServerEventData<'personal_mix_refreshed'>): string {
 	if (data.skipped) {
 		if (data.reason === 'no_tracks') {
@@ -285,7 +376,14 @@ function reconnectEffects({ userId, isAdmin }: EventSession): Effect[] {
 		layoutChanged(userId, 'home'),
 		jamChanged(userId)
 	];
-	if (isAdmin) effects.push(libraryOperationsChanged(), personalizationChanged());
+	if (isAdmin) {
+		effects.push(
+			libraryOperationsChanged(),
+			personalizationChanged(),
+			pendingApprovalsChanged(userId),
+			requestApprovalsChanged(userId)
+		);
+	}
 	return effects;
 }
 

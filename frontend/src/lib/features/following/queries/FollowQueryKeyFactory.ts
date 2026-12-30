@@ -7,10 +7,17 @@ export const FollowQueryKeyFactory = {
 	following: (userId: UserId) => key(userScope(userId), 'following'),
 	status: (userId: UserId, mbid: string) => key(userScope(userId), 'follow', 'status', mbid),
 	artists: (userId: UserId) => [...FollowQueryKeyFactory.following(userId), 'artists'] as const,
-	recentReleases: (userId: UserId, days: number, limit: number, includeOwned: boolean) =>
+	recentReleases: (
+		userId: UserId,
+		days: number,
+		limit: number,
+		includeOwned: boolean,
+		window: 'recent' | 'upcoming' = 'recent'
+	) =>
 		[
 			...FollowQueryKeyFactory.following(userId),
 			'recent-releases',
+			window,
 			days,
 			limit,
 			includeOwned

@@ -3,12 +3,15 @@ import { gatewayStreamUrl, type StreamHints } from './playbackGateway';
 import type { QueueItem, SourceType } from './types';
 
 type StreamTarget = Pick<QueueItem, 'sourceType' | 'trackSourceId'>;
-type NativeTarget = { sourceType: Exclude<SourceType, 'youtube'>; trackSourceId: string };
+type NativeTarget = {
+	sourceType: Exclude<SourceType, 'youtube' | 'preview'>;
+	trackSourceId: string;
+};
 
 // The gateway path for a track, before the base path. YouTube plays through
-// its embed and has none.
+// its embed and previews resolve lazily from a remote CDN; neither has one.
 function streamPath(item: StreamTarget, hints?: StreamHints): string | null {
-	if (item.sourceType === 'youtube') return null;
+	if (item.sourceType === 'youtube' || item.sourceType === 'preview') return null;
 	return gatewayStreamUrl(item.sourceType, item.trackSourceId, hints);
 }
 

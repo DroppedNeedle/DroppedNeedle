@@ -63,9 +63,9 @@ pub fn usenet_identity(title: &str, size_bytes: u64) -> String {
 /// title like "Honestly, Nevermind" must also be searchable without them:
 /// live-verified NZBGeek behavior returns 0 releases for the comma query
 /// and 3 lossless for the stripped one. Survivors are removed (not
-/// spaced), so "Man's" becomes "Mans" exactly the way scene names drop
-/// the apostrophe.
-const QUERY_STRIP: [char; 8] = [',', '\'', '"', '?', '!', ';', ':', '&'];
+/// spaced), so "Man's" becomes "Mans" and "AC/DC" becomes "ACDC", exactly
+/// the way scene names drop the apostrophe and the slash.
+const QUERY_STRIP: [char; 9] = [',', '\'', '"', '?', '!', ';', ':', '&', '/'];
 
 /// Fold one typographic quote to ASCII.
 fn fold_quote(ch: char) -> char {
@@ -663,7 +663,7 @@ impl Indexer for NewznabIndexer {
                     self.search_album(&target.artist, &target.album_title, target.year, priority)
                         .await
                 }
-                IndexerQuery::Track { artist, title } => {
+                IndexerQuery::Track { artist, title, .. } => {
                     self.search_track(artist, title, priority).await
                 }
             }

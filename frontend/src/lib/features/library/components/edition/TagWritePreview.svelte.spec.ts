@@ -1,5 +1,6 @@
 import { page } from 'vitest/browser';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { tick } from 'svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { components } from '$lib/api/v3/openapi';
 import { toAuthUser } from '$lib/features/auth/queries/types';
@@ -159,11 +160,25 @@ beforeEach(() => {
 	);
 });
 
+afterEach(() => {
+	vi.useRealTimers();
+});
+
 describe("writing the edition's tags in a folder the app does not write by itself", () => {
 	it('previews each change once planned, and writes nothing until "Write tags"', async () => {
 		const api = serve();
 		await show();
-		await page.getByRole('button', { name: 'Preview the new tags' }).click();
+		// Keep setTimeout real during click/poll; only fake setInterval for the planning refetch.
+		vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+		try {
+			await page.getByRole('button', { name: 'Preview the new tags' }).click();
+			await expect
+				.poll(() => api.calls('GET /api/v3/library/albums/{album_id}/edition/tags/{job_id}').length)
+				.toBe(1);
+			await vi.advanceTimersByTimeAsync(1_000);
+		} finally {
+			vi.useRealTimers();
+		}
 
 		const list = page.getByRole('list', { name: 'Tags that change' });
 		const albumTag = list.getByRole('definition').filter({ hasText: 'Night Shift (5th' });
@@ -187,17 +202,42 @@ describe("writing the edition's tags in a folder the app does not write by itsel
 
 	it('writes with the preview token, then the writer undoes it through its own undo job', async () => {
 		const api = serve();
-		await show();
-		await page.getByRole('button', { name: 'Preview the new tags' }).click();
-		await page.getByRole('button', { name: 'Write tags to 1 file' }).click();
-
-		await expect.element(page.getByText('Tags written.')).toBeVisible();
-		// A finished write is read once more at most, then never again.
 		const reads = () =>
 			api.calls('GET /api/v3/library/albums/{album_id}/edition/tags/{job_id}').length;
-		const seen = reads();
-		await new Promise((resolve) => setTimeout(resolve, 1_200));
-		expect(reads()).toBeLessThanOrEqual(seen + 1);
+		await show();
+
+		vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+		try {
+			await page.getByRole('button', { name: 'Preview the new tags' }).click();
+			await expect.poll(reads).toBe(1);
+			await vi.advanceTimersByTimeAsync(1_000);
+		} finally {
+			vi.useRealTimers();
+		}
+
+		const writeButton = page.getByRole('button', { name: 'Write tags to 1 file' });
+		await expect.element(writeButton).toBeVisible();
+		const writeEl = writeButton.element() as HTMLButtonElement;
+
+		// Scope full timer faking tightly around apply's write poll and post-write quiet window.
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+		try {
+			writeEl.click();
+			await vi.advanceTimersByTimeAsync(0);
+			await tick();
+			expect(
+				api.calls('POST /api/v3/library/albums/{album_id}/edition/tags/{job_id}/apply')
+			).toHaveLength(1);
+			await vi.advanceTimersByTimeAsync(1_000);
+			// A finished write is read once more at most, then never again.
+			const seen = reads();
+			await vi.advanceTimersByTimeAsync(5_000);
+			expect(reads()).toBeLessThanOrEqual(seen + 1);
+		} finally {
+			vi.useRealTimers();
+		}
+
+		await expect.element(page.getByText('Tags written.')).toBeVisible();
 		expect(
 			api.calls('POST /api/v3/library/albums/{album_id}/edition/tags/{job_id}/apply')[0].body
 		).toEqual({
@@ -206,7 +246,20 @@ describe("writing the edition's tags in a folder the app does not write by itsel
 			idempotency_key: 'apply-write-1'
 		});
 
-		await page.getByRole('button', { name: 'Undo', exact: true }).click();
+		vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+		try {
+			await page.getByRole('button', { name: 'Undo', exact: true }).click();
+			await expect
+				.poll(
+					() =>
+						api.calls('POST /api/v3/library/albums/{album_id}/edition/tags/{job_id}/apply').length
+				)
+				.toBe(2);
+			await vi.advanceTimersByTimeAsync(1_000);
+		} finally {
+			vi.useRealTimers();
+		}
+
 		await expect.element(page.getByText('The old tags are back.')).toBeVisible();
 		const undo = api.calls('POST /api/v3/library/albums/{album_id}/edition/tags/{job_id}/undo');
 		expect(undo[0].params.job_id).toBe('write-1');

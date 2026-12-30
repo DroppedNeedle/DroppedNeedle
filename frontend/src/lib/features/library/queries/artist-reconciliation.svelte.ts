@@ -112,11 +112,7 @@ export const createDismissArtistDuplicateGroupMutation = () =>
 		onSuccess: () => {
 			toastStore.show({ message: 'Artist records marked as distinct', type: 'success' });
 		},
-		onError: () =>
-			toastStore.show({
-				message: 'The artist records changed; review the group again',
-				type: 'error'
-			})
+		errorFallback: 'The artist records changed; review the group again'
 	}));
 
 export const createUndoArtistJoinMutation = () =>
@@ -131,9 +127,5 @@ export const createUndoArtistJoinMutation = () =>
 		onSuccess: () => {
 			toastStore.show({ message: 'Artists split apart again', type: 'success' });
 		},
-		onError: () =>
-			toastStore.show({
-				message: 'This join can no longer be undone; reload the list',
-				type: 'error'
-			})
+		errorFallback: 'This join can no longer be undone; reload the list'
 	}));

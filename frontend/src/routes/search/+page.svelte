@@ -5,7 +5,9 @@
 	import SearchArtistCard from '$lib/features/search/components/SearchArtistCard.svelte';
 	import SearchEmpty from '$lib/features/search/components/SearchEmpty.svelte';
 	import SearchHeader from '$lib/features/search/components/SearchHeader.svelte';
+	import SearchLanding from '$lib/features/search/components/SearchLanding.svelte';
 	import SearchNotice from '$lib/features/search/components/SearchNotice.svelte';
+	import { recentSearches } from '$lib/features/search/state/recentSearches.svelte';
 	import SearchShelf from '$lib/features/search/components/SearchShelf.svelte';
 	import SearchSongList from '$lib/features/search/components/SearchSongList.svelte';
 	import SearchTopResults from '$lib/features/search/components/SearchTopResults.svelte';
@@ -51,9 +53,9 @@
 	// MusicBrainz that keeps failing is not asked again and again.
 	const SONGS_RETRIES = 3;
 
-	let enrichment: EnrichmentResponseV3 | null = $state(null);
+	let enrichment: EnrichmentResponseV3 | null = $state.raw(null);
 	let enrichmentSource: EnrichmentSource = $state(null);
-	let enrichmentQuery = $state('');
+	let enrichmentQuery = '';
 
 	let normalizedQuery = $derived(data.query.trim());
 	const searchQuery = getUnifiedSearchV3Query(
@@ -120,7 +122,7 @@
 	let loadingAlbums = $derived(searchQuery.isPending && albums.length === 0);
 	let hasSearched = $derived(normalizedQuery.length >= 2);
 
-	let isSearching = $derived(searchQuery.isFetching && !songsOnTheWay);
+	let isSearching = $derived(searchQuery.isPending && !searchQuery.data && !songsOnTheWay);
 	let hasTopResult = $derived(topArtist != null || topAlbum != null);
 	let displayedArtists = $derived(
 		topArtist ? artists.filter((a) => a.musicbrainz_id !== topArtist?.musicbrainz_id) : artists
@@ -149,6 +151,13 @@
 	$effect(() => {
 		void normalizedQuery;
 		songRetries = 0;
+	});
+
+	$effect(() => {
+		if (hasSearched) {
+			const queryToSave = normalizedQuery;
+			untrack(() => recentSearches.record(queryToSave));
+		}
 	});
 
 	$effect(() => {
@@ -191,7 +200,12 @@
 			{/if}
 
 			{#if isSearching && !linkQuery}
-				<div class="grid gap-5 sm:grid-cols-2" aria-label="Loading top search results">
+				<div
+					class="grid gap-5 sm:grid-cols-2"
+					role="status"
+					aria-busy="true"
+					aria-label="Loading top search results"
+				>
 					<div class="skeleton skeleton-shimmer min-h-48 rounded-box"></div>
 					<div class="skeleton skeleton-shimmer hidden min-h-48 rounded-box sm:block"></div>
 				</div>
@@ -234,7 +248,7 @@
 			{#if link === 'no_match'}
 				<SearchEmpty
 					icon={Link2}
-					title="No MusicBrainz song matches this link"
+					title="No song matches this link"
 					text="Try searching for the song's title and artist instead."
 				/>
 			{:else if link === 'unreadable'}
@@ -310,6 +324,6 @@
 			{/if}
 		</div>
 	{:else}
-		<p class="mt-12 text-center text-lg text-muted">Enter a search query to get started.</p>
+		<SearchLanding />
 	{/if}
 </div>

@@ -437,6 +437,31 @@ impl V2Snapshot {
     pub fn path(&self) -> &Path {
         &self.path
     }
+
+    /// Ensure this snapshot points at a private scratch copy rather than the
+    /// caller's backup file. No-op when WAL recovery already made a copy.
+    pub fn ensure_writable_copy(&mut self, scratch: &Path) -> Result<&Path, ExportError> {
+        if self.copy_dir.is_some() {
+            return Ok(&self.path);
+        }
+        let database =
+            std::fs::File::open(&self.path).map_err(|error| ExportError::V2Database {
+                table: "database".to_owned(),
+                detail: format!("cannot read {}: {error}", self.path.display()),
+            })?;
+        let copy_dir = ScratchFolder::create(scratch, V2_COPY_PREFIX)
+            .map_err(|error| copy_error(scratch, &error))?;
+        let copy_path = copy_dir.path().join("library.db");
+        if let Err(error) = copy_private(database, &copy_path) {
+            if let Err(rm_err) = copy_dir.remove() {
+                tracing::warn!(%rm_err, "cannot remove failed scratch copy of the v2 database");
+            }
+            return Err(error);
+        }
+        self.path = copy_path;
+        self.copy_dir = Some(copy_dir);
+        Ok(&self.path)
+    }
 }
 
 impl Drop for V2Snapshot {

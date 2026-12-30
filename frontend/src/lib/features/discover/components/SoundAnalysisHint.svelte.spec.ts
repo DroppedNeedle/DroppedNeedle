@@ -1,8 +1,7 @@
 import { page } from 'vitest/browser';
 import { describe, expect, it } from 'vitest';
-import { toAuthUser } from '$lib/features/auth/queries/types';
-import { authStore } from '$lib/stores/authStore.svelte';
 import { fakeApi, type RouteData } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
 import SoundAnalysisHint from './SoundAnalysisHint.svelte';
 
@@ -42,20 +41,6 @@ function prefs(benchOn: boolean): Prefs {
 	};
 }
 
-function signIn(role: 'admin' | 'user') {
-	authStore.setUser(
-		toAuthUser({
-			id: 'u1',
-			display_name: 'Ada',
-			role,
-			email: null,
-			avatar_url: null,
-			username: 'ada',
-			username_display: 'ada'
-		})
-	);
-}
-
 const NOTE_TITLE = 'Find songs that sound alike';
 const FOOTER_LINE = 'Turn on sound analysis for By ear, radio by sound and mixes found by sound.';
 
@@ -66,7 +51,7 @@ describe('SoundAnalysisHint.svelte', () => {
 			[STATUS]: STATUS_OFF,
 			[PREFS]: prefs(true)
 		});
-		signIn('admin');
+		signInAs('admin');
 		await renderWithQuery(SoundAnalysisHint, { look: 'note' });
 
 		await expect.element(page.getByText(NOTE_TITLE)).toBeVisible();
@@ -89,7 +74,7 @@ describe('SoundAnalysisHint.svelte', () => {
 			[STATUS]: STATUS_OFF,
 			[PREFS]: prefs(true)
 		});
-		signIn('admin');
+		signInAs('admin');
 		await renderWithQuery(SoundAnalysisHint, { look: 'footer' });
 
 		await expect.element(page.getByText(FOOTER_LINE)).toBeVisible();
@@ -104,7 +89,7 @@ describe('SoundAnalysisHint.svelte', () => {
 			[STATUS]: { ...STATUS_OFF, state: 'running' },
 			[PREFS]: prefs(true)
 		});
-		signIn('admin');
+		signInAs('admin');
 		await renderWithQuery(SoundAnalysisHint, { look: 'note' });
 
 		await expect.poll(() => api.calls(SETTING).length).toBe(1);
@@ -117,7 +102,7 @@ describe('SoundAnalysisHint.svelte', () => {
 			[STATUS]: STATUS_OFF,
 			[PREFS]: prefs(false)
 		});
-		signIn('admin');
+		signInAs('admin');
 		await renderWithQuery(SoundAnalysisHint, { look: 'footer' });
 
 		await expect.poll(() => api.calls(PREFS).length).toBe(1);
@@ -131,7 +116,7 @@ describe('SoundAnalysisHint.svelte', () => {
 			[STATUS]: STATUS_OFF,
 			[PREFS]: prefs(true)
 		});
-		signIn('user');
+		signInAs('user');
 		await renderWithQuery(SoundAnalysisHint, { look: 'note' });
 
 		await expect.poll(() => api.calls(PREFS).length).toBe(1);

@@ -50,7 +50,8 @@ use super::local_files::{
     AlbumFiles, CatalogFile, LibraryFiles, LocateError, LocatedFile, PathRefusal, RestrictedTrack,
 };
 use droppedneedle_auth::{Principal, Role, User};
-use droppedneedle_kernel::error::ApiError;
+use droppedneedle_kernel::db::DbError;
+use droppedneedle_kernel::error::{ApiError, Unavailable};
 use droppedneedle_kernel::mount::{Routes, routes};
 use droppedneedle_kernel::runtime_config::Live;
 use droppedneedle_kernel::runtime_config::sections::SecuritySettings;
@@ -115,6 +116,11 @@ pub enum DownloadError {
         /// File length.
         total_len: u64,
     },
+    /// Database busy or shutting down: 503 with `Retry-After: 1`.
+    Busy {
+        /// Log-only cause.
+        cause: String,
+    },
     /// Server fault. The cause reaches the log only.
     Internal {
         /// Log-only cause.
@@ -126,6 +132,16 @@ impl DownloadError {
     fn internal(cause: impl std::fmt::Display) -> Self {
         Self::Internal {
             cause: cause.to_string(),
+        }
+    }
+
+    fn from_db(error: DbError) -> Self {
+        match error {
+            DbError::Busy { operation } => Self::Busy { cause: operation },
+            DbError::LaneClosed => Self::Busy {
+                cause: "database closing".to_owned(),
+            },
+            other => Self::internal(other),
         }
     }
 }
@@ -141,6 +157,7 @@ impl From<DownloadError> for ApiError {
             ),
             DownloadError::PreconditionFailed => precondition_failed(),
             DownloadError::Unsatisfiable { total_len } => unsatisfiable(total_len),
+            DownloadError::Busy { cause } => ApiError::unavailable(Unavailable::ServerBusy, cause),
             DownloadError::Internal { cause } => ApiError::internal(cause),
         }
     }
@@ -217,7 +234,7 @@ pub async fn download_track(
         match library
             .track_for_restricted(user.user_id(), &id)
             .await
-            .map_err(DownloadError::internal)?
+            .map_err(DownloadError::from_db)?
         {
             RestrictedTrack::Allowed(catalog) => library.open_catalog_file(catalog).await,
             RestrictedTrack::Refused | RestrictedTrack::NotFound => Err(LocateError::Unknown),
@@ -234,6 +251,8 @@ pub async fn download_track(
             tracing::warn!(track_id = %id, "download refused: file resolves outside the library roots");
             DownloadError::Forbidden(OUTSIDE_MESSAGE)
         }
+        LocateError::Refused(PathRefusal::Unreadable(cause)) => DownloadError::internal(cause),
+        LocateError::Busy(cause) => DownloadError::Busy { cause },
         LocateError::Internal(cause) => DownloadError::internal(cause),
     })?;
     let file = opened.located;
@@ -325,7 +344,7 @@ pub async fn download_album_by_mbid(
         .catalog()
         .album_by_mbid(&mbid)
         .await
-        .map_err(DownloadError::internal)?
+        .map_err(DownloadError::from_db)?
         .ok_or(DownloadError::NotFound("Album or track files not found"))?;
     Ok(album_archive(library, &user, &album_id).await?)
 }
@@ -355,6 +374,14 @@ struct Member {
     file: LocatedFile,
 }
 
+/// Planned album archive entries plus any unreadable-file fault seen while
+/// scanning them.
+struct ArchivePlan {
+    name: String,
+    members: Vec<Member>,
+    unreadable: Option<String>,
+}
+
 /// Plan, then stream, one album archive of the tracks `user` may play.
 async fn album_archive(
     library: &LibraryFiles,
@@ -366,27 +393,34 @@ async fn album_archive(
     } else {
         library.catalog().album(album_id).await
     }
-    .map_err(DownloadError::internal)?
+    .map_err(DownloadError::from_db)?
     .ok_or(DownloadError::NotFound("Album or track files not found"))?;
     let library = library.clone();
     let album_id = album_id.to_owned();
-    let (archive_name, members) =
+    let plan =
         tokio::task::spawn_blocking(move || plan_members(&library.registry(), &album_id, album))
             .await
             .map_err(DownloadError::internal)?;
-    if members.is_empty() {
-        return Err(DownloadError::NotFound("Album or track files not found"));
+    if plan.members.is_empty() {
+        return match plan.unreadable {
+            Some(cause) => Err(DownloadError::internal(cause)),
+            None => Err(DownloadError::NotFound("Album or track files not found")),
+        };
     }
-    let entries: Vec<Entry> = members.iter().map(|member| member.entry.clone()).collect();
+    let entries: Vec<Entry> = plan
+        .members
+        .iter()
+        .map(|member| member.entry.clone())
+        .collect();
     let layout = archive::layout(&entries);
     let mut headers = HeaderMap::new();
     headers.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/zip"),
     );
-    attachment_headers(&mut headers, &archive_name);
+    attachment_headers(&mut headers, &plan.name);
     headers.insert(header::CONTENT_LENGTH, HeaderValue::from(layout.total_len));
-    let body = Body::from_stream(archive_stream(members, entries, layout));
+    let body = Body::from_stream(archive_stream(plan.members, entries, layout));
     Ok((StatusCode::OK, headers, body).into_response())
 }
 
@@ -394,22 +428,26 @@ async fn album_archive(
 /// cannot be served. Entries are named `NN Title.ext`, or
 /// `DD-NN Title.ext` when the album spans discs.
 /// Blocking.
-fn plan_members(
-    registry: &RootRegistry,
-    album_id: &str,
-    album: AlbumFiles,
-) -> (String, Vec<Member>) {
-    let archive_name = sanitize_filename(&format!("{} - {}.zip", album.artist_name, album.title));
+fn plan_members(registry: &RootRegistry, album_id: &str, album: AlbumFiles) -> ArchivePlan {
+    let name = sanitize_filename(&format!("{} - {}.zip", album.artist_name, album.title));
     let mut located = Vec::new();
+    let mut unreadable = None;
     for file in &album.files {
         match locate(registry, file) {
             Ok(found) => located.push((file, found)),
-            Err(refusal) => tracing::warn!(
-                album_id,
-                track_id = %file.track_id,
-                ?refusal,
-                "left a track out of the album archive"
-            ),
+            Err(refusal) => {
+                tracing::warn!(
+                    album_id,
+                    track_id = %file.track_id,
+                    ?refusal,
+                    "left a track out of the album archive"
+                );
+                if let PathRefusal::Unreadable(cause) = refusal
+                    && unreadable.is_none()
+                {
+                    unreadable = Some(cause);
+                }
+            }
         }
     }
     let discs: std::collections::HashSet<i64> =
@@ -432,7 +470,11 @@ fn plan_members(
             }
         })
         .collect();
-    (archive_name, members)
+    ArchivePlan {
+        name,
+        members,
+        unreadable,
+    }
 }
 
 fn entry_name(file: &CatalogFile, path: &Path, multi_disc: bool) -> String {

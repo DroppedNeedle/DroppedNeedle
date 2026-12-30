@@ -5,7 +5,10 @@
 	opens its album page. Nothing here deletes or merges.
 -->
 <script lang="ts">
-	import { CopyCheck, GitMerge } from 'lucide-svelte';
+	import type { Component } from 'svelte';
+	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
+	import { CopyCheck, GitMerge, Scale } from 'lucide-svelte';
 
 	import {
 		getDuplicateAlbumsQuery,
@@ -15,16 +18,30 @@
 		type DuplicateGroup,
 		type DuplicateKind
 	} from '../queries/DuplicateQueries.svelte';
+	import { fetchLocalAlbumTracksV3 } from '$lib/features/library/queries/LocalV3Queries.svelte';
+	import type {
+		ComparatorPair,
+		ComparatorTrack
+	} from '$lib/features/mastering/MasteringComparatorModal.svelte';
+	import { pairDuplicateTracks } from '$lib/features/mastering/duplicatePairing';
+	import { formatDrRange } from '$lib/features/mastering/drLog';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
+	import { toastStore } from '$lib/stores/toast';
 	import { formatBytes, isValidMbid } from '$lib/utils/formatting';
 	import { albumCopyHref, albumHref } from '$lib/utils/entityRoutes';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import CardTitle from '$lib/ui/CardTitle.svelte';
+	import EmptyState from '$lib/ui/EmptyState.svelte';
 	import PageShell from '$lib/ui/PageShell.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import SegmentedChoice from '$lib/ui/SegmentedChoice.svelte';
+	import {
+		albumIntegrityChip,
+		drBadgeTone,
+		formatDrBadge
+	} from '$lib/features/library/components/audioHealthBadges';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 
 	interface Props {
@@ -34,7 +51,19 @@
 
 	let { embedded = false }: Props = $props();
 
-	let kind = $state<DuplicateKind>('albums');
+	let kind = $state<DuplicateKind>(
+		page.url.searchParams.get('kind') === 'recordings' ? 'recordings' : 'albums'
+	);
+
+	function selectKind(next: DuplicateKind): void {
+		kind = next;
+		if (page.url.protocol === 'http:' || page.url.protocol === 'https:') {
+			const url = new URL(page.url);
+			if (next === 'albums') url.searchParams.delete('kind');
+			else url.searchParams.set('kind', next);
+			void goto(url, { replaceState: true, noScroll: true, keepFocus: true });
+		}
+	}
 	const duplicates = getDuplicateAlbumsQuery(() => kind);
 	const groups = $derived(duplicates.data?.pages.flatMap((page) => page.items) ?? []);
 	const isRecordings = $derived(kind === 'recordings');
@@ -53,7 +82,7 @@
 	const sourceLabels: Record<DuplicateDecisionSource, string> = {
 		automatic: 'found automatically',
 		manual: 'chosen by hand',
-		legacy_import: 'carried from v2',
+		legacy_import: 'imported match',
 		embedded: 'from the tags'
 	};
 
@@ -109,11 +138,65 @@
 		const target = matched ?? group.copies[0];
 		return albumCopyHref(group.id, target.album_id, { merge: '1' });
 	}
+
+	type ComparatorModalComponent = Component<{
+		open: boolean;
+		sideA: ComparatorTrack;
+		sideB: ComparatorTrack;
+		pairs?: readonly ComparatorPair[];
+		onclose: () => void;
+	}>;
+	let compareOpen = $state(false);
+	let compareLoadingId = $state<string | null>(null);
+	let CompareModal = $state.raw<ComparatorModalComponent | null>(null);
+	let comparePairs = $state.raw<ComparatorPair[]>([]);
+
+	async function compareDuplicateGroup(group: DuplicateGroup): Promise<void> {
+		if (group.copies.length < 2) return;
+		const copyA = group.copies[0];
+		const copyB = group.copies[1];
+		compareLoadingId = group.id;
+		try {
+			const [tracksA, tracksB, mod] = await Promise.all([
+				fetchLocalAlbumTracksV3(copyA.album_id),
+				fetchLocalAlbumTracksV3(copyB.album_id),
+				CompareModal
+					? Promise.resolve({ default: CompareModal })
+					: import('$lib/features/mastering/MasteringComparatorModal.svelte')
+			]);
+			const pairs = pairDuplicateTracks(
+				{ id: group.id, kind: group.kind },
+				{ title: copyA.title, formats: copyA.formats },
+				{ title: copyB.title, formats: copyB.formats },
+				tracksA.items,
+				tracksB.items
+			);
+			if (pairs.length === 0) {
+				toastStore.show({
+					message: 'No matching tracks found between these two copies.',
+					type: 'info'
+				});
+				return;
+			}
+			comparePairs = pairs;
+			CompareModal = mod.default;
+			compareOpen = true;
+		} catch (err) {
+			toastStore.fromError(err, 'Could not load tracks for A/B comparison.');
+		} finally {
+			compareLoadingId = null;
+		}
+	}
 </script>
 
 {#snippet content()}
 	<div class="mb-4 flex flex-col gap-x-4 gap-y-2 sm:flex-row sm:flex-wrap sm:items-center">
-		<SegmentedChoice label="Duplicate type" size="sm" options={kindOptions} bind:value={kind} />
+		<SegmentedChoice
+			label="Duplicate type"
+			size="sm"
+			options={kindOptions}
+			bind:value={() => kind, selectKind}
+		/>
 		<p class="min-h-10 text-sm text-muted sm:min-h-5 sm:leading-5">
 			{isRecordings
 				? 'Verified recordings held on two or more different albums.'
@@ -126,14 +209,13 @@
 		isEmpty={() => groups.length === 0}
 	>
 		{#snippet empty()}
-			<Card variant="bordered" padding="lg">
-				<CopyCheck class="mx-auto h-8 w-8 text-success" />
-				<p class="mt-3 text-center text-muted">
-					{isRecordings
-						? 'No verified recording appears on more than one album.'
-						: 'No album is listed twice.'}
-				</p>
-			</Card>
+			<EmptyState
+				icon={CopyCheck}
+				title={isRecordings ? 'No repeated recordings' : 'No duplicate albums'}
+				description={isRecordings
+					? 'No verified recording appears on more than one album.'
+					: 'No album is listed twice.'}
+			/>
 		{/snippet}
 		<ul
 			class="flex flex-col gap-3"
@@ -150,13 +232,24 @@
 									<CardTitle id={`duplicate-${index}`}>{group.title}</CardTitle>
 									<p class="truncate text-sm text-muted">{groupSubtitle(group)}</p>
 								</div>
-								{#if group.classes.length > 0 || mergeUrl}
+								{#if group.classes.length > 0 || mergeUrl || group.copies.length >= 2}
 									<div class="flex flex-wrap items-center gap-2">
 										{#each group.classes as groupClass (groupClass)}
 											<StatusChip tone={classTone(groupClass)}>
 												{classLabels[groupClass]}
 											</StatusChip>
 										{/each}
+										{#if group.copies.length >= 2}
+											<Button
+												variant="outline"
+												size="xs"
+												icon={Scale}
+												loading={compareLoadingId === group.id}
+												onclick={() => void compareDuplicateGroup(group)}
+											>
+												Compare A/B
+											</Button>
+										{/if}
 										{#if mergeUrl}
 											<Button variant="outline" size="xs" icon={GitMerge} href={mergeUrl}>
 												Merge copies...
@@ -168,6 +261,11 @@
 						{/snippet}
 						<ul class="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
 							{#each group.copies as copy (copy.album_id)}
+								{@const drLabel =
+									group.kind === 'recordings'
+										? formatDrBadge(copy.dr_score)
+										: formatDrRange(copy.dr_score, copy.dr_min, copy.dr_max)}
+								{@const integrity = albumIntegrityChip(copy.integrity_status)}
 								<li class="min-w-0">
 									<Card
 										variant="flat"
@@ -176,7 +274,7 @@
 										aria-label={`Open ${copy.title}`}
 									>
 										<div class="flex min-w-0 items-start gap-3">
-											<div class="size-14 shrink-0 overflow-hidden rounded-lg">
+											<div class="size-14 shrink-0 overflow-hidden rounded-box">
 												<AlbumImage
 													albumId={copy.album_id}
 													mbid={coverMbid(group, copy)}
@@ -196,6 +294,16 @@
 													{#each copy.formats as format (format)}
 														<StatusChip size="xs">{format.toUpperCase()}</StatusChip>
 													{/each}
+													{#if drLabel}
+														<StatusChip size="xs" tone={drBadgeTone(copy.dr_score)}>
+															{drLabel}
+														</StatusChip>
+													{/if}
+													{#if integrity}
+														<StatusChip size="xs" tone={integrity.tone}>
+															{integrity.label}
+														</StatusChip>
+													{/if}
 													{#if group.kind === 'albums' && copy.track_count < most}
 														<StatusChip size="xs" tone="warning">Fewer tracks</StatusChip>
 													{/if}
@@ -239,4 +347,14 @@
 	>
 		{@render content()}
 	</PageShell>
+{/if}
+
+{#if compareOpen && CompareModal && comparePairs.length > 0}
+	<CompareModal
+		bind:open={compareOpen}
+		sideA={comparePairs[0].sideA}
+		sideB={comparePairs[0].sideB}
+		pairs={comparePairs}
+		onclose={() => (compareOpen = false)}
+	/>
 {/if}

@@ -6,7 +6,6 @@
 //! month on from the pick record; "found" lists only what was kept; and
 //! "Forget my history" empties both.
 
-use axum::Router;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
@@ -15,10 +14,9 @@ use droppedneedle_kernel::clock::Clock as _;
 use droppedneedle_providers::Providers;
 
 use crate::common::auth::AuthRig;
-use crate::discover_pool::id;
-use crate::discover_queue::{Script, call, discover_deps, discover_routes, insert, own};
-
-const DAY: i64 = 86_400_000;
+use crate::discover_common::{
+    DAY, Script, call, discover_deps, discover_routes, get_ok as get, id, insert, own,
+};
 
 fn album(n: usize) -> String {
     id(7, n)
@@ -53,12 +51,6 @@ fn set(user: &str, week: i64, albums: &[usize]) -> String {
         );
     }
     rows
-}
-
-async fn get(app: &Router, uri: &str) -> Value {
-    let (status, body) = call(app, "GET", uri, None).await;
-    assert_eq!(status, StatusCode::OK, "{uri}: {body}");
-    body
 }
 
 /// A listed pick: its album, state, plays and arrival.

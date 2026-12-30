@@ -98,13 +98,18 @@ enum ListenBrainzRead {
 
 /// The origins the Wikidata rows answer from, and the claim and image info
 /// the Commons row reads before its own answer.
-const WIKIDATA_ENTITY_URL: &str = "http://fake/wikidata/wiki/Special:EntityData/Q44190.json";
-const WIKIDATA_CLAIMS_URL: &str = "http://fake/wikidata/w/api.php";
+const WIKIDATA_API_URL: &str = "http://fake/wikidata/w/api.php";
 const WIKIDATA_CLAIMS_BODY: &str = include_str!("../fixtures/wikidata/claims_p18_found.json");
 const WIKIPEDIA_EXTRACT_URL: &str = "http://fake/en.wiki/w/api.php";
 const COMMONS_IMAGE_URL: &str = "http://fake/commons/w/api.php";
-/// A merged item, asked for by its own id: the answer holds its target, Q1.
-const WIKIDATA_REDIRECT_URL: &str = "http://fake/wikidata/wiki/Special:EntityData/Q13165295.json";
+
+fn wb_entity_from_claims(id: &str, claims_json: &str) -> String {
+    let mut obj: serde_json::Value = serde_json::from_str(claims_json).expect("claims JSON parses");
+    obj.as_object_mut()
+        .expect("claims JSON is an object")
+        .insert("id".to_owned(), serde_json::Value::String(id.to_owned()));
+    serde_json::json!({ "entities": { id: obj } }).to_string()
+}
 /// The GitHub releases list the release check reads.
 const GITHUB_RELEASES_URL: &str = "http://fake/github/releases";
 /// Radiohead, and the release group of OK Computer, as TheAudioDB's lookups
@@ -219,11 +224,11 @@ const ROWS: &[Row] = &[
         identity: "/query/search/0/title",
     },
     Row {
-        name: "wikidata wbgetclaims for every property, claims",
+        name: "wikidata wbgetentities claims for every property, P18 value",
         provider: Provider::WikidataPictureClaims,
         body: include_str!("../fixtures/wikidata/claims_all.json"),
         kind: PayloadKind::Decode,
-        identity: "/claims",
+        identity: "/claims/P18/0/mainsnak/datavalue/value",
     },
     Row {
         name: "itunes /search album, collection id",
@@ -254,21 +259,21 @@ const ROWS: &[Row] = &[
         identity: "/results/0/trackId",
     },
     Row {
-        name: "wikidata Special:EntityData, entity id",
+        name: "wikidata wbgetentities, entity id",
         provider: Provider::WikidataEntity,
         body: include_str!("../fixtures/wikidata/entity_found.json"),
         kind: PayloadKind::Decode,
         identity: "/entities/Q44190/id",
     },
     Row {
-        name: "wikidata Special:EntityData, the entity asked for",
+        name: "wikidata wbgetentities, the entity asked for",
         provider: Provider::WikidataEntity,
         body: include_str!("../fixtures/wikidata/entity_found.json"),
         kind: PayloadKind::Decode,
         identity: "/entities/Q44190",
     },
     Row {
-        name: "wikidata wbgetclaims, P18 file name",
+        name: "wikidata wbgetentities, P18 file name",
         provider: Provider::WikidataClaims,
         body: WIKIDATA_CLAIMS_BODY,
         kind: PayloadKind::Decode,
@@ -296,7 +301,7 @@ const ROWS: &[Row] = &[
         identity: "/query/pages/179695193/imageinfo/0/url",
     },
     Row {
-        name: "wikidata Special:EntityData, redirected id, the target entity",
+        name: "wikidata wbgetentities, redirected id, the target entity",
         provider: Provider::WikidataRedirect,
         body: include_str!("../fixtures/wikidata/entity_redirect.json"),
         kind: PayloadKind::Decode,
@@ -940,7 +945,8 @@ async fn read(provider: Provider, body: &str) -> Result<bool, ProviderError> {
             );
             let lookup = providers
                 .lrclib
-                .get_exact_lyrics(
+                .get_exact_lyrics_at(
+                    None,
                     "Bohemian Rhapsody",
                     "Queen",
                     "A Night at the Opera",
@@ -1042,14 +1048,15 @@ async fn read(provider: Provider, body: &str) -> Result<bool, ProviderError> {
             Ok(!tracks.is_empty())
         }
         Provider::WikidataSearch => {
-            let item = wikidata_answers(&[(WIKIDATA_CLAIMS_URL, body)])
+            let item = wikidata_answers(&[(WIKIDATA_API_URL, body)])
                 .wikidata
                 .item_for_musicbrainz_artist("5b11f4ce-a62d-471e-81fc-a69a8278c7da", PRIORITY)
                 .await?;
             Ok(item.is_some())
         }
         Provider::WikidataPictureClaims => {
-            let ids = wikidata_answers(&[(WIKIDATA_CLAIMS_URL, body)])
+            let wrapped = wb_entity_from_claims("Q11649", body);
+            let ids = wikidata_answers(&[(WIKIDATA_API_URL, wrapped.as_str())])
                 .wikidata
                 .artist_picture_ids("Q11649", PRIORITY)
                 .await?;
@@ -1063,7 +1070,7 @@ async fn read(provider: Provider, body: &str) -> Result<bool, ProviderError> {
             Ok(!tracks.is_empty())
         }
         Provider::WikidataEntity => {
-            let providers = wikidata_answers(&[(WIKIDATA_ENTITY_URL, body)]);
+            let providers = wikidata_answers(&[(WIKIDATA_API_URL, body)]);
             let title = providers
                 .wikidata
                 .wikipedia_title_from_wikidata("Q44190", "en", PRIORITY)
@@ -1071,7 +1078,8 @@ async fn read(provider: Provider, body: &str) -> Result<bool, ProviderError> {
             Ok(title.is_some())
         }
         Provider::WikidataClaims => {
-            let providers = wikidata_answers(&[(WIKIDATA_CLAIMS_URL, body)]);
+            let wrapped = wb_entity_from_claims("Q44190", body);
+            let providers = wikidata_answers(&[(WIKIDATA_API_URL, wrapped.as_str())]);
             let file = providers
                 .wikidata
                 .claim_string("Q44190", "P18", PRIORITY)
@@ -1087,8 +1095,9 @@ async fn read(provider: Provider, body: &str) -> Result<bool, ProviderError> {
             Ok(extract.is_some())
         }
         Provider::CommonsImage => {
+            let wrapped = wb_entity_from_claims("Q44190", WIKIDATA_CLAIMS_BODY);
             let providers = wikidata_answers(&[
-                (WIKIDATA_CLAIMS_URL, WIKIDATA_CLAIMS_BODY),
+                (WIKIDATA_API_URL, wrapped.as_str()),
                 (COMMONS_IMAGE_URL, body),
             ]);
             let image = providers
@@ -1098,7 +1107,7 @@ async fn read(provider: Provider, body: &str) -> Result<bool, ProviderError> {
             Ok(image.is_some())
         }
         Provider::WikidataRedirect => {
-            let providers = wikidata_answers(&[(WIKIDATA_REDIRECT_URL, body)]);
+            let providers = wikidata_answers(&[(WIKIDATA_API_URL, body)]);
             let title = providers
                 .wikidata
                 .wikipedia_title_from_wikidata("Q13165295", "en", PRIORITY)

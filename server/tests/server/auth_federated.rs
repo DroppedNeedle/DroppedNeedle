@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
-use axum::{Form, Json, Router, extract::Path, extract::Query, extract::State};
+use axum::{Json, Router, extract::Path, extract::Query, extract::State};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use droppedneedle_auth::federated::jellyfin_login::emby_auth_header;
@@ -214,8 +214,11 @@ fn oidc_router(mock: Arc<OidcMock>) -> Router {
     }
     async fn token(
         State(mock): State<Arc<OidcMock>>,
-        Form(form): Form<HashMap<String, String>>,
+        body: String,
     ) -> Result<Json<Value>, StatusCode> {
+        let form: HashMap<String, String> = url::form_urlencoded::parse(body.as_bytes())
+            .into_owned()
+            .collect();
         let ok = form.get("code").map(String::as_str) == Some(OIDC_CODE);
         mock.token_requests.lock().expect("log").push(form);
         if !ok {
@@ -1791,6 +1794,213 @@ async fn oidc_calls_are_paced_by_their_rate_row() {
     );
 }
 
+#[tokio::test]
+async fn oidc_discovery_refuses_https_to_http_downgrade_and_imds_endpoints() {
+    use droppedneedle_auth::federated::FederatedError;
+    use droppedneedle_auth::federated::oidc_http::OidcHttp;
+    use droppedneedle_providers::test_support::ScriptedWire;
+    use droppedneedle_providers::{ProviderEndpoints, Providers};
+
+    let cases = [
+        (
+            "downgraded authorization_endpoint",
+            json!({
+                "issuer": "https://idp.test",
+                "authorization_endpoint": "http://127.0.0.1/authorize",
+                "token_endpoint": "https://idp.test/token",
+                "jwks_uri": "https://idp.test/keys",
+            }),
+        ),
+        (
+            "downgraded token_endpoint",
+            json!({
+                "issuer": "https://idp.test",
+                "authorization_endpoint": "https://idp.test/authorize",
+                "token_endpoint": "http://127.0.0.1/token",
+                "jwks_uri": "https://idp.test/keys",
+            }),
+        ),
+        (
+            "downgraded jwks_uri",
+            json!({
+                "issuer": "https://idp.test",
+                "authorization_endpoint": "https://idp.test/authorize",
+                "token_endpoint": "https://idp.test/token",
+                "jwks_uri": "http://127.0.0.1/keys",
+            }),
+        ),
+        (
+            "downgraded userinfo_endpoint",
+            json!({
+                "issuer": "https://idp.test",
+                "authorization_endpoint": "https://idp.test/authorize",
+                "token_endpoint": "https://idp.test/token",
+                "jwks_uri": "https://idp.test/keys",
+                "userinfo_endpoint": "http://127.0.0.1/userinfo",
+            }),
+        ),
+        (
+            "https IMDS v4 token_endpoint",
+            json!({
+                "issuer": "https://idp.test",
+                "authorization_endpoint": "https://idp.test/authorize",
+                "token_endpoint": "https://169.254.169.254/token",
+                "jwks_uri": "https://idp.test/keys",
+            }),
+        ),
+        (
+            "https IMDS v6 jwks_uri",
+            json!({
+                "issuer": "https://idp.test",
+                "authorization_endpoint": "https://idp.test/authorize",
+                "token_endpoint": "https://idp.test/token",
+                "jwks_uri": "https://[fd00:ec2::254]/keys",
+            }),
+        ),
+    ];
+
+    for (label, doc) in cases {
+        let wire = Arc::new(ScriptedWire::new());
+        wire.answer(
+            "https://idp.test/.well-known/openid-configuration",
+            200,
+            &[],
+            doc.to_string(),
+        );
+        let providers = Providers::over_wire(
+            wire.clone(),
+            Arc::new(droppedneedle_kernel::clock::SystemClock),
+            ProviderEndpoints::closed(),
+        );
+        let idp = OidcHttp::new(providers.oidc.clone());
+        let err = idp
+            .discover("https://idp.test")
+            .await
+            .expect_err("unsafe discovery endpoint must be refused");
+        assert!(
+            matches!(err, FederatedError::NotConfigured(_)),
+            "{label}: expected NotConfigured, got {err:?}"
+        );
+    }
+
+    // Fragment on authorization_endpoint is stripped before authorize_url appends query params.
+    let wire = Arc::new(ScriptedWire::new());
+    wire.answer(
+        "https://idp.test/.well-known/openid-configuration",
+        200,
+        &[],
+        json!({
+            "issuer": "https://idp.test",
+            "authorization_endpoint": "https://idp.test/authorize#smuggle",
+            "token_endpoint": "https://idp.test/token#frag",
+            "jwks_uri": "https://idp.test/keys#frag",
+            "userinfo_endpoint": "https://idp.test/userinfo#frag",
+        })
+        .to_string(),
+    );
+    let providers = Providers::over_wire(
+        wire,
+        Arc::new(droppedneedle_kernel::clock::SystemClock),
+        ProviderEndpoints::closed(),
+    );
+    let idp = OidcHttp::new(providers.oidc.clone());
+    let doc = idp.discover("https://idp.test").await.expect("valid doc");
+    assert_eq!(doc.authorization_endpoint, "https://idp.test/authorize");
+    assert_eq!(doc.token_endpoint, "https://idp.test/token");
+    assert_eq!(doc.jwks_uri, "https://idp.test/keys");
+    assert_eq!(
+        doc.userinfo_endpoint.as_deref(),
+        Some("https://idp.test/userinfo")
+    );
+
+    // LiveProbes::oidc refuses IMDS on both http:// and https:// AND downgraded discovery endpoints.
+    use droppedneedle::settings::verify::{LiveProbes, VerifyProbes};
+    use droppedneedle_auth::federated::settings::InstallIds;
+    use droppedneedle_kernel::http_client::HttpClientFactory;
+
+    let http = HttpClientFactory::new().unwrap();
+    let dir = crate::common::ScratchDir::new("oidc-probe-ssrf");
+    let install = InstallIds::new(crate::common::config_store(&dir));
+    let wire = Arc::new(ScriptedWire::new());
+    wire.answer(
+        "https://idp.test/.well-known/openid-configuration",
+        200,
+        &[],
+        json!({
+            "issuer": "https://idp.test",
+            "authorization_endpoint": "https://idp.test/authorize",
+            "token_endpoint": "http://127.0.0.1/token",
+            "jwks_uri": "https://idp.test/keys",
+        })
+        .to_string(),
+    );
+    let probe_providers = Providers::unpaced(wire.clone());
+    let probes = LiveProbes::new(
+        http.same_host_redirects().clone(),
+        http.no_redirect().clone(),
+        http.public_no_redirect().clone(),
+        &probe_providers,
+        install,
+        Arc::new(droppedneedle_kernel::clock::SystemClock),
+    );
+    for imds in [
+        "http://169.254.169.254",
+        "https://169.254.169.254",
+        "https://[fd00:ec2::254]",
+        "http://100.100.100.200",
+    ] {
+        let verdict = probes.oidc(imds).await;
+        assert!(!verdict.valid, "verify_oidc must refuse {imds}");
+        assert!(
+            !verdict.message.contains("169.254") && !verdict.message.contains("fd00"),
+            "verify_oidc error must not echo blocked IP: {}",
+            verdict.message
+        );
+    }
+    assert!(
+        wire.sent().is_empty(),
+        "IMDS issuers must be refused before any network request"
+    );
+    let downgraded = probes.oidc("https://idp.test").await;
+    assert!(
+        !downgraded.valid,
+        "verify_oidc must refuse downgraded discovery endpoints"
+    );
+    assert!(
+        !downgraded.message.contains("127.0.0.1"),
+        "verify_oidc error must not echo downgraded IP: {}",
+        downgraded.message
+    );
+
+    // End-to-end /api/v3/auth/oidc/authorize with https IMDS issuer returns 503 fixed body.
+    let e2e = E2e::open("oidc-imds-e2e").await;
+    e2e.store
+        .save_secret_blocking(OidcConnection {
+            enabled: true,
+            issuer: "https://169.254.169.254".to_owned(),
+            client_id: OIDC_CLIENT.to_owned(),
+            client_secret: Secret::new(OIDC_SECRET),
+            scopes: "openid email profile".to_owned(),
+            redirect_uri: "http://e2e.test/api/v3/auth/oidc/callback".to_owned(),
+            auto_redirect: false,
+            ..OidcConnection::default()
+        })
+        .expect("oidc saved");
+    let (status, body, _) = call(
+        e2e.router(),
+        "POST",
+        "/api/v3/auth/oidc/authorize",
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(
+        !body.to_string().contains("169.254.169.254"),
+        "503 body must not leak blocked IP: {body}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Jellyfin against a mock server
 // ---------------------------------------------------------------------------
@@ -3083,4 +3293,155 @@ async fn imported_app_passwords_verify_on_both_compat_paths() {
         .await
         .unwrap();
     assert_eq!(user.id, "user-imma");
+}
+
+#[tokio::test]
+async fn plex_poll_connect_requires_admin() {
+    use crate::auth_e2e::{login, setup_admin};
+
+    // Private PIN counter so this test never collides with `plex_router`'s
+    // shared PIN counter in `plex_pins_are_bound_to_their_starter_and_gate_membership`.
+    fn connect_plex_router(_base: String) -> Router {
+        use std::sync::atomic::{AtomicI64, Ordering};
+        let next = Arc::new(AtomicI64::new(9001));
+        let create_pin = {
+            let next = Arc::clone(&next);
+            move || {
+                let id = next.fetch_add(1, Ordering::Relaxed);
+                async move {
+                    (
+                        StatusCode::CREATED,
+                        Json(json!({ "id": id, "code": "CONN" })),
+                    )
+                }
+            }
+        };
+        let poll_pin = |axum::extract::Path(id): axum::extract::Path<i64>| async move {
+            Json(json!({ "id": id, "authToken": "acct-connect" }))
+        };
+        Router::new()
+            .route("/pins", post(create_pin))
+            .route("/pins/{id}", get(poll_pin))
+    }
+
+    let mock = serve(connect_plex_router).await;
+    let e2e = E2e::open("plex-poll-connect-admin")
+        .await
+        .with_plex_tv(mock.clone());
+    let app = e2e.router_with_fresh_buckets();
+
+    // First admin sets up the server and creates a second admin and a trusted user.
+    let (admin1, admin1_token) =
+        setup_admin(app.clone(), "admin1", "Correct-Horse-Battery-1!", "bearer").await;
+    let admin1_id = admin1["id"].as_str().unwrap().to_owned();
+    let admin1_auth = bearer(admin1_token.as_str().unwrap());
+
+    for (username, role) in [("admin2", "admin"), ("curator", "trusted")] {
+        let (status, body, _) = call(
+            app.clone(),
+            "POST",
+            "/api/v3/admin/users",
+            &[("authorization", &admin1_auth)],
+            Some(json!({
+                "username": username,
+                "password": "Correct-Horse-Battery-2!",
+                "role": role,
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+    let (status, admin2_login, _) =
+        login(app.clone(), "admin2", "Correct-Horse-Battery-2!", "bearer").await;
+    assert_eq!(status, StatusCode::OK, "{admin2_login}");
+    let admin2_auth = bearer(admin2_login["token"].as_str().unwrap());
+
+    let (status, curator_login, _) =
+        login(app.clone(), "curator", "Correct-Horse-Battery-2!", "bearer").await;
+    assert_eq!(status, StatusCode::OK, "{curator_login}");
+    let curator_auth = bearer(curator_login["token"].as_str().unwrap());
+
+    // admin1 starts a connect PIN (pin 9001 resolves to "acct-connect" on the mock).
+    let (status, started, _) = call(
+        app.clone(),
+        "POST",
+        "/api/v3/auth/plex/start/connect",
+        &[("authorization", &admin1_auth)],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let pin_id = started["pin_id"].as_i64().unwrap();
+    let pin_secret = started["pin_secret"].as_str().unwrap().to_owned();
+
+    // admin2 demotes admin1 to a plain user before admin1 polls for the raw auth token.
+    let (status, body, _) = call(
+        app.clone(),
+        "PUT",
+        &format!("/api/v3/admin/users/{admin1_id}/role"),
+        &[("authorization", &admin2_auth)],
+        Some(json!({ "role": "user" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Demoted admin1 MUST be refused with 403 and NEVER receive the raw auth_token.
+    let (status, body, _) = call(
+        app.clone(),
+        "POST",
+        "/api/v3/auth/plex/poll/connect",
+        &[("authorization", &admin1_auth)],
+        Some(json!({ "pin_id": pin_id, "pin_secret": pin_secret })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "demoted admin must be refused on plex/poll/connect: {body}"
+    );
+    assert!(
+        body.get("auth_token").is_none(),
+        "auth_token must not leak to demoted user: {body}"
+    );
+
+    // Trusted curator is also refused by the admin extractor.
+    let (status, body, _) = call(
+        app.clone(),
+        "POST",
+        "/api/v3/auth/plex/poll/connect",
+        &[("authorization", &curator_auth)],
+        Some(json!({ "pin_id": pin_id, "pin_secret": pin_secret })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["code"], json!("FORBIDDEN"), "{body}");
+
+    // Active admin2 can still start and poll a connect PIN.
+    let (status, started2, _) = call(
+        app.clone(),
+        "POST",
+        "/api/v3/auth/plex/start/connect",
+        &[("authorization", &admin2_auth)],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{started2}");
+    let (status, polled2, _) = call(
+        app.clone(),
+        "POST",
+        "/api/v3/auth/plex/poll/connect",
+        &[("authorization", &admin2_auth)],
+        Some(json!({
+            "pin_id": started2["pin_id"],
+            "pin_secret": started2["pin_secret"],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{polled2}");
+    assert_eq!(polled2["completed"], json!(true));
+    assert!(
+        polled2["auth_token"]
+            .as_str()
+            .is_some_and(|t| !t.is_empty())
+    );
 }

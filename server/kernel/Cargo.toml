@@ -7,6 +7,9 @@ license.workspace = true
 description = "DroppedNeedle kernel: config, database, settings store, errors, events and jobs"
 publish = false
 
+[lints]
+workspace = true
+
 [dependencies]
 axum.workspace = true
 base64.workspace = true
@@ -30,6 +33,7 @@ tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 unicode-normalization.workspace = true
+url.workspace = true
 utoipa.workspace = true
 utoipa-axum.workspace = true
 uuid.workspace = true
@@ -37,6 +41,7 @@ uuid.workspace = true
 [dev-dependencies]
 # Paused time for the writer lane briefs.
 tokio = { workspace = true, features = ["test-util"] }
+tokio-rustls.workspace = true
 
 [features]
 # Fakes, memory stores and test constructors for the test suites above.

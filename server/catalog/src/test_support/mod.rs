@@ -5,6 +5,7 @@
 //! Compiled for this crate's tests and for the `test-support` feature only.
 
 mod covers;
+pub mod perf;
 mod search;
 mod version;
 mod wrapped;
@@ -93,6 +94,7 @@ pub fn statement_files() -> Vec<StatementFile> {
         crate::collections::rotation::sql::registered(),
         crate::collections::smart_playlists::sql::registered(),
         crate::concerts::sql::registered(),
+        crate::discover::clock::sql::registered(),
         crate::discover::engine::sources::sql::registered(),
         crate::discover::engine::sql::registered(),
         crate::discover::home::sql::registered(),
@@ -100,10 +102,12 @@ pub fn statement_files() -> Vec<StatementFile> {
         crate::discover::ownership::sql::registered(),
         crate::discover::page::sql::registered(),
         crate::discover::radio::sql::registered(),
+        crate::discover::skips::sql::registered(),
         crate::discover::sql::registered(),
         crate::jam::sql::registered(),
         crate::local::admin_library::sql::registered(),
         crate::local::copies::sql::registered(),
+        crate::local::player_favorites::sql::registered(),
         crate::local::rules::albums::sql::registered(),
         crate::local::rules::artists::sql::registered(),
         crate::local::rules::sql::registered(),
@@ -113,7 +117,9 @@ pub fn statement_files() -> Vec<StatementFile> {
         crate::local::view::sql::registered(),
         crate::local::view::tallies::sql::registered(),
         crate::local::view::tracks::sql::registered(),
+        crate::metadata::sql::registered(),
         crate::search::sql::registered(),
+        crate::sound::sql::registered(),
         crate::year::sql::registered(),
         crate::youtube::sql::registered(),
     ]
@@ -142,7 +148,7 @@ pub fn artwork(platform: &Platform, providers: &Providers) -> ArtworkService {
             1024 * 1024,
             Arc::clone(&platform.clock),
         ),
-        LocalArtwork::new(platform.db.clone()),
+        LocalArtwork::new(platform.db.clone(), platform.config.manual_covers_dir()),
         Arc::new(providers.coverart.clone()),
         platform.settings.live(),
         Arc::new(providers.images.clone()),
@@ -172,5 +178,111 @@ impl ConcertsSweep {
     pub fn without_delay(mut self) -> Self {
         self.inter_artist_delay = Duration::ZERO;
         self
+    }
+}
+
+impl crate::metadata::Catalog {
+    /// Wait until every background warm task (`warm_top_songs`, `warm_releases`,
+    /// `fill_listen_counts`) has finished and every provider cache write it
+    /// queued has landed on disk.
+    pub async fn drain_warming(&self) {
+        loop {
+            let empty = self
+                .inner
+                .warming
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty();
+            if empty {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+        self.upstream().cache().forget(&[]).await;
+    }
+}
+
+impl ArtworkService {
+    /// Wait until every in-flight remote cover and artist-image fetch has
+    /// finished landing its cache write.
+    pub async fn drain_flights(&self) {
+        self.flights.drain().await;
+        self.artist_flights.drain().await;
+    }
+
+    /// Wait until an in-flight page cover fetch for `release_group_mbid` at
+    /// `size` (`Some("500")`, `Some("1200")`, or `None` for full) has at least
+    /// `min_followers` coalesced waiters.
+    pub async fn wait_release_group_cover_followers(
+        &self,
+        release_group_mbid: &str,
+        size: Option<&str>,
+        min_followers: usize,
+    ) {
+        let suffix = size.unwrap_or("full");
+        let prefix = format!(
+            "page:caa:release-group:{}:{suffix}:",
+            release_group_mbid.trim().to_ascii_lowercase()
+        );
+        self.flights
+            .wait_followers_prefix(&prefix, min_followers)
+            .await;
+    }
+}
+
+impl crate::discover::content::LiveContent {
+    /// Wait until any in-flight background Discover page build for `user_id`
+    /// has finished and released its build claim.
+    pub async fn wait_discover_idle(&self, user_id: &str) {
+        let mut commits = self.db.commits();
+        loop {
+            commits.borrow_and_update();
+            if self.page.pages.inner.cache.building(user_id).is_none() {
+                return;
+            }
+            tokio::select! {
+                changed = commits.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                }
+                () = tokio::time::sleep(std::time::Duration::from_millis(1)) => {}
+            }
+        }
+    }
+
+    /// Wait until any in-flight background Home shelves build for `user_id`
+    /// has finished and released its build claim.
+    pub async fn wait_home_idle(&self, user_id: &str) {
+        let mut commits = self.db.commits();
+        loop {
+            commits.borrow_and_update();
+            if self.home.inner.cache.building(user_id).is_none() {
+                return;
+            }
+            tokio::select! {
+                changed = commits.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                }
+                () = tokio::time::sleep(std::time::Duration::from_millis(1)) => {}
+            }
+        }
+    }
+}
+
+impl crate::discover::facts::KeptFacts {
+    /// Number of callers currently holding or queued on the per-(kind, artist)
+    /// singleflight lock (excluding the map's own entry).
+    #[must_use]
+    pub fn flight_waiters(&self, kind: &str, artist: &str) -> usize {
+        let key = format!("{kind}:{artist}");
+        let map = self
+            .flights
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.get(&key)
+            .map_or(0, |mutex| Arc::strong_count(mutex).saturating_sub(1))
     }
 }

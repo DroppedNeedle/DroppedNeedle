@@ -5,7 +5,6 @@
 //! nothing from ListenBrainz while it is off.
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -38,7 +37,7 @@ use tower::ServiceExt as _;
 
 use crate::common::auth::AuthRig;
 use crate::common::{PATIENCE, ScratchDir};
-use crate::discover_queue::{discover_deps, discover_inputs};
+use crate::discover_common::{MUSICBRAINZ, RADIOHEAD, discover_deps, discover_inputs, mbid_num};
 
 const USER: &str = "user-ada";
 /// OK Computer, the release group the recorded genre answer is for.
@@ -47,9 +46,6 @@ const COUNTS: &str = include_str!("../fixtures/listenbrainz/popularity_artist_po
 const GROUPS: &str = include_str!("../fixtures/listenbrainz/top_release_groups_radiohead.json");
 const GENRES: &str = include_str!("../fixtures/listenbrainz/release_group_metadata.json");
 const SITEWIDE: &str = include_str!("../fixtures/listenbrainz/sitewide_artists.json");
-/// Radiohead, whose top albums the recorded answer holds.
-const RADIOHEAD: &str = "a74b1b7f-71a5-4011-9441-d0b5e4122711";
-const MUSICBRAINZ: &str = "https://musicbrainz.test/ws/2";
 /// Five of Radiohead's release groups, as recorded from a browse.
 const BROWSE: &str = include_str!("../fixtures/musicbrainz/browse_release_groups_radiohead.json");
 const GROUP_COUNTS: &str =
@@ -73,7 +69,7 @@ fn endpoints() -> ProviderEndpoints {
 }
 
 fn seed(n: u32) -> String {
-    format!("{n:08x}-0000-4000-8000-000000000000")
+    mbid_num(n as usize)
 }
 
 fn lb(path: &str) -> String {
@@ -729,17 +725,11 @@ async fn search_and_album_pages_share_recording_counts() {
     );
     let ids: Vec<String> = (1..=3).map(seed).collect();
     reads.catalog.cached_listen_counts(&[], &ids, true).await;
-    let kept = tokio::time::timeout(PATIENCE, async {
-        loop {
-            let (_, tracks) = reads.catalog.cached_listen_counts(&[], &ids, false).await;
-            if tracks.len() == 3 {
-                return tracks;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("search kept the counts");
+    tokio::time::timeout(PATIENCE, reads.catalog.drain_warming())
+        .await
+        .expect("search kept the counts");
+    let (_, kept) = reads.catalog.cached_listen_counts(&[], &ids, false).await;
+    assert_eq!(kept.len(), 3);
     assert_eq!(kept.get(&seed(2)), Some(&800));
     assert_eq!(reads.sent(), 1);
 
@@ -821,23 +811,16 @@ async fn discover_reads_no_listenbrainz_while_it_is_off() {
         .expect("off");
     let dir = ScratchDir::new("discover-listenbrainz-off");
     let content = discover_deps(&rig, &dir, providers, |_| {}).content;
-    // A build ends with no commit after its in-flight mark clears, so this
-    // asks until the page says it has settled.
     let settled = || async {
-        tokio::time::timeout(PATIENCE, async {
-            loop {
-                let page = content
-                    .discover(&crate::common::whole_view(&user.id))
-                    .await
-                    .expect("page");
-                if !page.refreshing {
-                    return page;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("the build finished")
+        tokio::time::timeout(PATIENCE, content.wait_discover_idle(&user.id))
+            .await
+            .expect("the build finished");
+        let page = content
+            .discover(&crate::common::whole_view(&user.id))
+            .await
+            .expect("page");
+        assert!(!page.refreshing, "discover build settled");
+        page
     };
 
     content

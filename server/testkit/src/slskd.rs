@@ -38,6 +38,7 @@ use axum::{
     routing::{delete, get, post},
 };
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 use crate::scripted::ScriptedStatuses;
@@ -96,6 +97,54 @@ impl Transfer {
     }
 }
 
+/// Deterministic entry/release gate for holding a mock slskd handler
+/// mid-flight. Auto-releases on drop so a failing assertion never deadlocks
+/// the mock server task.
+#[derive(Debug)]
+pub struct SlskdGate {
+    entered: Arc<Notify>,
+    release: tokio::sync::watch::Sender<bool>,
+}
+
+impl SlskdGate {
+    fn new() -> (Self, GatePair) {
+        let entered = Arc::new(Notify::new());
+        let (release_tx, release_rx) = tokio::sync::watch::channel(false);
+        (
+            Self {
+                entered: Arc::clone(&entered),
+                release: release_tx,
+            },
+            GatePair {
+                entered,
+                release: release_rx,
+            },
+        )
+    }
+
+    /// Wait until the armed handler has entered the mock endpoint.
+    pub async fn wait_entered(&self) {
+        self.entered.notified().await;
+    }
+
+    /// Release the held mock endpoint to complete its response.
+    pub fn release(&self) {
+        let _ = self.release.send(true);
+    }
+}
+
+impl Drop for SlskdGate {
+    fn drop(&mut self) {
+        let _ = self.release.send(true);
+    }
+}
+
+#[derive(Debug)]
+struct GatePair {
+    entered: Arc<Notify>,
+    release: tokio::sync::watch::Receiver<bool>,
+}
+
 #[derive(Debug, Default)]
 struct MockState {
     /// search_id -> canned peer responses.
@@ -137,6 +186,10 @@ struct MockState {
     refusing: Option<String>,
     /// Peers an enqueue finds offline, answered with slskd's 500.
     offline_peers: Vec<String>,
+    /// Optional one-shot entry/release gate for the next search handler.
+    next_search_gate: Option<GatePair>,
+    /// Optional one-shot entry/release gate for the next enqueue handler.
+    next_enqueue_gate: Option<GatePair>,
 }
 
 #[derive(Debug, Clone)]
@@ -330,7 +383,7 @@ async fn start_search(
     if let Err(rejection) = require_api_key(&headers, &state) {
         return *rejection;
     }
-    let delay_ms = {
+    let (delay_ms, gate) = {
         let mut guard = state
             .inner
             .lock()
@@ -348,9 +401,16 @@ async fn start_search(
         }
         guard.in_flight += 1;
         guard.max_in_flight = guard.max_in_flight.max(guard.in_flight);
-        guard.handler_delay_ms
+        (guard.handler_delay_ms, guard.next_search_gate.take())
     };
-    if delay_ms > 0 {
+    if let Some(mut gate) = gate {
+        gate.entered.notify_one();
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            gate.release.wait_for(|done| *done),
+        )
+        .await;
+    } else if delay_ms > 0 {
         tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
     }
     let search_text = body
@@ -501,7 +561,7 @@ async fn enqueue(
     if let Err(rejection) = require_api_key(&headers, &state) {
         return *rejection;
     }
-    let delay_ms = {
+    let (delay_ms, gate) = {
         let mut guard = state
             .inner
             .lock()
@@ -543,9 +603,16 @@ async fn enqueue(
         }
         guard.in_flight += 1;
         guard.max_in_flight = guard.max_in_flight.max(guard.in_flight);
-        guard.handler_delay_ms
+        (guard.handler_delay_ms, guard.next_enqueue_gate.take())
     };
-    if delay_ms > 0 {
+    if let Some(mut gate) = gate {
+        gate.entered.notify_one();
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            gate.release.wait_for(|done| *done),
+        )
+        .await;
+    } else if delay_ms > 0 {
         tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
     }
     let mut enqueued = Vec::new();
@@ -874,6 +941,32 @@ impl MockSlskd {
             .handler_delay_ms = delay_ms;
     }
 
+    /// Hold the next `POST /api/v0/searches` handler mid-flight until the
+    /// returned [`SlskdGate`] is released (or dropped).
+    #[must_use]
+    pub fn hold_next_search(&self) -> SlskdGate {
+        let (gate, pair) = SlskdGate::new();
+        self.state
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .next_search_gate = Some(pair);
+        gate
+    }
+
+    /// Hold the next `POST /api/v0/transfers/downloads/{username}` handler
+    /// mid-flight until the returned [`SlskdGate`] is released (or dropped).
+    #[must_use]
+    pub fn hold_next_enqueue(&self) -> SlskdGate {
+        let (gate, pair) = SlskdGate::new();
+        self.state
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .next_enqueue_gate = Some(pair);
+        gate
+    }
+
     /// Highest concurrent in-flight searches+enqueues observed so far.
     #[must_use]
     pub fn max_in_flight(&self) -> usize {
@@ -1045,6 +1138,8 @@ impl MockSlskd {
         guard.logged_out = false;
         guard.refusing = None;
         guard.offline_peers.clear();
+        guard.next_search_gate = None;
+        guard.next_enqueue_gate = None;
         self.statuses.reset();
     }
 }

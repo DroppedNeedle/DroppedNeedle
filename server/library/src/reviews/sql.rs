@@ -1,8 +1,5 @@
 //! The SQL of identification reviews.
 
-// `sql!` needs a macro call in parentheses to take it as one part.
-#![allow(unused_parens, clippy::double_parens)]
-
 use super::ReviewOrder;
 use crate::identify::models::ReviewState;
 use crate::identity::sql::PERSONS;

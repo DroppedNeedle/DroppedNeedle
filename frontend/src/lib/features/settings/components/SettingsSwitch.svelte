@@ -41,9 +41,9 @@
 	const key = untrack(() => field);
 </script>
 
-<QueryBoundary query={form} what={label}>
+<QueryBoundary query={form} what={label} loadingClass="inline-flex items-center">
 	{#snippet loading()}
-		<span class="skeleton block h-5 w-9 rounded-full" aria-label="Loading {label}"></span>
+		<span class="skeleton block h-5 w-9 rounded-full" aria-hidden="true"></span>
 	{/snippet}
 	{#snippet failed(_error, retry)}
 		<Button size="xs" variant="outline" onclick={retry}>Try again</Button>

@@ -4,23 +4,16 @@
 //! warm cycle off and by the clock only with it on, and forgetting takes
 //! one person's rows and no one else's.
 
-use std::sync::Arc;
-
-use droppedneedle_catalog::discover::due::Due;
-use droppedneedle_catalog::discover::facts::{KeptFacts, job::FactJobs};
 use droppedneedle_catalog::discover::record;
 use droppedneedle_catalog::discover::scheduler::{ArtistDetail, Feature};
 use droppedneedle_catalog::test_support::refresh_pick_outcomes;
 use droppedneedle_kernel::clock::Clock;
-use droppedneedle_kernel::db::{Db, DbError, Lane};
-use droppedneedle_kernel::jobs::queue::JobQueue;
+use droppedneedle_kernel::db::Db;
 use droppedneedle_providers::Providers;
 
 use crate::common::Probe;
 use crate::common::auth::AuthRig;
-use crate::discover_queue::{after_commits, discover_deps};
-
-const DAY: i64 = 86_400_000;
+use crate::discover_common::{DAY, USERS, after_commits, discover_deps, due, insert as seed};
 
 /// A pick's outcome columns: requested at and from, arrived, first played,
 /// the 30 and 90 day plays, and what the person said and when.
@@ -38,24 +31,9 @@ const PICK: &str = "aaaaaaaa-0000-4000-8000-000000000001";
 const UNASKED: &str = "aaaaaaaa-0000-4000-8000-000000000002";
 const ARTIST: &str = "bbbbbbbb-0000-4000-8000-000000000001";
 
-async fn seed(db: &Db, sql: String) {
-    db.write(Lane::Foreground, "test.seed", move |tx| {
-        tx.execute_batch(&sql)?;
-        Ok::<_, DbError>(())
-    })
-    .await
-    .expect("seed rows");
-}
-
 /// Two people, `user-1` and `user-2`.
 async fn people(db: &Db) {
-    seed(
-        db,
-        "INSERT INTO auth_users (id, display_name, role, created_at) \
-         VALUES ('user-1', 'Ada', 'user', 0), ('user-2', 'Bob', 'user', 0)"
-            .to_owned(),
-    )
-    .await;
+    seed(db, USERS.to_owned()).await;
 }
 
 /// A pick of `user`'s for `group`, offered at `offered` and shown at
@@ -358,21 +336,7 @@ async fn a_visit_queues_the_job_with_the_warm_cycle_off() {
     })
     .await;
 
-    let on = Due::new(
-        db.clone(),
-        JobQueue::new(db.clone(), rig.platform.clock.clone()),
-        Arc::clone(&rig.platform.clock) as Arc<dyn Clock>,
-        true,
-        (
-            FactJobs::new(
-                KeptFacts::new(db.clone(), rig.platform.clock.clone()),
-                Arc::new(crate::discover_queue::Script::default()),
-            )
-            .due(),
-            crate::common::history_store(&rig.platform),
-            crate::discover_queue::fresh_feed(&rig.platform),
-        ),
-    );
+    let on = due(&rig, true);
     on.visit("nobody").await;
     on.clock_pass().await;
     assert_eq!(jobs(&db), ["user-1", "user-2"]);

@@ -89,7 +89,15 @@ async fn manual_forget_empty_album_deletes_rows_preserves_plays_and_unlinks_play
              VALUES ('pt-local', 'pl-1', 0, 'Track One', 'Artist', 'Empty Album', 'al-live',
                  'tr-1', '/api/v3/library/albums/al-live/cover', 'local', '[\"local\"]', 'tr-1', 1000),
                     ('pt-hybrid', 'pl-1', 1, 'Track One', 'Artist', 'Empty Album', 'al-live',
-                 'jf-99', 'https://example.com/keep.jpg', 'jellyfin', '[\"local\",\"jellyfin\"]', 'tr-1', 1001);
+                 'jf-99', 'https://example.com/keep.jpg', 'jellyfin', '[\"local\",\"jellyfin\"]', 'tr-1', 1001),
+                    ('pt-art', 'pl-1', 2, 'Track Art', 'Artist', 'Empty Album', 'al-other',
+                 'jf-98', '/api/v3/library/albums/al-live/artwork?size=250', 'jellyfin', '[\"jellyfin\"]', NULL, 1002),
+                    ('pt-sib-zero', 'pl-1', 3, 'Sibling Zero', 'Artist', 'Other', 'al-live0',
+                 'jf-97', '/api/v3/library/albums/al-live0/artwork', 'jellyfin', '[\"jellyfin\"]', NULL, 1003),
+                    ('pt-sib-two', 'pl-1', 4, 'Sibling Two', 'Artist', 'Other', 'al-live2',
+                 'jf-96', '/api/v3/library/albums/al-live2/artwork', 'jellyfin', '[\"jellyfin\"]', NULL, 1004),
+                    ('pt-no-slash', 'pl-1', 5, 'No Slash', 'Artist', 'Other', 'al-other',
+                 'jf-95', '/api/v3/library/albums/al-live', 'jellyfin', '[\"jellyfin\"]', NULL, 1005);
          INSERT INTO library_catalog_actions (id, actor_user_id, action_kind, local_artist_id,
              local_album_id, local_track_id, before_json, after_json, reason_code, created_at)
              VALUES ('act-artist', '{admin_id}', 'artist_link_set', 'ar1', 'al-live', 'tr-1', '{{}}', '{{}}', 'LINK', 1000),
@@ -221,6 +229,32 @@ async fn manual_forget_empty_album_deletes_rows_preserves_plays_and_unlinks_play
     assert_eq!(h_avail.as_deref(), Some("[\"jellyfin\"]"));
     assert_eq!(h_alb.as_deref(), Some(RG_1));
     assert_eq!(h_cover.as_deref(), Some("https://example.com/keep.jpg"));
+
+    for (entry_id, expected_cover) in [
+        ("pt-art", None),
+        (
+            "pt-sib-zero",
+            Some("/api/v3/library/albums/al-live0/artwork"),
+        ),
+        (
+            "pt-sib-two",
+            Some("/api/v3/library/albums/al-live2/artwork"),
+        ),
+        ("pt-no-slash", Some("/api/v3/library/albums/al-live")),
+    ] {
+        let cover: Option<String> = db
+            .query_row(
+                "SELECT cover_url FROM catalog_playlist_tracks WHERE id = ?1",
+                [entry_id],
+                |r| r.get(0),
+            )
+            .expect("boundary playlist row");
+        assert_eq!(
+            cover.as_deref(),
+            expected_cover,
+            "CLEAR_PLAYLIST_ALBUM_COVERS boundary for {entry_id}"
+        );
+    }
 
     let (act_artist, act_album, act_track): (Option<String>, Option<String>, Option<String>) = db
         .query_row(

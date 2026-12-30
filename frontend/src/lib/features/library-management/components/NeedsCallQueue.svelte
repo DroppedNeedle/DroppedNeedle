@@ -1,9 +1,10 @@
 <script lang="ts">
+	import type { Component } from 'svelte';
 	import { ArrowUpRight, RotateCcw, TriangleAlert } from 'lucide-svelte';
 
-	import EditionSheet from '$lib/features/library/components/edition/EditionSheet.svelte';
 	import { getWaitingAlbumsQuery } from '$lib/features/library/queries/EditionQueries.svelte';
 	import type { AlbumView } from '$lib/features/library/queries/types';
+	import { toastStore } from '$lib/stores/toast';
 	import {
 		createHandBackAllLibraryAlbumsMutation,
 		createHandBackLibraryAlbumMutation,
@@ -56,9 +57,33 @@
 	const handBackOne = createHandBackLibraryAlbumMutation();
 	const handBackAll = createHandBackAllLibraryAlbumsMutation();
 
+	type EditionSheetComponent = Component<{
+		open: boolean;
+		copies: AlbumView[];
+		groupMbid: string;
+		backLabel?: string | null;
+	}>;
+	let EditionSheetComp = $state.raw<EditionSheetComponent | null>(null);
 	let editionSheetOpen = $state(false);
-	let resolveCopies = $state<AlbumView[]>([]);
+	let resolveCopies = $state.raw<AlbumView[]>([]);
 	let resolveGroupMbid = $state('');
+
+	$effect(() => {
+		if (!editionSheetOpen || EditionSheetComp) return;
+		let cancelled = false;
+		void import('$lib/features/library/components/edition/EditionSheet.svelte')
+			.then((mod) => {
+				if (!cancelled) EditionSheetComp = mod.default as EditionSheetComponent;
+			})
+			.catch((error: unknown) => {
+				if (cancelled) return;
+				editionSheetOpen = false;
+				toastStore.fromError(error, 'Could not load the edition sheet. Try again.');
+			});
+		return () => {
+			cancelled = true;
+		};
+	});
 	let handingBackAlbumId = $state<string | null>(null);
 	let confirmAllOpen = $state(false);
 	let confirmOneOpen = $state(false);
@@ -208,7 +233,7 @@
 					>
 						<div class="flex items-center gap-2">
 							<TriangleAlert class="size-4 text-warning" aria-hidden="true" />
-							<h3 class="text-sm font-semibold text-title">
+							<h3 class="text-sm font-semibold text-base-content">
 								Changed outside DroppedNeedle ({takeoverTotal.toLocaleString()})
 							</h3>
 						</div>
@@ -231,7 +256,7 @@
 							<li class="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-sm">
 								<div class="min-w-0 flex-1">
 									<a
-										class="block truncate font-medium text-title hover:underline"
+										class="block truncate font-medium text-base-content hover:underline"
 										href={albumHref(item.album_id)}
 									>
 										{item.album_title}
@@ -272,7 +297,7 @@
 				{@const waitingEdition = [...unconfirmed, ...unmatched]}
 				<Card variant="bordered" padding="none">
 					<div class="border-b border-line px-4 py-3">
-						<h3 class="text-sm font-semibold text-title">
+						<h3 class="text-sm font-semibold text-base-content">
 							Waiting for an edition ({waitingEdition.length > 8
 								? `8 of ${waitingEdition.length}`
 								: waitingEdition.length})
@@ -284,7 +309,7 @@
 								<div class="min-w-0 flex-1">
 									<div class="flex flex-wrap items-center gap-2">
 										<a
-											class="min-w-0 truncate font-medium text-title hover:underline"
+											class="min-w-0 truncate font-medium text-base-content hover:underline"
 											href={albumHref(waiting.album_id)}
 										>
 											{waiting.title}
@@ -321,7 +346,7 @@
 			{#if skipped.length > 0}
 				<Card variant="bordered" padding="none">
 					<div class="border-b border-line px-4 py-3">
-						<h3 class="text-sm font-semibold text-title">
+						<h3 class="text-sm font-semibold text-base-content">
 							Skipped automatically ({skipped.length})
 						</h3>
 					</div>
@@ -330,7 +355,7 @@
 							<li class="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-sm">
 								<div class="min-w-0 flex-1">
 									<a
-										class="block truncate font-medium text-title hover:underline"
+										class="block truncate font-medium text-base-content hover:underline"
 										href={albumHref(item.album_id)}
 									>
 										{item.album_title}
@@ -352,7 +377,7 @@
 
 			{#if retagPairs.length > 0}
 				<div class="space-y-2">
-					<h3 class="text-sm font-semibold text-title">
+					<h3 class="text-sm font-semibold text-base-content">
 						Retagged albums to join ({retagPairs.length})
 					</h3>
 					<div class="space-y-2">
@@ -367,7 +392,7 @@
 {/if}
 
 {#snippet filesWillChange()}
-	<p class="mt-2 flex items-center gap-1.5 text-sm font-semibold text-warning">
+	<p class="mt-2 flex items-center gap-1.5 text-sm font-semibold text-paper-warning">
 		<TriangleAlert class="size-3.5 shrink-0" aria-hidden="true" />
 		Files on disk will change.
 	</p>
@@ -409,9 +434,11 @@
 	{@render filesWillChange()}
 </ConfirmDialog>
 
-<EditionSheet
-	bind:open={editionSheetOpen}
-	copies={resolveCopies}
-	groupMbid={resolveGroupMbid}
-	backLabel="Back to Organize"
-/>
+{#if EditionSheetComp}
+	<EditionSheetComp
+		bind:open={editionSheetOpen}
+		copies={resolveCopies}
+		groupMbid={resolveGroupMbid}
+		backLabel="Back to Organize"
+	/>
+{/if}

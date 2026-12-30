@@ -236,7 +236,12 @@ pub const QUARANTINE: TableSection = TableSection {
     target: Target::Table("download_quarantine"),
     columns: &[
         col("source"),
-        col("identity"),
+        Column::new("identity").from_sql_of(
+            "identity",
+            "CASE WHEN s.\"source\" = 'soulseek' \
+             THEN replace(s.\"identity\", char(31), '/') \
+             ELSE s.\"identity\" END",
+        ),
         col("release_group_mbid"),
         // Every reason blocks the source for the same 7 days, so an unknown one
         // only labels the row; it reads as a failed download.
@@ -265,7 +270,7 @@ pub const QUARANTINE: TableSection = TableSection {
         ),
     ],
     key: &["source", "identity", "release_group_mbid"],
-    unique: &[],
+    unique: &[&["source", "identity", "release_group_mbid"]],
     parents: &[],
     user_column: None,
     left_behind: "",

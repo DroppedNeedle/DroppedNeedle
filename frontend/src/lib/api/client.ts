@@ -30,23 +30,35 @@ export interface UploadOptions {
 	stallMs?: number;
 }
 
+/** Detects HTML error pages returned by reverse proxies (nginx, Cloudflare, Traefik). */
+const HTML_ERROR_BODY = /^\s*<(?:!doctype|html|head|body)\b/i;
+
 async function handleResponse<T = void>(res: Response): Promise<T> {
 	if (!res.ok) {
 		const text = await res.text().catch(() => '');
 		let message = text || `Request failed with status ${res.status}`;
 		let code = '';
 		let details: unknown = null;
+		let parsedJson = false;
 		try {
 			const parsed = JSON.parse(text);
-			if (parsed?.error?.message) {
+			if (typeof parsed?.error?.message === 'string' && parsed.error.message.trim().length > 0) {
 				message = parsed.error.message;
-				code = parsed.error.code ?? '';
+				code = typeof parsed.error.code === 'string' ? parsed.error.code : '';
 				details = parsed.error.details ?? null;
-			} else if (parsed?.detail) {
+				parsedJson = true;
+			} else if (typeof parsed?.detail === 'string' && parsed.detail.trim().length > 0) {
 				message = parsed.detail;
+				parsedJson = true;
 			}
 		} catch {
-			// preserve non-JSON error bodies
+			// non-JSON error body
+		}
+		const isHtml =
+			res.headers.get('content-type')?.toLowerCase().includes('text/html') === true ||
+			HTML_ERROR_BODY.test(text);
+		if (!parsedJson && (res.status >= 500 || isHtml)) {
+			message = `The server returned an unexpected error (HTTP ${res.status}).`;
 		}
 		// Session expired mid-use: hard redirect so layout re-initialises cleanly.
 		// Only the session gate's own 401 ends the session; any other 401, such
@@ -211,7 +223,9 @@ function sendUpload<T>(url: string, body: FormData, opts: UploadOptions = {}): P
 			settle();
 			if (xhr.status < 200) return reject(new TransportError('TRANSPORT_NETWORK', 'POST', path));
 			const empty = xhr.status === 204 || xhr.status === 205 || xhr.status === 304;
-			resolve(new Response(empty ? null : xhr.responseText, { status: xhr.status }));
+			const contentType = xhr.getResponseHeader?.('content-type');
+			const headers = contentType ? { 'content-type': contentType } : undefined;
+			resolve(new Response(empty ? null : xhr.responseText, { status: xhr.status, headers }));
 		};
 		xhr.onerror = () => fail('TRANSPORT_NETWORK');
 		xhr.ontimeout = () => fail('TRANSPORT_TIMEOUT');

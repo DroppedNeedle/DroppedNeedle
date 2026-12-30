@@ -66,11 +66,7 @@
 				toastStore.show({ message: 'Playlist exported', type: 'success' });
 			}
 		} catch (error) {
-			toastStore.show({
-				message:
-					error instanceof Error && error.message ? error.message : "Couldn't export this playlist",
-				type: 'error'
-			});
+			toastStore.fromError(error, "Couldn't export this playlist");
 		} finally {
 			saving = false;
 		}
@@ -104,6 +100,6 @@
 	</div>
 	{#snippet actions()}
 		<Button variant="ghost" disabled={saving} onclick={() => (open = false)}>Cancel</Button>
-		<Button variant="accent" loading={saving} onclick={() => void exportNow()}>Export</Button>
+		<Button variant="primary" loading={saving} onclick={() => void exportNow()}>Export</Button>
 	{/snippet}
 </Modal>

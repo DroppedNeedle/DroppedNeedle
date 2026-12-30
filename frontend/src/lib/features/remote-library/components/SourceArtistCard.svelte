@@ -19,6 +19,7 @@
 <MediaTile
 	kind="artist"
 	title={name}
+	wrapName
 	{href}
 	label={href ? `Open ${name}` : undefined}
 	class="w-full shrink-0"

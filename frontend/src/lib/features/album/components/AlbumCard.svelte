@@ -142,6 +142,7 @@
 				albumName={album.title}
 				artistName={album.artist || 'Unknown'}
 				coverUrl={album.cover_url ?? album.album_thumb_url ?? null}
+				artistId={album.artist_id ?? undefined}
 			/>
 		{/if}
 		<div class="absolute top-2 left-2 z-20 flex flex-col items-start gap-1">

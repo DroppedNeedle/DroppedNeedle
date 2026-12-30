@@ -3,6 +3,8 @@ import type { Component } from 'svelte';
 import { onTestFinished } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 import { clearPersistedQueryCache } from '$lib/queries/IndexedDbPersister.svelte';
+import { watchAnswers } from '$lib/queries/watchAnswers';
+import QueryHookHost from './QueryHookHost.svelte';
 
 /**
  * Render a component under a fresh QueryClient (no retries, no persister),
@@ -23,10 +25,11 @@ export async function renderWithQuery<Props extends object>(
 		options.client ??
 		new QueryClient({
 			defaultOptions: {
-				queries: { retry: false, refetchOnWindowFocus: false, notifyOnChangeProps: 'all' },
+				queries: { retry: false, refetchOnWindowFocus: false },
 				mutations: { retry: false }
 			}
 		});
+	if (!options.client) watchAnswers(client.getQueryCache());
 	onTestFinished(async () => {
 		await client.cancelQueries();
 		client.clear();
@@ -46,5 +49,31 @@ export async function renderWithQuery<Props extends object>(
 		...view,
 		client,
 		rerender: (next: Partial<Props>) => view.rerender(next)
+	};
+}
+
+/**
+ * Mount a Svelte Query hook (`createQuery`, `createInfiniteQuery`,
+ * `createMutation`, or `createAppMutation`) inside a real `QueryClientProvider`
+ * so tests exercise the real TanStack Query runtime and `fakeApi` with no mocks.
+ */
+export async function mountQueryHook<T>(
+	setup: () => T,
+	options: { client?: QueryClient } = {}
+): Promise<{ result: T; client: QueryClient; unmount: () => void }> {
+	let result!: T;
+	const view = await renderWithQuery(
+		QueryHookHost,
+		{
+			setup: () => {
+				result = setup();
+			}
+		},
+		options
+	);
+	return {
+		result,
+		client: view.client,
+		unmount: () => view.unmount()
 	};
 }

@@ -69,7 +69,7 @@ impl FolderStore {
             .read("playlist_folders.organization", move |conn| {
                 // One snapshot, so no placement names a folder the list lacks.
                 let folders = conn
-                    .prepare(sql::FOLDERS.text())?
+                    .prepare_cached(sql::FOLDERS.text())?
                     .query_map(params![user_id], |row| {
                         let row = sql::FolderColumns::read(row)?;
                         Ok(PlaylistFolder {
@@ -81,7 +81,7 @@ impl FolderStore {
                     })?
                     .collect::<rusqlite::Result<_>>()?;
                 let placements = conn
-                    .prepare(sql::PLACEMENTS.text())?
+                    .prepare_cached(sql::PLACEMENTS.text())?
                     .query_map(params![user_id], |row| {
                         let row = sql::PlacementColumns::read(row)?;
                         Ok(PlaylistPlacement {

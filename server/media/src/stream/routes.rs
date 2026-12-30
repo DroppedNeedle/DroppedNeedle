@@ -57,7 +57,7 @@ use axum::{
     body::Body,
     extract::{FromRef, Path, State},
     http::HeaderMap,
-    response::{IntoResponse, Response},
+    response::Response,
 };
 use droppedneedle_auth::{Principal, User};
 use droppedneedle_kernel::error::ApiError;
@@ -74,11 +74,24 @@ use crate::MediaEngine;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+/// Effective server-side transcode bitrates when conversion is enabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+pub struct EffectiveTranscodeBitrates {
+    /// Effective Opus output bitrate in kbps (`out_bitrate_kbps("opus", ...)`).
+    pub opus_kbps: i64,
+    /// Effective MP3 output bitrate in kbps (`out_bitrate_kbps("mp3", ...)`).
+    pub mp3_kbps: i64,
+    /// Configured server-wide transcode bitrate ceiling in kbps.
+    pub max_bitrate_kbps: i64,
+}
+
 /// Whether the web player's format asks are converted.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct PlaybackConversion {
     /// On, turned off by an admin, or impossible without ffmpeg.
     pub conversion: Conversion,
+    /// Effective transcode bitrates when `conversion == "on"`, else `null`.
+    pub bitrates: Option<EffectiveTranscodeBitrates>,
 }
 
 /// Everything the stream handlers need.
@@ -145,11 +158,14 @@ pub async fn conversion_route(
     State(state): State<StreamState<MediaEngine>>,
     _user: User,
 ) -> Result<Json<PlaybackConversion>, ApiError> {
-    let conversion = state
+    let (conversion, bitrates) = state
         .engine
-        .conversion()
+        .conversion_with_bitrates()
         .ok_or_else(|| ApiError::internal("connect_apps settings cannot be read"))?;
-    Ok(Json(PlaybackConversion { conversion }))
+    Ok(Json(PlaybackConversion {
+        conversion,
+        bitrates,
+    }))
 }
 
 /// Full or ranged audio bytes.
@@ -264,6 +280,8 @@ async fn serve<E: StreamEngine>(
     let source = AudioSource::parse(source_raw).ok_or(StreamError::InvalidInput {
         message: "Unknown stream source".to_owned(),
     })?;
+    let conditions = StreamConditions::from_headers(headers);
+    let range_hint = super::ranged::sanitize_range_hint(conditions.range, conditions.if_range);
     let media = state
         .engine
         .open_stream(
@@ -279,6 +297,7 @@ async fn serve<E: StreamEngine>(
                     start_seconds: query.start_seconds,
                 },
                 head_checks_slots: true,
+                range_hint,
             },
             head_only,
         )
@@ -288,20 +307,28 @@ async fn serve<E: StreamEngine>(
         return Err(StreamError::Unconverted);
     }
 
-    let framed = frame(
-        media,
-        StreamConditions::from_headers(headers),
-        head_only,
-        query.estimate_content_length,
-    )?;
+    let framed = frame(media, conditions, head_only, query.estimate_content_length)?;
+    let has_content_length = framed
+        .headers
+        .contains_key(axum::http::header::CONTENT_LENGTH);
     let body = match framed.body {
-        FramedBody::Empty => Body::empty(),
+        FramedBody::Empty if has_content_length => Body::empty(),
+        FramedBody::Empty => unsized_empty_body(),
         FramedBody::Bytes(bytes) => Body::from(bytes),
         FramedBody::Stream(chunks) => Body::from_stream(chunks),
     };
-    let mut response = (framed.status, body).into_response();
+    let mut response = Response::new(body);
+    *response.status_mut() = framed.status;
     response.headers_mut().extend(framed.headers);
     Ok(response)
+}
+
+/// Empty body with no exact size hint so axum does not stamp `Content-Length: 0`
+/// on `HEAD` transcodes or `304 Not Modified` responses.
+fn unsized_empty_body() -> Body {
+    Body::from_stream(futures_util::stream::empty::<
+        Result<axum::body::Bytes, std::convert::Infallible>,
+    >())
 }
 
 /// True when the request named a format and the gateway landed direct on
@@ -332,6 +359,7 @@ fn map_fault(fault: StreamFault, source: AudioSource) -> StreamError {
         StreamFault::InvalidInput { message } => StreamError::InvalidInput { message },
         StreamFault::Capacity => StreamError::Capacity,
         StreamFault::Upstream { source, cause } => StreamError::Upstream { source, cause },
+        StreamFault::Busy { cause } => StreamError::Busy { cause },
         StreamFault::Internal { cause } => StreamError::Internal { cause },
     }
 }

@@ -1,7 +1,8 @@
 <!--
 	A short status or format label: FLAC, IN LIBRARY, PENDING. The words carry
 	the meaning; the tone only backs them up. `action` is the acid label with
-	dark ink, for what the library has; the others are a tinted chip in a
+	dark ink, for what the library has; `sound` is plum, for things found by
+	sound; the others are a tinted chip in a
 	status colour or plain. `md` is a state that stands in a row of buttons
 	(an album's In Library): their height, but a soft fill with no edge, so
 	it never reads as one of them.
@@ -36,7 +37,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 
-	type Tone = 'action' | 'neutral' | 'info' | 'success' | 'warning' | 'error';
+	type Tone = 'action' | 'neutral' | 'info' | 'success' | 'warning' | 'error' | 'sound';
 
 	interface ToneProps {
 		tone?: Tone;
@@ -84,7 +85,8 @@
 		info: 'border-info/50 bg-info/12 text-info',
 		success: 'border-success/50 bg-success/12 text-success',
 		warning: 'border-warning/50 bg-warning/12 text-warning',
-		error: 'border-error/50 bg-error/12 text-error'
+		error: 'border-error/50 bg-error/12 text-error',
+		sound: 'border-secondary/50 bg-secondary/12 text-secondary'
 	};
 	const fills: Record<Tone, string> = {
 		action: 'bg-action text-action-content',
@@ -92,7 +94,8 @@
 		info: 'bg-info/15 text-info',
 		success: 'bg-success/15 text-success',
 		warning: 'bg-warning/15 text-warning',
-		error: 'bg-error/15 text-error'
+		error: 'bg-error/15 text-error',
+		sound: 'bg-secondary/15 text-secondary'
 	};
 	const sizes = {
 		xs: 'border text-xs font-bold tracking-wide uppercase',

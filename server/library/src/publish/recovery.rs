@@ -92,6 +92,9 @@ pub struct BundleRecovery {
     /// The root the bundle waits for, while its folder is not usable. The
     /// caller logs each one once, not every pass.
     pub waiting_root: Option<String>,
+    /// Roots touched by a settled bundle whose watcher digest was skipped
+    /// (unsynced audio, added file, or pending cleanup), needing a follow-up scan.
+    pub rescan_roots: BTreeSet<String>,
 }
 
 /// A hidden file under a library root that no journal row names: a
@@ -386,7 +389,7 @@ pub(crate) fn reconcile_with(
     let bundles = active_bundles(db)?;
     let mut results = Vec::new();
     for bundle_id in bundles {
-        let (action, waiting_root) = match reconcile_bundle(
+        let (action, waiting_root, rescan_roots) = match reconcile_bundle(
             db,
             sandbox,
             jobs,
@@ -401,26 +404,33 @@ pub(crate) fn reconcile_with(
                     "bundle {bundle_id} names root {root}, which is not a usable library root"
                 )),
                 Some(root),
+                BTreeSet::new(),
             ),
-            Ok(Settled::Done(action)) => (action, None),
+            Ok(Settled::Done(action, rescan_roots)) => (action, None, rescan_roots),
             Err(error) if error.is_interrupted() => {
                 tracing::warn!(bundle_id, %error, "publish recovery stopped: the database refused it");
                 results.push(BundleRecovery {
                     bundle_id,
                     action: RecoveryAction::Deferred(error.to_string()),
                     waiting_root: None,
+                    rescan_roots: BTreeSet::new(),
                 });
                 break;
             }
             Err(error) => {
                 tracing::warn!(bundle_id, %error, "publish bundle left for the next recovery pass");
-                (RecoveryAction::Deferred(error.to_string()), None)
+                (
+                    RecoveryAction::Deferred(error.to_string()),
+                    None,
+                    BTreeSet::new(),
+                )
             }
         };
         results.push(BundleRecovery {
             bundle_id,
             action,
             waiting_root,
+            rescan_roots,
         });
     }
     let settled_any = results.iter().any(|item| {
@@ -455,7 +465,7 @@ pub(crate) fn reconcile_with(
 
 /// What one bundle's reconcile came to.
 enum Settled {
-    Done(RecoveryAction),
+    Done(RecoveryAction, BTreeSet<String>),
     /// It names a root that is not usable now, and waits as it is.
     Waiting(String),
 }
@@ -509,29 +519,38 @@ fn reconcile_bundle(
         track_retargeter,
         hooks: Hooks::default(),
     };
-    Ok(Settled::Done(
-        match run.advance(bundle_id, plan.as_ref())? {
-            Advanced::Noop => RecoveryAction::Noop,
-            Advanced::FoldersWait => RecoveryAction::Deferred(format!(
+    let (action, rescan_roots) = match run.advance(bundle_id, plan.as_ref())? {
+        Advanced::Noop => (RecoveryAction::Noop, BTreeSet::new()),
+        Advanced::FoldersWait => (
+            RecoveryAction::Deferred(format!(
                 "bundle {bundle_id} has folders waiting for their library folder"
             )),
-            Advanced::Waiting(root) => return Ok(Settled::Waiting(root)),
-            Advanced::Attention(reason) => RecoveryAction::NeedsAttention(reason),
-            Advanced::Unwound { refused, kept } => match (kept, refused) {
+            BTreeSet::new(),
+        ),
+        Advanced::Waiting(root) => return Ok(Settled::Waiting(root)),
+        Advanced::Attention(reason) => (RecoveryAction::NeedsAttention(reason), BTreeSet::new()),
+        Advanced::Unwound { refused, kept } => (
+            match (kept, refused) {
                 (None, _) => RecoveryAction::Compensated,
                 (Some(kept), None) => RecoveryAction::NeedsAttention(kept),
                 (Some(kept), Some(refused)) => {
                     RecoveryAction::NeedsAttention(format!("{}; then {kept}", refused.reason))
                 }
             },
-            // Nothing committed, and the bundle is unwound; the next pass
-            // finds it settled.
-            Advanced::CommitRefused(error) => return Err(error),
-            Advanced::Committed { .. } => RecoveryAction::ResumedCommitted,
-            Advanced::CleanupFinished => RecoveryAction::CleanupFinished,
-            Advanced::CleanupPending => RecoveryAction::CleanupPending,
-        },
-    ))
+            BTreeSet::new(),
+        ),
+        // Nothing committed, and the bundle is unwound; the next pass
+        // finds it settled.
+        Advanced::CommitRefused(error) => return Err(error),
+        Advanced::Committed { rescan_roots, .. } => {
+            (RecoveryAction::ResumedCommitted, rescan_roots)
+        }
+        Advanced::CleanupFinished { rescan_roots } => {
+            (RecoveryAction::CleanupFinished, rescan_roots)
+        }
+        Advanced::CleanupPending => (RecoveryAction::CleanupPending, BTreeSet::new()),
+    };
+    Ok(Settled::Done(action, rescan_roots))
 }
 
 /// Remove the folders a bundle made, once its unwind finished. A failure

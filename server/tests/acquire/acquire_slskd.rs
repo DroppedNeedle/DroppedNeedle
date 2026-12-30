@@ -2644,8 +2644,9 @@ async fn search_cache_reuses_complete_non_empty_results_until_ttl_and_skips_empt
 
 #[tokio::test]
 async fn self_titled_album_keeps_year_at_rung_zero_and_bounds_unyeared_fallback() {
-    // With year: rung 0 and 1 carry the year with default limits; un-yeared
-    // fallback carries bounded limits (30 responses / 2,000 files).
+    // Wire-level check: yeared rungs omit limits while the un-yeared fallback
+    // serializes bounded limits (30 responses / 2,000 files). Pure rung
+    // matrices (including no-year self-titled) live in `slskd::query::tests`.
     let mock = MockSlskd::start().await.expect("mock starts");
     mock.script_responses(Vec::new());
     mock.script_query("Weezer Weezer", vec![album_peer("alice", "flac")]);
@@ -2660,22 +2661,6 @@ async fn self_titled_album_keeps_year_at_rung_zero_and_bounds_unyeared_fallback(
         ["Weezer Weezer 2016", "*eezer Weezer 2016", "Weezer Weezer"]
     );
     assert_eq!(mock.search_limits(), [None, None, Some((30, 2_000))]);
-
-    // Without year: every self-titled rung is bounded.
-    let no_year_mock = MockSlskd::start().await.expect("mock starts");
-    no_year_mock.script_responses(Vec::new());
-    let no_year_repo = repository(&no_year_mock);
-    let empty = no_year_repo
-        .search_album("Weezer", "Weezer", None)
-        .await
-        .expect("search succeeds");
-    assert!(empty.is_empty());
-    let limits = no_year_mock.search_limits();
-    assert!(!limits.is_empty());
-    assert!(
-        limits.iter().all(|limit| *limit == Some((30, 2_000))),
-        "self-titled without year must bound every rung: {limits:?}"
-    );
 }
 
 #[tokio::test]
@@ -3436,5 +3421,154 @@ async fn diagnose_downloads_mount_distinguishes_ambiguous_newest_first_and_unrea
     assert!(
         adv.is_some(),
         "genuine wrong mount with unrelated files must still warn: {diag:?}"
+    );
+}
+
+/// When slskd marks a search complete with `responseCount > 0` before its
+/// responses endpoint flushes them, `read_search` re-polls inside its bounded
+/// grace window instead of returning empty, and exits promptly once grace ends
+/// if responses never arrive.
+#[tokio::test(start_paused = true)]
+async fn read_search_waits_for_flushed_responses() {
+    #[derive(Clone)]
+    struct DelayedFlushHttp {
+        post_calls: Arc<AtomicUsize>,
+        response_calls_by_id: Arc<Mutex<std::collections::HashMap<String, usize>>>,
+        flush_on_call: usize,
+        responses_json: Vec<u8>,
+    }
+
+    impl SlskdHttp for DelayedFlushHttp {
+        async fn get(&self, path: &[&str], _: &[(&str, &str)]) -> Result<HttpReply, HttpFault> {
+            let id = path.get(1).copied().unwrap_or("flush-0").to_owned();
+            let body = if path.last() == Some(&"responses") {
+                let mut map = self.response_calls_by_id.lock().expect("lock");
+                let count = map.entry(id).or_insert(0);
+                *count += 1;
+                if *count >= self.flush_on_call {
+                    self.responses_json.clone()
+                } else {
+                    b"[]".to_vec()
+                }
+            } else {
+                format!(
+                    r#"{{"id":"{id}","state":"Completed, Succeeded","isComplete":true,"responseCount":1}}"#
+                )
+                .into_bytes()
+            };
+            Ok(HttpReply {
+                status: 200,
+                retry_after: None,
+                body,
+            })
+        }
+
+        async fn post(&self, _: &[&str], _: Vec<u8>) -> Result<HttpReply, HttpFault> {
+            let n = self.post_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(HttpReply {
+                status: 200,
+                retry_after: None,
+                body: format!(r#"{{"id":"flush-{n}"}}"#).into_bytes(),
+            })
+        }
+
+        async fn delete(&self, _: &[&str], _: &[(&str, &str)]) -> Result<HttpReply, HttpFault> {
+            Ok(HttpReply {
+                status: 204,
+                retry_after: None,
+                body: Vec::new(),
+            })
+        }
+    }
+
+    let clock = Arc::new(droppedneedle_kernel::test_support::ManualClock::at(
+        1_000_000,
+    ));
+    let policy = DownloadPolicy {
+        search_timeout: Duration::from_secs(5),
+        completion_grace: Duration::from_secs(2),
+        poll_interval: Duration::from_millis(100),
+        ..DownloadPolicy::default()
+    };
+
+    // (a) Responses flush on the second poll inside completion_grace on the
+    //     very first search without falling through to a second search query.
+    let delayed = DelayedFlushHttp {
+        post_calls: Arc::new(AtomicUsize::new(0)),
+        response_calls_by_id: Arc::new(Mutex::new(std::collections::HashMap::new())),
+        flush_on_call: 2,
+        responses_json: serde_json::to_vec(&vec![album_peer("flushed", "flac")]).expect("json"),
+    };
+    let repo = SlskdRepository::new(
+        SlskdClient::new(delayed.clone()),
+        "http://slskd.invalid",
+        MOCK_API_KEY,
+        std::env::temp_dir().join("slskd-flush-test"),
+        policy.clone(),
+        clock.clone(),
+    );
+    let results = repo
+        .search_album("Artist", "Album", None)
+        .await
+        .expect("search succeeds");
+    assert_eq!(
+        results.len(),
+        2,
+        "read_search must wait for flushed peer responses before returning empty"
+    );
+    assert_eq!(
+        delayed.post_calls.load(Ordering::SeqCst),
+        1,
+        "must recover on the first search instead of issuing a second query"
+    );
+    assert_eq!(
+        delayed
+            .response_calls_by_id
+            .lock()
+            .expect("lock")
+            .get("flush-0")
+            .copied(),
+        Some(2),
+        "first search must re-poll responses once after seeing responseCount > 0 with []"
+    );
+
+    // (b) Permanently empty responses exit once the bounded grace expires
+    //     rather than stalling for the full search timeout.
+    let stuck = DelayedFlushHttp {
+        post_calls: Arc::new(AtomicUsize::new(0)),
+        response_calls_by_id: Arc::new(Mutex::new(std::collections::HashMap::new())),
+        flush_on_call: usize::MAX,
+        responses_json: Vec::new(),
+    };
+    let stuck_repo = SlskdRepository::new(
+        SlskdClient::new(stuck.clone()),
+        "http://slskd.invalid",
+        MOCK_API_KEY,
+        std::env::temp_dir().join("slskd-stuck-test"),
+        policy,
+        clock,
+    );
+    let start = tokio::time::Instant::now();
+    let empty = stuck_repo
+        .search_album("Artist", "Stuck Album", None)
+        .await
+        .expect("bounded grace returns cleanly");
+    let elapsed = start.elapsed();
+    let posts = stuck.post_calls.load(Ordering::SeqCst);
+    assert!(empty.is_empty());
+    assert!(
+        elapsed <= Duration::from_secs(2) * posts as u32 + Duration::from_millis(500),
+        "grace must stay bounded by completion_grace per search (posts={posts}), waited {elapsed:?}"
+    );
+    assert!(
+        stuck
+            .response_calls_by_id
+            .lock()
+            .expect("lock")
+            .get("flush-0")
+            .copied()
+            .unwrap_or(0)
+            >= 2,
+        "stuck search must retry responses inside completion_grace before returning empty"
     );
 }

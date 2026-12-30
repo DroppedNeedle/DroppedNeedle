@@ -13,9 +13,6 @@ use droppedneedle_kernel::error::{ApiError, RATE_LIMITED};
 
 use super::services::ServiceError;
 
-/// The feature needs setup first: a key, an account (409).
-pub const NOT_CONFIGURED: &str = "NOT_CONFIGURED";
-
 impl From<ServiceError> for ApiError {
     fn from(error: ServiceError) -> Self {
         match error {
@@ -27,7 +24,7 @@ impl From<ServiceError> for ApiError {
             }
             ServiceError::Internal(cause) => ApiError::internal(cause),
             ServiceError::NotConfigured(message) => {
-                ApiError::new(StatusCode::CONFLICT, NOT_CONFIGURED, message)
+                ApiError::provider_not_configured("youtube", message)
             }
             ServiceError::Exhausted(message) => {
                 ApiError::new(StatusCode::TOO_MANY_REQUESTS, RATE_LIMITED, message)

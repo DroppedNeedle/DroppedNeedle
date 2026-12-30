@@ -136,38 +136,36 @@
 				error={section.fieldError('category', 'Category')}
 			/>
 
-			<Card variant="bordered" padding="md" as="section">
-				<div class="flex flex-col gap-2">
-					<h4 class="dn-set-kicker">
-						<FolderTree class="size-4 text-muted" aria-hidden="true" />
-						<label for={mountInputId}>Downloads mount</label>
-					</h4>
-					<p class="text-xs text-muted">
-						Where DroppedNeedle sees {name}'s completed folder (its
-						<code>{mountCodeTerm}</code>{mountCodeSuffix}), mounted read-write into this container
-						on the same disk as your library.
-						{#if testResult?.complete_dir}
-							{name}'s {mountTestTerm} is
-							<code class="text-muted">{testResult.complete_dir}</code>.
-						{/if}
-					</p>
-					<Input
-						id={mountInputId}
-						label="Downloads mount"
-						size="sm"
-						mono
-						class="w-full"
-						bind:value={draft.downloads_mount}
-						placeholder={mountPlaceholder}
-					/>
-					{#if testResult?.mount_message}
-						<p class="flex items-start gap-2 text-xs">
-							<TriangleAlert class="size-4 shrink-0 text-warning" aria-hidden="true" />
-							{testResult.mount_message}
-						</p>
+			<section class="flex flex-col gap-2 border-t border-line pt-4">
+				<h4 class="dn-set-kicker">
+					<FolderTree class="size-4 text-muted" aria-hidden="true" />
+					<label for={mountInputId}>Downloads mount</label>
+				</h4>
+				<p class="text-xs text-muted">
+					Where DroppedNeedle sees {name}'s completed folder (its
+					<code>{mountCodeTerm}</code>{mountCodeSuffix}), mounted read-write into this container on
+					the same disk as your library.
+					{#if testResult?.complete_dir}
+						{name}'s {mountTestTerm} is
+						<code class="text-muted">{testResult.complete_dir}</code>.
 					{/if}
-				</div>
-			</Card>
+				</p>
+				<Input
+					id={mountInputId}
+					label="Downloads mount"
+					size="sm"
+					mono
+					class="w-full"
+					bind:value={draft.downloads_mount}
+					placeholder={mountPlaceholder}
+				/>
+				{#if testResult?.mount_message}
+					<p class="flex items-start gap-2 text-xs">
+						<TriangleAlert class="size-4 shrink-0 text-warning" aria-hidden="true" />
+						{testResult.mount_message}
+					</p>
+				{/if}
+			</section>
 
 			{#if section.bar.joined}
 				<SaveBar {...section.bar} testLabel="Test connection" />

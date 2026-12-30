@@ -9,6 +9,7 @@ impl MusicnnEngine {
     pub fn from_models(models: Models) -> Self {
         Self {
             models: Some(models),
+            resampler: std::sync::Mutex::new(None),
         }
     }
 

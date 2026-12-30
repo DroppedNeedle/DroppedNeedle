@@ -135,6 +135,9 @@ pub struct TrackView {
     /// `m4a` for an MP4 file whose codec the server did not say), when the
     /// source reports it.
     pub format: Option<String>,
+    /// Bit depth, when the remote server reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bit_depth: Option<i64>,
 }
 
 /// A remote file's format in the library's names, from the codec and the
@@ -646,6 +649,16 @@ pub struct PageQuery {
     pub limit: Option<i64>,
     /// Records to skip (default 0).
     pub offset: Option<i64>,
+}
+
+/// Cursor-paged recently played query.
+#[derive(Debug, Clone, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct RecentQuery {
+    /// The previous page's `next_cursor`.
+    pub cursor: Option<String>,
+    /// Max items (1-500, default 50).
+    pub limit: Option<u32>,
 }
 
 impl PageQuery {

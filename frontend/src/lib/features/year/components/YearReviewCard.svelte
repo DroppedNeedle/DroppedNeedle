@@ -5,14 +5,14 @@
 -->
 <script lang="ts">
 	import { ArrowRight } from 'lucide-svelte';
-	import { getYearReviewQuery } from '$lib/features/year/queries/year.svelte';
+	import { getYearReviewYearsQuery } from '$lib/features/year/queries/year.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 	import { count, wholeHours } from './yearFormat';
 
 	const year = new Date().getFullYear();
-	const reviewQuery = getYearReviewQuery(() => year);
-	const review = $derived(reviewQuery.data);
+	const yearsQuery = getYearReviewYearsQuery();
+	const review = $derived(yearsQuery.data?.years.find((entry) => entry.year === year));
 </script>
 
 <Card

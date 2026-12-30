@@ -1,0 +1,491 @@
+/* The story looks the same in every theme: pinned dark root, plain dark stock
+   or the year's cover palette tones, dark ink and cream paper. Every rule is
+   scoped under `.yr-story` so styles never leak outside the story modal. */
+.yr-story {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 1.5rem;
+	height: 100dvh;
+	pointer-events: none;
+	background: color-mix(in oklab, var(--dn-vinyl) 85%, transparent);
+}
+.yr-story[data-theme] > * {
+	pointer-events: auto;
+}
+.yr-story > .yr-story__side {
+	display: none;
+}
+.yr-story__card {
+	--ink: var(--color-cover-ink);
+	--pale: var(--color-cover-ink-pale);
+	position: relative;
+	isolation: isolate;
+	color: var(--ink);
+	background: var(--tone);
+	display: flex;
+	flex-direction: column;
+	width: 100%;
+	height: 100dvh;
+	overflow: hidden;
+	user-select: none;
+	padding: calc(env(safe-area-inset-top) + 0.75rem) 1.25rem calc(env(safe-area-inset-bottom) + 1rem);
+}
+/* Focus ring flips to dark ink on bright cover-tone cards for >= 3:1 contrast. */
+.yr-story__card:not(.yr-story__card--dark) {
+	--dn-focus: var(--color-cover-ink);
+}
+.yr-story__card--dark {
+	color: var(--color-base-content);
+	background: var(--color-base-100);
+}
+@media (min-width: 768px) and (min-height: 540px) {
+	.yr-story > .yr-story__side {
+		display: inline-flex;
+	}
+	.yr-story .yr-story__foot .yr-story__nav {
+		display: none;
+	}
+	.yr-story__card {
+		width: auto;
+		height: min(92dvh, 56rem);
+		aspect-ratio: 9 / 16;
+		border-radius: 1.25rem;
+		padding: 1rem 1.5rem 1.25rem;
+	}
+}
+
+/* Halftone portrait for No. 1 artist: starts below the top bar, fades top and bottom into dark stock. */
+.yr-story .yr-story__card .yr-story__halftone {
+	position: absolute;
+	inset: calc(env(safe-area-inset-top) + 4.5rem) 0 38% 0;
+	z-index: 0;
+}
+
+/* Corner-only halftone dots: sit below the top control bar, never behind buttons or text. */
+.yr-story__dots {
+	position: absolute;
+	top: calc(env(safe-area-inset-top) + 4.5rem);
+	right: 0;
+	width: 8rem;
+	height: 8rem;
+	z-index: 0;
+	pointer-events: none;
+	background-image: radial-gradient(
+		circle,
+		color-mix(in oklab, var(--ink) 22%, transparent) 0 1.3px,
+		transparent 1.7px
+	);
+	background-size: 9px 9px;
+	-webkit-mask-image: radial-gradient(circle at 100% 0%, var(--dn-vinyl) 0%, transparent 72%);
+	mask-image: radial-gradient(circle at 100% 0%, var(--dn-vinyl) 0%, transparent 72%);
+}
+.yr-story__card--dark .yr-story__dots {
+	background-image: radial-gradient(
+		circle,
+		color-mix(in oklab, var(--dn-action) 38%, transparent) 0 1.2px,
+		transparent 1.6px
+	);
+}
+@media (max-height: 760px) {
+	.yr-story__dots {
+		display: none;
+	}
+}
+
+.yr-story__bars,
+.yr-story__top,
+.yr-story__stage,
+.yr-story__foot {
+	position: relative;
+	z-index: 1;
+}
+
+.yr-story__bars {
+	display: flex;
+	gap: 0.25rem;
+}
+.yr-story__bar {
+	flex: 1;
+	height: 0.2rem;
+	border-radius: 999px;
+	background: color-mix(in oklab, currentColor 25%, transparent);
+	overflow: hidden;
+}
+.yr-story__fill {
+	display: block;
+	height: 100%;
+	background: currentColor;
+}
+.yr-story .yr-story__top .btn {
+	color: inherit;
+}
+.yr-story__top {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	margin-top: 0.5rem;
+}
+.yr-story .yr-story__top .yr-story__ctrl,
+.yr-story .yr-story__foot .yr-story__nav {
+	min-width: 2.75rem;
+	min-height: 2.75rem;
+}
+.yr-story .yr-story__foot .yr-story__share {
+	min-height: 2.75rem;
+}
+.yr-story__stage {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	overflow: hidden;
+	touch-action: none;
+	cursor: pointer;
+}
+@media (max-height: 700px) {
+	.yr-story__stage {
+		overflow-y: auto;
+		touch-action: pan-y;
+	}
+}
+.yr-story__body {
+	display: flex;
+	flex-direction: column;
+	justify-content: safe center;
+	align-items: center;
+	gap: 1rem;
+	width: 100%;
+	min-width: 0;
+	margin-block: auto;
+	padding-block: 0.5rem;
+	text-align: center;
+}
+.yr-story__body--artist {
+	margin-top: auto;
+	margin-bottom: 0;
+	padding-bottom: 1rem;
+}
+.yr-story__body--tight {
+	gap: 0.65rem;
+}
+/* Every picture is a square its placeholder fills. */
+.yr-story__pic {
+	position: relative;
+	display: block;
+	width: 100%;
+	aspect-ratio: 1;
+	overflow: hidden;
+}
+.yr-story .yr-story__body .yr-story__record {
+	width: min(72%, 18rem);
+}
+.yr-story .yr-story__body .yr-story__sleeve {
+	width: min(80%, 20rem);
+}
+/* The year's playlist cover: kit PlaylistMosaic, whole and unshaded. */
+.yr-story__cover {
+	width: min(64%, 17rem);
+	aspect-ratio: 1;
+}
+.yr-story__action {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 0.5rem;
+}
+.yr-story__error {
+	font-family: var(--font-mono);
+	font-size: 0.75rem;
+	color: var(--dn-muted);
+}
+.yr-story__headline {
+	color: inherit;
+	font-family: var(--font-display);
+	font-size: clamp(2rem, 10vw, 4.25rem);
+	line-height: 0.95;
+	text-transform: uppercase;
+	overflow-wrap: anywhere;
+	text-wrap: balance;
+}
+.yr-story__headline--small {
+	font-size: clamp(1.625rem, 7.5vw, 2.75rem);
+}
+.yr-story__line {
+	font-size: 1.0625rem;
+	font-weight: 700;
+	text-wrap: balance;
+}
+.yr-story__label {
+	font-family: var(--font-mono);
+	font-size: 0.75rem;
+	font-weight: 700;
+	letter-spacing: 0.14em;
+	text-transform: uppercase;
+}
+
+/* Month by month: 2x6 stacked cells in DOM order Jan..Dec via column flow,
+   plain dark stock with 1px photo-colour rings around circular artist avatars. */
+.yr-story__months {
+	display: grid;
+	grid-auto-flow: column;
+	grid-template-rows: repeat(var(--month-rows, 6), auto);
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 0.35rem;
+	width: 100%;
+	text-align: left;
+}
+.yr-story__month {
+	display: flex;
+	align-items: center;
+	gap: 0.45rem;
+	min-width: 0;
+	padding: 0.35rem 0.45rem;
+	border-radius: 0.375rem;
+	background: color-mix(in oklab, var(--pale) 5%, transparent);
+	border: 1px solid color-mix(in oklab, var(--pale) 12%, transparent);
+}
+.yr-story__month-avatar {
+	flex: none;
+	width: 1.75rem;
+	height: 1.75rem;
+	border-radius: 999px;
+	overflow: hidden;
+	border: 1px solid var(--mc);
+}
+.yr-story .yr-story__month-avatar * {
+	border-radius: 999px;
+}
+.yr-story__month-info {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 0.08rem;
+}
+.yr-story__month-meta {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.25rem;
+	font-family: var(--font-mono);
+	font-size: 0.75rem;
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+	color: var(--dn-muted);
+}
+.yr-story__month-head {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.25rem;
+	min-width: 0;
+}
+.yr-story__top-tag {
+	flex: none;
+	display: inline-block;
+	padding: 0 0.25rem;
+	border-radius: 0.1875rem;
+	background: var(--dn-action);
+	color: var(--dn-action-content);
+	font-family: var(--font-mono);
+	font-size: 0.75rem;
+	font-weight: 700;
+	line-height: 1.2;
+	letter-spacing: 0.02em;
+	text-transform: uppercase;
+	white-space: nowrap;
+}
+.yr-story__month-min {
+	flex: none;
+	white-space: nowrap;
+}
+.yr-story__month-artist {
+	display: block;
+	width: 100%;
+	min-width: 0;
+	font-size: 0.8125rem;
+	font-weight: 600;
+	line-height: 1.25;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.yr-story__month--top .yr-story__month-artist {
+	color: var(--dn-action);
+}
+
+.yr-story__list {
+	display: flex;
+	flex-direction: column;
+	gap: 0.55rem;
+	width: 100%;
+	text-align: left;
+}
+.yr-story__list li {
+	display: grid;
+	grid-template-columns: 2rem auto minmax(0, 1fr);
+	align-items: center;
+	gap: 0.75rem;
+}
+.yr-story__list--plain li {
+	grid-template-columns: 2rem minmax(0, 1fr);
+	padding: 0.45rem 0.65rem;
+	border-radius: 0.375rem;
+	background: color-mix(in oklab, var(--pale) 5%, transparent);
+	border: 1px solid color-mix(in oklab, var(--pale) 10%, transparent);
+}
+.yr-story__rank-acid {
+	color: var(--dn-action);
+}
+.yr-story__thumb {
+	display: block;
+	width: 3rem;
+	aspect-ratio: 1;
+	overflow: hidden;
+	border-radius: 3px;
+	box-shadow: 0 0.3rem 0.8rem color-mix(in oklab, var(--dn-vinyl) 40%, transparent);
+}
+.yr-story__list li:first-child .yr-story__thumb {
+	width: 4rem;
+}
+.yr-story__thumb--round {
+	border-radius: 999px;
+}
+
+/* The summary: a kit paper card with an acid head, the year's lists in its
+   colours, a flat ReceiptStrip for counts, and a kit BarcodeOrnament foot. */
+.yr-story .yr-story__body .yr-story__ticket {
+	width: 100%;
+	overflow: hidden;
+	text-align: left;
+	rotate: -0.6deg;
+	box-shadow: 0 1rem 2.5rem color-mix(in oklab, var(--dn-vinyl) 55%, transparent);
+}
+.yr-story__ticket-head {
+	display: flex;
+	align-items: center;
+	gap: 0.65rem;
+	padding: 0.65rem 0.75rem;
+	background: var(--dn-action);
+	color: var(--dn-action-content);
+}
+.yr-story__mosaic {
+	flex: none;
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	width: 4.5rem;
+	overflow: hidden;
+	border: 1px solid var(--dn-paper);
+	border-radius: 3px;
+	rotate: -3deg;
+	box-shadow: 0 0.3rem 0.8rem color-mix(in oklab, var(--dn-vinyl) 30%, transparent);
+}
+.yr-story__mosaic span {
+	display: block;
+	aspect-ratio: 1;
+}
+.yr-story__ticket-meta {
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 0.1rem;
+}
+.yr-story__ticket-meta .yr-story__label {
+	line-height: 1.15;
+}
+.yr-story__ticket-title {
+	color: inherit;
+	font-family: var(--font-display);
+	font-size: 1.85rem;
+	line-height: 0.92;
+	text-transform: uppercase;
+}
+.yr-story__ticket-photo {
+	flex: none;
+	width: 3rem;
+	aspect-ratio: 1;
+	margin-left: auto;
+	padding: 2px;
+	border-radius: 999px;
+	overflow: hidden;
+	background: var(--dn-paper);
+}
+.yr-story .yr-story__ticket-photo * {
+	border-radius: 999px;
+}
+.yr-story__ticket-lists {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 0.45rem;
+	padding: 0.6rem 0.75rem 0;
+}
+.yr-story__ticket-list {
+	min-width: 0;
+	padding: 0.45rem 0.5rem;
+	border-radius: 0.375rem;
+	background: color-mix(in oklab, var(--sc) 28%, var(--dn-paper));
+}
+.yr-story__chip {
+	display: inline-block;
+	margin-bottom: 0.3rem;
+	padding: 0.125rem 0.45rem;
+	border-radius: 0.25rem;
+	background: var(--sc);
+	color: var(--color-cover-ink);
+	font-family: var(--font-mono);
+	font-size: 0.75rem;
+	font-weight: 700;
+	letter-spacing: 0.1em;
+	text-transform: uppercase;
+	rotate: -1.5deg;
+}
+.yr-story__ticket-list li {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: 0.8125rem;
+	font-weight: 700;
+	line-height: 1.4;
+}
+.yr-story__ticket-list li:first-child {
+	font-size: 0.9375rem;
+	font-weight: 800;
+}
+.yr-story__ticket-rank {
+	margin-right: 0.35rem;
+	font-family: var(--font-mono);
+	font-size: 0.75rem;
+	font-weight: 700;
+	font-variant-numeric: tabular-nums;
+}
+.yr-story__ticket-stats {
+	margin-top: 0.5rem;
+	border-top: 1px dashed var(--dn-paper-border);
+}
+.yr-story__ticket-foot {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.6rem;
+	padding: 0.45rem 0.75rem 0.6rem;
+	border-top: 1px dashed var(--dn-paper-border);
+}
+.yr-story .yr-story__ticket-foot .yr-story__barcode {
+	height: 1.5rem;
+	max-width: 65%;
+	color: var(--dn-paper-content);
+}
+.yr-story__foot {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 0.75rem;
+	margin-top: 0.5rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.yr-story .yr-story__body .yr-story__ticket,
+	.yr-story__mosaic,
+	.yr-story__chip {
+		rotate: none;
+	}
+}

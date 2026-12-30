@@ -173,7 +173,6 @@ async fn home_and_genre_pages_build_from_library_and_listening() {
             catalog: LocalCatalog::new(db.clone()),
             clock: clock.clone(),
             integrations: integrations(),
-            art: art.clone(),
             warm: warm.clone(),
             covers: test_covers(&dir, clock.clone()),
             discover: DiscoverPages::new(PageInputs {
@@ -232,10 +231,6 @@ async fn home_and_genre_pages_build_from_library_and_listening() {
     assert_eq!(popular.listen_count, Some(900), "with its higher count");
     assert!(popular.in_library, "owned albums are marked");
     assert_eq!(popular.local_id.as_deref(), Some("al1"));
-    let tile = page.genre_artwork.get("Shoegaze").expect("genre tile art");
-    assert_eq!(tile.kind, ArtworkKind::Collage);
-    assert_eq!(tile.albums[0].album_id, "al1");
-    assert_eq!(tile.albums[0].cover_version, 3);
     assert!(
         page.service_prompts
             .iter()
@@ -248,13 +243,17 @@ async fn home_and_genre_pages_build_from_library_and_listening() {
     assert!(shelf_of(&restarted.sections, SectionKey::TrendingArtists).is_some());
     assert!(shelf_of(&restarted.sections, SectionKey::RecentlyPlayed).is_some());
 
-    // The genre page: owned and popular rows side by side.
+    // The genre page: owned and popular rows side by side, with its collage artwork.
     let genre = GenrePages::new(db.clone(), listening, art.clone(), warm)
         .detail(&crate::common::whole_view("user-1"), "Shoegaze", 50, 0, 0)
         .await;
+    assert_eq!(genre.genre_artwork.kind, ArtworkKind::Collage);
+    assert_eq!(genre.genre_artwork.albums[0].album_id, "al1");
+    assert_eq!(genre.genre_artwork.albums[0].cover_version, 3);
     let library = genre.library.expect("library lane");
     assert_eq!(library.albums[0].local_id.as_deref(), Some("al1"));
-    assert_eq!(library.artists[0].listen_count, Some(1));
+    assert_eq!(library.artists[0].album_count, Some(1));
+    assert_eq!(library.artists[0].listen_count, None);
     let popular = genre.popular.expect("popular lane");
     assert!(popular.artists[0].in_library);
     assert!(!popular.artists[1].in_library);
@@ -323,7 +322,6 @@ async fn home_shows_weekly(date: &str) -> bool {
         catalog: LocalCatalog::new(db.clone()),
         clock: clock.clone(),
         integrations: integrations(),
-        art: Arc::new(GenreArt::new(HomeLibrary::new(db.clone()))),
         warm: warm.clone(),
         covers: test_covers(&dir, clock.clone()),
         discover: DiscoverPages::new(PageInputs {
@@ -434,7 +432,6 @@ async fn top_albums_after_plays(albums: usize) -> ((String, Vec<String>), usize)
         catalog: LocalCatalog::new(db.clone()),
         clock: clock.clone(),
         integrations: integrations(),
-        art: Arc::new(GenreArt::new(HomeLibrary::new(db.clone()))),
         warm: warm.clone(),
         covers: test_covers(&dir, clock.clone()),
         discover: DiscoverPages::new(PageInputs {
@@ -529,7 +526,10 @@ async fn home_teaser_is_the_next_pick_and_anniversaries_are_home() {
         );
     }
     seed += &format!(
-        "INSERT INTO catalog_weekly_sets (user_id, week_start_at, built_at, plays_counted, \
+        "INSERT INTO catalog_taste_builds (user_id, built_at, plays_counted, \
+         imported_listens_counted, artists_played, seeds, incomplete) \
+         VALUES ('user-1', {week}, 40, 0, 3, 3, 0); \
+         INSERT INTO catalog_weekly_sets (user_id, week_start_at, built_at, plays_counted, \
          seeds, shelf_artists, shelf_albums, linked, tastes) \
          VALUES ('user-1', {week}, {week}, 40, 3, 1, 3, 0, '[]');"
     );
@@ -573,7 +573,6 @@ async fn home_teaser_is_the_next_pick_and_anniversaries_are_home() {
         catalog: LocalCatalog::new(db.clone()),
         clock: clock.clone(),
         integrations: integrations(),
-        art: Arc::new(GenreArt::new(HomeLibrary::new(db.clone()))),
         warm: warm.clone(),
         covers: test_covers(&dir, clock.clone()),
         discover: DiscoverPages::new(PageInputs {
@@ -619,6 +618,23 @@ async fn home_teaser_is_the_next_pick_and_anniversaries_are_home() {
         kept.map(|pick| pick.pick_no),
         Some(2),
         "while the next set is due, last week's open pick stays"
+    );
+    // When taste is absent while due, Discover answers nothing_yet and teaser agrees (None).
+    db.write(Lane::Foreground, "drop taste", |tx| {
+        tx.execute(
+            "DELETE FROM catalog_taste_builds WHERE user_id = 'user-1'",
+            [],
+        )?;
+        Ok::<_, DbError>(())
+    })
+    .await
+    .expect("drop taste");
+    assert!(
+        weekly::teaser(&db, &crate::common::whole_view("user-1"), a_week_on)
+            .await
+            .expect("the teaser reads")
+            .is_none(),
+        "teaser agrees with nothing_yet when due without taste"
     );
 
     let anniversaries: Vec<(String, Option<String>)> =
@@ -807,7 +823,6 @@ async fn home_latest_releases_orders_by_original_date_and_respects_toggle() {
         catalog: LocalCatalog::new(db.clone()),
         clock: clock.clone(),
         integrations: integrations(),
-        art: Arc::new(GenreArt::new(HomeLibrary::new(db.clone()))),
         warm: warm.clone(),
         covers: test_covers(&dir, clock.clone()),
         discover: DiscoverPages::new(PageInputs {
@@ -1163,7 +1178,6 @@ async fn home_layout_skipping_zero_lb_calls_local_covers_and_24_row_cap() {
         catalog: LocalCatalog::new(db.clone()),
         clock: clock.clone(),
         integrations: integrations(),
-        art: Arc::new(GenreArt::new(HomeLibrary::new(db.clone()))),
         warm: warm.clone(),
         covers,
         discover: DiscoverPages::new(PageInputs {
@@ -1468,4 +1482,543 @@ async fn home_layout_skipping_zero_lb_calls_local_covers_and_24_row_cap() {
         total_lb_calls, 0,
         "still zero ListenBrainz calls across all checks"
     );
+}
+
+#[tokio::test]
+async fn your_top_albums_skips_accounts_and_jellyfin_resolution() {
+    use droppedneedle_catalog::discover::charts::LiveCharts;
+    use droppedneedle_catalog::discover::listening::band_links::BandLink;
+    use droppedneedle_catalog::discover::listening::{
+        JellyfinList, ListenSource, ListeningNetwork, LovedTrack, PlayedArtist, Read,
+        SourceContext, StatsRange, TagAlbum, UserMusic, WeeklyPlaylist,
+    };
+    use droppedneedle_catalog::discover::ports::BoxFuture;
+    use droppedneedle_catalog::metadata::artist::ReleaseGroupItem;
+    use droppedneedle_providers::RequestPriority;
+    use droppedneedle_providers::listenbrainz::{
+        ArtistPopularity, ReleaseGroupCounts, ScoredSimilarArtist,
+    };
+    use std::collections::HashMap;
+
+    struct LbOnlyNetwork(Arc<Script>);
+
+    impl ListeningNetwork for LbOnlyNetwork {
+        fn source(&self) -> SourceContext {
+            self.0.source()
+        }
+        fn accounts<'a>(&'a self, _user_id: &'a str) -> BoxFuture<'a, UserMusic> {
+            panic!("your_top_albums must use listenbrainz_account instead of accounts()")
+        }
+        fn listenbrainz_account<'a>(&'a self, _user_id: &'a str) -> BoxFuture<'a, Option<String>> {
+            Box::pin(async { Some("ada".to_owned()) })
+        }
+        fn listenbrainz_ready(&self) -> bool {
+            self.0.listenbrainz_ready()
+        }
+        fn sitewide_artists(
+            &self,
+            range: StatsRange,
+            count: u32,
+            offset: u32,
+            priority: RequestPriority,
+        ) -> Read<'_, Vec<ArtistRow>> {
+            self.0.sitewide_artists(range, count, offset, priority)
+        }
+        fn sitewide_albums(
+            &self,
+            range: StatsRange,
+            count: u32,
+            offset: u32,
+            priority: RequestPriority,
+        ) -> Read<'_, Vec<ListenedAlbum>> {
+            self.0.sitewide_albums(range, count, offset, priority)
+        }
+        fn user_artists<'a>(
+            &'a self,
+            username: &'a str,
+            range: StatsRange,
+            count: u32,
+            offset: u32,
+            priority: RequestPriority,
+        ) -> Read<'a, Vec<ArtistRow>> {
+            self.0
+                .user_artists(username, range, count, offset, priority)
+        }
+        fn user_albums<'a>(
+            &'a self,
+            username: &'a str,
+            range: StatsRange,
+            count: u32,
+            offset: u32,
+            priority: RequestPriority,
+        ) -> Read<'a, Vec<ListenedAlbum>> {
+            self.0.user_albums(username, range, count, offset, priority)
+        }
+        fn scored_similar<'a>(
+            &'a self,
+            artist_mbid: &'a str,
+            priority: RequestPriority,
+        ) -> Read<'a, Vec<ScoredSimilarArtist>> {
+            self.0.scored_similar(artist_mbid, priority)
+        }
+        fn artist_listeners<'a>(
+            &'a self,
+            artist_mbids: &'a [String],
+            priority: RequestPriority,
+        ) -> Read<'a, HashMap<String, ArtistPopularity>> {
+            self.0.artist_listeners(artist_mbids, priority)
+        }
+        fn discography<'a>(
+            &'a self,
+            artist_mbid: &'a str,
+            priority: RequestPriority,
+        ) -> Read<'a, Option<Vec<ReleaseGroupItem>>> {
+            self.0.discography(artist_mbid, priority)
+        }
+        fn band_links<'a>(
+            &'a self,
+            artist_mbid: &'a str,
+            priority: RequestPriority,
+        ) -> Read<'a, Option<Vec<BandLink>>> {
+            self.0.band_links(artist_mbid, priority)
+        }
+        fn release_group_counts<'a>(
+            &'a self,
+            release_group_mbids: &'a [String],
+            priority: RequestPriority,
+        ) -> Read<'a, HashMap<String, ReleaseGroupCounts>> {
+            self.0.release_group_counts(release_group_mbids, priority)
+        }
+        fn genres<'a>(
+            &'a self,
+            username: &'a str,
+            priority: RequestPriority,
+        ) -> Read<'a, Vec<(String, i64)>> {
+            self.0.genres(username, priority)
+        }
+        fn loved<'a>(
+            &'a self,
+            username: &'a str,
+            count: u32,
+            priority: RequestPriority,
+        ) -> Read<'a, Vec<LovedTrack>> {
+            self.0.loved(username, count, priority)
+        }
+        fn weekly_playlist<'a>(
+            &'a self,
+            user_id: &'a str,
+            username: &'a str,
+            priority: RequestPriority,
+        ) -> Read<'a, Option<WeeklyPlaylist>> {
+            self.0.weekly_playlist(user_id, username, priority)
+        }
+        fn recording_groups<'a>(
+            &'a self,
+            user_id: &'a str,
+            recording_mbids: &'a [String],
+            priority: RequestPriority,
+        ) -> Read<'a, HashMap<String, String>> {
+            self.0.recording_groups(user_id, recording_mbids, priority)
+        }
+        fn tag_albums<'a>(
+            &'a self,
+            tag: &'a str,
+            limit: u32,
+            offset: u32,
+            priority: RequestPriority,
+        ) -> Read<'a, Vec<TagAlbum>> {
+            self.0.tag_albums(tag, limit, offset, priority)
+        }
+        fn tag_artists<'a>(
+            &'a self,
+            tag: &'a str,
+            limit: u32,
+            offset: u32,
+            priority: RequestPriority,
+        ) -> Read<'a, Vec<ArtistRow>> {
+            self.0.tag_artists(tag, limit, offset, priority)
+        }
+        fn release_group_of<'a>(
+            &'a self,
+            release_mbid: &'a str,
+            priority: RequestPriority,
+        ) -> Read<'a, Option<String>> {
+            self.0.release_group_of(release_mbid, priority)
+        }
+        fn jellyfin_artists<'a>(
+            &'a self,
+            user_id: &'a str,
+            list: JellyfinList,
+            limit: u32,
+        ) -> Read<'a, Vec<ArtistRow>> {
+            self.0.jellyfin_artists(user_id, list, limit)
+        }
+        fn jellyfin_plays<'a>(
+            &'a self,
+            user_id: &'a str,
+            limit: u32,
+        ) -> Read<'a, Vec<PlayedArtist>> {
+            self.0.jellyfin_plays(user_id, limit)
+        }
+    }
+
+    let dir = crate::common::ScratchDir::new("charts-lb-only-account");
+    let runtime = crate::common::scratch_runtime(&dir.join("app.db")).await;
+    let db = runtime.db().clone();
+    let clock: Arc<dyn droppedneedle_kernel::clock::Clock> = Arc::new(SystemClock);
+    let script = Arc::new(Script {
+        user_albums: vec![ListenedAlbum {
+            release_group_mbid: Some(OTHER_RG.to_owned()),
+            title: "Kid A".to_owned(),
+            artist_name: "Radiohead".to_owned(),
+            artist_mbid: Some(OTHER_ARTIST.to_owned()),
+            listen_count: 42,
+        }],
+        ..home_script()
+    });
+    let listening = ListeningData::new(
+        Arc::new(LbOnlyNetwork(script)),
+        droppedneedle_providers::Providers::closed().cache,
+        KeptFacts::new(db.clone(), clock.clone()),
+    );
+    let charts = LiveCharts::new(listening, db, clock);
+    let page = charts
+        .your_top_albums(
+            &crate::common::whole_view("user-1"),
+            StatsRange::ThisMonth,
+            10,
+            0,
+            ListenSource::Listenbrainz,
+        )
+        .await
+        .expect("your_top_albums succeeds without calling accounts()");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].title, "Kid A");
+}
+
+#[tokio::test]
+async fn your_albums_daily_crate_shuffle_excludes_recently_added_and_rotates_next_day() {
+    use std::collections::HashSet;
+
+    let dir = crate::common::ScratchDir::new("home-daily-crate");
+    let runtime = crate::common::scratch_runtime(&dir.join("app.db")).await;
+    let db = runtime.db().clone();
+    let settings = crate::common::config_store(&dir.join("settings"));
+    db.write(Lane::Foreground, "test.seed_crate", |tx| {
+        tx.execute(
+            "INSERT INTO auth_users (id, display_name, role, created_at)
+             VALUES ('user-1', 'Ada', 'user', 0), ('user-2', 'Bea', 'user', 0)",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at)
+             VALUES ('ar-1', 'Crate Artist', 'crate artist', 'person', 1000, 1000)",
+            [],
+        )?;
+        for i in 0..30_i64 {
+            let al = format!("al-{i:02}");
+            let tr = format!("tr-{i:02}");
+            let title = format!("Album {i:02}");
+            let title_folded = format!("album {i:02}");
+            let ts = 1_700_000_000_000_i64 + i * 60_000;
+            tx.execute(
+                "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+                 album_artist_id, album_artist_name, year, grouping_source, created_at, updated_at)
+                 VALUES (?1, 'r1', ?1, ?2, ?3, 'ar-1', 'Crate Artist', 2020, 'automatic', ?4, ?4)",
+                rusqlite::params![al, title, title_folded, ts],
+            )?;
+            tx.execute(
+                "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path,
+                 path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+                 album_title, album_title_folded, file_format, bit_rate, ingest_source,
+                 imported_at, membership_source, availability)
+                 VALUES (?1, ?2, 'r1', ?3, ?3, ?1, 100, 1, 'rev1', 'Song', 'song', ?4, ?5,
+                 'flac', 900, 'scan', ?6, 'automatic', 'indexed')",
+                rusqlite::params![tr, al, format!("crate/{al}.flac"), title, title_folded, ts],
+            )?;
+        }
+        Ok::<_, DbError>(())
+    })
+    .await
+    .unwrap();
+
+    let day1 = 1_790_000_000_000_i64;
+    let day2 = day1 + 86_400_000;
+    let clock = Arc::new(ManualClock::at(day1));
+    let listening = ListeningData::new(
+        Arc::new(Script::default()),
+        droppedneedle_providers::Providers::closed().cache,
+        KeptFacts::new(db.clone(), clock.clone()),
+    );
+    let integrations = || {
+        droppedneedle_catalog::discover::content::IntegrationSettings::new(
+            &settings,
+            Arc::new(crate::common::bundles::NoDownloadSource),
+        )
+    };
+    let warm = crate::common::bundles::cover_warm_at(&db, clock.clone());
+    let home = LiveHome::new(HomeInputs {
+        listening: listening.clone(),
+        db: db.clone(),
+        catalog: LocalCatalog::new(db.clone()),
+        clock: clock.clone(),
+        integrations: integrations(),
+        warm: warm.clone(),
+        covers: test_covers(&dir, clock.clone()),
+        discover: DiscoverPages::new(PageInputs {
+            listening,
+            queue_db: QueueDb::new(db.clone()),
+            db: db.clone(),
+            catalog: LocalCatalog::new(db.clone()),
+            clock: clock.clone(),
+            advanced: settings.live(),
+            integrations: integrations(),
+            warm,
+            forgets: Default::default(),
+            sound: SoundSearch::new(db.clone(), settings.live()),
+        }),
+        forgets: Default::default(),
+        personalization: settings.live(),
+    });
+
+    let view = crate::common::whole_view("user-1");
+    let ids_of =
+        |sections: &[droppedneedle_catalog::discover::models::PageSection], key| -> Vec<String> {
+            shelf_of(sections, key)
+                .expect("shelf present")
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    SectionItem::Album(a) => a.local_id.clone(),
+                    _ => None,
+                })
+                .collect()
+        };
+
+    let first = home.page(&view).await;
+    let second = home.page(&view).await;
+    let recent_ids: HashSet<String> = ids_of(&first.sections, SectionKey::RecentlyAdded)
+        .into_iter()
+        .collect();
+    let crate_day1_a = ids_of(&first.sections, SectionKey::LibraryAlbums);
+    let crate_day1_b = ids_of(&second.sections, SectionKey::LibraryAlbums);
+
+    assert_eq!(
+        crate_day1_a, crate_day1_b,
+        "deterministic within the same UTC day"
+    );
+    assert_eq!(crate_day1_a.len(), 6, "30 total minus 24 in Recently Added");
+    assert!(
+        crate_day1_a.iter().all(|id| !recent_ids.contains(id)),
+        "Your Albums must exclude albums already shown in Recently Added"
+    );
+
+    // "Your Artists" sets album_count and leaves listen_count None.
+    let artists_shelf = shelf_of(&first.sections, SectionKey::LibraryArtists).expect("artists");
+    let SectionItem::Artist(top_artist) = &artists_shelf.items[0] else {
+        panic!("expected artist item");
+    };
+    assert_eq!(top_artist.album_count, Some(30));
+    assert_eq!(top_artist.listen_count, None);
+
+    // Different user on the same UTC day gets a different deterministic crate order.
+    let other_user = home.page(&crate::common::whole_view("user-2")).await;
+    let crate_user2 = ids_of(&other_user.sections, SectionKey::LibraryAlbums);
+    assert_eq!(crate_user2.len(), 6);
+    assert_ne!(
+        crate_day1_a, crate_user2,
+        "daily crate shuffle must be seeded per user"
+    );
+
+    // Next UTC day rotates the deterministic crate order.
+    clock.set(day2);
+    let next_day = home.page(&view).await;
+    let crate_day2 = ids_of(&next_day.sections, SectionKey::LibraryAlbums);
+    assert_eq!(crate_day2.len(), 6);
+    assert_ne!(
+        crate_day1_a, crate_day2,
+        "crate shuffle rotates on a new UTC day"
+    );
+}
+
+#[tokio::test]
+async fn your_albums_small_library_falls_back_when_all_albums_in_recently_added() {
+    let dir = crate::common::ScratchDir::new("home-crate-small-fallback");
+    let runtime = crate::common::scratch_runtime(&dir.join("app.db")).await;
+    let db = runtime.db().clone();
+    let settings = crate::common::config_store(&dir.join("settings"));
+    db.write(Lane::Foreground, "test.seed_small_crate", |tx| {
+        tx.execute(
+            "INSERT INTO auth_users (id, display_name, role, created_at)
+             VALUES ('user-1', 'Ada', 'user', 0)",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at)
+             VALUES ('ar-1', 'Small Crate Artist', 'small crate artist', 'person', 1000, 1000)",
+            [],
+        )?;
+        for i in 0..10_i64 {
+            let al = format!("al-{i:02}");
+            let tr = format!("tr-{i:02}");
+            let title = format!("Small {i:02}");
+            let title_folded = format!("small {i:02}");
+            let ts = 1_700_000_000_000_i64 + i * 60_000;
+            tx.execute(
+                "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+                 album_artist_id, album_artist_name, year, grouping_source, created_at, updated_at)
+                 VALUES (?1, 'r1', ?1, ?2, ?3, 'ar-1', 'Small Crate Artist', 2020, 'automatic', ?4, ?4)",
+                rusqlite::params![al, title, title_folded, ts],
+            )?;
+            tx.execute(
+                "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path,
+                 path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+                 album_title, album_title_folded, file_format, bit_rate, ingest_source,
+                 imported_at, membership_source, availability)
+                 VALUES (?1, ?2, 'r1', ?3, ?3, ?1, 100, 1, 'rev1', 'Song', 'song', ?4, ?5,
+                 'flac', 900, 'scan', ?6, 'automatic', 'indexed')",
+                rusqlite::params![tr, al, format!("small/{al}.flac"), title, title_folded, ts],
+            )?;
+        }
+        Ok::<_, DbError>(())
+    })
+    .await
+    .unwrap();
+
+    let clock = Arc::new(ManualClock::at(1_790_000_000_000_i64));
+    let listening = ListeningData::new(
+        Arc::new(Script::default()),
+        droppedneedle_providers::Providers::closed().cache,
+        KeptFacts::new(db.clone(), clock.clone()),
+    );
+    let integrations = || {
+        droppedneedle_catalog::discover::content::IntegrationSettings::new(
+            &settings,
+            Arc::new(crate::common::bundles::NoDownloadSource),
+        )
+    };
+    let warm = crate::common::bundles::cover_warm_at(&db, clock.clone());
+    let home = LiveHome::new(HomeInputs {
+        listening: listening.clone(),
+        db: db.clone(),
+        catalog: LocalCatalog::new(db.clone()),
+        clock: clock.clone(),
+        integrations: integrations(),
+        warm: warm.clone(),
+        covers: test_covers(&dir, clock.clone()),
+        discover: DiscoverPages::new(PageInputs {
+            listening,
+            queue_db: QueueDb::new(db.clone()),
+            db: db.clone(),
+            catalog: LocalCatalog::new(db.clone()),
+            clock: clock.clone(),
+            advanced: settings.live(),
+            integrations: integrations(),
+            warm,
+            forgets: Default::default(),
+            sound: SoundSearch::new(db.clone(), settings.live()),
+        }),
+        forgets: Default::default(),
+        personalization: settings.live(),
+    });
+
+    let page = home.page(&crate::common::whole_view("user-1")).await;
+    let recent = shelf_of(&page.sections, SectionKey::RecentlyAdded).expect("recently added");
+    let crate_shelf = shelf_of(&page.sections, SectionKey::LibraryAlbums)
+        .expect("small library must fall back instead of hiding Your Albums");
+    assert_eq!(recent.items.len(), 10);
+    assert_eq!(crate_shelf.items.len(), 10);
+}
+
+#[tokio::test]
+async fn popular_albums_dedupes_across_pages_and_missing_mbids() {
+    use droppedneedle_catalog::discover::charts::LiveCharts;
+    use droppedneedle_catalog::discover::listening::{ListenSource, StatsRange};
+
+    let dir = crate::common::ScratchDir::new("charts-popular-dedupe");
+    let runtime = crate::common::scratch_runtime(&dir.join("app.db")).await;
+    let db = runtime.db().clone();
+    let clock: Arc<dyn droppedneedle_kernel::clock::Clock> = Arc::new(SystemClock);
+    let script = Arc::new(Script {
+        sitewide_albums: vec![
+            ListenedAlbum {
+                release_group_mbid: Some(OWNED_RG.to_owned()),
+                title: "Album A".to_owned(),
+                artist_name: "Artist A".to_owned(),
+                artist_mbid: Some(OWNED_ARTIST.to_owned()),
+                listen_count: 500,
+            },
+            ListenedAlbum {
+                release_group_mbid: None,
+                title: "Untagged Gem".to_owned(),
+                artist_name: "Indie Act".to_owned(),
+                artist_mbid: None,
+                listen_count: 400,
+            },
+            // Duplicate of Untagged Gem (missing MBID, different case) crossing page boundary.
+            ListenedAlbum {
+                release_group_mbid: None,
+                title: "untagged gem".to_owned(),
+                artist_name: "indie act".to_owned(),
+                artist_mbid: None,
+                listen_count: 450,
+            },
+            // Duplicate of Album A crossing page boundary.
+            ListenedAlbum {
+                release_group_mbid: Some(OWNED_RG.to_owned()),
+                title: "Album A".to_owned(),
+                artist_name: "Artist A".to_owned(),
+                artist_mbid: Some(OWNED_ARTIST.to_owned()),
+                listen_count: 300,
+            },
+            // Distinct self-titled release group with the same artist + title must stay separate.
+            ListenedAlbum {
+                release_group_mbid: Some(OTHER_RG.to_owned()),
+                title: "Album A".to_owned(),
+                artist_name: "Artist A".to_owned(),
+                artist_mbid: Some(OWNED_ARTIST.to_owned()),
+                listen_count: 200,
+            },
+        ],
+        ..home_script()
+    });
+    let listening = ListeningData::new(
+        script,
+        droppedneedle_providers::Providers::closed().cache,
+        KeptFacts::new(db.clone(), clock.clone()),
+    );
+    let charts = LiveCharts::new(listening, db, clock);
+    let view = crate::common::whole_view("user-1");
+
+    let p1 = charts
+        .popular_albums(
+            &view,
+            StatsRange::ThisWeek,
+            2,
+            0,
+            ListenSource::Listenbrainz,
+        )
+        .await
+        .expect("page 1");
+    assert_eq!(p1.items.len(), 2);
+    assert!(p1.has_more);
+    assert_eq!(p1.items[0].title, "Album A");
+    assert_eq!(p1.items[0].musicbrainz_id.as_deref(), Some(OWNED_RG));
+    assert!(p1.items[1].title.eq_ignore_ascii_case("Untagged Gem"));
+    assert_eq!(p1.items[1].listen_count, Some(450));
+
+    let p2 = charts
+        .popular_albums(
+            &view,
+            StatsRange::ThisWeek,
+            2,
+            2,
+            ListenSource::Listenbrainz,
+        )
+        .await
+        .expect("page 2");
+    assert_eq!(p2.items.len(), 1);
+    assert!(!p2.has_more);
+    assert_eq!(p2.items[0].title, "Album A");
+    assert_eq!(p2.items[0].musicbrainz_id.as_deref(), Some(OTHER_RG));
 }

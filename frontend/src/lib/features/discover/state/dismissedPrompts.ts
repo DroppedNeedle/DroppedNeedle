@@ -1,28 +1,23 @@
-const STORAGE_KEY = 'droppedneedle-dismissed-prompts';
+import { createUserChoice } from '$lib/stores/userChoice.svelte';
 
-const isBrowser = typeof localStorage !== 'undefined';
-
-function getDismissed(): Set<string> {
-	if (!isBrowser) return new Set();
-	try {
-		const raw = localStorage.getItem(STORAGE_KEY);
-		return raw ? new Set(JSON.parse(raw)) : new Set();
-	} catch {
-		return new Set();
+const dismissedChoice = createUserChoice<string[]>({
+	keyPrefix: 'droppedneedle-dismissed-prompts',
+	fallback: [],
+	parse: (raw) => {
+		if (!raw) return [];
+		const parsed: unknown = JSON.parse(raw);
+		return Array.isArray(parsed)
+			? parsed.filter((item): item is string => typeof item === 'string')
+			: [];
 	}
-}
-
-function saveDismissed(dismissed: Set<string>): void {
-	if (!isBrowser) return;
-	localStorage.setItem(STORAGE_KEY, JSON.stringify([...dismissed]));
-}
+});
 
 export function isDismissed(service: string): boolean {
-	return getDismissed().has(service);
+	return dismissedChoice.value.includes(service);
 }
 
 export function dismiss(service: string): void {
-	const dismissed = getDismissed();
-	dismissed.add(service);
-	saveDismissed(dismissed);
+	const current = dismissedChoice.value;
+	if (current.includes(service)) return;
+	dismissedChoice.set([...current, service]);
 }

@@ -5,7 +5,7 @@
 	way in.
 -->
 <script lang="ts">
-	import { ArrowRight, Check, ChevronRight, Disc3, Sparkles, TriangleAlert } from 'lucide-svelte';
+	import { ArrowRight, Check, ChevronRight, Disc3, TriangleAlert } from 'lucide-svelte';
 	import type { ComponentType } from 'svelte';
 	import type { BoardLook } from '$lib/ui/board/layout';
 	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
@@ -106,7 +106,13 @@
 								: 'Not scanned yet'
 	);
 	const musicHref = $derived(
-		canReview ? '/library/review' : localEnabled ? '/library/local' : '/library'
+		musicState === 'prompt' && !authStore.isAdmin
+			? '/search'
+			: canReview
+				? '/library/review'
+				: localEnabled
+					? '/library/local'
+					: '/library'
 	);
 	const musicCard: EntryCard = $derived({
 		href: musicHref,
@@ -125,7 +131,9 @@
 		footerMark: needsDecision ? 'warning' : toCheck ? 'check' : null,
 		ctaLabel:
 			musicState === 'prompt'
-				? 'Open library'
+				? authStore.isAdmin
+					? 'Open library'
+					: 'Search music'
 				: canReview
 					? 'Check albums'
 					: localEnabled
@@ -133,7 +141,7 @@
 						: 'Manage library',
 		promptText: authStore.isAdmin
 			? 'Add a library path and run a scan to fill your library.'
-			: 'Your library is being prepared by an admin.'
+			: 'Your library is empty. Search for music to add it.'
 	});
 </script>
 
@@ -171,7 +179,7 @@
 				<div class="grid {narrow ? 'grid-cols-1' : 'grid-cols-3'}">
 					{#each narrow ? card.stats.slice(0, 1) : card.stats as stat (stat.label)}
 						<div class="stat min-w-0">
-							<div class="truncate font-display text-3xl leading-none tabular-nums sm:text-4xl">
+							<div class="stat-value font-display leading-none tabular-nums">
 								{stat.value}
 							</div>
 							<div class="mt-1.5 font-mono text-xs tracking-wider text-muted uppercase">
@@ -212,7 +220,7 @@
 						</span>
 						<span>Couldn't load stats - open to retry.</span>
 					{:else}
-						<Sparkles class="size-4 shrink-0" aria-hidden="true" />
+						<Disc3 class="size-4 shrink-0" aria-hidden="true" />
 						<span>{card.promptText}</span>
 					{/if}
 				</div>
@@ -244,13 +252,21 @@
 
 	/* the three numbers, split by hairlines */
 	.stat {
-		padding-inline: 1rem;
+		padding-inline: 0.5rem;
+	}
+	@media (min-width: 640px) {
+		.stat {
+			padding-inline: 1rem;
+		}
 	}
 	.stat:first-child {
 		padding-left: 0;
 	}
 	.stat + .stat {
 		border-left: 1px solid var(--dn-paper-border);
+	}
+	.stat-value {
+		font-size: clamp(1.5rem, 6vw, 2.25rem);
 	}
 
 	.mark {

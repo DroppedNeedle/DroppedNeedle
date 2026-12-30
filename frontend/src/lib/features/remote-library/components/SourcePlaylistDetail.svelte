@@ -53,11 +53,12 @@
 				});
 			}
 		} catch (error) {
-			const message =
-				error instanceof ApiError && error.code === 'MEDIA_ACCOUNT_RELINK_REQUIRED'
-					? 'Reconnect this account before importing the playlist.'
-					: "Couldn't import this playlist.";
-			toastStore.show({ message, type: 'error' });
+			toastStore.fromError(error, "Couldn't import this playlist.", {
+				message:
+					error instanceof ApiError && error.code === 'MEDIA_ACCOUNT_RELINK_REQUIRED'
+						? 'Reconnect this account before importing the playlist.'
+						: undefined
+			});
 		}
 	}
 </script>
@@ -159,7 +160,7 @@
 						</tr>
 					</thead>
 					<tbody>
-						{#each detail.tracks as track, i (track.id)}
+						{#each detail.tracks as track, i (`${track.id}-${i}`)}
 							<tr class="hover:bg-base-200/50">
 								<td class="text-muted">{i + 1}</td>
 								<td class="font-medium">{track.title}</td>

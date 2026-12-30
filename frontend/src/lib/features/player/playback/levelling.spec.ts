@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { TrackLoudness } from '../queries/loudness';
-import { inAlbumOrder, levelFactor, levelFor } from './levelling';
+import { inAlbumOrder, levelDecision, levelFactor, levelFor } from './levelling';
 import type { QueueItem } from './types';
 
 const dB = (factor: number) => Math.round(20 * Math.log10(factor) * 100) / 100;
@@ -85,5 +85,56 @@ describe('levelling', () => {
 		expect(inAlbumOrder(null, one, null)).toBe(false);
 		expect(inAlbumOrder(three, other, null)).toBe(false);
 		expect(inAlbumOrder(one, item('lp', 3), null)).toBe(false);
+	});
+
+	it('returns structured levelDecision telemetry for album, track, peak-limited, and unity cases', () => {
+		const unity = levelDecision(null, false);
+		expect(unity).toEqual({
+			factor: 1,
+			mode: 'none',
+			appliedDb: 0,
+			peakLimited: false,
+			source: 'none'
+		});
+
+		const albumDec = levelDecision(
+			loudness({
+				track_gain_db: -8,
+				track_peak: 0.9,
+				album_gain_db: -5,
+				album_peak: 0.99,
+				sound_start_ms: 0
+			}),
+			true
+		);
+		expect(albumDec.mode).toBe('album');
+		expect(Math.round(albumDec.appliedDb * 100) / 100).toBe(-1);
+		expect(albumDec.peakLimited).toBe(false);
+		expect(albumDec.source).toBe('measured');
+
+		const limited = levelDecision(loudness({ track_gain_db: 4, track_peak: 0.5 }), false);
+		expect(limited.mode).toBe('track');
+		expect(limited.peakLimited).toBe(true);
+		expect(Math.round(limited.appliedDb * 100) / 100).toBe(5.02);
+		expect(limited.source).toBe('tags');
+	});
+
+	it('clamps boosts against true_peak_dbtp so inter-sample peaks never exceed -1 dBTP', () => {
+		// Sample peak is modest (0.5 => -6 dBFS), but true_peak_dbtp is already -2.5 dBTP,
+		// so headroom to -1.0 dBTP is only +1.5 dB instead of +5.02 dB.
+		const tpLimited = levelDecision(
+			loudness({ track_gain_db: 4, track_peak: 0.5, true_peak_dbtp: -2.5 }),
+			false
+		);
+		expect(tpLimited.peakLimited).toBe(true);
+		expect(Math.round(tpLimited.appliedDb * 100) / 100).toBe(1.5);
+
+		// Hot master already above -1 dBTP (+0.4 dBTP) with a positive ReplayGain request: clamped down.
+		const hotMaster = levelDecision(
+			loudness({ track_gain_db: 2, track_peak: 0.9, true_peak_dbtp: 0.4 }),
+			false
+		);
+		expect(hotMaster.peakLimited).toBe(true);
+		expect(Math.round(hotMaster.appliedDb * 100) / 100).toBe(-1.4);
 	});
 });

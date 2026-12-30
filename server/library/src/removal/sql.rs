@@ -1,10 +1,6 @@
 //! Statements for forgetting an empty album and deciding whether one can be
 //! forgotten.
 
-// `sql!` joins one token per part, so a part built by a definition macro
-// is written in parentheses.
-#![allow(unused_parens, clippy::double_parens)]
-
 /// Whether album `$album` (a `local_albums` alias) has an unsettled publish
 /// journal row touching its retired closure, its closure's tracks (directly or
 /// via `replaced_track_id`), or its `files_recycled` bundles.
@@ -335,9 +331,14 @@ droppedneedle_kernel::sql! {
     /// Cross-area: clear playlist entry cover URLs pointing at forgotten albums (`?1`).
     pub(super) CLEAR_PLAYLIST_ALBUM_COVERS = "UPDATE catalog_playlist_tracks \
              SET cover_url = NULL \
-             WHERE cover_url IS NOT NULL \
-             AND EXISTS (SELECT 1 FROM json_each(?1) a \
-                 WHERE instr(cover_url, '/api/v3/library/albums/' || a.value || '/') = 1)";
+             WHERE rowid IN ( \
+               SELECT t.rowid FROM json_each(?1) a \
+               JOIN catalog_playlist_tracks t INDEXED BY idx_catalog_playlist_tracks_local_cover \
+                 ON t.cover_url IS NOT NULL \
+                AND substr(t.cover_url, 1, 23) = '/api/v3/library/albums/' \
+                AND t.cover_url >= '/api/v3/library/albums/' || a.value || '/' \
+                AND t.cover_url <  '/api/v3/library/albums/' || a.value || '0' \
+             )";
 
     /// Cross-area: remove remaining favorites and ratings on forgotten albums `?1` / tracks `?2`.
     pub(super) DELETE_FAVORITES = "DELETE FROM catalog_user_favorites \

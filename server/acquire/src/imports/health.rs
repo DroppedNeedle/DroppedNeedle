@@ -1,16 +1,15 @@
 //! Download client status for the settings page.
 //!
 //! The status reads are saved-config probes whose verdicts travel in the
-//! body, never as leaked 5xx. Every probe is a minimal local trait, so a
-//! status read stays a sync read of the cached verdict. The live
-//! implementations sit over the slskd, SABnzbd, NZBGet and Deemix clients
-//! (`crate::probes`).
+//! body, never as leaked 5xx. Each status read reads the cached verdict
+//! synchronously from [`crate::probes::LiveProbes`] over the slskd,
+//! SABnzbd, NZBGet and Deemix clients.
 
 use serde::Serialize;
 use utoipa::ToSchema;
 
 use super::models::{DownloadsMountView, SlskdStatusResponse, UsenetStatusResponse};
-use super::mount::SlskdMountReport;
+use crate::probes::{LiveProbes, UsenetVerdict};
 
 /// Live verdict from one client probe.
 #[derive(Debug, Clone, PartialEq)]
@@ -27,26 +26,6 @@ pub struct ClientProbe {
     pub message: String,
 }
 
-/// slskd client probe.
-pub trait SlskdProbe: Send + Sync {
-    /// Probe the saved slskd config.
-    fn status(&self) -> ClientProbe;
-    /// The downloads mount report, once a probe pass made one.
-    fn mount(&self) -> Option<SlskdMountReport> {
-        None
-    }
-}
-
-/// Usenet client probe (SABnzbd or NZBGet).
-pub trait UsenetProbe: Send + Sync {
-    /// Probe the saved client config.
-    fn status(&self) -> ClientProbe;
-    /// Category list, when the probe reached the client.
-    fn categories(&self) -> Vec<String>;
-    /// Completed dir (the mount hint), when the probe reached it.
-    fn complete_dir(&self) -> Option<String>;
-}
-
 impl Default for ClientProbe {
     fn default() -> Self {
         Self {
@@ -57,24 +36,6 @@ impl Default for ClientProbe {
             message: "Not configured".to_owned(),
         }
     }
-}
-
-/// The probes behind the status reads, injected by constructor.
-pub struct HealthProbes {
-    /// slskd client probe.
-    pub slskd: std::sync::Arc<dyn SlskdProbe>,
-    /// SABnzbd client probe.
-    pub sabnzbd: std::sync::Arc<dyn UsenetProbe>,
-    /// NZBGet client probe.
-    pub nzbget: std::sync::Arc<dyn UsenetProbe>,
-    /// Deemix probe.
-    pub deemix: std::sync::Arc<dyn DeemixProbe>,
-}
-
-/// Deemix probe.
-pub trait DeemixProbe: Send + Sync {
-    /// The last check of the saved Deemix config.
-    fn status(&self) -> DeemixStatusResponse;
 }
 
 /// What Deemix answered a check with, for the settings card. Every value is
@@ -175,9 +136,9 @@ impl Default for DeemixStatusResponse {
 
 /// Render the live slskd client status (any authenticated user may read
 /// it).
-pub fn slskd_status(probe: &dyn SlskdProbe) -> SlskdStatusResponse {
-    let status = probe.status();
-    let report = probe.mount();
+pub fn slskd_status(probes: &LiveProbes) -> SlskdStatusResponse {
+    let status = probes.slskd_status();
+    let report = probes.slskd_mount();
     SlskdStatusResponse {
         configured: status.configured,
         reachable: status.reachable,
@@ -197,8 +158,8 @@ pub fn slskd_status(probe: &dyn SlskdProbe) -> SlskdStatusResponse {
 
 /// Render a Usenet client's live status against the saved config (admin
 /// only).
-pub fn usenet_status(probe: &dyn UsenetProbe) -> UsenetStatusResponse {
-    let status = probe.status();
+pub fn usenet_status(verdict: UsenetVerdict) -> UsenetStatusResponse {
+    let status = verdict.status;
     if !status.configured {
         return UsenetStatusResponse {
             valid: false,
@@ -221,7 +182,7 @@ pub fn usenet_status(probe: &dyn UsenetProbe) -> UsenetStatusResponse {
         valid: true,
         version: status.version,
         message: status.message,
-        categories: probe.categories(),
-        complete_dir: probe.complete_dir(),
+        categories: verdict.categories,
+        complete_dir: verdict.complete_dir,
     }
 }

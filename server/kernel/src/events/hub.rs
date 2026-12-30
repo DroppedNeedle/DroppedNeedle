@@ -24,7 +24,10 @@ use std::time::Duration;
 use tokio::sync::{broadcast, watch};
 use tokio_util::sync::CancellationToken;
 
-use super::model::{Audience, Event, Frame, Replay, StreamHello, UserNotice, new_event_id};
+use super::model::{
+    ApprovalsChanged, Audience, Event, Frame, ProfileDisplayNameChanged, Replay, StreamHello,
+    UserNotice, new_event_id,
+};
 use crate::db::Db;
 
 /// Frames buffered per stream before it starts skipping (v2 queue size
@@ -51,6 +54,7 @@ pub struct EventHub {
 struct Inner {
     epoch: String,
     sender: broadcast::Sender<Arc<Frame>>,
+    display_names: broadcast::Sender<ProfileDisplayNameChanged>,
     state: Mutex<HubState>,
     closed: CancellationToken,
     arrivals: watch::Sender<u64>,
@@ -70,12 +74,14 @@ impl EventHub {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         let (sender, _) = broadcast::channel(CAPACITY);
+        let (display_names, _) = broadcast::channel(64);
         let closed = CancellationToken::new();
         let (arrivals, _) = watch::channel(0);
         Self {
             inner: Arc::new(Inner {
                 epoch: new_event_id(),
                 sender,
+                display_names,
                 state: Mutex::new(HubState {
                     retained: HashMap::new(),
                     seq: 0,
@@ -90,6 +96,10 @@ impl EventHub {
     /// never fails the caller: a payload that cannot encode is logged and
     /// dropped.
     pub fn publish(&self, event: Event) {
+        let display_name = match &event {
+            Event::ProfileDisplayNameChanged(payload) => Some(payload.clone()),
+            _ => None,
+        };
         let mut frame = match Frame::encode(event) {
             Ok(frame) => frame,
             Err(error) => {
@@ -109,6 +119,9 @@ impl EventHub {
             .insert((frame.audience.clone(), frame.name), frame.clone());
         // An error only means no stream is open right now.
         let _ = self.inner.sender.send(frame);
+        if let Some(changed) = display_name {
+            let _ = self.inner.display_names.send(changed);
+        }
     }
 
     /// Send one notice to one user's streams.
@@ -128,23 +141,37 @@ impl EventHub {
         crate::db::scope::on_commit(db.lane_id(), move || hub.notify(&user_id, notice));
     }
 
-    /// Open a subscription for one user's stream. It carries the boot epoch
-    /// and current sequence at subscription time, replays the retained frames
-    /// oldest first, then follows live frames.
+    /// Tell admin streams that an approval queue changed.
+    pub fn approvals_changed(&self) {
+        self.publish(Event::ApprovalsChanged(ApprovalsChanged {
+            event_id: new_event_id(),
+        }));
+    }
+
+    /// Open a subscription for one non-admin user's stream.
     pub fn subscribe(&self, user_id: &str) -> Subscription {
+        self.subscribe_for(user_id, false)
+    }
+
+    /// Open a subscription for one user's stream, receiving admin-only events
+    /// when `is_admin` is true. It carries the boot epoch and current sequence
+    /// at subscription time, replays the retained frames oldest first, then
+    /// follows live frames.
+    pub fn subscribe_for(&self, user_id: &str, is_admin: bool) -> Subscription {
         let state = self.lock_state();
         let hello = StreamHello {
             epoch: self.inner.epoch.clone(),
             seq: state.seq,
         };
         let receiver = self.inner.sender.subscribe();
-        let replay = replayable(&state.retained, user_id);
+        let replay = replayable(&state.retained, user_id, is_admin);
         drop(state);
         self.inner
             .arrivals
             .send_modify(|count| *count = count.wrapping_add(1));
         Subscription {
             user_id: user_id.to_owned(),
+            is_admin,
             hello,
             replay,
             receiver,
@@ -153,11 +180,15 @@ impl EventHub {
         }
     }
 
-    /// This boot and the newest event meant for one user. The latest frame
-    /// of every event is retained per audience, so the newest is among them.
-    pub fn newest_for(&self, user_id: &str) -> StreamHello {
+    /// This boot and the newest event meant for one user (including admin-only
+    /// events when `is_admin` is true). The latest frame of every event is
+    /// retained per audience, so the newest is among them.
+    pub fn newest_for_role(&self, user_id: &str, is_admin: bool) -> StreamHello {
         let state = self.lock_state();
-        let visible = state.retained.values().filter(|f| f.visible_to(user_id));
+        let visible = state
+            .retained
+            .values()
+            .filter(|f| f.visible_to(user_id, is_admin));
         StreamHello {
             epoch: self.inner.epoch.clone(),
             seq: visible.map(|frame| frame.seq).max().unwrap_or(0),
@@ -175,6 +206,13 @@ impl EventHub {
         self.inner.arrivals.subscribe()
     }
 
+    /// In-process listener for `profile.display_name_changed` events that does
+    /// not count toward [`Self::subscriber_count`] (so idle presence polling
+    /// stays asleep when no browser stream is connected).
+    pub fn subscribe_display_names(&self) -> broadcast::Receiver<ProfileDisplayNameChanged> {
+        self.inner.display_names.subscribe()
+    }
+
     /// End every open stream (server shutdown), so connection draining
     /// does not wait on them.
     pub fn close(&self) {
@@ -190,10 +228,10 @@ impl EventHub {
 }
 
 /// The retained frames `user_id` should see on connect, oldest first.
-fn replayable(retained: &Retained, user_id: &str) -> VecDeque<Arc<Frame>> {
+fn replayable(retained: &Retained, user_id: &str, is_admin: bool) -> VecDeque<Arc<Frame>> {
     let mut frames: Vec<Arc<Frame>> = retained
         .values()
-        .filter(|frame| frame.visible_to(user_id))
+        .filter(|frame| frame.visible_to(user_id, is_admin))
         .filter(|frame| match frame.replay {
             Replay::State => true,
             Replay::Notice => frame.at.elapsed() <= NOTICE_REPLAY_WINDOW,
@@ -207,6 +245,7 @@ fn replayable(retained: &Retained, user_id: &str) -> VecDeque<Arc<Frame>> {
 /// One stream's view of the hub.
 pub struct Subscription {
     user_id: String,
+    is_admin: bool,
     hello: StreamHello,
     replay: VecDeque<Arc<Frame>>,
     receiver: broadcast::Receiver<Arc<Frame>>,
@@ -232,7 +271,7 @@ impl Subscription {
             }
             tokio::select! {
                 received = self.receiver.recv() => match received {
-                    Ok(frame) if frame.visible_to(&self.user_id) => return Some(frame),
+                    Ok(frame) if frame.visible_to(&self.user_id, self.is_admin) => return Some(frame),
                     Ok(_) => {}
                     Err(broadcast::error::RecvError::Lagged(skipped)) => {
                         tracing::debug!(skipped, "event stream fell behind; resending current state");
@@ -240,7 +279,7 @@ impl Subscription {
                         // state, under the publish lock like `subscribe`.
                         let state = self.hub.lock_state();
                         self.receiver = self.receiver.resubscribe();
-                        self.replay = replayable(&state.retained, &self.user_id);
+                        self.replay = replayable(&state.retained, &self.user_id, self.is_admin);
                     }
                     Err(broadcast::error::RecvError::Closed) => return None,
                 },
