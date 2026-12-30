@@ -228,13 +228,11 @@ describe('held file evidence copy', () => {
 	});
 
 	it('shows the no-key explanation on fingerprint_unconfirmed when AcoustID has no score', async () => {
-		const detail =
-			'No AcoustID key is set, so DroppedNeedle could not confirm the recording';
+		const detail = 'No AcoustID key is set, so DroppedNeedle could not confirm the recording';
 		await renderWithQuery(HeldEntryCard, {
 			entry: heldEntry({
 				reason: 'fingerprint_unconfirmed',
-				reason_text:
-					'AcoustID could not confirm this is the recording it is named after.',
+				reason_text: 'AcoustID could not confirm this is the recording it is named after.',
 				reason_action: 'Re-check them later, or listen and use them if they are right.',
 				reason_detail: detail,
 				evidence_title: null,
@@ -255,9 +253,7 @@ describe('held file evidence copy', () => {
 
 		await page.getByRole('button', { name: 'Track diff' }).click();
 		const receipt = page.getByRole('list').first();
-		await expect
-			.element(receipt.getByText(detail, { exact: false }))
-			.toBeVisible();
+		await expect.element(receipt.getByText(detail, { exact: false })).toBeVisible();
 	});
 });
 

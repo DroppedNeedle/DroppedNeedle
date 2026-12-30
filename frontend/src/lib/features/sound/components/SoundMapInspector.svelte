@@ -140,19 +140,15 @@
 		if (playable.length === 0) return;
 		const target = explodedTracks[index];
 		const startIdx = target ? playable.findIndex((t) => t.track_id === target.track_id) : 0;
-		playerStore.playQueue(
-			playable.map(soundTrackToQueueItem),
-			Math.max(0, startIdx),
-			false
-		);
+		playerStore.playQueue(playable.map(soundTrackToQueueItem), Math.max(0, startIdx), false);
 	}
 
 	const isAuditioningAlbum = $derived(
 		Boolean(
 			album &&
-				auditioningTrackId &&
-				(auditioningTrackId === album.sample_track_id ||
-					explodedTracks.some((t) => t.track_id === auditioningTrackId))
+			auditioningTrackId &&
+			(auditioningTrackId === album.sample_track_id ||
+				explodedTracks.some((t) => t.track_id === auditioningTrackId))
 		)
 	);
 </script>
@@ -346,7 +342,9 @@
 											variant="ghost"
 											size="xs"
 											icon={isAuditioning ? Square : Headphones}
-											label={isAuditioning ? `Stop preview of ${track.title}` : `10s preview of ${track.title}`}
+											label={isAuditioning
+												? `Stop preview of ${track.title}`
+												: `10s preview of ${track.title}`}
 											active={isAuditioning}
 											onclick={() => onauditiontoggle({ album, track })}
 										/>

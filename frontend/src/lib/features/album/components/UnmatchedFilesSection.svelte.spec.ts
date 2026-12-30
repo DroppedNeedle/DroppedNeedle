@@ -72,12 +72,8 @@ describe('UnmatchedFilesSection', () => {
 		await page.getByRole('button', { name: /^Remove$/ }).click();
 		await page.getByRole('button', { name: /Remove file/ }).click();
 
-		await expect
-			.element(page.getByRole('heading', { name: 'Remove for everyone?' }))
-			.toBeVisible();
-		await expect
-			.element(page.getByText(/takes them out of everyone's library/i))
-			.toBeVisible();
+		await expect.element(page.getByRole('heading', { name: 'Remove for everyone?' })).toBeVisible();
+		await expect.element(page.getByText(/takes them out of everyone's library/i)).toBeVisible();
 		await page.getByRole('button', { name: 'Remove for everyone' }).click();
 		await expect
 			.poll(() =>

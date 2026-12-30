@@ -288,8 +288,14 @@
 	const seedDisplayTitle = $derived(seed?.title || 'this track');
 	const stations = $derived<BenchStation[]>(
 		useAlchemy
-			? (alchemyQuery.data?.tracks ?? []).map((t) => ({ ...t, art_missing: Boolean(t.art_missing) }))
-			: (similarQuery.data?.tracks ?? []).map((t) => ({ ...t, art_missing: Boolean(t.art_missing) }))
+			? (alchemyQuery.data?.tracks ?? []).map((t) => ({
+					...t,
+					art_missing: Boolean(t.art_missing)
+				}))
+			: (similarQuery.data?.tracks ?? []).map((t) => ({
+					...t,
+					art_missing: Boolean(t.art_missing)
+				}))
 	);
 	const alchemyTopTags = $derived(useAlchemy ? (alchemyQuery.data?.top_tags ?? []) : []);
 	const off = $derived(soundOff(useAlchemy ? alchemyQuery.error : similarQuery.error));

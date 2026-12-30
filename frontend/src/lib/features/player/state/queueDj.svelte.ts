@@ -897,8 +897,7 @@ export function createQueueDj(deps: QueueDjDeps) {
 				mode: pickMode,
 				current_track_id: seed.id,
 				anchor_track_id: pickMode === 'freeze' ? (freezeAnchorTrackId ?? seed.id) : null,
-				next_track_id:
-					pickMode === 'bridge' && nextItem ? (localTrackId(nextItem) ?? null) : null,
+				next_track_id: pickMode === 'bridge' && nextItem ? (localTrackId(nextItem) ?? null) : null,
 				exclude_track_ids: excludes.slice(0, MAX_EXCLUDES),
 				include_previews: pickMode === 'scout' ? scoutPreviewsChoice.value : null,
 				min_rating: minRating ?? null,

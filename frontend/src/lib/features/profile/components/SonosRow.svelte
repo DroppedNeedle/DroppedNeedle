@@ -62,6 +62,12 @@
 				? ({ label: 'Linked', tone: 'success' } as const)
 				: ({ label: 'Not linked', tone: 'neutral' } as const)
 	);
+
+	const detail = $derived(
+		`Play your library in your Sonos rooms from the player. The music keeps playing when you close the page.${
+			linked ? '' : ' Opens Sonos to approve it.'
+		}`
+	);
 </script>
 
 {#if shown}
@@ -77,10 +83,7 @@
 				Sonos Cloud playback is turned off by an admin. You can disconnect your saved login.
 			</p>
 		{:else}
-			<p class="text-sm text-muted">
-				Play your library in your Sonos rooms from the player. The music keeps playing when you
-				close the page.{#if !linked}{' '}Opens Sonos to approve it.{/if}
-			</p>
+			<p class="text-sm text-muted">{detail}</p>
 		{/if}
 		<div class="flex flex-wrap items-center gap-2">
 			{#if !linked}

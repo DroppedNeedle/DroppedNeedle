@@ -22,8 +22,7 @@
 		listening_clock: () => import('./ListeningClockWidget.svelte'),
 		discover_preview_card: () =>
 			import('$lib/features/discover/components/DiscoverTeaserBand.svelte'),
-		weekly_exploration: () =>
-			import('$lib/features/discover/components/WeeklyExploration.svelte'),
+		weekly_exploration: () => import('$lib/features/discover/components/WeeklyExploration.svelte'),
 		new_from_your_artists: () =>
 			import('$lib/features/discover/components/NewFromYourArtists.svelte'),
 		genre_list: () => import('$lib/features/genre/components/GenreGrid.svelte')
@@ -209,7 +208,11 @@
 	{/if}
 {:else if content?.shape === 'shelf' && widget === 'genre_list'}
 	{#if LazyWidget}
-		<LazyWidget title={content.shelf.title} genres={genreRows(content.shelf)} board={{ look, rows }} />
+		<LazyWidget
+			title={content.shelf.title}
+			genres={genreRows(content.shelf)}
+			board={{ look, rows }}
+		/>
 	{:else if loadFailed}
 		{@render lazyError()}
 	{:else}

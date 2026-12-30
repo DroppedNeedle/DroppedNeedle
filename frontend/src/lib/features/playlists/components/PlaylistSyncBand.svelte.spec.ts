@@ -259,10 +259,12 @@ describe('the sync band', () => {
 
 			await page.getByRole('checkbox', { name: 'Keep in sync' }).click();
 
-			await expect.poll(() => toast.mock.calls.at(-1)?.[0]).toEqual({
-				message,
-				type: 'error'
-			});
+			await expect
+				.poll(() => toast.mock.calls.at(-1)?.[0])
+				.toEqual({
+					message,
+					type: 'error'
+				});
 		}
 	);
 });

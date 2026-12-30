@@ -671,7 +671,15 @@ export function renderSoundMap(input: MapDrawInput): void {
 				const nextPlateY =
 					nextPt.y < nextOffset + 12 ? nextPt.y + nextOffset : nextPt.y - nextOffset;
 				const nextFont = `700 9px ${monoFont}`;
-				const nextGeom = measureLabelPlate(ctx, 'NEXT', nextPt.x, nextPlateY, 'center', vp, nextFont);
+				const nextGeom = measureLabelPlate(
+					ctx,
+					'NEXT',
+					nextPt.x,
+					nextPlateY,
+					'center',
+					vp,
+					nextFont
+				);
 				if (tryReserveLabelBox(placedLabelBoxes, nextGeom.box, 4)) {
 					priorityPlates.push({
 						text: 'NEXT',

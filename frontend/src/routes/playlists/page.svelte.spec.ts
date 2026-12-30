@@ -704,7 +704,9 @@ describe('the Playlists page', () => {
 		await expect.element(yours.getByText('LB Mix')).toBeVisible();
 		await expect.element(yours.getByText('Sync stopped', { exact: true })).toBeVisible();
 		await expect
-			.element(yours.getByText(": ListenBrainz isn't connected. Connect it in Profile > Scrobbling."))
+			.element(
+				yours.getByText(": ListenBrainz isn't connected. Connect it in Profile > Scrobbling.")
+			)
 			.toBeInTheDocument();
 	});
 });

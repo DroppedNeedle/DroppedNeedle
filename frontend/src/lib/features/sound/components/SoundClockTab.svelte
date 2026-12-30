@@ -6,15 +6,7 @@
 	Save as playlist + standard track context menus, and one-time automatic IANA timezone sync.
 -->
 <script lang="ts">
-	import {
-		ChevronDown,
-		ChevronUp,
-		Clock,
-		Compass,
-		ListPlus,
-		Play,
-		Radio
-	} from 'lucide-svelte';
+	import { ChevronDown, ChevronUp, Clock, Compass, ListPlus, Play, Radio } from 'lucide-svelte';
 	import { untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { readonlySet } from '$lib/utils/collections';
@@ -373,8 +365,8 @@
 							<p class="mt-1 text-sm text-muted">
 								Your listening sounds consistent from morning through late night across
 								{clock.status.analysed_plays.toLocaleString()} analysed plays, so we leave time-of-day
-								splits off instead of forcing artificial mixes. You can still use Play for Right Now
-								above anytime.
+								splits off instead of forcing artificial mixes. You can still use Play for Right Now above
+								anytime.
 							</p>
 						</Card>
 
@@ -585,7 +577,8 @@
 										{era.label}
 									</span>
 									<span class="font-mono text-xs tabular-nums text-muted">
-										{era.play_count.toLocaleString()} {era.play_count === 1 ? 'play' : 'plays'}
+										{era.play_count.toLocaleString()}
+										{era.play_count === 1 ? 'play' : 'plays'}
 									</span>
 								</div>
 								{#if era.top_tags.length > 0}
@@ -640,11 +633,7 @@
 			{@const summary = slotSummaryFor(clock.slots, slot)}
 			{@const isCurrent = clock.current_slot === slot}
 			{@const isLinked = hoveredWheelSlot === slot}
-			<div
-				class="dn-clock-slot"
-				class:dn-clock-slot--linked={isLinked}
-				use:trackSlotHover={slot}
-			>
+			<div class="dn-clock-slot" class:dn-clock-slot--linked={isLinked} use:trackSlotHover={slot}>
 				<Card
 					variant="bordered"
 					padding="sm"

@@ -609,9 +609,7 @@ describe('album detail page track removal', () => {
 		await renderPage();
 		await openRemoveFileDialog();
 		await page.getByRole('dialog').getByRole('button', { name: 'Remove', exact: true }).click();
-		await expect
-			.element(page.getByRole('heading', { name: 'Remove for everyone?' }))
-			.toBeVisible();
+		await expect.element(page.getByRole('heading', { name: 'Remove for everyone?' })).toBeVisible();
 		await expect
 			.element(page.getByRole('alert'))
 			.toHaveTextContent(

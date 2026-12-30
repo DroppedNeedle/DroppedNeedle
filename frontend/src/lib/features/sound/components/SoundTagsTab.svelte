@@ -152,7 +152,8 @@
 
 	const smartPlaylistHref = $derived.by(() => {
 		const parts: string[] = [];
-		if (selectedTags.length > 0) parts.push(`sound_tag=${encodeURIComponent(selectedTags.join(','))}`);
+		if (selectedTags.length > 0)
+			parts.push(`sound_tag=${encodeURIComponent(selectedTags.join(','))}`);
 		if (view === 'server') parts.push('view=server');
 		return withBasePath(parts.length > 0 ? `/playlists?${parts.join('&')}` : '/playlists');
 	});
@@ -174,7 +175,9 @@
 					: []}
 			{@const tagsByGroup = CRATE_GROUPS.map((group) => ({
 				...group,
-				items: summary.tags.filter((item): item is SoundTagSummary => TAG_CATEGORY[item.tag] === group.key),
+				items: summary.tags.filter(
+					(item): item is SoundTagSummary => TAG_CATEGORY[item.tag] === group.key
+				),
 				selectedCount: selectedTags.filter((tag) => TAG_CATEGORY[tag] === group.key).length
 			}))}
 

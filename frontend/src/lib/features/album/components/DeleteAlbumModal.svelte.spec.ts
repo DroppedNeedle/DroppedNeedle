@@ -196,9 +196,7 @@ describe('DeleteAlbumModal', () => {
 
 		await remove();
 
-		await expect
-			.element(page.getByRole('heading', { name: 'Remove for everyone?' }))
-			.toBeVisible();
+		await expect.element(page.getByRole('heading', { name: 'Remove for everyone?' })).toBeVisible();
 		await expect
 			.element(page.getByRole('alert'))
 			.toHaveTextContent(

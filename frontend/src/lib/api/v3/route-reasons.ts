@@ -50,6 +50,11 @@ export const ROUTE_REASONS: readonly { method: string; path: string; reason: str
 	},
 	{
 		method: 'GET',
+		path: '/api/v3/sonos/oauth/callback',
+		reason: 'Sonos sends the browser back here'
+	},
+	{
+		method: 'GET',
 		path: '/api/v3/stream/{source}/{*key}',
 		reason: 'audio URL built by hand: a Plex key keeps its slashes'
 	},

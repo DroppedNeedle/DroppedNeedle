@@ -169,8 +169,7 @@ export function readPlayerSnapshot(): DnPlayerState {
 	const rawState = playerStore.playbackState;
 	const state: DnPlayerState['state'] = rawState === 'buffering' ? 'loading' : rawState;
 	const loudness = playbackTelemetry.currentLoudness;
-	const drScore =
-		loudness?.dr_score != null ? Math.round(loudness.dr_score * 10) / 10 : null;
+	const drScore = loudness?.dr_score != null ? Math.round(loudness.dr_score * 10) / 10 : null;
 	const lufs =
 		loudness?.track_gain_db != null ? Math.round((-18 - loudness.track_gain_db) * 10) / 10 : null;
 	const djValue = queueDjModeChoice.value;
@@ -267,7 +266,10 @@ export function getCardReadQueryOptions(
 				queryFn: ({ signal }) =>
 					api.v3.GET(
 						v3('/api/v3/sound/tags', {
-							query: { view, ...(selectedList.length > 0 ? { selected: selectedList.join(',') } : {}) }
+							query: {
+								view,
+								...(selectedList.length > 0 ? { selected: selectedList.join(',') } : {})
+							}
 						}),
 						{ signal }
 					)

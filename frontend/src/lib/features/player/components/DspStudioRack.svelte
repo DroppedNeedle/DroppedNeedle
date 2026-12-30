@@ -404,7 +404,9 @@
 
 	<!-- Harman Warmth / Air Tilt & Auto-Headroom -->
 	<div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
-		<div class="flex flex-col justify-between rounded-field border border-line bg-base-300 px-2.5 py-2">
+		<div
+			class="flex flex-col justify-between rounded-field border border-line bg-base-300 px-2.5 py-2"
+		>
 			<div>
 				<div class="flex items-baseline justify-between gap-2 font-mono text-[0.6875rem]">
 					<label for="dsp-warmth" class="text-muted uppercase">Warmth</label>
@@ -428,7 +430,9 @@
 			/>
 		</div>
 
-		<div class="flex flex-col justify-between rounded-field border border-line bg-base-300 px-2.5 py-2">
+		<div
+			class="flex flex-col justify-between rounded-field border border-line bg-base-300 px-2.5 py-2"
+		>
 			<div>
 				<div class="flex items-baseline justify-between gap-2 font-mono text-[0.6875rem]">
 					<label for="dsp-air" class="text-muted uppercase">Air</label>

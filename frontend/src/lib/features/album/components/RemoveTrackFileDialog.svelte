@@ -27,8 +27,8 @@
 >
 	<p class="text-muted">
 		{#if forEveryone}
-			Remove <span class="font-semibold text-base-content">{trackTitle}</span> from the server for
-			everyone? Its file goes to the recycle bin. Put it back from the album page.
+			Remove <span class="font-semibold text-base-content">{trackTitle}</span> from the server for everyone?
+			Its file goes to the recycle bin. Put it back from the album page.
 		{:else}
 			Remove <span class="font-semibold text-base-content">{trackTitle}</span> from your library? Its
 			file goes to the recycle bin. Put it back from the album page.

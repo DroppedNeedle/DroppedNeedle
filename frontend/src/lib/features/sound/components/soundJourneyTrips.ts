@@ -227,7 +227,11 @@ export function pickSuggestedTripSeeds(
 				}
 				if (shuffleSeed > 0) {
 					// Deterministic jitter so repeated Shuffle clicks surface genuinely different trips.
-					const hash = Math.imul((a + 1) * 73856093 ^ (b + 1) * 19349663 ^ shuffleSeed * 83492791, 2654435761) >>> 0;
+					const hash =
+						Math.imul(
+							((a + 1) * 73856093) ^ ((b + 1) * 19349663) ^ (shuffleSeed * 83492791),
+							2654435761
+						) >>> 0;
 					score *= 0.65 + (hash % 1000) / 1400;
 				}
 				if (score > bestScore) {
@@ -355,7 +359,8 @@ export function toggleLockedHop(
 		viaTrackId: string | null;
 	}
 ): LockedJourneyHop[] {
-	const maxInteriorIndex = Math.min(params.stepsCount, params.journeyLength ?? params.stepsCount) - 2;
+	const maxInteriorIndex =
+		Math.min(params.stepsCount, params.journeyLength ?? params.stepsCount) - 2;
 	if (
 		params.index < 1 ||
 		params.index > maxInteriorIndex ||

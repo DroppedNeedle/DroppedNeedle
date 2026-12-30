@@ -94,9 +94,7 @@
 				<Clock class="size-3.5 text-secondary" aria-hidden="true" />
 				Listening clock
 			</span>
-			<Button variant="caps-link" size="xs" icon={ArrowUpRight} href={soundHref}>
-				Open Sound
-			</Button>
+			<Button variant="caps-link" size="xs" icon={ArrowUpRight} href={soundHref}>Open Sound</Button>
 		</div>
 
 		{#if !soundEnabled}
@@ -156,9 +154,7 @@
 		{:else if clockQuery.isError}
 			<div class="flex flex-wrap items-center justify-between gap-2" role="alert">
 				<p class="text-sm text-muted">Couldn't load your listening clock.</p>
-				<Button variant="outline" size="xs" onclick={() => void clockQuery.refetch()}>
-					Retry
-				</Button>
+				<Button variant="outline" size="xs" onclick={() => void clockQuery.refetch()}>Retry</Button>
 			</div>
 		{:else}
 			<p class="text-sm text-muted">

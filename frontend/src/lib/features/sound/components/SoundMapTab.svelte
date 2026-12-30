@@ -978,11 +978,7 @@
 							>
 								Play
 							</Button>
-							<Button
-								variant="outline"
-								size="xs"
-								onclick={() => (mobileSheetOpen = true)}
-							>
+							<Button variant="outline" size="xs" onclick={() => (mobileSheetOpen = true)}>
 								Inspect
 							</Button>
 						</div>

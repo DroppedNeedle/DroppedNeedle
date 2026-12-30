@@ -252,9 +252,7 @@
 			? null
 			: (hydratedTo ?? {
 					id: toTrackId,
-					title: journeyMutation.isPending
-						? 'Loading destination...'
-						: 'Linked destination track',
+					title: journeyMutation.isPending ? 'Loading destination...' : 'Linked destination track',
 					artist_name: '',
 					album_id: '',
 					art_missing: true
@@ -539,7 +537,10 @@
 				view
 			});
 			if (!res.step) {
-				toastStore.show({ message: 'No other bridge track fits between these neighbours', type: 'info' });
+				toastStore.show({
+					message: 'No other bridge track fits between these neighbours',
+					type: 'info'
+				});
 				return;
 			}
 			journey = applyRerolledStep(
@@ -551,9 +552,7 @@
 			);
 			// Keep pinned lock or Via metadata in sync without triggering a full rebuild.
 			const nextLocked = lockedHops.some((h) => h.index === index)
-				? lockedHops.map((h) =>
-						h.index === index ? { index, track_id: res.step!.track_id } : h
-					)
+				? lockedHops.map((h) => (h.index === index ? { index, track_id: res.step!.track_id } : h))
 				: lockedHops;
 			const swappedVia = pickedVia?.id === current.track_id;
 			const nextVia: PickedTrack | null = swappedVia
@@ -730,12 +729,7 @@
 
 			<div class="flex flex-wrap items-center gap-2">
 				{#if !showViaPicker && !pickedVia}
-					<Button
-						variant="outline"
-						size="xs"
-						icon={Plus}
-						onclick={() => (showViaPicker = true)}
-					>
+					<Button variant="outline" size="xs" icon={Plus} onclick={() => (showViaPicker = true)}>
 						Add midpoint (Via)
 					</Button>
 				{/if}
@@ -859,7 +853,11 @@
 												size="xs"
 												onclick={() => {
 													lockedHops = [];
-													onparamschange({ from: fromTrackId, to: toTrackId, steps: nextStepCount });
+													onparamschange({
+														from: fromTrackId,
+														to: toTrackId,
+														steps: nextStepCount
+													});
 												}}
 											>
 												Try {nextStepCount} steps
@@ -889,7 +887,9 @@
 										{#if isCurrentHop && playerStore.isPlaying}
 											<NowPlayingIndicator size="sm" color="bg-secondary" />
 										{:else}
-											<span class="dn-journey-step__index">{String(index + 1).padStart(2, '0')}</span>
+											<span class="dn-journey-step__index">
+												{String(index + 1).padStart(2, '0')}
+											</span>
 											<Play class="dn-journey-step__play size-3" aria-hidden="true" />
 										{/if}
 									</span>

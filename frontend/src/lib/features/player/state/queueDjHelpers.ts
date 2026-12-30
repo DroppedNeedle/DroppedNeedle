@@ -2,11 +2,7 @@ import { getApiUrl } from '$lib/api/api-utils';
 import type { components } from '$lib/api/v3/openapi';
 import { libraryCoverPath } from '$lib/features/library/queries/LocalV3Adapters';
 import { followsOnAlbum } from '$lib/features/player/playback/albumOrder';
-import type {
-	PlaybackState,
-	QueueDjMode,
-	QueueItem
-} from '$lib/features/player/playback/types';
+import type { PlaybackState, QueueDjMode, QueueItem } from '$lib/features/player/playback/types';
 import { getCoverUrl } from '$lib/utils/errorHandling';
 
 export type DjPick = components['schemas']['DjPick'];
@@ -24,9 +20,7 @@ export interface BridgeBoundary {
 }
 
 export type BridgeScanResult =
-	| { kind: 'boundary'; boundary: BridgeBoundary }
-	| { kind: 'staged' }
-	| { kind: 'none' };
+	{ kind: 'boundary'; boundary: BridgeBoundary } | { kind: 'staged' } | { kind: 'none' };
 
 /** Play order as queue indices (matching `shuffleOrder` when shuffle is active). */
 export function playOrder(

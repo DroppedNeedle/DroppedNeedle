@@ -43,9 +43,7 @@
 		count={lassoIds.length}
 		statusText="{lassoIds.length.toLocaleString()} {lassoIds.length === 1
 			? 'album'
-			: 'albums'} · {lassoTrackCount.toLocaleString()} {lassoTrackCount === 1
-			? 'track'
-			: 'tracks'}"
+			: 'albums'} · {lassoTrackCount.toLocaleString()} {lassoTrackCount === 1 ? 'track' : 'tracks'}"
 		label="Lassoed albums"
 		{onclear}
 	>

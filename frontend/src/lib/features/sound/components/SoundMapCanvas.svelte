@@ -663,7 +663,11 @@
 		if (idx !== -1) activePointers.splice(idx, 1);
 	}
 
-	function hitExplodedTrack(px: number, py: number, maxRadius: number): SoundMapAlbumTrackPoint | null {
+	function hitExplodedTrack(
+		px: number,
+		py: number,
+		maxRadius: number
+	): SoundMapAlbumTrackPoint | null {
 		if (!explodedAlbumId || explodedTracks.length === 0) return null;
 		const expIdx = albumIndexById.get(explodedAlbumId);
 		if (expIdx === undefined) return null;
@@ -808,10 +812,7 @@
 				const selectedIds: string[] = [];
 				let totalTracks = 0;
 				for (let i = 0; i < map.album_ids.length; i++) {
-					if (
-						hasSpotlight &&
-						!matchesMapSpotlight(map, i, requiredTagMask, spotlightArtistGroup)
-					) {
+					if (hasSpotlight && !matchesMapSpotlight(map, i, requiredTagMask, spotlightArtistGroup)) {
 						continue;
 					}
 					const dot = albumScreenPos(map, i, viewport);

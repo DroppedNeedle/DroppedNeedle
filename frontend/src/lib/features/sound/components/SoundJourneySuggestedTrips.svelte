@@ -45,9 +45,7 @@
 			One-click crossings from your library
 		</p>
 		{#if onshuffle}
-			<Button variant="ghost" size="xs" icon={RefreshCw} onclick={onshuffle}>
-				Shuffle trips
-			</Button>
+			<Button variant="ghost" size="xs" icon={RefreshCw} onclick={onshuffle}>Shuffle trips</Button>
 		{/if}
 	</div>
 

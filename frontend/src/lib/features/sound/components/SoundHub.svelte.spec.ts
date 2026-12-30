@@ -419,10 +419,15 @@ describe('SoundHub', () => {
 		await expect.element(page.getByText('Start track (A)')).toBeVisible();
 		const suggestedRegion = page.getByRole('region', { name: 'Suggested sonic journeys' });
 		await expect.element(suggestedRegion).toBeVisible();
-		await expect.element(suggestedRegion.getByRole('button', { name: 'Shuffle trips' })).toBeVisible();
+		await expect
+			.element(suggestedRegion.getByRole('button', { name: 'Shuffle trips' }))
+			.toBeVisible();
 
 		// Launch a suggested trip and verify sparkline ARIA group + roving tabindex keyboard navigation.
-		await suggestedRegion.getByRole('button', { name: /Album al-/i }).first().click();
+		await suggestedRegion
+			.getByRole('button', { name: /Album al-/i })
+			.first()
+			.click();
 		const sparkGroup = page.getByRole('group', { name: 'Jump to journey transition' });
 		await expect.element(sparkGroup).toBeVisible();
 		const hop1 = sparkGroup.getByRole('button', { name: /Jump to hop 1/i });

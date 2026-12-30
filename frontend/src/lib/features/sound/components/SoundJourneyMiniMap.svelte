@@ -16,14 +16,7 @@
 		onselectstep: (index: number) => void;
 	}
 
-	let {
-		map,
-		steps,
-		hoveredStepIndex,
-		lockedIndices,
-		onhoverstep,
-		onselectstep
-	}: Props = $props();
+	let { map, steps, hoveredStepIndex, lockedIndices, onhoverstep, onselectstep }: Props = $props();
 
 	const W = 260;
 	const H = 260;
@@ -90,7 +83,12 @@
 		<span class="dn-jmini__count">{plottedStops.length} mapped</span>
 	</div>
 	{#if plottedStops.length > 0}
-		<svg viewBox="0 0 {W} {H}" class="dn-jmini__svg" role="img" aria-label="Journey path across Sound Map">
+		<svg
+			viewBox="0 0 {W} {H}"
+			class="dn-jmini__svg"
+			role="img"
+			aria-label="Journey path across Sound Map"
+		>
 			{#each bgDots as dot (dot.key)}
 				<circle cx={dot.x} cy={dot.y} r="1.4" class="dn-jmini__bgdot" />
 			{/each}
@@ -125,7 +123,13 @@
 					}}
 				>
 					<circle cx={stop.x} cy={stop.y} r={isHovered ? 10 : 8} class="dn-jmini__node" />
-					<text x={stop.x} y={stop.y} text-anchor="middle" dominant-baseline="central" class="dn-jmini__num">
+					<text
+						x={stop.x}
+						y={stop.y}
+						text-anchor="middle"
+						dominant-baseline="central"
+						class="dn-jmini__num"
+					>
 						{String(stop.index + 1).padStart(2, '0')}
 					</text>
 				</g>

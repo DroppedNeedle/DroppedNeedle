@@ -230,7 +230,9 @@ describe('following the saved queue', () => {
 		// nearest preceding local track instead of dropping the save.
 		player.playbackState = 'playing';
 		flushSync();
-		queueChanged(session([song('s1'), song('scout-1', 'preview'), song('s2')], 1, { progress: 15 }));
+		queueChanged(
+			session([song('s1'), song('scout-1', 'preview'), song('s2')], 1, { progress: 15 })
+		);
 		player.playbackState = 'paused';
 		await vi.waitFor(() => expect(puts()).toHaveLength(3));
 		expect(puts()[2].body).toEqual({

@@ -1,9 +1,6 @@
 import { getApiUrl } from '$lib/api/api-utils';
 import { preferredAlbumCoverPath } from '$lib/api/covers';
-import type {
-	SoundMapAlbumTrackPoint,
-	SoundMapResponse
-} from '../queries/soundQueries.svelte';
+import type { SoundMapAlbumTrackPoint, SoundMapResponse } from '../queries/soundQueries.svelte';
 import type { MapPalette, MapViewport } from './soundMapDraw';
 
 export type MapLens = 'terrain' | 'footprint' | 'dr' | 'era';
@@ -367,7 +364,9 @@ export function eraDecadeBucket(year: number | undefined | null): number | null 
 }
 
 /** Semantic Mastering DR bucket for the DR lens. */
-export function drLensBucket(dr: number | undefined | null): 'dynamic' | 'balanced' | 'loud' | 'unknown' {
+export function drLensBucket(
+	dr: number | undefined | null
+): 'dynamic' | 'balanced' | 'loud' | 'unknown' {
 	if (dr == null || !Number.isFinite(dr)) return 'unknown';
 	if (dr >= 10) return 'dynamic';
 	if (dr >= 7) return 'balanced';

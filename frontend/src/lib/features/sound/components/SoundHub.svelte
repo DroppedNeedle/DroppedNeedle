@@ -121,7 +121,10 @@
 	function tabHref(tab: SoundHubTab): string {
 		const parts: string[] = [];
 		if (tab !== 'map') parts.push(`tab=${encodeURIComponent(tab)}`);
-		if (showParam === 'server' && (tab === 'map' || tab === 'journey' || tab === 'tags' || tab === 'bench')) {
+		if (
+			showParam === 'server' &&
+			(tab === 'map' || tab === 'journey' || tab === 'tags' || tab === 'bench')
+		) {
 			parts.push('show=server');
 		}
 		return withBasePath(parts.length > 0 ? `/sound?${parts.join('&')}` : '/sound');
@@ -426,10 +429,7 @@
 									ontagschange={(next) =>
 										updateUrl({ tag: next.length > 0 ? next.join(',') : null })}
 									onlocateonmap={(tags) =>
-										updateUrl(
-											{ tab: null, tag: tags.length > 0 ? tags.join(',') : null },
-											true
-										)}
+										updateUrl({ tab: null, tag: tags.length > 0 ? tags.join(',') : null }, true)}
 								/>
 							{:else}
 								<div class="skeleton h-72 w-full rounded-box" aria-busy="true"></div>

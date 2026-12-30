@@ -597,7 +597,9 @@
 				<StatusChip tone="action" size="md" icon={Check}>In your library</StatusChip>
 			{:else}
 				<StatusChip tone="warning" size="md" icon={Check}>
-					In your library<span aria-hidden="true">&nbsp;·&nbsp;</span>{editionCounts.kept}/{editionCounts.total}
+					In your library<span aria-hidden="true">
+						&nbsp;·&nbsp;
+					</span>{editionCounts.kept}/{editionCounts.total}
 				</StatusChip>
 			{/if}
 			<AlbumDownloadButton

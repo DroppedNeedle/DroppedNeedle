@@ -550,7 +550,9 @@
 					<span class="text-muted" aria-hidden="true">•</span>
 					<span>{loadedAlbum.year ?? 'Year unknown'}</span>
 					<span class="text-muted" aria-hidden="true">•</span>
-					<span>{trackCountLabel(loadedAlbum.track_count, null, loadedAlbum.mine_track_count)}</span>
+					<span>
+						{trackCountLabel(loadedAlbum.track_count, null, loadedAlbum.mine_track_count)}
+					</span>
 					{#if loadedAlbum.total_duration_seconds}
 						<span class="text-muted" aria-hidden="true">•</span>
 						<span>{formatTotalDurationSec(loadedAlbum.total_duration_seconds)}</span>
