@@ -18,14 +18,50 @@
 	const NOT_SET_UP: Chip = { label: 'Not set up', tone: 'neutral' };
 	const OFF: Chip = { label: 'Off', tone: 'neutral' };
 	const LAN: Chip = { label: 'LAN', tone: 'success' };
+	const CLOUD: Chip = { label: 'Cloud', tone: 'success' };
+	const LAN_CLOUD: Chip = { label: 'LAN + Cloud', tone: 'success' };
+	const INCOMPLETE: Chip = { label: 'Incomplete', tone: 'warning' };
 	const NOT_LOADED: Chip = { label: 'Not loaded', tone: 'error' };
 
+	const cloudReady = $derived.by(() => {
+		const data = sonos.data;
+		return Boolean(
+			data?.cloud_enabled &&
+			data.client_id.trim() &&
+			data.client_secret.trim() &&
+			data.speaker_address.trim()
+		);
+	});
+
 	const sonosChip = $derived.by((): Chip | null => {
-		if (!sonos.data) return sonos.isError ? NOT_LOADED : null;
-		if (sonos.data.local_enabled) return LAN;
+		const data = sonos.data;
+		if (!data) return sonos.isError ? NOT_LOADED : null;
+		if (data.local_enabled && cloudReady) return LAN_CLOUD;
+		if (data.local_enabled) return LAN;
+		if (cloudReady) return CLOUD;
+		if (data.cloud_enabled) return INCOMPLETE;
 		const hasOverrides =
-			sonos.data.local_seed_ips.length > 0 || sonos.data.local_server_url.trim().length > 0;
+			data.local_seed_ips.length > 0 ||
+			data.local_server_url.trim().length > 0 ||
+			data.client_id.trim().length > 0 ||
+			data.client_secret.trim().length > 0 ||
+			data.speaker_address.trim().length > 0;
 		return hasOverrides ? OFF : NOT_SET_UP;
+	});
+
+	const sonosSummary = $derived.by(() => {
+		const data = sonos.data;
+		if (!data) return 'Play to Sonos speakers on your network';
+		if (data.local_enabled && cloudReady) return 'Local network + Sonos Cloud';
+		if (data.local_enabled && data.cloud_enabled) {
+			return 'Local network speakers (Cloud setup incomplete)';
+		}
+		if (data.local_enabled) return 'Local network speakers';
+		if (cloudReady) return 'Sonos Cloud';
+		if (data.cloud_enabled) {
+			return 'Sonos Cloud needs a client key, client secret, and speaker address';
+		}
+		return 'Play to Sonos speakers on your network';
 	});
 </script>
 
@@ -38,14 +74,14 @@
 				<SettingsValue
 					loading={!sonos.data && !sonos.isError}
 					failed={!sonos.data && sonos.isError}
-					text={sonos.data?.local_enabled
-						? 'Local network speakers'
-						: 'Play to Sonos speakers on your network'}
+					text={sonosSummary}
 					quiet={sonos.data?.local_enabled
 						? sonos.data.local_admin_only
 							? 'admins and curators only'
 							: 'everyone on this server'
-						: undefined}
+						: cloudReady
+							? 'listeners link their Sonos account in Profile'
+							: undefined}
 				/>
 			{/snippet}
 			<SettingsSonos />

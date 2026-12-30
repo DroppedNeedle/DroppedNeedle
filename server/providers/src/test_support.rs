@@ -268,6 +268,8 @@ impl ProviderEndpoints {
             plex_tv: "http://127.0.0.1:9/plex".to_owned(),
             pwned_passwords: "http://127.0.0.1:9/range".to_owned(),
             soundiiz: "http://127.0.0.1:9/soundiiz".to_owned(),
+            sonos_control: "http://127.0.0.1:9/sonos-control".to_owned(),
+            sonos_login: "http://127.0.0.1:9/sonos-login".to_owned(),
         }
     }
 }

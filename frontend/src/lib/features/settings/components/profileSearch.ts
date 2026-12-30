@@ -9,6 +9,7 @@ import {
 	History,
 	Share2,
 	Smartphone,
+	Speaker,
 	Star,
 	Ticket,
 	CalendarDays,
@@ -179,6 +180,11 @@ const SEARCH: Record<ProfileBlockId, SearchBlock> = {
 		label: 'Spotify',
 		icon: SpotifyIcon,
 		words: 'playlists liked songs import sync account link'
+	},
+	'my-sonos': {
+		label: 'Sonos',
+		icon: Speaker,
+		words: 'sonos speakers rooms account link cloud'
 	},
 	'my-notifications': {
 		label: 'Notifications',

@@ -9,11 +9,15 @@
 use std::future::Future;
 use std::net::IpAddr;
 use std::pin::Pin;
+use std::sync::Weak;
 
 use droppedneedle_kernel::jobs::CancellationToken;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use tokio::sync::RwLock;
 use utoipa::ToSchema;
+
+use super::sonos_cloud::rollback::CloudRollbackSlot;
 
 /// Boxed future used across the `SpeakerTransport` trait boundary.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -265,6 +269,8 @@ pub struct TransportBinding {
     pub base_url: String,
     /// Coordinator/member IDs currently grouped together.
     pub member_ids: Vec<String>,
+    /// Sonos Cloud playback session id when this binding is a cloud session.
+    pub remote_session_id: Option<String>,
 }
 
 /// Immutable snapshot of a session passed into [`SpeakerTransport`] calls.
@@ -282,10 +288,18 @@ pub struct SessionHandle {
     pub max_bit_depth: u8,
     /// Current queued tracks.
     pub tracks: Vec<SpeakerTrack>,
+    /// Zero-based index of the current track in `tracks`.
+    pub current_index: usize,
+    /// Current playback position in milliseconds.
+    pub position_ms: u64,
     /// Monotonic queue version.
     pub queue_version: u64,
     /// Cancelled when the session is revoked or torn down.
     pub cancel: CancellationToken,
+    /// Shared registry for checking newer room owners during teardown (internal).
+    pub(crate) sessions: Weak<RwLock<super::SessionRegistry>>,
+    /// Shared rollback state for a pending Cloud start (internal).
+    pub(crate) cloud_rollback: CloudRollbackSlot,
 }
 
 impl std::fmt::Debug for SessionHandle {
@@ -297,6 +311,8 @@ impl std::fmt::Debug for SessionHandle {
             .field("base_url", &self.base_url)
             .field("max_bit_depth", &self.max_bit_depth)
             .field("tracks_len", &self.tracks.len())
+            .field("current_index", &self.current_index)
+            .field("position_ms", &self.position_ms)
             .field("queue_version", &self.queue_version)
             .finish()
     }
@@ -311,6 +327,9 @@ pub enum SpeakerError {
     /// Caller does not have permission to control speakers or this session.
     #[error("{0}")]
     Forbidden(String),
+    /// The caller's Sonos account is not linked or needs reconnecting.
+    #[error("{0}")]
+    NotLinked(String),
     /// Session or room does not exist.
     #[error("{0}")]
     NotFound(String),

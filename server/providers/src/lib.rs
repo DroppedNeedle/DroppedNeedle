@@ -65,6 +65,7 @@ pub mod preview;
 pub mod rates;
 pub mod singleflight;
 pub mod skiddle;
+pub mod sonos;
 pub mod soundiiz;
 pub mod spotify;
 #[cfg(any(test, feature = "test-support"))]
@@ -157,6 +158,10 @@ pub struct ProviderEndpoints {
     pub pwned_passwords: String,
     /// Soundiiz's playlist import endpoint.
     pub soundiiz: String,
+    /// Sonos Control API root.
+    pub sonos_control: String,
+    /// Sonos login service root: authorize page and token grants.
+    pub sonos_login: String,
 }
 
 /// The shared provider dependencies, built once at boot and shared by
@@ -226,6 +231,8 @@ pub struct Providers {
     pub hibp: hibp::HibpClient,
     /// Soundiiz import links for the share pages' "Save to" buttons.
     pub soundiiz: soundiiz::SoundiizClient,
+    /// Sonos Cloud Control API and login service.
+    pub sonos: sonos::SonosClient,
     /// The OIDC provider an admin configured: discovery, signing keys,
     /// the token endpoint and userinfo, on one bucket.
     pub oidc: oidc::OidcClient,
@@ -377,6 +384,12 @@ impl Providers {
             executor(&soundiiz::SPEC, soundiiz::SOURCE),
             &endpoints.soundiiz,
         );
+        let sonos = sonos::SonosClient::new(
+            executor(&sonos::SPEC, sonos::SOURCE),
+            executor(&sonos::LOGIN_SPEC, sonos::SOURCE),
+            &endpoints.sonos_control,
+            &endpoints.sonos_login,
+        );
         let oidc = oidc::OidcClient::new(
             executor(&oidc::SPEC, oidc::SOURCE),
             executor(&oidc::TOKEN_SPEC, oidc::SOURCE),
@@ -409,6 +422,7 @@ impl Providers {
             newznab,
             hibp,
             soundiiz,
+            sonos,
             oidc,
         }
     }

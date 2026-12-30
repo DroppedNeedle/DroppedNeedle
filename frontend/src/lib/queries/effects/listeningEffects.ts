@@ -21,11 +21,16 @@ export const LISTENING_EFFECTS = {
 	/** The caller's linked accounts. */
 	connectionsChanged: (userId: UserId): Sweep[] => [
 		{ key: ConnectionsQueryKeyFactory.list(userId) },
+		{ key: ConnectionsQueryKeyFactory.sonos(userId) },
 		{ key: SpotifyQueryKeyFactory.link(userId) },
 		{ key: ListenBrainzQueryKeyFactory.playlists(userId) },
 		{ key: ScrobblePreferencesQueryKeyFactory.status(userId) },
 		// a ListenBrainz link decides whether Weekly Exploration can show on Home
 		{ key: LayoutQueryKeyFactory.me(userId, 'home') }
+	],
+	/** Sonos settings changed: the caller's Sonos link status and active session. */
+	sonosSettingsChanged: (userId: UserId): Sweep[] => [
+		{ key: ConnectionsQueryKeyFactory.sonos(userId) }
 	],
 	/** The caller changed one of their admin-listed scrobble server links. */
 	myScrobbleServersChanged: (userId: UserId): Sweep[] => [

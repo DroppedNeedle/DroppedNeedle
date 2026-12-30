@@ -45,6 +45,6 @@ pub struct SonosEnd {
     pub session_id: String,
     /// Room id the session controlled.
     pub room_id: String,
-    /// Short fixed reason code (`stopped`, `released`, `taken_over`, `disabled`, `expired`, `external`).
+    /// Short fixed reason code (`stopped`, `released`, `taken_over`, `replaced`, `disabled`, `expired`, `external`, `disconnected`, `revoked`).
     pub reason: String,
 }

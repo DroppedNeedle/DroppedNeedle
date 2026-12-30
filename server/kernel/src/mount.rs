@@ -276,6 +276,13 @@ impl<S: Clone + Send + Sync + 'static> CompatRoutes<S> {
         self
     }
 
+    /// Merge another compat router's routes and templates into this one.
+    pub fn merge(mut self, other: CompatRoutes<S>) -> Self {
+        self.router = self.router.merge(other.router);
+        self.templates.extend(other.templates);
+        self
+    }
+
     /// The answer to a known path called with a method it does not serve.
     pub fn method_not_allowed_fallback<H, T>(mut self, handler: H) -> Self
     where

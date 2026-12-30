@@ -50169,6 +50169,37 @@
         ]
       }
     },
+    "/api/v3/sonos/link": {
+      "delete": {
+        "tags": [
+          "speakers"
+        ],
+        "summary": "Disconnect the caller's Sonos Cloud account and revoke active Cloud sessions.",
+        "operationId": "sonos_disconnect",
+        "responses": {
+          "204": {
+            "description": "Sonos account disconnected"
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/sonos/local/discover": {
       "post": {
         "tags": [
@@ -50192,6 +50223,110 @@
           {
             "session": [
               "admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/sonos/oauth/callback": {
+      "get": {
+        "tags": [
+          "speakers"
+        ],
+        "summary": "Sonos OAuth callback. Browser-bound via `SONOS_STATE_COOKIE`, outside the\nsession gate; every outcome redirects to the profile page with a fixed\nreason code only.",
+        "operationId": "sonos_oauth_callback",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "query",
+            "description": "Authorization code from Sonos.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "description": "Round-tripped state token.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "error",
+            "in": "query",
+            "description": "Provider-side error, when the user declined.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "307": {
+            "description": "Redirect to the profile page"
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
+    "/api/v3/sonos/oauth/start": {
+      "post": {
+        "tags": [
+          "speakers"
+        ],
+        "summary": "Start a browser-bound Sonos Cloud account link.",
+        "operationId": "sonos_oauth_start",
+        "responses": {
+          "200": {
+            "description": "Sonos authorize URL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SonosAuthUrlResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No public Speaker address is configured or the browser origin does not match",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Sonos Cloud is turned off or not configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many Sonos sign-ins are in progress",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
             ]
           }
         ]
@@ -102026,6 +102161,19 @@
           "dynamic_range"
         ]
       },
+      "SonosAuthUrlResponse": {
+        "type": "object",
+        "description": "Where to send the person to connect their Sonos account.",
+        "required": [
+          "auth_url"
+        ],
+        "properties": {
+          "auth_url": {
+            "type": "string",
+            "description": "Sonos authorize page to open."
+          }
+        }
+      },
       "SonosChanged": {
         "type": "object",
         "description": "`sonos_changed`: active speaker playback state changed for this user.",
@@ -102153,7 +102301,7 @@
         "properties": {
           "reason": {
             "type": "string",
-            "description": "Short fixed reason code (`stopped`, `released`, `taken_over`, `disabled`, `expired`, `external`)."
+            "description": "Short fixed reason code (`stopped`, `released`, `taken_over`, `replaced`, `disabled`, `expired`, `external`, `disconnected`, `revoked`)."
           },
           "room_id": {
             "type": "string",
@@ -102410,22 +102558,11 @@
         "required": [
           "local_enabled",
           "cloud_enabled",
+          "cloud_linked",
           "can_control_local"
         ],
         "properties": {
-          "can_control_local": {
-            "type": "boolean",
-            "description": "True when this caller is permitted to control local LAN speakers."
-          },
-          "cloud_enabled": {
-            "type": "boolean",
-            "description": "True when Sonos Cloud Control is configured and enabled."
-          },
-          "local_enabled": {
-            "type": "boolean",
-            "description": "True when local LAN Sonos playback is enabled."
-          },
-          "session": {
+          "active_session": {
             "oneOf": [
               {
                 "type": "null"
@@ -102435,6 +102572,22 @@
               }
             ],
             "description": "Active speaker session owned by this caller, if any."
+          },
+          "can_control_local": {
+            "type": "boolean",
+            "description": "True when this caller is permitted to control local LAN speakers."
+          },
+          "cloud_enabled": {
+            "type": "boolean",
+            "description": "True when Sonos Cloud Control is configured and enabled."
+          },
+          "cloud_linked": {
+            "type": "boolean",
+            "description": "True when this caller has linked their Sonos Cloud account."
+          },
+          "local_enabled": {
+            "type": "boolean",
+            "description": "True when local LAN Sonos playback is enabled."
           }
         }
       },

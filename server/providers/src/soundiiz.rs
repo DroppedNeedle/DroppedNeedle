@@ -229,14 +229,14 @@ impl SoundiizClient {
                     let mut map = kept.lock().unwrap_or_else(PoisonError::into_inner);
                     map.retain(|_, link| link.is_fresh(now_unix));
                     if entry.is_fresh(now_unix) {
-                        if !map.contains_key(&cache_key) && map.len() >= MAX_KEPT_LINKS {
-                            if let Some(evict) = map
+                        if !map.contains_key(&cache_key)
+                            && map.len() >= MAX_KEPT_LINKS
+                            && let Some(evict) = map
                                 .iter()
                                 .min_by_key(|(_, link)| link.expires_at)
                                 .map(|(oldest, _)| oldest.clone())
-                            {
-                                map.remove(&evict);
-                            }
+                        {
+                            map.remove(&evict);
                         }
                         map.insert(cache_key, entry);
                     }

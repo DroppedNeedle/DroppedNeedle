@@ -97,6 +97,9 @@ export const createDisconnectMutation = () =>
 			if (service === 'spotify') {
 				return api.v3.DELETE(v3('/api/v3/me/connections/spotify'));
 			}
+			if (service === 'sonos') {
+				return api.v3.DELETE(v3('/api/v3/sonos/link'));
+			}
 			// Anything else has no unlink route: fail loudly rather than
 			// calling a route that does not exist.
 			return Promise.reject(new Error(`Disconnect is not supported for ${service}`));
@@ -111,6 +114,17 @@ export const createConnectSpotifyMutation = () =>
 			const data = await api.v3.POST(v3('/api/v3/acquire/spotify/auth/url'));
 			const href = outsideLink(data.auth_url);
 			if (!href) throw new Error('Spotify sign-in address refused.');
+			window.location.href = href;
+		}
+	}));
+
+export const createConnectSonosMutation = () =>
+	createAppMutation(() => ({
+		effects: () => [],
+		mutationFn: async () => {
+			const data = await api.v3.POST(v3('/api/v3/sonos/oauth/start'));
+			const href = outsideLink(data.auth_url);
+			if (!href) throw new Error('Sonos sign-in address refused.');
 			window.location.href = href;
 		}
 	}));

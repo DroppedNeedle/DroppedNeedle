@@ -118,6 +118,7 @@ afterEach(async () => {
 	if (speakersStore.session) {
 		await speakersStore.releaseControl();
 	}
+	speakersStore.reset();
 	playerStore.stop();
 	queryClient.clear();
 });
@@ -128,8 +129,9 @@ describe('speakersStore and PlayerSpeakerControl', () => {
 			'GET /api/v3/sonos/status': {
 				local_enabled: false,
 				cloud_enabled: false,
+				cloud_linked: false,
 				can_control_local: false,
-				session: null
+				active_session: null
 			},
 			'GET /api/v3/sonos/rooms': ROOMS
 		});
@@ -148,8 +150,9 @@ describe('speakersStore and PlayerSpeakerControl', () => {
 			'GET /api/v3/sonos/status': {
 				local_enabled: true,
 				cloud_enabled: false,
+				cloud_linked: false,
 				can_control_local: true,
-				session: null
+				active_session: null
 			},
 			'GET /api/v3/sonos/rooms': ROOMS,
 			'GET /api/v3/library/tracks/{id}/loudness': {},
@@ -210,8 +213,9 @@ describe('speakersStore and PlayerSpeakerControl', () => {
 			'GET /api/v3/sonos/status': () => ({
 				local_enabled: true,
 				cloud_enabled: false,
+				cloud_linked: false,
 				can_control_local: true,
-				session: activeSession
+				active_session: activeSession
 			}),
 			'GET /api/v3/sonos/rooms': ROOMS,
 			'GET /api/v3/library/tracks/{id}/loudness': {},
@@ -311,8 +315,9 @@ describe('speakersStore and PlayerSpeakerControl', () => {
 			'GET /api/v3/sonos/status': {
 				local_enabled: true,
 				cloud_enabled: false,
+				cloud_linked: false,
 				can_control_local: true,
-				session: SESSION
+				active_session: SESSION
 			},
 			'GET /api/v3/library/tracks/{id}/loudness': {},
 			'POST /api/v3/sonos/sessions/{session_id}/stop': undefined as never
@@ -405,8 +410,9 @@ describe('speakersStore and PlayerSpeakerControl', () => {
 			'GET /api/v3/sonos/status': {
 				local_enabled: true,
 				cloud_enabled: false,
+				cloud_linked: false,
 				can_control_local: true,
-				session: null
+				active_session: null
 			},
 			'GET /api/v3/sonos/rooms': ROOMS,
 			'GET /api/v3/library/tracks/{id}/loudness': {},
@@ -438,14 +444,159 @@ describe('speakersStore and PlayerSpeakerControl', () => {
 		await speakersStore.releaseControl();
 	});
 
+	it('shows LAN rooms without the Cloud link prompt when Cloud is enabled but unlinked', async () => {
+		fakeApi({
+			'GET /api/v3/sonos/status': {
+				local_enabled: true,
+				cloud_enabled: true,
+				cloud_linked: false,
+				can_control_local: true,
+				active_session: null
+			},
+			'GET /api/v3/sonos/rooms': ROOMS
+		});
+		setIntegrationSpeakers(true);
+
+		await renderWithQuery(PlayerSpeakerControl, { variant: 'bar' });
+		await page.getByRole('button', { name: 'Play on speaker' }).click();
+		await expect.element(page.getByText('Living Room')).toBeInTheDocument();
+		await expect.element(page.getByText('Kitchen')).toBeInTheDocument();
+		await expect
+			.element(page.getByText('Connect your Sonos account to play in your rooms.'))
+			.not.toBeInTheDocument();
+	});
+
+	it('hides Group rooms when the active LAN room does not allow grouping', async () => {
+		const rooms: RouteData<'GET /api/v3/sonos/rooms'> = {
+			rooms: [
+				{ ...ROOMS.rooms[0], can_group: false },
+				{
+					...ROOMS.rooms[1],
+					members: [
+						...ROOMS.rooms[1].members,
+						{
+							id: 'RINCON_OFFICE',
+							name: 'Office',
+							generation: 'S2',
+							is_coordinator: false
+						}
+					]
+				}
+			],
+			address_warning: null
+		};
+		let activeSession: RouteData<'POST /api/v3/sonos/play'> | null = null;
+		const api = fakeApi({
+			'GET /api/v3/sonos/status': () => ({
+				local_enabled: true,
+				cloud_enabled: false,
+				cloud_linked: false,
+				can_control_local: true,
+				active_session: activeSession
+			}),
+			'GET /api/v3/sonos/rooms': rooms,
+			'GET /api/v3/library/tracks/{id}/loudness': {},
+			'POST /api/v3/sonos/play': () => {
+				activeSession = SESSION;
+				return SESSION;
+			},
+			'POST /api/v3/sonos/sessions/{session_id}/stop': () => {
+				activeSession = null;
+				return undefined as never;
+			}
+		});
+		setIntegrationSpeakers(true);
+		playerStore.playQueue(
+			[
+				{
+					trackSourceId: 'trk-1',
+					trackName: 'Roygbiv',
+					artistName: 'Boards of Canada',
+					trackNumber: 1,
+					albumId: 'alb-1',
+					albumName: 'Music Has the Right to Children',
+					coverUrl: null,
+					sourceType: 'local',
+					format: 'flac'
+				}
+			],
+			0
+		);
+
+		await renderWithQuery(PlayerSpeakerControl, { variant: 'sheet' });
+		await page.getByRole('button', { name: /Play on speaker/ }).click();
+		await page.getByRole('button', { name: /Living Room/ }).click();
+		await expect.poll(() => api.calls('POST /api/v3/sonos/play').length).toBe(1);
+		await page.getByRole('button', { name: /Sonos · Living Room/ }).click();
+		await expect.element(page.getByLabelText('Sonos room volume')).toBeVisible();
+		await expect
+			.element(page.getByRole('button', { name: /Let Living Room play on by itself/ }))
+			.toBeVisible();
+		await expect.element(page.getByText('Group rooms')).not.toBeInTheDocument();
+	});
+
+	it('prompts to link Sonos Cloud when enabled and unlinked with no LAN rooms, and badges Cloud rooms', async () => {
+		const cloudRoom: RouteData<'GET /api/v3/sonos/rooms'> = {
+			rooms: [
+				{
+					id: 'cloud:home:RINCON_TV:1',
+					transport: 'sonos_cloud',
+					name: 'TV',
+					coordinator_id: 'RINCON_TV:1',
+					members: [
+						{
+							id: 'RINCON_TV',
+							name: 'RINCON_TV',
+							generation: 'S2',
+							is_coordinator: true
+						}
+					],
+					playing: false,
+					can_group: false,
+					generation: 'S2',
+					max_bit_depth: 24
+				}
+			],
+			address_warning: null
+		};
+		let linked = false;
+		fakeApi({
+			'GET /api/v3/sonos/status': () => ({
+				local_enabled: false,
+				cloud_enabled: true,
+				cloud_linked: linked,
+				can_control_local: false,
+				active_session: null
+			}),
+			'GET /api/v3/sonos/rooms': () => (linked ? cloudRoom : { rooms: [], address_warning: null })
+		});
+		setIntegrationSpeakers(true);
+
+		await renderWithQuery(PlayerSpeakerControl, { variant: 'bar' });
+		await page.getByRole('button', { name: 'Play on speaker' }).click();
+		await expect
+			.element(page.getByText('Connect your Sonos account to play in your rooms.'))
+			.toBeInTheDocument();
+		const connect = page.getByRole('link', { name: 'Connect Sonos' });
+		await expect.element(connect).toHaveAttribute('href', '/profile#my-sonos');
+		await expect.element(connect).toBeInTheDocument();
+
+		linked = true;
+		await speakersStore.refreshStatus();
+		await speakersStore.refreshRooms();
+		await expect.element(page.getByText('TV')).toBeInTheDocument();
+		await expect.element(page.getByText('Cloud', { exact: true })).toBeInTheDocument();
+	});
+
 	it('SpeakerFeed shows Playing/Paused status, keeps status text separate from buttons, and resets dismiss for a new session', async () => {
 		let activeSession: RouteData<'POST /api/v3/sonos/play'> | null = SESSION;
 		fakeApi({
 			'GET /api/v3/sonos/status': () => ({
 				local_enabled: true,
 				cloud_enabled: false,
+				cloud_linked: false,
 				can_control_local: true,
-				session: activeSession
+				active_session: activeSession
 			}),
 			'GET /api/v3/sonos/rooms': ROOMS,
 			'POST /api/v3/sonos/sessions/{session_id}/stop': () => {

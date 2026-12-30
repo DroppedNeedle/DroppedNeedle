@@ -33,6 +33,7 @@ use crate::settings::LiveSettings;
 use crate::shared::address::ListenerConfig;
 use crate::speakers::SpeakerService;
 use crate::speakers::media_routes as speaker_media_routes;
+use crate::speakers::sonos_cloud::{CloudSonosTransport, cloud_queue as speaker_cloud_queue};
 use crate::speakers::sonos_local::{
     LocalSonosTransport, poller as speaker_poller,
     soap::{LanOnlyPort1400, SoapClient},
@@ -57,6 +58,7 @@ use droppedneedle_media::playback::PlaybackDeps;
 use droppedneedle_media::stream::local_files::LibraryFiles;
 use droppedneedle_media::stream::whole::WholeFiles;
 use droppedneedle_providers::Providers;
+use droppedneedle_providers::sonos::SonosClient;
 use droppedneedle_providers::soundiiz::SoundiizClient;
 
 /// Subsonic audio over the stream engine.
@@ -98,6 +100,8 @@ pub struct CompatDeps {
     pub sonos_settings: Live<SonosSettings>,
     /// Pre-configured Sonos UPnP SOAP client backed by `HttpClientFactory::lan_no_redirect()`.
     pub soap: SoapClient,
+    /// Sonos Cloud Control + login client (paced through the providers rate table).
+    pub sonos: SonosClient,
 }
 
 impl CompatDeps {
@@ -145,6 +149,7 @@ impl CompatDeps {
             clock: platform.clock.clone(),
             sonos_settings: platform.settings.live(),
             soap: SoapClient::from_factory(&platform.http, Arc::new(LanOnlyPort1400)),
+            sonos: providers.sonos.clone(),
         }
     }
 }
@@ -178,7 +183,7 @@ impl CompatSetup {
             Arc::clone(&deps.crypto),
             deps.settings.clone(),
         );
-        let ids = JellyfinIds::new(deps.db, Arc::clone(&deps.crypto), RESOLVE_WAIT);
+        let ids = JellyfinIds::new(deps.db.clone(), Arc::clone(&deps.crypto), RESOLVE_WAIT);
         let jellyfin = JellyfinState::new(
             passwords.clone(),
             JellyfinLibrary::new(deps.library.clone()),
@@ -207,8 +212,16 @@ impl CompatSetup {
             Vec::new(),
             true,
         );
+        let cloud_sonos = CloudSonosTransport::new(
+            deps.sonos,
+            deps.sonos_settings.clone(),
+            Arc::clone(&deps.crypto),
+            deps.db.clone(),
+            deps.clock.clone(),
+        );
         let speakers = SpeakerService::new(
             local_sonos,
+            cloud_sonos,
             deps.sonos_settings,
             deps.users,
             deps.library.clone(),
@@ -354,8 +367,9 @@ impl CompatSetup {
         // session-scoped rate limits and must stay case-sensitive (omitted
         // from `templates`) and outside `limits_layer` (which is keyed for
         // Subsonic/Jellyfin/share routes).
-        let (speaker_media, _speaker_templates) =
-            speaker_media_routes::routes(speakers.clone()).into_parts();
+        let (speaker_media, _speaker_templates) = speaker_media_routes::routes(speakers.clone())
+            .merge(speaker_cloud_queue::routes(speakers.clone()))
+            .into_parts();
         let router = Router::new()
             .merge(subsonic)
             .merge(jellyfin)

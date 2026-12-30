@@ -260,6 +260,7 @@ const profileBlocks = {
 	'my-jellyfin': 'accounts',
 	'my-plex': 'accounts',
 	'my-spotify': 'accounts',
+	'my-sonos': 'accounts',
 	'my-notifications': 'accounts',
 	'my-app-passwords': 'apps',
 	'connect-app': 'apps',

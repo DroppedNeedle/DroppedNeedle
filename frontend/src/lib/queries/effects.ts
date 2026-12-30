@@ -106,6 +106,7 @@ export const adminCssThemesChanged = fact('adminCssThemesChanged');
 export const siteAppearanceChanged = fact('siteAppearanceChanged');
 export const userCustomCssChanged = fact('userCustomCssChanged');
 export const connectionsChanged = fact('connectionsChanged');
+export const sonosSettingsChanged = fact('sonosSettingsChanged');
 export const myScrobbleServersChanged = fact('myScrobbleServersChanged');
 export const scrobbleServersChanged = fact('scrobbleServersChanged');
 export const sourcePlaylistsChanged = fact('sourcePlaylistsChanged');

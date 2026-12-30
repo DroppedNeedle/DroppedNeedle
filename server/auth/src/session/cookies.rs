@@ -45,6 +45,14 @@ pub const SPOTIFY_STATE_COOKIE: CookieName = CookieName {
     same_site: SameSite::Lax,
 };
 
+/// The cookie binding a pending Sonos account link to the browser that
+/// started it.
+pub const SONOS_STATE_COOKIE: CookieName = CookieName {
+    plain: "droppedneedle_sonos_state",
+    secure: "__Secure-droppedneedle_sonos_state",
+    same_site: SameSite::Lax,
+};
+
 /// The upgrade page's sign-in, set by a server started on v2 data. It is
 /// `SameSite=Strict`: only the upgrade page itself ever sends it.
 pub const UPGRADE_COOKIE: CookieName = CookieName {
@@ -506,6 +514,34 @@ mod tests {
             [
                 "__Secure-droppedneedle_spotify_state=h.n; HttpOnly; SameSite=Lax; Secure; Path=/music/api/v3/acquire/spotify/auth/callback; Max-Age=600"
             ]
+        );
+
+        let sonos_path = "/music/api/v3/sonos/oauth/callback";
+        let sonos_tls = SONOS_STATE_COOKIE.set("h.n", sonos_path, 600, SecureMark(true));
+        assert_eq!(
+            sonos_tls,
+            [
+                "__Secure-droppedneedle_sonos_state=h.n; HttpOnly; SameSite=Lax; Secure; Path=/music/api/v3/sonos/oauth/callback; Max-Age=600"
+            ]
+        );
+        let sonos_http = SONOS_STATE_COOKIE.set("h.n", sonos_path, 600, SecureMark(false));
+        assert_eq!(sonos_http.len(), 2, "{sonos_http:?}");
+        assert_eq!(
+            sonos_http[0],
+            "droppedneedle_sonos_state=h.n; HttpOnly; SameSite=Lax; Path=/music/api/v3/sonos/oauth/callback; Max-Age=600"
+        );
+        assert_eq!(
+            sonos_http[1],
+            "__Secure-droppedneedle_sonos_state=; HttpOnly; SameSite=Lax; Secure; Path=/music/api/v3/sonos/oauth/callback; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT"
+        );
+        let sonos_cleared = SONOS_STATE_COOKIE.clear(sonos_path);
+        assert_eq!(
+            sonos_cleared[0],
+            "droppedneedle_sonos_state=; HttpOnly; SameSite=Lax; Path=/music/api/v3/sonos/oauth/callback; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT"
+        );
+        assert_eq!(
+            sonos_cleared[1],
+            "__Secure-droppedneedle_sonos_state=; HttpOnly; SameSite=Lax; Secure; Path=/music/api/v3/sonos/oauth/callback; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT"
         );
 
         let lan = SPOTIFY_STATE_COOKIE.set("h.n", path, 600, SecureMark(false));

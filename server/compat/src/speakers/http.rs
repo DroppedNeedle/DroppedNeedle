@@ -11,6 +11,9 @@ use droppedneedle_kernel::mount::{Routes, routes as mount_routes};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use super::sonos_cloud::oauth::{
+    __path_sonos_oauth_callback, __path_sonos_oauth_start, sonos_oauth_callback, sonos_oauth_start,
+};
 use super::transport::{SpeakerError, SpeakerRoom, TransportCommand};
 use super::{SonosSessionView, SpeakerService};
 use crate::shared::address::base_address;
@@ -22,6 +25,9 @@ impl From<SpeakerError> for ApiError {
                 ApiError::new(StatusCode::CONFLICT, "SPEAKERS_DISABLED", err.to_string())
             }
             SpeakerError::Forbidden(msg) => ApiError::forbidden(msg),
+            SpeakerError::NotLinked(msg) => {
+                ApiError::new(StatusCode::CONFLICT, "SONOS_NOT_LINKED", msg)
+            }
             SpeakerError::NotFound(msg) => ApiError::new(StatusCode::NOT_FOUND, "NOT_FOUND", msg),
             SpeakerError::InvalidInput(msg) => ApiError::invalid_input(msg),
             SpeakerError::NoReachableAddress => ApiError::invalid_input(err.to_string()),
@@ -43,11 +49,13 @@ pub struct SonosStatusResponse {
     pub local_enabled: bool,
     /// True when Sonos Cloud Control is configured and enabled.
     pub cloud_enabled: bool,
+    /// True when this caller has linked their Sonos Cloud account.
+    pub cloud_linked: bool,
     /// True when this caller is permitted to control local LAN speakers.
     pub can_control_local: bool,
     /// Active speaker session owned by this caller, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub session: Option<SonosSessionView>,
+    pub active_session: Option<SonosSessionView>,
 }
 
 /// Discovered selectable speaker rooms.
@@ -134,12 +142,14 @@ async fn sonos_status(
 ) -> Json<SonosStatusResponse> {
     let cfg = service.sonos_settings();
     let can_control_local = cfg.local_ready() && (!cfg.local_admin_only || caller.is_curator());
-    let session = service.active_session_for(&caller).await;
+    let active_session = service.active_session_for(&caller).await;
+    let cloud_linked = service.cloud_linked(caller.user_id()).await;
     Json(SonosStatusResponse {
         local_enabled: cfg.local_ready(),
         cloud_enabled: cfg.cloud_ready(),
+        cloud_linked,
         can_control_local,
-        session,
+        active_session,
     })
 }
 
@@ -323,7 +333,25 @@ async fn sonos_local_discover(
     }))
 }
 
-/// Mounted `/api/v3/sonos/*` routes (user + admin).
+/// Disconnect the caller's Sonos Cloud account and revoke active Cloud sessions.
+#[utoipa::path(
+    delete,
+    tag = "speakers",
+    path = "/api/v3/sonos/link",
+    responses(
+        (status = 204, description = "Sonos account disconnected"),
+        (status = 401, description = "Not authenticated")
+    )
+)]
+async fn sonos_disconnect(
+    State(service): State<SpeakerService>,
+    User(caller): User,
+) -> Result<StatusCode, ApiError> {
+    service.disconnect_cloud(caller.user_id()).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Mounted `/api/v3/sonos/*` routes (user + public OAuth callback + admin).
 pub fn routes() -> Routes<SpeakerService> {
     Routes::new()
         .user(mount_routes!(sonos_status))
@@ -333,5 +361,8 @@ pub fn routes() -> Routes<SpeakerService> {
         .user(mount_routes!(sonos_update_queue))
         .user(mount_routes!(sonos_set_group))
         .user(mount_routes!(sonos_stop))
+        .user(mount_routes!(sonos_oauth_start))
+        .public(mount_routes!(sonos_oauth_callback))
+        .user(mount_routes!(sonos_disconnect))
         .admin(mount_routes!(sonos_local_discover))
 }

@@ -257,6 +257,7 @@ fn write_fake_lossless_16k_flac(path: &Path) {
     std::fs::write(path, build_flac_44100_stereo_i16(&pcm)).expect("write fake lossless flac");
 }
 
+#[allow(clippy::too_many_arguments)]
 fn tag_track(
     path: &Path,
     artist: &str,

@@ -13030,6 +13030,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/sonos/link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Disconnect the caller's Sonos Cloud account and revoke active Cloud sessions. */
+        delete: operations["sonos_disconnect"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/sonos/local/discover": {
         parameters: {
             query?: never;
@@ -13041,6 +13058,44 @@ export interface paths {
         put?: never;
         /** Admin-only fresh local network Sonos discovery probe (bypasses room cache). */
         post: operations["sonos_local_discover"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/sonos/oauth/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Sonos OAuth callback. Browser-bound via `SONOS_STATE_COOKIE`, outside the
+         *     session gate; every outcome redirects to the profile page with a fixed
+         *     reason code only.
+         */
+        get: operations["sonos_oauth_callback"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/sonos/oauth/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start a browser-bound Sonos Cloud account link. */
+        post: operations["sonos_oauth_start"];
         delete?: never;
         options?: never;
         head?: never;
@@ -35522,6 +35577,11 @@ export interface components {
          * @enum {string}
          */
         SmartPlaylistSort: "title" | "date_added" | "artist" | "album" | "random" | "play_count" | "rating" | "last_played" | "dynamic_range";
+        /** @description Where to send the person to connect their Sonos account. */
+        SonosAuthUrlResponse: {
+            /** @description Sonos authorize page to open. */
+            auth_url: string;
+        };
         /** @description `sonos_changed`: active speaker playback state changed for this user. */
         SonosChanged: {
             /** @description Coordinator ids of rooms currently grouped together. */
@@ -35571,7 +35631,7 @@ export interface components {
         };
         /** @description `sonos_end`: an active speaker session ended for this user. */
         SonosEnd: {
-            /** @description Short fixed reason code (`stopped`, `released`, `taken_over`, `disabled`, `expired`, `external`). */
+            /** @description Short fixed reason code (`stopped`, `released`, `taken_over`, `replaced`, `disabled`, `expired`, `external`, `disconnected`, `revoked`). */
             reason: string;
             /** @description Room id the session controlled. */
             room_id: string;
@@ -35704,14 +35764,16 @@ export interface components {
         };
         /** @description Speaker subsystem status and the caller's active session, if any. */
         SonosStatusResponse: {
+            /** @description Active speaker session owned by this caller, if any. */
+            active_session?: null | components["schemas"]["SonosSessionView"];
             /** @description True when this caller is permitted to control local LAN speakers. */
             can_control_local: boolean;
             /** @description True when Sonos Cloud Control is configured and enabled. */
             cloud_enabled: boolean;
+            /** @description True when this caller has linked their Sonos Cloud account. */
+            cloud_linked: boolean;
             /** @description True when local LAN Sonos playback is enabled. */
             local_enabled: boolean;
-            /** @description Active speaker session owned by this caller, if any. */
-            session?: null | components["schemas"]["SonosSessionView"];
         };
         /** @description Request to stop or release control of an active speaker session. */
         SonosStopRequest: {
@@ -74577,6 +74639,33 @@ export interface operations {
             };
         };
     };
+    sonos_disconnect: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Sonos account disconnected */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     sonos_local_discover: {
         parameters: {
             query?: never;
@@ -74593,6 +74682,78 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SonosDiscoverResponse"];
+                };
+            };
+        };
+    };
+    sonos_oauth_callback: {
+        parameters: {
+            query?: {
+                /** @description Authorization code from Sonos. */
+                code?: string;
+                /** @description Round-tripped state token. */
+                state?: string;
+                /** @description Provider-side error, when the user declined. */
+                error?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Redirect to the profile page */
+            307: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    sonos_oauth_start: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Sonos authorize URL */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SonosAuthUrlResponse"];
+                };
+            };
+            /** @description No public Speaker address is configured or the browser origin does not match */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sonos Cloud is turned off or not configured */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Too many Sonos sign-ins are in progress */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };

@@ -337,6 +337,20 @@ pub const RATES: &[RateRow] = &[
         url: "https://open-meteo.com/en/terms",
     },
     RateRow {
+        source: "sonos",
+        per_second: Rate::Fixed(5.0),
+        burst: 10,
+        max_in_flight: None,
+        verified_on: "2026-12-30",
+        basis: "No documented limit for the Sonos Control API or login service. \
+                User-initiated calls only with zero background polling: one picker open \
+                costs at most 2 calls (households + groups), cached 8 s with singleflight, \
+                and a user action costs 1 call. Calls/day budget for one active install: \
+                under 500 calls/day (a listener opening the picker 50 times and issuing \
+                100 controls stays below 250/day). Held at 5 per second, burst 10.",
+        url: "https://docs.sonos.com/",
+    },
+    RateRow {
         source: "soundiiz",
         per_second: Rate::Fixed(0.1),
         burst: 4,

@@ -17,6 +17,7 @@ pub mod media_routes;
 mod poll;
 pub mod queue;
 pub mod ratelimit;
+pub mod sonos_cloud;
 pub mod sonos_local;
 pub mod transport;
 
@@ -37,11 +38,12 @@ use droppedneedle_media::stream::whole::{PinnedWholeFile, WholeFiles};
 use tokio::sync::{Mutex as AsyncMutex, Notify, RwLock};
 use uuid::Uuid;
 
-use self::lan_address::{is_speaker_reachable_lan_url, normalize_local_server_url};
 use self::media_routes::verify_item_token;
-use self::poll::recompute_track_for_ceiling;
+use self::poll::{PendingSessionGuard, recompute_track_for_ceiling};
 use self::queue::{MAX_GLOBAL_QUEUED_TRACKS, MAX_QUEUE_TRACKS, QueueState};
 use self::ratelimit::SpeakerRateLimits;
+use self::sonos_cloud::CloudSonosTransport;
+use self::sonos_cloud::rollback::CloudRollbackSlot;
 use self::sonos_local::soap::TargetPolicy;
 use self::sonos_local::{LocalSonosTransport, MAX_GROUP_MEMBERS};
 use self::transport::{
@@ -122,6 +124,8 @@ pub(crate) struct ActiveSession {
     pub(crate) cancel: CancellationToken,
     pub(crate) op_lock: Arc<AsyncMutex<()>>,
     pub(crate) prefetch_pins: Vec<PinnedWholeFile>,
+    pub(crate) event_seq: HashMap<String, i64>,
+    pub(crate) cloud_rollback: CloudRollbackSlot,
 }
 
 impl ActiveSession {
@@ -147,8 +151,12 @@ impl ActiveSession {
             base_url: self.binding.base_url.clone(),
             max_bit_depth: self.binding.max_bit_depth,
             tracks: self.queue.tracks.clone(),
+            current_index: self.queue.current_index,
+            position_ms: self.position_ms,
             queue_version: self.queue.version,
             cancel: self.cancel.clone(),
+            sessions: std::sync::Weak::new(),
+            cloud_rollback: self.cloud_rollback.clone(),
         }
     }
 
@@ -172,7 +180,7 @@ impl ActiveSession {
         }
     }
 
-    fn changed_event(&self) -> SonosChanged {
+    pub(crate) fn changed_event(&self) -> SonosChanged {
         SonosChanged {
             session_id: self.session_id.clone(),
             room_id: self.binding.room_id.clone(),
@@ -186,47 +194,6 @@ impl ActiveSession {
             muted: self.muted,
             queue_version: self.queue.version,
             member_ids: self.binding.member_ids.clone(),
-        }
-    }
-}
-
-/// RAII cleanup for a pending speaker session inserted before UPnP I/O.
-/// Unless committed after the session is ready, Drop spawns a cleanup task
-/// that removes the session, stops the speaker, and wakes the poller.
-struct PendingSessionGuard {
-    service: SpeakerService,
-    session_id: String,
-    secret: [u8; 32],
-    committed: bool,
-}
-
-impl PendingSessionGuard {
-    fn new(service: SpeakerService, session_id: String, secret: [u8; 32]) -> Self {
-        Self {
-            service,
-            session_id,
-            secret,
-            committed: false,
-        }
-    }
-
-    fn commit(mut self) {
-        self.committed = true;
-    }
-}
-
-impl Drop for PendingSessionGuard {
-    fn drop(&mut self) {
-        if self.committed {
-            return;
-        }
-        let service = self.service.clone();
-        let session_id = self.session_id.clone();
-        let secret = self.secret;
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                service.cleanup_pending_session(&session_id, secret).await;
-            });
         }
     }
 }
@@ -248,6 +215,7 @@ impl SessionRegistry {
 pub struct SpeakerService {
     transports: Arc<Vec<Arc<dyn SpeakerTransport>>>,
     pub(crate) local: LocalSonosTransport,
+    pub(crate) cloud: CloudSonosTransport,
     pub(crate) sessions: Arc<RwLock<SessionRegistry>>,
     pub(crate) settings: Live<SonosSettings>,
     pub(crate) users: UsersDeps,
@@ -267,11 +235,12 @@ pub struct SpeakerService {
 }
 
 impl SpeakerService {
-    /// Construct the speaker service with its `LocalSonosTransport` (and any
-    /// additional transports added in Phase 2).
+    /// Construct the speaker service with its local LAN and Sonos Cloud
+    /// transports.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         local: LocalSonosTransport,
+        cloud: CloudSonosTransport,
         settings: Live<SonosSettings>,
         users: UsersDeps,
         library: CompatLibrary,
@@ -284,10 +253,12 @@ impl SpeakerService {
         compat_settings: LiveSettings,
     ) -> Self {
         let target_policy = Arc::clone(local.soap().policy());
-        let transports: Vec<Arc<dyn SpeakerTransport>> = vec![Arc::new(local.clone())];
+        let transports: Vec<Arc<dyn SpeakerTransport>> =
+            vec![Arc::new(local.clone()), Arc::new(cloud.clone())];
         Self {
             transports: Arc::new(transports),
             local,
+            cloud,
             sessions: Arc::new(RwLock::new(SessionRegistry::default())),
             settings,
             users,
@@ -403,50 +374,6 @@ impl SpeakerService {
         }
     }
 
-    fn check_local_permission(&self, principal: &Principal) -> Result<(), SpeakerError> {
-        let cfg = self.sonos_settings();
-        if !cfg.local_ready() {
-            return Err(SpeakerError::Disabled);
-        }
-        if cfg.local_admin_only && !principal.is_curator() {
-            return Err(SpeakerError::Forbidden(
-                "Local Sonos speakers are restricted to admins and curators".to_owned(),
-            ));
-        }
-        Ok(())
-    }
-
-    /// Resolve a speaker-reachable LAN base URL (`local_server_url` override or
-    /// validated LAN `request_base_address`).
-    pub fn resolve_lan_base_url(
-        &self,
-        request_base_address: Option<&str>,
-    ) -> Result<String, SpeakerError> {
-        let cfg = self.sonos_settings();
-        if !cfg.local_server_url.trim().is_empty() {
-            return normalize_local_server_url(&cfg.local_server_url, &self.listener.base_path);
-        }
-        if let Some(addr) = request_base_address
-            && is_speaker_reachable_lan_url(addr, self.target_policy.as_ref())
-        {
-            return Ok(addr.trim_end_matches('/').to_owned());
-        }
-        Err(SpeakerError::NoReachableAddress)
-    }
-
-    /// Warning message shown when the server's detected address cannot be reached
-    /// by speakers on the LAN and `local_server_url` is unset.
-    #[must_use]
-    pub fn lan_address_warning(&self, request_base_address: Option<&str>) -> Option<String> {
-        match self.resolve_lan_base_url(request_base_address) {
-            Ok(_) => None,
-            Err(_) => Some(
-                "Speakers may not reach this server automatically. Set Local server address under Network overrides (for example http://192.168.1.10:8688)."
-                    .to_owned(),
-            ),
-        }
-    }
-
     /// Verify a revocable `?t=` token in constant time and return
     /// `(user_id, track, max_bit_depth)`.
     pub async fn verify_session_item(
@@ -467,11 +394,13 @@ impl SpeakerService {
                 reg.by_id.remove(session_id)
             } else {
                 let session = reg.by_id.get_mut(session_id)?;
+                if session.binding.transport != SpeakerTransportKind::SonosLan {
+                    return None;
+                }
                 if !verify_item_token(&session.secret, session_id, item_id, kind, token) {
                     return None;
                 }
                 let track = session.queue.find_item(item_id)?.clone();
-                session.last_activity_ms = now_ms;
                 return Some((
                     session.user.user_id.clone(),
                     track,
@@ -497,16 +426,45 @@ impl SpeakerService {
             .map(ActiveSession::view)
     }
 
+    fn ensure_any_ready(&self) -> Result<(), SpeakerError> {
+        if self.sonos_settings().any_ready() {
+            Ok(())
+        } else {
+            Err(SpeakerError::Disabled)
+        }
+    }
+
     /// Discover selectable rooms across all enabled transports.
     pub async fn list_rooms(
         &self,
         principal: &Principal,
         bypass_cache: bool,
     ) -> Result<Vec<SpeakerRoom>, SpeakerError> {
-        self.check_local_permission(principal)?;
+        let cfg = self.sonos_settings();
+        if !cfg.any_ready() {
+            return Err(SpeakerError::Disabled);
+        }
+        if cfg.local_ready()
+            && cfg.local_admin_only
+            && !principal.is_curator()
+            && !cfg.cloud_ready()
+        {
+            return Err(SpeakerError::Forbidden(
+                "Local Sonos speakers are restricted to admins and curators".to_owned(),
+            ));
+        }
+        let local_ok = cfg.local_ready() && (!cfg.local_admin_only || principal.is_curator());
+        let cloud_ok = cfg.cloud_ready();
         let user = Self::user_context(principal);
         let mut rooms = Vec::new();
         for transport in self.transports.iter() {
+            let allowed = match transport.kind() {
+                SpeakerTransportKind::SonosLan => local_ok,
+                SpeakerTransportKind::SonosCloud => cloud_ok,
+            };
+            if !allowed {
+                continue;
+            }
             let found = transport.list_rooms(&user, bypass_cache).await?;
             rooms.extend(found);
         }
@@ -563,7 +521,7 @@ impl SpeakerService {
         play: bool,
         request_base_address: Option<&str>,
     ) -> Result<SonosSessionView, SpeakerError> {
-        self.check_local_permission(principal)?;
+        self.ensure_any_ready()?;
         self.sweep_expired().await;
         if track_ids.is_empty() {
             return Err(SpeakerError::InvalidInput(
@@ -576,8 +534,12 @@ impl SpeakerService {
             .into_iter()
             .find(|r| r.id == room_id)
             .ok_or_else(|| SpeakerError::NotFound("speaker room was not found".to_owned()))?;
+        self.check_transport_permission(principal, room.transport)?;
 
-        let base_url = self.resolve_lan_base_url(request_base_address)?;
+        let base_url = match room.transport {
+            SpeakerTransportKind::SonosLan => self.resolve_lan_base_url(request_base_address)?,
+            SpeakerTransportKind::SonosCloud => self.cloud_speaker_base_url()?,
+        };
         let user = Self::user_context(principal);
 
         let (tracks, skipped_count, adjusted_start) = self
@@ -602,9 +564,11 @@ impl SpeakerService {
             max_bit_depth: room.max_bit_depth,
             base_url: base_url.clone(),
             member_ids: room.members.iter().map(|m| m.id.clone()).collect(),
+            remote_session_id: None,
         };
         let op_lock = Arc::new(AsyncMutex::new(()));
         let cancel = CancellationToken::new();
+        let cloud_rollback = CloudRollbackSlot::new();
         let pending = ActiveSession {
             session_id: session_id.clone(),
             secret,
@@ -624,8 +588,11 @@ impl SpeakerService {
             cancel,
             op_lock: Arc::clone(&op_lock),
             prefetch_pins: Vec::new(),
+            event_seq: HashMap::new(),
+            cloud_rollback: cloud_rollback.clone(),
         };
-        let handle = pending.handle();
+        let mut handle = pending.handle();
+        handle.sessions = Arc::downgrade(&self.sessions);
         let start_idx = pending.queue.current_index;
         let new_track_count = pending.queue.tracks.len();
 
@@ -692,7 +659,12 @@ impl SpeakerService {
             }
             reg.by_id.insert(session_id.clone(), pending);
         }
-        let guard = PendingSessionGuard::new(self.clone(), session_id.clone(), secret);
+        let guard = PendingSessionGuard::new(
+            self.clone(),
+            session_id.clone(),
+            secret,
+            cloud_rollback.clone(),
+        );
 
         // Teardown displaced sessions outside the registry lock (skip stopping the
         // target room itself since load_and_play clears Q:0 immediately).
@@ -704,16 +676,55 @@ impl SpeakerService {
 
         let _op = op_lock.lock().await;
         let driver = self.transport_for(room.transport)?;
-        let binding = driver
+        let binding = match driver
             .load_and_play(&handle, &room, start_idx, position_ms, play)
-            .await?;
+            .await
+        {
+            Ok(binding) => binding,
+            Err(error) => {
+                guard.commit();
+                self.cleanup_pending_session(&session_id, secret, &cloud_rollback)
+                    .await;
+                return Err(error);
+            }
+        };
+
+        // Persist the real transport binding (including any remote Cloud playback
+        // session id) before the post-load checks so every revocation or cleanup
+        // path can tear the speaker session down.
+        let revoked_during_load = {
+            let mut reg = self.sessions.write().await;
+            match reg
+                .by_id
+                .get_mut(&session_id)
+                .filter(|s| s.secret == secret)
+            {
+                Some(active) => {
+                    active.binding = binding.clone();
+                    false
+                }
+                None => true,
+            }
+        };
+        if revoked_during_load {
+            self.teardown_binding(&handle, &binding, true).await;
+            return Err(SpeakerError::Disabled);
+        }
 
         // Re-check kill-switch / admin-only and cancellation after awaiting UPnP I/O
         // so a concurrent disable or role restriction cannot leave the new session alive.
         if handle.cancel.is_cancelled() {
+            guard.commit();
+            self.cleanup_pending_session(&session_id, secret, &cloud_rollback)
+                .await;
             return Err(SpeakerError::Disabled);
         }
-        self.check_local_permission(principal)?;
+        if let Err(error) = self.check_transport_permission(principal, room.transport) {
+            guard.commit();
+            self.cleanup_pending_session(&session_id, secret, &cloud_rollback)
+                .await;
+            return Err(error);
+        }
 
         // Read initial volume/mute best-effort from the coordinator.
         let (volume, muted) = if let Some(ip) = binding.coordinator_ip {
@@ -731,11 +742,10 @@ impl SpeakerService {
                 .get_mut(&session_id)
                 .filter(|s| s.secret == secret)
             else {
-                // Concurrently revoked (e.g. kill-switch or user deleted) during load_and_play;
-                // the revoking path already stopped the speaker and the guard finds no session.
+                // Concurrently revoked (e.g. kill-switch or user deleted) after the
+                // binding was stored; the revoking path already tore down the speaker.
                 return Err(SpeakerError::Disabled);
             };
-            active.binding = binding;
             active.volume = volume;
             active.muted = muted;
             active.last_activity_ms = self.clock.now_ms();
@@ -764,30 +774,6 @@ impl SpeakerService {
         Ok(view)
     }
 
-    async fn cleanup_pending_session(&self, session_id: &str, secret: [u8; 32]) {
-        let removed = {
-            let mut reg = self.sessions.write().await;
-            if reg
-                .by_id
-                .get(session_id)
-                .is_some_and(|s| s.secret == secret)
-            {
-                reg.by_id.remove(session_id)
-            } else {
-                None
-            }
-        };
-        if let Some(session) = removed {
-            session.cancel.cancel();
-            if let Ok(driver) = self.transport_for(session.binding.transport) {
-                let _ = driver
-                    .teardown(&session.handle(), &session.binding, true)
-                    .await;
-            }
-        }
-        self.activity_notify.notify_one();
-    }
-
     /// Execute a playback/volume/mute command on an owned session.
     pub async fn command(
         &self,
@@ -795,13 +781,14 @@ impl SpeakerService {
         session_id: &str,
         cmd: TransportCommand,
     ) -> Result<SonosSessionView, SpeakerError> {
-        self.check_local_permission(principal)?;
+        self.ensure_any_ready()?;
         self.sweep_expired().await;
 
         let op_lock = self.owned_session_lock(principal, session_id).await?;
         let _op = op_lock.lock().await;
 
         let (handle, binding, secret) = self.owned_session_handles(principal, session_id).await?;
+        self.check_transport_permission(principal, binding.transport)?;
         if let TransportCommand::Jump { track_index } = cmd
             && track_index >= handle.tracks.len()
         {
@@ -874,7 +861,7 @@ impl SpeakerService {
         session_id: &str,
         upcoming_track_ids: &[String],
     ) -> Result<SonosSessionView, SpeakerError> {
-        self.check_local_permission(principal)?;
+        self.ensure_any_ready()?;
         self.sweep_expired().await;
 
         let op_lock = self.owned_session_lock(principal, session_id).await?;
@@ -901,6 +888,7 @@ impl SpeakerService {
             )
         };
 
+        self.check_transport_permission(principal, binding.transport)?;
         let (upcoming, skipped, _) = self
             .resolve_queue_tracks(principal, upcoming_track_ids, 0, max_bits)
             .await?;
@@ -979,7 +967,7 @@ impl SpeakerService {
         session_id: &str,
         member_ids: &[String],
     ) -> Result<SonosSessionView, SpeakerError> {
-        self.check_local_permission(principal)?;
+        self.ensure_any_ready()?;
         self.sweep_expired().await;
 
         let op_lock = self.owned_session_lock(principal, session_id).await?;
@@ -999,6 +987,7 @@ impl SpeakerService {
         let _op = op_lock.lock().await;
 
         let (handle, binding, secret) = self.owned_session_handles(principal, session_id).await?;
+        self.check_transport_permission(principal, binding.transport)?;
         let user = Self::user_context(principal);
         let driver = self.transport_for(binding.transport)?;
         let updated_members = driver

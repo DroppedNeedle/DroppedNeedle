@@ -19,6 +19,7 @@ import {
 	importFolderChanged,
 	integrationStatusChanged,
 	siteAppearanceChanged,
+	sonosSettingsChanged,
 	soundAnalysisChanged,
 	unheldPreviewChanged,
 	type Effect
@@ -273,12 +274,13 @@ const spotify = section<SpotifySettings>(
 export const getSpotifySettingsQuery = spotify.query;
 export const createSaveSpotifySettingsMutation = spotify.save;
 
-// Saving Sonos settings changes `integrationStatus.speakers` for the player bar and shell.
+// Saving Sonos settings changes `integrationStatus.speakers` for the player bar
+// and shell, and the caller's Sonos link status shown on Profile.
 const sonos = section<SonosSettings>(
 	'sonos',
 	(signal) => api.v3.GET(v3('/api/v3/settings/sonos'), { signal }),
 	(body) => api.v3.PUT(v3('/api/v3/settings/sonos'), body),
-	() => [integrationStatusChanged(authStore.user?.id)]
+	() => [integrationStatusChanged(authStore.user?.id), sonosSettingsChanged(authStore.user?.id)]
 );
 export const getSonosSettingsQuery = sonos.query;
 export const createSaveSonosSettingsMutation = sonos.save;

@@ -1683,7 +1683,7 @@ const SPAWN_SITES: &[(&str, usize, &str)] = &[
         1,
         SPEAKER_ENQUEUE_BATCH,
     ),
-    ("compat/src/speakers/mod.rs", 1, PENDING_SESSION_CLEANUP),
+    ("compat/src/speakers/poll.rs", 1, PENDING_SESSION_CLEANUP),
     ("library/src/scan/roots.rs", 1, FOLDER_LISTING),
     ("media/src/playback/listening_routes.rs", 1, PREFS_SAVE),
     ("media/src/stream/transcode.rs", 2, TRANSCODE),

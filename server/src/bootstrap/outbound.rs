@@ -28,7 +28,7 @@ use droppedneedle_acquire::imports::mount::MountRow;
 use droppedneedle_library::{contrib::ContribProviders, identify::providers::IdentifyProviders};
 use droppedneedle_providers::{
     acoustid, audiodb, coverart, discogs, geocoding, github, hibp, itunes, jambase, lastfm,
-    listenbrainz, lrclib, musicbrainz, plextv::PLEX_TV_BASE, skiddle, soundiiz, spotify,
+    listenbrainz, lrclib, musicbrainz, plextv::PLEX_TV_BASE, skiddle, sonos, soundiiz, spotify,
     ticketmaster, wikidata, youtube,
 };
 
@@ -105,6 +105,10 @@ pub struct Outbound {
     /// Soundiiz's playlist import endpoint, for the share pages' "Save to"
     /// buttons.
     pub soundiiz: String,
+    /// Sonos Control API root.
+    pub sonos_control: String,
+    /// Sonos login service root: authorize page and token grants.
+    pub sonos_login: String,
     /// plex.tv account API root.
     pub plex_tv: String,
     /// Spotify Web API root.
@@ -165,6 +169,8 @@ impl Outbound {
             acoustid: acoustid::DEFAULT_BASE_URL.to_owned(),
             pwned_passwords: hibp::RANGE_BASE.to_owned(),
             soundiiz: soundiiz::IMPORT_URL.to_owned(),
+            sonos_control: sonos::CONTROL_BASE.to_owned(),
+            sonos_login: sonos::LOGIN_BASE.to_owned(),
             plex_tv: PLEX_TV_BASE.to_owned(),
             spotify_api: spotify::API_BASE.to_owned(),
             spotify_accounts: spotify::ACCOUNTS_BASE.to_owned(),
@@ -217,6 +223,8 @@ impl Outbound {
             plex_tv: self.plex_tv.clone(),
             pwned_passwords: self.pwned_passwords.clone(),
             soundiiz: self.soundiiz.clone(),
+            sonos_control: self.sonos_control.clone(),
+            sonos_login: self.sonos_login.clone(),
         }
     }
 

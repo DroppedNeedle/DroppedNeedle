@@ -208,11 +208,13 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	],
 	connectionsChanged: [
 		key(U, 'me', 'connections'),
+		key(U, 'me', 'sonos'),
 		key(U, 'spotify', 'link'),
 		key(U, 'listenbrainz', 'playlists'),
 		key(U, 'me', 'scrobble-status'),
 		key(U, 'layouts', 'home')
 	],
+	sonosSettingsChanged: [key(U, 'me', 'sonos')],
 	sourcePlaylistsChanged: [key(U, 'source-playlists', 'job')],
 	spotifyPlaylistsChanged: [key(U, 'spotify', 'playlists')],
 	playlistSyncChanged: [

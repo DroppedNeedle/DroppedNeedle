@@ -367,6 +367,65 @@ describe('SignalPathReceipt', () => {
 		).toBe(false);
 		mp3View.unmount();
 	});
+	it('reports Sonos Cloud transport honestly as Direct lossless stream to Sonos (Cloud)', async () => {
+		const localTrack: NowPlaying = {
+			albumId: 'alb-sonos',
+			albumName: 'Geogaddi',
+			artistName: 'Boards of Canada',
+			coverUrl: null,
+			sourceType: 'local',
+			trackSourceId: 'trk-sonos',
+			trackName: 'Music Is Math',
+			format: 'flac',
+			bitDepth: 16,
+			sampleRate: 44100,
+			audioChannels: 2
+		};
+		vi.spyOn(playerStore, 'nowPlaying', 'get').mockReturnValue(localTrack);
+		vi.spyOn(playerStore, 'converting', 'get').mockReturnValue(false);
+		vi.spyOn(playerStore, 'shared', 'get').mockReturnValue({
+			name: 'Sonos · TV',
+			Panel: SignalPathReceipt as never,
+			line: 'Sonos · TV',
+			count: 0,
+			upcoming: 0,
+			locked: null,
+			playLocked: null,
+			takesNext: true,
+			passes: () => 0,
+			elsewhere: true,
+			remoteOutput: {
+				transport: 'sonos_cloud',
+				roomName: 'TV',
+				playing: true,
+				maxBitDepth: 24,
+				volume: 55,
+				muted: false,
+				converted: false,
+				targetRate: 44100,
+				targetBits: 16
+			},
+			play: () => true,
+			add: () => {},
+			resume: () => true,
+			close: () => true
+		});
+		const view = await render(SignalPathReceipt, {
+			open: true,
+			placement: 'sheet',
+			onclose: () => {}
+		});
+		const receipt = page.getByTestId('signal-path-receipt');
+		await expect.element(receipt).toHaveTextContent('Direct lossless stream to Sonos (Cloud)');
+		await expect
+			.element(receipt)
+			.toHaveTextContent('Bit-exact HTTP range stream fetched by Sonos Cloud');
+		await expect.element(receipt).toHaveTextContent('Sonos Cloud · Volume 55%');
+		await expect.element(receipt).toHaveTextContent('Bypassed (remote speaker)');
+		await expect.element(receipt).not.toHaveTextContent('Jam:');
+		view.unmount();
+	});
+
 	it('renders remote Sonos chip labels and tones for direct lossless vs lossy and FLAC conversion', async () => {
 		const localTrack: NowPlaying = {
 			albumId: 'alb-sonos',

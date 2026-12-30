@@ -462,7 +462,11 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 			['Local network speakers', 'lan upnp s1 s2'],
 			['Who can control local speakers', 'admin curator access'],
 			['Speaker IP addresses', 'seed ip docker vlan ssdp'],
-			['Local server address', 'lan url reverse proxy nat']
+			['Local server address', 'lan url reverse proxy nat'],
+			['Sonos Cloud', 'remote server oauth cloud control'],
+			['Client key', 'client id'],
+			['Client secret', 'secret key'],
+			['Speaker address', 'public https origin callback']
 		]
 	},
 	accounts: {

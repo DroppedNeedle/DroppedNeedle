@@ -832,6 +832,27 @@ async fn production_lan_guard_kill_switch_and_middleware_safety() {
         0,
         "Effect::SonosSettingsChanged must clear active LAN sessions"
     );
+    // Both transports off: speaker API returns 409 SPEAKERS_DISABLED, status stays 200.
+    let (st, _, body) = app
+        .raw(
+            "GET",
+            "/api/v3/sonos/rooms",
+            &[("authorization", alice.authorization.as_str())],
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    let disabled: serde_json::Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(disabled["error"]["code"], json!("SPEAKERS_DISABLED"));
+    let (st, _, _) = app
+        .raw(
+            "GET",
+            "/api/v3/sonos/status",
+            &[("authorization", alice.authorization.as_str())],
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
 
     // 5. Re-enable and verify user deletion revocation.
     save_sonos(true, false).await;

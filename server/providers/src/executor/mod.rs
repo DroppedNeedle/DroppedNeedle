@@ -53,6 +53,8 @@ pub enum Method {
     Get,
     /// POST.
     Post,
+    /// DELETE.
+    Delete,
 }
 
 /// What a request carries.
@@ -203,6 +205,29 @@ impl Request {
             Method::Post,
             under(base, segments)?,
             Body::Json(json),
+        ))
+    }
+
+    /// A POST with an empty body to `segments` under `base` (Sonos
+    /// subscriptions require no body). Not idempotent unless marked so.
+    ///
+    /// # Errors
+    ///
+    /// [`NotABase`] when `base` cannot carry a path.
+    pub fn post_empty(base: &Url, segments: &[&str]) -> Result<Self, NotABase> {
+        Ok(Self::new(Method::Post, under(base, segments)?, Body::Empty))
+    }
+
+    /// A DELETE with an empty body to `segments` under `base`.
+    ///
+    /// # Errors
+    ///
+    /// [`NotABase`] when `base` cannot carry a path.
+    pub fn delete_empty(base: &Url, segments: &[&str]) -> Result<Self, NotABase> {
+        Ok(Self::new(
+            Method::Delete,
+            under(base, segments)?,
+            Body::Empty,
         ))
     }
 
@@ -732,6 +757,7 @@ impl ReqwestWire {
         let method = match prepared.request.method {
             Method::Get => reqwest::Method::GET,
             Method::Post => reqwest::Method::POST,
+            Method::Delete => reqwest::Method::DELETE,
         };
         let client = match prepared.peer_policy {
             PeerPolicy::Any => &self.client,

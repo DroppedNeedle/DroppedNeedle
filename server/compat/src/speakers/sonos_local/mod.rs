@@ -486,6 +486,7 @@ impl SpeakerTransport for LocalSonosTransport {
                 max_bit_depth: room.max_bit_depth,
                 base_url: session.base_url,
                 member_ids,
+                remote_session_id: None,
             })
         })
     }

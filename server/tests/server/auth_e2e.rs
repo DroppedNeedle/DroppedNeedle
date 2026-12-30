@@ -1300,9 +1300,10 @@ const PUBLIC_OPERATIONS: &[(&str, &str)] = &[
     // are the credential.
     ("POST", "/api/v3/auth/app-connect/token"),
     ("POST", "/api/v3/auth/app-connect/device"),
-    // Token-identified callbacks from MusicBrainz and Spotify.
+    // Token-identified callbacks from MusicBrainz, Spotify and Sonos.
     ("GET", "/api/v3/library/contributions/musicbrainz/callback"),
     ("GET", "/api/v3/acquire/spotify/auth/callback"),
+    ("GET", "/api/v3/sonos/oauth/callback"),
     // Upgrade mode's state read and sign-in, served only there.
     ("GET", "/api/v3/upgrade/state"),
     ("POST", "/api/v3/upgrade/sign-in"),

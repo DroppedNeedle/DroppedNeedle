@@ -14,4 +14,5 @@ mod compat_shares;
 mod compat_subsonic_library;
 mod compat_wiring;
 mod jam_guests;
+mod speakers_cloud;
 mod speakers_local;

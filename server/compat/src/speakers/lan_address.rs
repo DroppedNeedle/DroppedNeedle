@@ -2,6 +2,7 @@
 
 use droppedneedle_kernel::http_client::{is_private_lan_ip, literal_ip};
 
+use crate::speakers::SpeakerService;
 use crate::speakers::sonos_local::soap::TargetPolicy;
 use crate::speakers::transport::SpeakerError;
 
@@ -61,4 +62,37 @@ pub(crate) fn is_speaker_reachable_lan_url(raw: &str, policy: &dyn TargetPolicy)
         || lower.ends_with(".lan")
         || lower.ends_with(".home.arpa")
         || !lower.contains('.')
+}
+
+impl SpeakerService {
+    /// Resolve a speaker-reachable LAN base URL (`local_server_url` override or
+    /// validated LAN `request_base_address`).
+    pub fn resolve_lan_base_url(
+        &self,
+        request_base_address: Option<&str>,
+    ) -> Result<String, SpeakerError> {
+        let cfg = self.sonos_settings();
+        if !cfg.local_server_url.trim().is_empty() {
+            return normalize_local_server_url(&cfg.local_server_url, &self.listener().base_path);
+        }
+        if let Some(addr) = request_base_address
+            && is_speaker_reachable_lan_url(addr, self.target_policy().as_ref())
+        {
+            return Ok(addr.trim_end_matches('/').to_owned());
+        }
+        Err(SpeakerError::NoReachableAddress)
+    }
+
+    /// Warning message shown when the server's detected address cannot be reached
+    /// by speakers on the LAN and `local_server_url` is unset.
+    #[must_use]
+    pub fn lan_address_warning(&self, request_base_address: Option<&str>) -> Option<String> {
+        match self.resolve_lan_base_url(request_base_address) {
+            Ok(_) => None,
+            Err(_) => Some(
+                "Speakers may not reach this server automatically. Set Local server address under Network overrides (for example http://192.168.1.10:8688)."
+                    .to_owned(),
+            ),
+        }
+    }
 }

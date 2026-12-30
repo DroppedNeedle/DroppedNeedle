@@ -77,6 +77,8 @@ function createSpeakersStore() {
 	let roomsError = $state<string | null>(null);
 	let addressWarning = $state<string | null>(null);
 	let canControlLocal = $state(true);
+	let cloudEnabled = $state(false);
+	let cloudLinked = $state(false);
 	let session = $state.raw<SonosSessionView | null>(null);
 	let controlling = $state(false);
 	let busy = $state(false);
@@ -377,10 +379,12 @@ function createSpeakersStore() {
 			const status = await fetchSonosStatus();
 			if (seq !== statusSeq) return;
 			canControlLocal = status.can_control_local;
-			if (status.session) {
-				session = status.session;
+			cloudEnabled = status.cloud_enabled;
+			cloudLinked = status.cloud_linked;
+			if (status.active_session) {
+				session = status.active_session;
 				if (controlling && heldPlayer) {
-					renderIntoPlayer(status.session);
+					renderIntoPlayer(status.active_session);
 				}
 			} else if (session) {
 				session = null;
@@ -560,6 +564,27 @@ function createSpeakersStore() {
 		}
 	}
 
+	function reset(): void {
+		stopTicker();
+		clearControl('left');
+		if (stopEvents) {
+			stopEvents();
+			stopEvents = null;
+		}
+		feedRefCount = 0;
+		rooms = [];
+		loadingRooms = false;
+		roomsError = null;
+		addressWarning = null;
+		canControlLocal = true;
+		cloudEnabled = false;
+		cloudLinked = false;
+		session = null;
+		busy = false;
+		statusSeq += 1;
+		roomsSeq += 1;
+	}
+
 	function startFeed(): () => void {
 		feedRefCount += 1;
 		if (feedRefCount === 1) {
@@ -600,6 +625,12 @@ function createSpeakersStore() {
 		get canControlLocal() {
 			return canControlLocal;
 		},
+		get cloudEnabled() {
+			return cloudEnabled;
+		},
+		get cloudLinked() {
+			return cloudLinked;
+		},
 		get session() {
 			return session;
 		},
@@ -624,7 +655,8 @@ function createSpeakersStore() {
 		setVolume: (level: number) => void sharedQueue.setVolume?.(level),
 		toggleMute: () => void sharedQueue.toggleMute?.(),
 		jumpTo: (index: number) => void sharedQueue.jumpTrack?.(index),
-		startFeed
+		startFeed,
+		reset
 	};
 }
 

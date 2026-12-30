@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::sync::Arc;
 
 use droppedneedle_auth::Principal;
 use droppedneedle_catalog::local::view::LibraryView;
@@ -12,12 +13,151 @@ use droppedneedle_media::stream::whole::{
 };
 use uuid::Uuid;
 
+use super::media_routes::verify_item_token;
 use super::queue::MAX_QUEUE_TRACKS;
-use super::transport::{SpeakerError, SpeakerTrack, SpeakerTransportKind, UserContext};
+use super::sonos_cloud::rollback::{CloudRollbackSlot, has_newer_cloud_owner};
+use super::transport::{
+    SessionHandle, SpeakerError, SpeakerTrack, SpeakerTransportKind, TransportBinding, UserContext,
+};
 use super::{ActiveSession, SpeakerService};
 use crate::playback::Reporter;
 
+/// RAII cleanup for a pending speaker session inserted before UPnP I/O.
+/// Unless committed after the session is ready, Drop spawns a cleanup task
+/// that removes the session, stops the speaker, and wakes the poller.
+pub(super) struct PendingSessionGuard {
+    service: SpeakerService,
+    session_id: String,
+    secret: [u8; 32],
+    rollback: CloudRollbackSlot,
+    committed: bool,
+}
+
+impl PendingSessionGuard {
+    pub(super) fn new(
+        service: SpeakerService,
+        session_id: String,
+        secret: [u8; 32],
+        rollback: CloudRollbackSlot,
+    ) -> Self {
+        Self {
+            service,
+            session_id,
+            secret,
+            rollback,
+            committed: false,
+        }
+    }
+
+    pub(super) fn commit(mut self) {
+        self.committed = true;
+    }
+}
+
+impl Drop for PendingSessionGuard {
+    fn drop(&mut self) {
+        if self.committed {
+            return;
+        }
+        let service = self.service.clone();
+        let session_id = self.session_id.clone();
+        let secret = self.secret;
+        let rollback = self.rollback.clone();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                service
+                    .cleanup_pending_session(&session_id, secret, &rollback)
+                    .await;
+            });
+        }
+    }
+}
+
 impl SpeakerService {
+    pub(super) async fn cleanup_pending_session(
+        &self,
+        session_id: &str,
+        secret: [u8; 32],
+        rollback: &CloudRollbackSlot,
+    ) {
+        let removed = {
+            let mut reg = self.sessions.write().await;
+            if reg
+                .by_id
+                .get(session_id)
+                .is_some_and(|s| s.secret == secret)
+            {
+                reg.by_id.remove(session_id)
+            } else {
+                None
+            }
+        };
+        if let Some(session) = removed {
+            session.cancel.cancel();
+            let handle = session.handle();
+            self.teardown_binding(&handle, &session.binding, true).await;
+        } else if let Some(state) = rollback.claim() {
+            let newer_owner = self
+                .cloud_newer_owner(session_id, None, &state.group_id)
+                .await;
+            self.cloud.execute_rollback(state, newer_owner, true).await;
+        }
+        self.activity_notify.notify_one();
+    }
+
+    async fn cloud_newer_owner(
+        &self,
+        own_session_id: &str,
+        room_id: Option<&str>,
+        coordinator_id: &str,
+    ) -> bool {
+        has_newer_cloud_owner(
+            Arc::downgrade(&self.sessions),
+            own_session_id,
+            room_id,
+            coordinator_id,
+        )
+        .await
+    }
+
+    /// Tear down one session binding, avoiding group-scoped Cloud
+    /// unsubscribes or pause when a newer Cloud session owns the room.
+    pub(super) async fn teardown_binding(
+        &self,
+        handle: &SessionHandle,
+        binding: &TransportBinding,
+        stop_speaker: bool,
+    ) {
+        if binding.transport == SpeakerTransportKind::SonosCloud {
+            let newer_owner = self
+                .cloud_newer_owner(
+                    &handle.session_id,
+                    Some(&binding.room_id),
+                    &binding.coordinator_id,
+                )
+                .await;
+            let slot = &handle.cloud_rollback;
+            if slot.has_state() {
+                if let Some(state) = slot.claim() {
+                    self.cloud
+                        .execute_rollback(state, newer_owner, stop_speaker)
+                        .await;
+                }
+                return;
+            }
+            if slot.is_claimed() {
+                return;
+            }
+            self.cloud
+                .teardown_with_link(&handle.user.user_id, binding, stop_speaker, newer_owner)
+                .await;
+            return;
+        }
+        if let Ok(driver) = self.transport_for(binding.transport) {
+            let _ = driver.teardown(handle, binding, stop_speaker).await;
+        }
+    }
+
     /// Returns `None` when idle (zero active LAN sessions), or `Some(any_playing)`.
     pub(crate) async fn next_poll_interval(&self) -> Option<bool> {
         let reg = self.sessions.read().await;
@@ -299,10 +439,191 @@ impl SpeakerService {
         Ok((out, skipped, adjusted_start))
     }
 
+    /// True when Sonos Cloud Control is configured and enabled.
+    #[must_use]
+    pub fn cloud_enabled(&self) -> bool {
+        self.settings.read().is_some_and(|s| s.cloud_ready())
+    }
+
+    /// Whether `user_id` has a usable Sonos Cloud account link.
+    pub async fn cloud_linked(&self, user_id: &str) -> bool {
+        self.cloud.cloud_linked(user_id).await
+    }
+
+    /// Speaker-reachable Cloud base URL (`speaker_address` + base path).
+    pub fn cloud_speaker_base_url(&self) -> Result<String, SpeakerError> {
+        self.cloud.speaker_base_url(&self.listener.base_path)
+    }
+
+    pub(crate) fn charge_webhook(&self, ip_key: &str) -> Option<u64> {
+        let now = self.started.elapsed().as_secs_f64();
+        let mut limits = self
+            .rate_limits
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        limits.webhook_retry_after(ip_key, now)
+    }
+
+    pub(crate) fn check_transport_permission(
+        &self,
+        principal: &Principal,
+        kind: SpeakerTransportKind,
+    ) -> Result<(), SpeakerError> {
+        let cfg = self.sonos_settings();
+        match kind {
+            SpeakerTransportKind::SonosLan => {
+                if !cfg.local_ready() {
+                    return Err(SpeakerError::Disabled);
+                }
+                if cfg.local_admin_only && !principal.is_curator() {
+                    return Err(SpeakerError::Forbidden(
+                        "Local Sonos speakers are restricted to admins and curators".to_owned(),
+                    ));
+                }
+                Ok(())
+            }
+            SpeakerTransportKind::SonosCloud => {
+                if !cfg.cloud_ready() {
+                    return Err(SpeakerError::Disabled);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Verify a Cloud media/cover `?t=` token in constant time, requiring a
+    /// Sonos Cloud session and expiring stale sessions on the way.
+    pub(crate) async fn verify_cloud_session_item(
+        &self,
+        session_id: &str,
+        item_id: &str,
+        kind: &str,
+        token: &str,
+    ) -> Option<(String, SpeakerTrack, u8)> {
+        let now_ms = self.clock.now_ms();
+        let expired_session = {
+            let mut reg = self.sessions.write().await;
+            let is_expired = reg
+                .by_id
+                .get(session_id)
+                .is_some_and(|s| s.is_expired(now_ms));
+            if is_expired {
+                reg.by_id.remove(session_id)
+            } else {
+                let session = reg.by_id.get_mut(session_id)?;
+                if session.binding.transport != SpeakerTransportKind::SonosCloud {
+                    return None;
+                }
+                if !verify_item_token(&session.secret, session_id, item_id, kind, token) {
+                    return None;
+                }
+                let track = session.queue.find_item(item_id)?.clone();
+                return Some((
+                    session.user.user_id.clone(),
+                    track,
+                    session.binding.max_bit_depth,
+                ));
+            }
+        };
+        if let Some(removed) = expired_session {
+            self.cleanup_ended_sessions(vec![removed], false, "expired")
+                .await;
+        }
+        None
+    }
+
+    /// Verify a Cloud Queue `queue` token in constant time and return the
+    /// session owner's id, expiring stale sessions on the way.
+    pub(crate) async fn verify_cloud_queue_token(
+        &self,
+        session_id: &str,
+        token: &str,
+    ) -> Option<String> {
+        let now_ms = self.clock.now_ms();
+        let expired_session = {
+            let mut reg = self.sessions.write().await;
+            let is_expired = reg
+                .by_id
+                .get(session_id)
+                .is_some_and(|s| s.is_expired(now_ms));
+            if is_expired {
+                reg.by_id.remove(session_id)
+            } else {
+                let session = reg.by_id.get_mut(session_id)?;
+                if session.binding.transport != SpeakerTransportKind::SonosCloud {
+                    return None;
+                }
+                if !verify_item_token(&session.secret, session_id, "queue", "queue", token) {
+                    return None;
+                }
+                return Some(session.user.user_id.clone());
+            }
+        };
+        if let Some(removed) = expired_session {
+            self.cleanup_ended_sessions(vec![removed], false, "expired")
+                .await;
+        }
+        None
+    }
+
+    /// Record activity for a successful audio stream fetch while the session
+    /// is actively playing. Metadata, covers, denied requests, and streams on
+    /// paused sessions must not extend the idle TTL.
+    pub(crate) async fn note_media_activity(&self, session_id: &str) {
+        let now_ms = self.clock.now_ms();
+        let mut reg = self.sessions.write().await;
+        if let Some(session) = reg.by_id.get_mut(session_id)
+            && session.ready
+            && session.playing
+            && !session.is_expired(now_ms)
+        {
+            session.last_activity_ms = now_ms;
+        }
+    }
+
+    /// Immediately revoke every active session of one transport for `user_id`.
+    pub async fn revoke_user_transport(
+        &self,
+        user_id: &str,
+        kind: SpeakerTransportKind,
+        reason: &str,
+    ) {
+        let revoked: Vec<ActiveSession> = {
+            let mut reg = self.sessions.write().await;
+            let drop_ids: Vec<String> = reg
+                .by_id
+                .values()
+                .filter(|s| s.user.user_id == user_id && s.binding.transport == kind)
+                .map(|s| s.session_id.clone())
+                .collect();
+            drop_ids
+                .into_iter()
+                .filter_map(|id| reg.by_id.remove(&id))
+                .collect()
+        };
+        self.cleanup_ended_sessions(revoked, true, reason).await;
+    }
+
+    /// Disconnect one user's Sonos Cloud account: immediately revoke all
+    /// active Cloud sessions (unsubscribing while the token still exists),
+    /// then delete the sealed link.
+    pub async fn disconnect_cloud(&self, user_id: &str) -> Result<(), SpeakerError> {
+        self.revoke_user_transport(user_id, SpeakerTransportKind::SonosCloud, "disconnected")
+            .await;
+        self.cloud
+            .remove_connection(user_id)
+            .await
+            .map_err(SpeakerError::Internal)?;
+        self.cloud.clear_pending_for_user(user_id);
+        Ok(())
+    }
+
     /// Called by `Effect::SonosSettingsChanged`: immediately revoke sessions
     /// for any transport that was disabled or restricted to admins/curators.
     pub async fn on_settings_changed(&self) {
         self.local.invalidate_cache().await;
+        self.cloud.invalidate_cache();
+        self.cloud.on_settings_changed();
         let cfg = self.sonos_settings();
         let revoked: Vec<ActiveSession> = {
             let mut reg = self.sessions.write().await;
@@ -385,11 +706,9 @@ impl SpeakerService {
             if !session.released {
                 self.playback.clear_presence(&session.user.user_id);
             }
-            if let Ok(driver) = self.transport_for(session.binding.transport) {
-                let _ = driver
-                    .teardown(&session.handle(), &session.binding, stop_speaker)
-                    .await;
-            }
+            let handle = session.handle();
+            self.teardown_binding(&handle, &session.binding, stop_speaker)
+                .await;
             if !session.released {
                 self.emit_end(&session, reason);
             }

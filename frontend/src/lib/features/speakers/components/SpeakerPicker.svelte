@@ -6,7 +6,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { Laptop, RefreshCw, Speaker, TriangleAlert, Volume2, VolumeX } from 'lucide-svelte';
-	import { settingsHref } from '$lib/features/settings/state/settingsPages';
+	import { profileHref, settingsHref } from '$lib/features/settings/state/settingsPages';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
@@ -95,7 +95,7 @@
 		<span class="font-mono text-xs font-semibold tracking-[0.14em] text-muted uppercase">
 			Play on
 		</span>
-		{#if speakersStore.canControlLocal}
+		{#if speakersStore.canControlLocal || speakersStore.cloudEnabled}
 			<IconButton
 				size="xs"
 				icon={RefreshCw}
@@ -106,7 +106,7 @@
 		{/if}
 	</div>
 
-	{#if !speakersStore.canControlLocal}
+	{#if !speakersStore.canControlLocal && !speakersStore.cloudEnabled}
 		<p class="rounded-field border border-line bg-base-100 px-3 py-2.5 text-xs text-muted">
 			Local Sonos speakers are limited to admins and curators.
 		</p>
@@ -160,9 +160,22 @@
 				>
 					Loading rooms...
 				</p>
+			{:else if rooms.length === 0 && speakersStore.cloudEnabled && !speakersStore.cloudLinked}
+				<div class="flex flex-col gap-2 rounded-field border border-line bg-base-100 px-3 py-2.5">
+					<p class="text-xs text-muted">Connect your Sonos account to play in your rooms.</p>
+					<Button
+						variant="primary"
+						size="sm"
+						class="min-h-11 self-start"
+						href={profileHref('my-sonos')}
+						onclick={onclose}
+					>
+						Connect Sonos
+					</Button>
+				</div>
 			{:else if rooms.length === 0}
 				<p class="rounded-field border border-line bg-base-100 px-3 py-2.5 text-xs text-muted">
-					No Sonos rooms found on your network.
+					No Sonos rooms found.
 					{#if authStore.isAdmin}
 						<a href={settingsHref('sonos')} class="ml-1 underline" onclick={onclose}>
 							Check Hardware settings
@@ -191,7 +204,7 @@
 							<span class="min-w-0">
 								<span class="block truncate text-sm font-medium">{room.name}</span>
 								<span class="block font-mono text-[0.6875rem] text-muted tabular-nums">
-									{room.transport === 'sonos_lan' ? 'LAN' : 'Cloud'} · {room.max_bit_depth}-bit max
+									{room.max_bit_depth}-bit max
 								</span>
 							</span>
 						</span>
@@ -203,6 +216,9 @@
 							{:else if isPlaying}
 								<StatusChip size="xs" tone="info">Playing</StatusChip>
 							{/if}
+							<StatusChip size="xs" tone="neutral">
+								{room.transport === 'sonos_lan' ? 'LAN' : 'Cloud'}
+							</StatusChip>
 							{#if room.generation}
 								<StatusChip size="xs" tone="neutral">
 									{room.generation}

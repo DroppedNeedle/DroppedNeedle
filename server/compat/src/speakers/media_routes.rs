@@ -123,7 +123,7 @@ pub fn sign_cover_url(
 }
 
 /// Extract `?t=` from raw query without logging or decoding other params.
-fn query_token(raw_query: Option<&str>) -> Option<&str> {
+pub(crate) fn query_token(raw_query: Option<&str>) -> Option<&str> {
     let q = raw_query?;
     for pair in q.split('&') {
         if let Some((k, v)) = pair.split_once('=')
@@ -165,11 +165,18 @@ pub(crate) async fn rate_limit_layer(
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0.ip().to_canonical());
     let ip_key = SpeakerRateLimits::ip_key(raw_peer_ip);
-    if let Some(retry) = service.charge_ip_request(&ip_key) {
+    let is_webhook = request.uri().path() == "/sonos/events";
+    let charged = if is_webhook {
+        service.charge_webhook(&ip_key)
+    } else {
+        service.charge_ip_request(&ip_key)
+    };
+    if let Some(retry) = charged {
         return empty_429(retry);
     }
     let response = next.run(request).await;
-    if response.status() == StatusCode::NOT_FOUND
+    if !is_webhook
+        && response.status() == StatusCode::NOT_FOUND
         && let Some(retry) = service.charge_unknown_ip(&ip_key)
     {
         return empty_429(retry);
@@ -199,11 +206,11 @@ fn check_lan_peer(
     Some(effective)
 }
 
-fn empty_404() -> Response {
+pub(crate) fn empty_404() -> Response {
     StatusCode::NOT_FOUND.into_response()
 }
 
-fn empty_429(retry_after: u64) -> Response {
+pub(crate) fn empty_429(retry_after: u64) -> Response {
     let mut resp = StatusCode::TOO_MANY_REQUESTS.into_response();
     if let Ok(val) = retry_after.to_string().parse() {
         resp.headers_mut().insert(header::RETRY_AFTER, val);
@@ -211,7 +218,7 @@ fn empty_429(retry_after: u64) -> Response {
     resp
 }
 
-fn empty_503_retry_after(seconds: u64) -> Response {
+pub(crate) fn empty_503_retry_after(seconds: u64) -> Response {
     let mut resp = Response::new(Body::empty());
     *resp.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
     if let Ok(val) = seconds.to_string().parse() {
@@ -220,11 +227,12 @@ fn empty_503_retry_after(seconds: u64) -> Response {
     resp
 }
 
-struct VerifiedAccess {
-    user_id: String,
-    restricted: bool,
-    track: SpeakerTrack,
-    max_bit_depth: u8,
+pub(crate) struct VerifiedAccess {
+    pub(crate) session_id: String,
+    pub(crate) user_id: String,
+    pub(crate) restricted: bool,
+    pub(crate) track: SpeakerTrack,
+    pub(crate) max_bit_depth: u8,
 }
 
 enum AuthOutcome {
@@ -286,6 +294,7 @@ async fn authorize_speaker_request(
     let restricted = user.library.restricted(user.role);
 
     AuthOutcome::Ok(VerifiedAccess {
+        session_id: session_id.to_owned(),
         user_id,
         restricted,
         track,
@@ -323,8 +332,18 @@ async fn serve_media(
         AuthOutcome::Ok(access) => access,
         AuthOutcome::Deny(resp) => return resp,
     };
+    stream_verified_track(&service, access, &headers, head_only, LAN_CONVERT_WAIT).await
+}
 
-    let conditions = StreamConditions::from_headers(&headers);
+/// Resolve, open, optionally convert and stream one authorized track.
+pub(crate) async fn stream_verified_track(
+    service: &SpeakerService,
+    access: VerifiedAccess,
+    headers: &HeaderMap,
+    head_only: bool,
+    convert_wait: Duration,
+) -> Response {
+    let conditions = StreamConditions::from_headers(headers);
 
     // Resolve and open local library file (enforcing MAY_PLAY when restricted).
     let opened = if access.restricted {
@@ -377,7 +396,7 @@ async fn serve_media(
                 opened.located,
                 target,
                 access.user_id.clone(),
-                LAN_CONVERT_WAIT,
+                convert_wait,
             )
             .await
         {
@@ -385,6 +404,7 @@ async fn serve_media(
             Err(err) if err.is_retryable() => return empty_503_retry_after(2),
             Err(_) => return empty_404(),
         };
+        service.note_media_activity(&access.session_id).await;
         return frame_pinned_file(pinned, conditions, head_only).await;
     }
 
@@ -393,6 +413,7 @@ async fn serve_media(
         .to_owned();
     let total_len = opened.metadata.len();
     let etag = framing::file_etag(&opened.metadata);
+    service.note_media_activity(&access.session_id).await;
     let media = StreamMedia {
         content_type,
         total_len,
@@ -553,7 +574,15 @@ async fn serve_cover(
         AuthOutcome::Ok(access) => access,
         AuthOutcome::Deny(resp) => return resp,
     };
+    serve_verified_cover(&service, access, head_only).await
+}
 
+/// Serve one authorized track's album cover, enforcing live `MAY_PLAY`.
+pub(crate) async fn serve_verified_cover(
+    service: &SpeakerService,
+    access: VerifiedAccess,
+    head_only: bool,
+) -> Response {
     // Enforce MAY_PLAY on covers too for restricted users.
     if access.restricted {
         match service

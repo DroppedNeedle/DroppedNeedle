@@ -95,6 +95,9 @@ droppedneedle_kernel::sql! {
     pub(super) VISIT_SHARE = "UPDATE compat_shares SET last_visited_at = ?2, \
         visit_count = visit_count + 1 WHERE id = ?1 \
         AND (last_visited_at IS NULL OR last_visited_at <= ?2 - ?3)";
+    /// The sealed Sonos Cloud OAuth tokens of one user.
+    pub(super) SONOS_LINK = "SELECT connection_data FROM user_connections \
+        WHERE user_id = ?1 AND service = 'sonos'";
     /// Which of some artists (?1, a JSON array) lead or are credited on a
     /// live album with its own art, folder or embedded in an indexed track.
     pub(super) ARTISTS_WITH_LOCAL_ART = "SELECT DISTINCT credit.artist_id FROM ( \

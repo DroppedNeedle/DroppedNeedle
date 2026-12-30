@@ -110,12 +110,16 @@ impl HttpClientFactory {
 
     /// Build all outbound clients from the deployment settings.
     pub fn with_settings(settings: &HttpSettings) -> Result<Self, HttpClientError> {
+        // TLS 1.2 is the floor for every outbound HTTPS call (Sonos Cloud
+        // speakers and their Control API also require it). rustls supports
+        // only TLS 1.2 and 1.3; setting it explicitly keeps that contract.
         let builder = || {
             Client::builder()
                 .user_agent(settings.user_agent())
                 .timeout(settings.timeout)
                 .connect_timeout(settings.connect_timeout)
                 .pool_max_idle_per_host(settings.max_idle_per_host)
+                .min_tls_version(reqwest::tls::Version::TLS_1_2)
         };
         let public_resolver = || {
             Arc::new(FilteredResolver {
@@ -149,6 +153,7 @@ impl HttpClientFactory {
             // redirects off, and public-only DNS filtering.
             public_direct_no_redirect: Client::builder()
                 .user_agent(settings.user_agent())
+                .min_tls_version(reqwest::tls::Version::TLS_1_2)
                 .connect_timeout(settings.connect_timeout)
                 .redirect(Policy::none())
                 .no_proxy()
@@ -184,6 +189,7 @@ impl HttpClientFactory {
             // LAN or cloud metadata addresses.
             card_feed_public: Client::builder()
                 .user_agent(settings.user_agent())
+                .min_tls_version(reqwest::tls::Version::TLS_1_2)
                 .timeout(CARD_FEED_TIMEOUT)
                 .connect_timeout(CARD_FEED_CONNECT_TIMEOUT)
                 .redirect(Policy::none())
@@ -195,6 +201,7 @@ impl HttpClientFactory {
             // that strips every always-blocked address on every lookup.
             card_feed: Client::builder()
                 .user_agent(settings.user_agent())
+                .min_tls_version(reqwest::tls::Version::TLS_1_2)
                 .timeout(CARD_FEED_TIMEOUT)
                 .connect_timeout(CARD_FEED_CONNECT_TIMEOUT)
                 .redirect(Policy::none())
@@ -210,6 +217,7 @@ impl HttpClientFactory {
             // no redirects, so a server token never goes to another host.
             remote_audio: Client::builder()
                 .user_agent(settings.user_agent())
+                .min_tls_version(reqwest::tls::Version::TLS_1_2)
                 .connect_timeout(settings.connect_timeout)
                 .redirect(Policy::none())
                 .build()?,
@@ -218,6 +226,7 @@ impl HttpClientFactory {
             // internet or a cloud metadata address.
             lan_probe: Client::builder()
                 .user_agent(settings.user_agent())
+                .min_tls_version(reqwest::tls::Version::TLS_1_2)
                 .timeout(LAN_PROBE_TIMEOUT)
                 .connect_timeout(LAN_PROBE_TIMEOUT)
                 .redirect(Policy::none())
@@ -264,6 +273,7 @@ impl HttpClientFactory {
     pub fn health_check_client() -> Result<Client, HttpClientError> {
         Ok(Client::builder()
             .user_agent(HttpSettings::default().user_agent())
+            .min_tls_version(reqwest::tls::Version::TLS_1_2)
             .connect_timeout(DEFAULT_CONNECT_TIMEOUT)
             .redirect(Policy::none())
             .no_proxy()

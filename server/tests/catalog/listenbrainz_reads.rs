@@ -816,7 +816,7 @@ async fn discover_reads_no_listenbrainz_while_it_is_off() {
             .await
             .expect("the build finished");
         let page = content
-            .discover(&crate::common::whole_view(&user.id))
+            .discover(&crate::common::whole_view(&user.id), false)
             .await
             .expect("page");
         assert!(!page.refreshing, "discover build settled");
@@ -824,7 +824,7 @@ async fn discover_reads_no_listenbrainz_while_it_is_off() {
     };
 
     content
-        .discover(&crate::common::whole_view(&user.id))
+        .discover(&crate::common::whole_view(&user.id), false)
         .await
         .expect("page");
     let off = settled().await;

@@ -181,10 +181,12 @@
 				const rate = formatSampleRate(remoteOutput.targetRate) ?? '48 kHz';
 				return `Server transcode -> FLAC ${rate} / ${remoteOutput.targetBits}-bit`;
 			}
-			const kindLabel = remoteOutput.transport === 'sonos_lan' ? 'LAN' : 'Cloud';
-			return isLossless
-				? `Direct lossless stream to Sonos (${kindLabel})`
-				: `Direct stream to Sonos (${kindLabel})`;
+			if (remoteOutput.transport === 'sonos_cloud') {
+				return isLossless
+					? 'Direct lossless stream to Sonos (Cloud)'
+					: 'Direct stream to Sonos (Cloud)';
+			}
+			return isLossless ? 'Direct lossless stream to Sonos (LAN)' : 'Direct stream to Sonos (LAN)';
 		}
 		if (isYouTube) return 'YouTube iframe player';
 		if (isPreview) return 'Direct preview CDN stream';
@@ -211,9 +213,13 @@
 
 	const transportFact = $derived.by(() => {
 		if (remoteOutput) {
-			return remoteOutput.converted
-				? `Converted to seekable FLAC (${remoteOutput.maxBitDepth}-bit / 48 kHz room ceiling)`
-				: 'Bit-exact local HTTP range stream to Sonos speaker';
+			if (remoteOutput.converted) {
+				return `Converted to seekable FLAC (${remoteOutput.maxBitDepth}-bit / 48 kHz room ceiling)`;
+			}
+			if (remoteOutput.transport === 'sonos_cloud') {
+				return 'Bit-exact HTTP range stream fetched by Sonos Cloud';
+			}
+			return 'Bit-exact local HTTP range stream to Sonos speaker';
 		}
 		const parts: string[] = [];
 		if (isYouTube) {

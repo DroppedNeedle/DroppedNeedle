@@ -10,6 +10,7 @@
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import NotificationsRow from '$lib/features/notifications/components/NotificationsRow.svelte';
 	import MediaServerRow from './MediaServerRow.svelte';
+	import SonosRow from './SonosRow.svelte';
 	import SpotifyRow from './SpotifyRow.svelte';
 
 	createProfileSection('accounts');
@@ -42,6 +43,7 @@
 
 <div class="dn-set-rows">
 	<SpotifyRow />
+	<SonosRow />
 </div>
 
 <div class="dn-set-rows">

@@ -1,5 +1,6 @@
 import { page } from 'vitest/browser';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { toastStore } from '$lib/stores/toast';
 import { fakeApi, type FakeRoutes, type RouteData } from '$lib/test/api';
 import { signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
@@ -56,6 +57,18 @@ function serve(overrides: FakeRoutes = {}) {
 beforeEach(() => {
 	signInAs('admin');
 });
+
+afterEach(() => {
+	Reflect.deleteProperty(navigator, 'clipboard');
+	vi.restoreAllMocks();
+});
+
+async function openSonosRow(): Promise<void> {
+	const rowButton = page.getByRole('button', { name: /Sonos/ });
+	if (rowButton.element().getAttribute('aria-expanded') !== 'true') {
+		await rowButton.click();
+	}
+}
 
 describe('SettingsHardware', () => {
 	it('saves LAN toggle, access policy, seed IPs, and local server URL, then discovers rooms', async () => {
@@ -115,6 +128,202 @@ describe('SettingsHardware', () => {
 			)
 			.toBeInTheDocument();
 	});
+	it('shows LAN + Cloud chip and copyable Sonos Cloud callback addresses', async () => {
+		serve({
+			'GET /api/v3/settings/sonos': {
+				...baseSonos(),
+				local_enabled: true,
+				cloud_enabled: true,
+				client_id: 'sonos-key',
+				client_secret: '********',
+				speaker_address: 'https://music.example.com'
+			}
+		});
+		await renderWithQuery(SettingsHardware, {});
+		await expect.element(page.getByText('LAN + Cloud', { exact: true })).toBeInTheDocument();
+		const rowButton = page.getByRole('button', { name: /Sonos/ });
+		if (rowButton.element().getAttribute('aria-expanded') !== 'true') {
+			await rowButton.click();
+		}
+		await expect.element(page.getByText('Sonos Cloud (Optional)')).toBeVisible();
+		await expect
+			.element(page.getByText('Requires public HTTPS (TLS 1.2)', { exact: false }))
+			.toBeVisible();
+		await expect
+			.element(page.getByText('https://music.example.com/api/v3/sonos/oauth/callback'))
+			.toBeVisible();
+		await expect.element(page.getByText('https://music.example.com/sonos/events')).toBeVisible();
+		await expect
+			.element(page.getByRole('link', { name: 'Link your Sonos account in Profile' }))
+			.toHaveAttribute('href', '/profile#my-sonos');
+	});
+
+	it('shows Not set up and Off chips for unconfigured and saved-but-off Sonos settings', async () => {
+		serve({ 'GET /api/v3/settings/sonos': baseSonos() });
+		const notSetUp = await renderWithQuery(SettingsHardware, {});
+		await expect.element(page.getByText('Not set up', { exact: true })).toBeVisible();
+		notSetUp.unmount();
+
+		serve({
+			'GET /api/v3/settings/sonos': {
+				...baseSonos(),
+				client_secret: '********'
+			}
+		});
+		const off = await renderWithQuery(SettingsHardware, {});
+		await expect.element(page.getByText('Off', { exact: true })).toBeVisible();
+		off.unmount();
+	});
+
+	it('shows Cloud when ready and Incomplete with plain Profile text when Cloud setup is incomplete', async () => {
+		serve({
+			'GET /api/v3/settings/sonos': {
+				...baseSonos(),
+				cloud_enabled: true,
+				client_id: 'sonos-key',
+				client_secret: '********',
+				speaker_address: 'https://music.example.com'
+			}
+		});
+		const cloud = await renderWithQuery(SettingsHardware, {});
+		await expect.element(page.getByText('Cloud', { exact: true })).toBeVisible();
+		await expect
+			.element(page.getByText(/Sonos Cloud listeners link their Sonos account in Profile/))
+			.toBeVisible();
+		cloud.unmount();
+
+		serve({
+			'GET /api/v3/settings/sonos': {
+				...baseSonos(),
+				cloud_enabled: true,
+				client_id: 'sonos-key'
+			}
+		});
+		const incomplete = await renderWithQuery(SettingsHardware, {});
+		await expect.element(page.getByText('Incomplete', { exact: true })).toBeVisible();
+		await expect
+			.element(page.getByText('Sonos Cloud needs a client key, client secret, and speaker address'))
+			.toBeVisible();
+		await openSonosRow();
+		await expect
+			.element(page.getByRole('link', { name: /Profile > Linked accounts/ }))
+			.not.toBeInTheDocument();
+		await expect
+			.element(page.getByText('Profile > Linked accounts.', { exact: false }))
+			.toBeVisible();
+		incomplete.unmount();
+	});
+
+	it('preserves a saved client secret mask when saving other Sonos fields', async () => {
+		const api = serve({
+			'GET /api/v3/settings/sonos': {
+				...baseSonos(),
+				cloud_enabled: true,
+				client_id: 'sonos-key',
+				client_secret: '********',
+				speaker_address: 'https://music.example.com'
+			}
+		});
+		await renderWithQuery(SettingsHardware, {});
+		await openSonosRow();
+		await expect
+			.element(page.getByText('A value is saved. Leave this as it is to keep it.'))
+			.toBeVisible();
+		await page.getByLabelText('Speaker address').fill('https://speakers.example.com');
+		await page.getByRole('button', { name: 'Save', exact: true }).click();
+		await expect.poll(() => api.calls('PUT /api/v3/settings/sonos').length).toBe(1);
+		expect(api.calls('PUT /api/v3/settings/sonos')[0]?.body).toMatchObject({
+			cloud_enabled: true,
+			client_id: 'sonos-key',
+			client_secret: '********',
+			speaker_address: 'https://speakers.example.com'
+		});
+	});
+
+	it('copies Sonos Cloud callback addresses and shows an error toast when clipboard copy fails', async () => {
+		const writeText = vi.fn().mockResolvedValue(undefined);
+		Object.defineProperty(navigator, 'clipboard', {
+			value: { writeText },
+			configurable: true
+		});
+		const showSpy = vi.spyOn(toastStore, 'show');
+		serve({
+			'GET /api/v3/settings/sonos': {
+				...baseSonos(),
+				cloud_enabled: true,
+				client_id: 'sonos-key',
+				client_secret: '********',
+				speaker_address: 'https://music.example.com'
+			}
+		});
+		await renderWithQuery(SettingsHardware, {});
+		await openSonosRow();
+
+		const copyRedirect = page.getByRole('button', { name: 'Copy redirect uri' });
+		await expect.element(copyRedirect).toBeVisible();
+		await copyRedirect.click();
+		await expect.poll(() => writeText.mock.calls.length).toBe(1);
+		expect(writeText).toHaveBeenCalledWith('https://music.example.com/api/v3/sonos/oauth/callback');
+		await expect.element(page.getByRole('button', { name: 'Copied' })).toBeVisible();
+
+		writeText.mockRejectedValueOnce(new Error('clipboard denied'));
+		await page.getByRole('button', { name: 'Copy event callback url' }).click();
+		await expect.poll(() => showSpy.mock.calls.length).toBe(1);
+		expect(showSpy).toHaveBeenCalledWith({
+			message: 'Could not copy the address. Select and copy it manually.',
+			type: 'error'
+		});
+	});
+
+	it('shows an error toast when the clipboard API is missing', async () => {
+		Object.defineProperty(navigator, 'clipboard', {
+			value: undefined,
+			configurable: true
+		});
+		const showSpy = vi.spyOn(toastStore, 'show');
+		serve({
+			'GET /api/v3/settings/sonos': {
+				...baseSonos(),
+				cloud_enabled: true,
+				client_id: 'sonos-key',
+				client_secret: '********',
+				speaker_address: 'https://music.example.com'
+			}
+		});
+		await renderWithQuery(SettingsHardware, {});
+		await openSonosRow();
+		await page.getByRole('button', { name: 'Copy redirect uri' }).click();
+		await expect.poll(() => showSpy.mock.calls.length).toBe(1);
+		expect(showSpy).toHaveBeenCalledWith({
+			message: 'Clipboard unavailable. Select and copy the address manually.',
+			type: 'error'
+		});
+	});
+
+	it('enables Sonos Cloud, fills key/secret/speaker address, and saves them', async () => {
+		const api = serve({
+			'GET /api/v3/settings/sonos': baseSonos(),
+			'PUT /api/v3/settings/sonos': ({ body }) => body as RouteData<'PUT /api/v3/settings/sonos'>
+		});
+		await renderWithQuery(SettingsHardware, {});
+		const rowButton = page.getByRole('button', { name: /Sonos/ });
+		if (rowButton.element().getAttribute('aria-expanded') !== 'true') {
+			await rowButton.click();
+		}
+		await page.getByLabelText('Enable Sonos Cloud').click();
+		await page.getByLabelText('Client key').fill('key-1');
+		await page.getByLabelText('Client secret', { exact: true }).fill('secret-1');
+		await page.getByLabelText('Speaker address').fill('https://speakers.example.com');
+		await page.getByRole('button', { name: 'Save', exact: true }).click();
+		await expect.poll(() => api.calls('PUT /api/v3/settings/sonos').length).toBe(1);
+		expect(api.calls('PUT /api/v3/settings/sonos')[0]?.body).toMatchObject({
+			cloud_enabled: true,
+			client_id: 'key-1',
+			client_secret: 'secret-1',
+			speaker_address: 'https://speakers.example.com'
+		});
+	});
+
 	it('displays multi-member group details and updates the network overrides summary dynamically', async () => {
 		const api = serve({
 			'GET /api/v3/settings/sonos': {

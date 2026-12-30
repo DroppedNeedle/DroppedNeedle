@@ -1,10 +1,11 @@
 <!--
 	Sonos speaker playback settings: Local network (LAN) UPnP discovery,
-	access control, and optional Docker/VLAN network overrides.
+	access control, Docker/VLAN network overrides, and optional Sonos Cloud.
 -->
 <script lang="ts">
-	import { ExternalLink, Radar, Speaker, TriangleAlert } from 'lucide-svelte';
+	import { Check, Copy, ExternalLink, Radar, Speaker, TriangleAlert } from 'lucide-svelte';
 	import { ApiError } from '$lib/api/errors';
+	import { v3 } from '$lib/api/v3/endpoint';
 	import {
 		createDiscoverSonosMutation,
 		createSaveSonosSettingsMutation,
@@ -12,22 +13,70 @@
 		type SonosDiscoverResponse,
 		type SonosSettings
 	} from '$lib/features/settings/queries/SectionSettingsQueries.svelte';
+	import { profileHref } from '$lib/features/settings/state/settingsPages';
+	import { toastStore } from '$lib/stores/toast';
 	import AsyncButton from '$lib/ui/AsyncButton.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import { docsUrl } from '$lib/ui/docsUrl';
+	import IconButton from '$lib/ui/IconButton.svelte';
 	import ListField from '$lib/ui/ListField.svelte';
 	import { outsideLink } from '$lib/ui/outsideLink';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import SaveBar from '$lib/ui/SaveBar.svelte';
+	import SecretField from '$lib/ui/SecretField.svelte';
+	import { SECRET_MASK } from '$lib/ui/secretMask';
 	import SelectField from '$lib/ui/SelectField.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import TextField from '$lib/ui/TextField.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
 	import { createSettingsSection } from '$lib/ui/settingsSection.svelte';
+	import { withBasePath } from '$lib/utils/basePath';
 
 	const SONOS_DOCS = outsideLink(docsUrl('sonos'));
+	const SONOS_CALLBACK_PATH = v3('/api/v3/sonos/oauth/callback');
 
 	const MAX_SEED_IPS = 16;
+
+	let copied = $state<string | null>(null);
+	let copiedTimer: ReturnType<typeof setTimeout> | null = null;
+
+	function cloudReady(draft: SonosSettings): boolean {
+		return Boolean(
+			draft.cloud_enabled &&
+			draft.client_id.trim() &&
+			draft.client_secret.trim() &&
+			draft.speaker_address.trim()
+		);
+	}
+
+	async function copyAddress(address: string): Promise<void> {
+		if (copiedTimer !== null) {
+			clearTimeout(copiedTimer);
+			copiedTimer = null;
+		}
+		copied = null;
+		const writeText = navigator.clipboard?.writeText;
+		if (!writeText) {
+			toastStore.notify('Clipboard unavailable. Select and copy the address manually.', 'error');
+			return;
+		}
+		try {
+			await writeText.call(navigator.clipboard, address);
+			copied = address;
+			copiedTimer = setTimeout(() => {
+				copied = null;
+				copiedTimer = null;
+			}, 2000);
+		} catch (error) {
+			toastStore.fromError(error, 'Could not copy the address. Select and copy it manually.');
+		}
+	}
+
+	function cloudOrigin(speakerAddress: string): string {
+		const trimmed = speakerAddress.trim().replace(/\/+$/, '');
+		if (trimmed.length > 0) return trimmed;
+		return typeof window === 'undefined' ? '' : window.location.origin;
+	}
 
 	const ACCESS_OPTIONS = [
 		{ value: 'all' as const, label: 'Everyone on this server' },
@@ -41,7 +90,9 @@
 			normalize: (draft: SonosSettings): SonosSettings => ({
 				...draft,
 				local_seed_ips: draft.local_seed_ips.map((ip) => ip.trim()).filter(Boolean),
-				local_server_url: draft.local_server_url.trim()
+				local_server_url: draft.local_server_url.trim(),
+				client_id: draft.client_id.trim(),
+				speaker_address: draft.speaker_address.trim().replace(/\/+$/, '')
 			})
 		}
 	);
@@ -51,6 +102,7 @@
 	let discoverError = $state<string | null>(null);
 
 	const canFindNow = $derived(Boolean(section.saved?.local_enabled));
+	const cloudSaved = $derived(Boolean(section.saved && cloudReady(section.saved)));
 
 	function overridesSummary(draft: SonosSettings): string {
 		const parts: string[] = [];
@@ -235,6 +287,122 @@
 					/>
 				</div>
 			</details>
+
+			<div class="flex flex-col gap-3 border-t border-line pt-4">
+				<div class="flex flex-col gap-1">
+					<p class="dn-set-kicker">Sonos Cloud (Optional)</p>
+					<p class="text-sm text-muted">
+						For remote servers that cannot reach your speakers on a local network. Each listener
+						links their own Sonos account under
+						{#if cloudSaved}
+							<a href={profileHref('my-sonos')} class="link link-primary">
+								Profile &gt; Linked accounts &gt; Sonos
+							</a>.
+						{:else}
+							Profile &gt; Linked accounts.
+						{/if}
+					</p>
+				</div>
+
+				<ToggleRow
+					label="Enable Sonos Cloud"
+					description="Use Sonos Cloud Control when speakers are not on this server's local network."
+					bind:checked={draft.cloud_enabled}
+				/>
+
+				{#if draft.cloud_enabled}
+					<Card variant="note" tone="warning" padding="sm">
+						<p class="flex items-start gap-2 text-sm">
+							<TriangleAlert class="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
+							<span>
+								Requires public HTTPS (TLS 1.2) and proxy pass-through for <code>/sonos/</code>.
+								Sonos speakers fetch audio directly from your speaker address without your proxy's
+								login gate.
+							</span>
+						</p>
+					</Card>
+
+					<div class="grid gap-4 md:grid-cols-2">
+						<TextField
+							label="Client key"
+							mono
+							bind:value={draft.client_id}
+							disabled={section.saving}
+							error={section.fieldError('client_id', 'Client key')}
+						/>
+						<SecretField
+							label="Client secret"
+							mask={SECRET_MASK}
+							bind:value={draft.client_secret}
+							disabled={section.saving}
+							error={section.fieldError('client_secret', 'Client secret')}
+						/>
+					</div>
+
+					<TextField
+						label="Speaker address"
+						mono
+						placeholder="https://music.example.com"
+						help="Public HTTPS origin Sonos speakers fetch audio from. No path or query."
+						bind:value={draft.speaker_address}
+						disabled={section.saving}
+						error={section.fieldError('speaker_address', 'Speaker address')}
+					/>
+
+					{@const origin = cloudOrigin(draft.speaker_address)}
+					{@const redirectUri = `${origin}${withBasePath(SONOS_CALLBACK_PATH)}`}
+					{@const eventsUrl = `${origin}${withBasePath('/sonos/events')}`}
+
+					{#snippet address(label: string, value: string)}
+						<div class="flex flex-col gap-1.5">
+							<p class="dn-set-kicker">{label}</p>
+							<div class="flex items-center gap-2">
+								<code
+									class="min-w-0 flex-1 rounded-field bg-base-300 px-2.5 py-1.5 text-xs break-all"
+								>
+									{value}
+								</code>
+								<IconButton
+									variant="ghost"
+									size="sm"
+									shape="square"
+									icon={copied === value ? Check : Copy}
+									label={copied === value ? 'Copied' : `Copy ${label.toLowerCase()}`}
+									class="min-h-11 min-w-11 shrink-0"
+									onclick={() => void copyAddress(value)}
+								/>
+							</div>
+						</div>
+					{/snippet}
+
+					{@render address('Redirect URI', redirectUri)}
+					{@render address('Event callback URL', eventsUrl)}
+					<p class="text-xs text-muted">
+						Add both addresses to the Sonos developer integration for this client key.
+					</p>
+
+					<div class="flex flex-wrap items-center gap-3 text-xs text-muted">
+						{#if cloudSaved}
+							<a href={profileHref('my-sonos')} class="link link-primary">
+								Link your Sonos account in Profile
+							</a>
+						{:else}
+							<span>Save your Cloud settings to link your Sonos account in Profile.</span>
+						{/if}
+						{#if SONOS_DOCS}
+							<a
+								href={SONOS_DOCS}
+								target="_blank"
+								rel="noopener noreferrer"
+								class="inline-flex items-center gap-1 underline hover:text-title"
+							>
+								Sonos Cloud setup guide
+								<ExternalLink class="size-3" aria-hidden="true" />
+							</a>
+						{/if}
+					</div>
+				{/if}
+			</div>
 
 			<SaveBar {...section.bar} />
 		</div>
