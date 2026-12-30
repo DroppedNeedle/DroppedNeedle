@@ -880,7 +880,6 @@ dependencies = [
  "time",
  "tokio",
  "tracing",
- "url",
  "utoipa",
  "uuid",
 ]

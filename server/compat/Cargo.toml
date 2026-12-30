@@ -39,7 +39,6 @@ thiserror.workspace = true
 time.workspace = true
 tokio.workspace = true
 tracing.workspace = true
-url.workspace = true
 utoipa.workspace = true
 uuid.workspace = true
 
