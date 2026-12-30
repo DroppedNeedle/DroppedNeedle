@@ -10,7 +10,7 @@
 	import { getApiUrl } from '$lib/api/api-utils';
 	import {
 		COVER_VISUAL_SETTLE_MS,
-		coverAnsweredMissing,
+		coverAnswerSettled,
 		watchWarmingCover,
 		type CoverWarmUpdate
 	} from '$lib/media/coverWarmCoordinator';
@@ -337,7 +337,7 @@
 		loadedBaseSource = '';
 
 		const selected = (event.currentTarget as HTMLImageElement).currentSrc;
-		if (!retryOnError || warmResolvedUrl || coverAnsweredMissing(selected)) {
+		if (!retryOnError || warmResolvedUrl || coverAnswerSettled(selected)) {
 			visualSettled = true;
 			return;
 		}

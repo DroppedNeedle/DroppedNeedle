@@ -10,7 +10,7 @@ import { muxEventStream } from '$lib/queries/events/MuxEventStream';
 import { queryClient } from '$lib/queries/QueryClient';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { toastStore } from '$lib/stores/toast';
-import { fakeApi, textReply, type FakeApi } from '$lib/test/api';
+import { apiError, fakeApi, textReply, type FakeApi } from '$lib/test/api';
 import { fakeDeck, type FakeDeck } from '$lib/test/audio';
 import {
 	forgetAsAnotherTab,
@@ -677,5 +677,41 @@ describe('a queue the player plays and does not own', () => {
 
 		expect(beats()).toBe(sent);
 		expect(server.calls('DELETE /api/v3/now-playing')).toEqual([]);
+	});
+
+	// A refused page that keeps its pace gets its address banned by tools like CrowdSec.
+	it.each([
+		{ status: 403, inFiveMinutes: 6 },
+		{ status: 502, inFiveMinutes: 12 }
+	])('spaces its beats out while they fail with $status', async ({ status, inFiveMinutes }) => {
+		const BEAT = 'POST /api/v3/now-playing';
+		server.use({
+			[BEAT]: apiError(status, 'REFUSED'),
+			'DELETE /api/v3/now-playing': undefined
+		});
+		const beats = () => server.calls(BEAT).length;
+		// One tick at a time, each with a real moment for its beat to be answered.
+		const ticks = async (count: number) => {
+			for (let i = 0; i < count; i += 1) {
+				await vi.advanceTimersByTimeAsync(5_000);
+				await new Promise((resolve) => setTimeout(resolve, 5));
+			}
+		};
+		await playOwn();
+		vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+		try {
+			nowPlayingReporter.start();
+			await ticks(59);
+			expect(beats()).toBe(inFiveMinutes);
+
+			server.use({ [BEAT]: { epoch: 'e1', seq: 1, now_ms: Date.now() } });
+			await ticks(60);
+			const answered = beats();
+			await ticks(4);
+			expect(beats()).toBe(answered + 4);
+		} finally {
+			nowPlayingReporter.stop();
+			vi.useRealTimers();
+		}
 	});
 });

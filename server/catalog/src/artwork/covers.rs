@@ -4,10 +4,13 @@
 //! Size validation against a fixed list of sizes, with `original` aliases,
 //! ETag + `If-None-Match` handling
 //! (strong, weak, and `*`), and the 202 warming answer while art resolves in
-//! the background. An item with no art answers 404, and the web UI draws its
-//! own fallback. Library views carry `art_missing` when the server already
-//! knows a route here would answer 404, so the web UI does not ask. The
-//! debug route is absent here on purpose (it lives in `covers_debug`).
+//! the background. An item with no art answers 204, and the web UI draws its
+//! own fallback. That is an ordinary answer and not a 404: a page of albums
+//! without art would otherwise look like a scan to a tool that reads the
+//! proxy's log, such as CrowdSec, and get the person's address banned.
+//! Library views carry `art_missing` when the server already knows a route
+//! here has no art, so the web UI does not ask. The debug route is absent
+//! here on purpose (it lives in `covers_debug`).
 //!
 //! Caching follows Navidrome: the ETag is the content hash the art already
 //! carries (no hashing per request), `immutable` is sent only when the
@@ -353,11 +356,11 @@ fn warming_response() -> Response {
         .into_response()
 }
 
-/// No art: a 404 with no body, so the browser draws nothing and the web UI
-/// keeps its own fallback.
+/// No art: a 204, which has no body, so the browser draws nothing and the
+/// web UI keeps its own fallback.
 fn missing_response() -> Response {
     (
-        StatusCode::NOT_FOUND,
+        StatusCode::NO_CONTENT,
         [
             (header::CACHE_CONTROL, NO_STORE),
             (header::HeaderName::from_static("x-cover-state"), "missing"),
@@ -442,10 +445,10 @@ pub(crate) fn preferred_album_cover_url(album_id: &str, size: u32, version: Opti
     responses(
         (status = 200, description = "Cover bytes"),
         (status = 202, description = "Cover is warming; poll again"),
+        (status = 204, description = "No art for this album"),
         (status = 304, description = "Cover unchanged"),
         (status = 400, description = "Unsupported size"),
         (status = 401, description = "Not authenticated"),
-        (status = 404, description = "No art for this album"),
         (status = 500, description = "Album lookup failed"),
         (status = 503, description = "Album lookup is busy"),
     )
@@ -496,10 +499,10 @@ pub async fn preferred_album_cover(
     responses(
         (status = 200, description = "Cover bytes"),
         (status = 202, description = "Cover is warming; poll again"),
+        (status = 204, description = "No art for this release group"),
         (status = 304, description = "Cover unchanged"),
         (status = 400, description = "Unsupported size"),
         (status = 401, description = "Not authenticated"),
-        (status = 404, description = "No art for this release group"),
     )
 )]
 pub async fn cover_from_release_group(
@@ -532,10 +535,10 @@ pub async fn cover_from_release_group(
     responses(
         (status = 200, description = "Cover bytes"),
         (status = 202, description = "Cover is warming; poll again"),
+        (status = 204, description = "No art for this release"),
         (status = 304, description = "Cover unchanged"),
         (status = 400, description = "Unsupported size"),
         (status = 401, description = "Not authenticated"),
-        (status = 404, description = "No art for this release"),
     )
 )]
 pub async fn cover_from_release(
@@ -568,10 +571,10 @@ pub async fn cover_from_release(
     responses(
         (status = 200, description = "Image bytes"),
         (status = 202, description = "Image is warming; poll again"),
+        (status = 204, description = "No image for this artist"),
         (status = 304, description = "Image unchanged"),
         (status = 400, description = "Bad query string"),
         (status = 401, description = "Not authenticated"),
-        (status = 404, description = "No image for this artist"),
     )
 )]
 pub async fn artist_cover(
@@ -633,10 +636,10 @@ pub async fn artist_cover_credit(
     ),
     responses(
         (status = 200, description = "Image bytes"),
+        (status = 204, description = "The album has no local art"),
         (status = 304, description = "Image unchanged"),
         (status = 400, description = "Bad query string or unsupported size"),
         (status = 401, description = "Not authenticated"),
-        (status = 404, description = "The album has no local art"),
     )
 )]
 pub async fn album_artwork(
@@ -683,10 +686,10 @@ pub async fn album_artwork(
     ),
     responses(
         (status = 200, description = "Image bytes"),
+        (status = 204, description = "None of the artist's albums has art"),
         (status = 304, description = "Image unchanged"),
         (status = 400, description = "Bad query string or unsupported size"),
         (status = 401, description = "Not authenticated"),
-        (status = 404, description = "None of the artist's albums has art"),
     )
 )]
 pub async fn library_artist_artwork(

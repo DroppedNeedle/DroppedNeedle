@@ -10,6 +10,7 @@ Running DroppedNeedle behind a reverse proxy, telling it its public address, the
 - [Addresses given to player apps](#addresses-given-to-player-apps)
 - [HSTS](#hsts)
 - [Content-security policy](#content-security-policy)
+- [CrowdSec and similar tools](#crowdsec-and-similar-tools)
 - [Signing out everywhere](#signing-out-everywhere)
 - [Backups](#backups)
 
@@ -66,6 +67,14 @@ docker compose up -d droppedneedle
 ```
 
 It takes `enforce`, `report-only` or `off`.
+
+## CrowdSec and similar tools
+
+Tools such as CrowdSec and fail2ban read the reverse proxy's access log and ban an address that collects many 403 or 404 answers in a short time. DroppedNeedle answers `204` for a missing picture, for an artist or album your library doesn't hold and for a song without lyrics, so ordinary browsing does not look like a scan, and the web UI asks less and less often while the server refuses it.
+
+If someone is banned anyway, find out who sent the 403s. DroppedNeedle's own refusal of a change is a short JSON answer that says `Origin not allowed`, and the log usually names both addresses the first time: see [Public address](#public-address). An HTML block page, or a 403 on ordinary reads such as covers, comes from the tool or the proxy.
+
+A ban can also feed itself. If the tool's own block answers land in the same access log it reads, each one counts as another offence and the ban never ends while a browser tab is open. Keep those answers out of the log the tool reads, or have the tool skip them.
 
 ## Signing out everywhere
 
