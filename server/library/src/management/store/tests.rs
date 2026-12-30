@@ -158,10 +158,12 @@ fn commit_ready_job_chunks_over_500_and_recovers_orphaned_staging() {
 
     let active_staged = ActiveStaged::default();
     let committed = commit_ready_job(
-        &db,
-        "test.commit_505",
-        "boot-live",
-        &active_staged,
+        ReadyJobStore {
+            db: &db,
+            tx_name: "test.commit_505",
+            boot_id: "boot-live",
+            active_staged: &active_staged,
+        },
         &new_job,
         &items,
         |tx| Ok(job_for_key(tx, "idem-chunk-505")?),

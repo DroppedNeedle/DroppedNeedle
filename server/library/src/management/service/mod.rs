@@ -148,6 +148,19 @@ pub(crate) struct ManagementParts {
     pub(crate) active_staged: store::ActiveStaged,
 }
 
+impl ManagementParts {
+    /// Store context for [`store::commit_ready_job`] using this instance's
+    /// database and boot-scoped staging state.
+    pub(crate) fn ready_job_store(&self, tx_name: &'static str) -> store::ReadyJobStore<'_> {
+        store::ReadyJobStore {
+            db: &self.db,
+            tx_name,
+            boot_id: &self.boot_id,
+            active_staged: &self.active_staged,
+        }
+    }
+}
+
 /// Management jobs over the library setup.
 #[derive(Clone)]
 pub struct Management {

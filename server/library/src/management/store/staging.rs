@@ -345,21 +345,33 @@ pub enum ReadyJobCommit<R> {
     Committed { job: OperationJob, result: R },
 }
 
+/// Store context for committing a ready management job: the database, the
+/// transaction label, and the boot-scoped staging state.
+pub struct ReadyJobStore<'a> {
+    pub db: &'a Db,
+    pub tx_name: &'static str,
+    pub boot_id: &'a str,
+    pub active_staged: &'a ActiveStaged,
+}
+
 /// Create a ready job and its plan items. Uses one foreground transaction when
 /// `items.len() <= PLAN_ITEM_CHUNK_SIZE`; for larger albums it stages the job
 /// in `state = 'queued', phase = 'ready'` (unclaimable, no idempotency key, no
 /// `linked_operation_job_id`) across `<= 500`-row `Lane::Background` turns and
 /// atomically links and publishes it on the final chunk.
 pub fn commit_ready_job<R>(
-    db: &Db,
-    tx_name: &'static str,
-    boot_id: &str,
-    active_staged: &ActiveStaged,
+    store: ReadyJobStore<'_>,
     job: &NewJob<'_>,
     items: &[PlannedItem],
     mut precheck: impl FnMut(&Transaction<'_>) -> Result<Option<String>, ManagementError>,
     mut finalize: impl FnMut(&Transaction<'_>) -> Result<R, ManagementError>,
 ) -> Result<ReadyJobCommit<R>, ManagementError> {
+    let ReadyJobStore {
+        db,
+        tx_name,
+        boot_id,
+        active_staged,
+    } = store;
     if items.len() <= PLAN_ITEM_CHUNK_SIZE {
         return db.write_blocking(Lane::Foreground, tx_name, |tx| {
             if let Some(existing_id) = precheck(tx)? {

@@ -6377,7 +6377,8 @@ async fn organizing_pure_v23_with_trailer_and_normalize_tags_warns_and_refuses_l
         "blocked mixed-v2.3 LINK file must remain untouched on disk"
     );
 
-    // With Repair tags off, the mixed-v2.3 LINK file keeps main's FILE_UNREADABLE reason.
+    // With Repair tags off, the mixed-v2.3 LINK file is still readable for
+    // planning and blocks with the writer's LINK refusal instead of FILE_UNREADABLE.
     managed_mixed_link.edit_settings(|s| {
         s.profiles
             .iter_mut()
@@ -6387,9 +6388,13 @@ async fn organizing_pure_v23_with_trailer_and_normalize_tags_warns_and_refuses_l
         .preview(SelectionKind::Albums, &[&album4], "norm-mixed-link-off")
         .await;
     assert_eq!(off_items[0].eligibility, Eligibility::Blocked);
+    let off_reason = off_items[0].reason().expect("blocked reason");
+    assert_eq!(off_reason.code, "WRITE_FAILED");
+    assert!(off_reason.message.contains("LINK"), "{off_reason:?}");
     assert_eq!(
-        off_items[0].reason().expect("blocked reason").code,
-        "FILE_UNREADABLE"
+        std::fs::read(&path4).expect("read untouched"),
+        mixed_link_bytes,
+        "blocked mixed-v2.3 LINK file must remain untouched on disk"
     );
 }
 

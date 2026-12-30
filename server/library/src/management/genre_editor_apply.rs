@@ -427,10 +427,8 @@ impl Management {
             proposed_settings_revision: None,
         };
         let committed = store::commit_ready_job(
-            &self.parts.db,
-            "management.commit_album_genre_edit",
-            &self.parts.boot_id,
-            &self.parts.active_staged,
+            self.parts
+                .ready_job_store("management.commit_album_genre_edit"),
             &new_job,
             &items,
             |tx| {

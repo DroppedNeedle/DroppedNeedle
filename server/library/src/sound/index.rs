@@ -226,13 +226,6 @@ impl SoundIndex {
         self.csls.is_active()
     }
 
-    /// Precompute `(dot(q, mu), 1 / ||q - mu||)` once for a unit query vector.
-    #[inline]
-    #[must_use]
-    pub fn prepare_query_csls(&self, query_unit: &[f32]) -> (f32, f32) {
-        self.csls.prepare_query(query_unit)
-    }
-
     /// Hubness-reduced ranking distance between indexed tracks `a` and `b`.
     /// Returns `1.0` if either index is out of bounds.
     #[inline]

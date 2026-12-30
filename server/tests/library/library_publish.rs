@@ -9150,8 +9150,11 @@ fn loudness_and_sound_analyses_carry_forward_on_audio_preserving_publish() {
     conn.execute(
         "INSERT INTO library_loudness_measurements \
          (local_track_id, stat_revision, outcome, peak, blocks, measured_at, measure_version) \
-         VALUES ('track-a', ?1, 'measured', 0.5, X'00', 1000, 2)",
-        rusqlite::params![initial_rev],
+         VALUES ('track-a', ?1, 'measured', 0.5, X'00', 1000, ?2)",
+        rusqlite::params![
+            initial_rev,
+            droppedneedle_library::loudness::MEASURE_VERSION
+        ],
     )
     .unwrap();
     conn.execute(
@@ -11206,8 +11209,12 @@ fn seed_loudness_and_sound_at(conn: &Connection, track_id: &str, stat_rev: &str)
     conn.execute(
         "INSERT OR REPLACE INTO library_loudness_measurements \
          (local_track_id, stat_revision, outcome, peak, blocks, measured_at, measure_version) \
-         VALUES (?1, ?2, 'measured', 0.5, X'00', 1000, 2)",
-        rusqlite::params![track_id, stat_rev],
+         VALUES (?1, ?2, 'measured', 0.5, X'00', 1000, ?3)",
+        rusqlite::params![
+            track_id,
+            stat_rev,
+            droppedneedle_library::loudness::MEASURE_VERSION
+        ],
     )
     .unwrap();
     conn.execute(

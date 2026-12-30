@@ -1114,12 +1114,7 @@ mod tests {
         // Claim the job as worker "w1".
         let claimed = db
             .write_blocking(Lane::Background, "test.claim_fill_in", |tx| {
-                Ok::<_, DbError>(jobs::claim(
-                    tx,
-                    OperationKind::LibraryManagement,
-                    "w1",
-                    103.0,
-                )?)
+                jobs::claim(tx, OperationKind::LibraryManagement, "w1", 103.0)
             })
             .unwrap()
             .expect("claimed job");

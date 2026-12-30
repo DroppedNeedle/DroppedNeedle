@@ -266,14 +266,15 @@ struct InFlightGuard {
 
 impl InFlightGuard {
     async fn finish_error(mut self, err: WholeError) {
-        self.release_state_failed(err);
-        let part = std::mem::take(&mut self.part_path);
-        let final_path = std::mem::take(&mut self.final_path);
-        for path in [part, final_path] {
-            if !path.as_os_str().is_empty() {
-                let _ = tokio::fs::remove_file(&path).await;
-            }
+        if !self.part_path.as_os_str().is_empty() {
+            let _ = tokio::fs::remove_file(&self.part_path).await;
+            self.part_path = PathBuf::new();
         }
+        if !self.final_path.as_os_str().is_empty() {
+            let _ = tokio::fs::remove_file(&self.final_path).await;
+            self.final_path = PathBuf::new();
+        }
+        self.release_state_failed(err);
     }
 
     /// Finalize the converted file into the index only when its actual size

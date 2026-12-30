@@ -73,7 +73,7 @@ pub use path::{
 pub use run::{SOUND_JOB, spawn_on};
 pub use scope::{
     AlbumAllow, RawSoundLayoutStats, SoundLayoutStats, SoundViewScope, global_stat_metrics_on,
-    stat_metrics_for_principal_on, stat_metrics_for_principal_with_global_on,
+    stat_metrics_for_principal_with_global_on,
 };
 pub use search::SoundSearch;
 pub use tags::{CURATED_TAG_VERSION, CuratedSoundTag, MapLabelTag, TagStats};

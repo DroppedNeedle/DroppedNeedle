@@ -473,7 +473,7 @@ fn true_peak_catches_fs_over_4_overshoot_holder_skip_parity_rate_scaling_and_eof
         .map(|i| if i % 4 < 2 { 1.0 } else { -1.0 })
         .collect();
     let mut tp96 = TruePeakMeter::new(96_000, 1);
-    tp96.feed_planar(&[pat96.clone()]);
+    tp96.feed_planar(std::slice::from_ref(&pat96));
     let (_, db96) = tp96.finish();
     assert!(
         db96.unwrap() > 2.5,

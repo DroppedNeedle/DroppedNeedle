@@ -363,12 +363,21 @@ pub(super) fn holds_another_album(landing: &Landing, summary: &MatchSummary) -> 
     })
 }
 
+/// Files of a folder split by the album their tags name.
+pub(super) struct AlbumParts<'a> {
+    /// Tagged album parts grouped by album title and explicit album artist
+    /// (or compilation flag).
+    pub(super) tagged: Vec<Vec<&'a Path>>,
+    /// Untagged audio together with unreadable files and samples, when any.
+    pub(super) rest: Option<Vec<&'a Path>>,
+}
+
 /// The files of a folder by the album their tags name, when they name
 /// several: tagged album parts grouped by album title and explicit album
 /// artist (or compilation flag), plus an optional leftover part for untagged
 /// audio together with unreadable files and samples. `None` when the audio
 /// files are one part already.
-pub(super) fn parts_by_album(landing: &Landing) -> Option<(Vec<Vec<&Path>>, Option<Vec<&Path>>)> {
+pub(super) fn parts_by_album(landing: &Landing) -> Option<AlbumParts<'_>> {
     use droppedneedle_kernel::db::fold_text;
 
     if landing.truncated {
@@ -393,7 +402,7 @@ pub(super) fn parts_by_album(landing: &Landing) -> Option<(Vec<Vec<&Path>>, Opti
     rest.extend(landing.samples.iter().map(PathBuf::as_path));
     let tagged: Vec<Vec<&Path>> = albums.into_values().collect();
     let rest = (!rest.is_empty()).then_some(rest);
-    Some((tagged, rest))
+    Some(AlbumParts { tagged, rest })
 }
 
 /// Identify one folder's files.
@@ -1030,9 +1039,15 @@ mod tests {
             samples: vec![PathBuf::from("/import/Folder/sample.flac")],
             ..Landing::default()
         };
-        let (tagged, rest) = parts_by_album(&two_with_junk).expect("2-album folder splits");
-        assert_eq!(tagged.len(), 2);
-        assert_eq!(rest.expect("rest retains unreadable and samples").len(), 2);
+        let parts = parts_by_album(&two_with_junk).expect("2-album folder splits");
+        assert_eq!(parts.tagged.len(), 2);
+        assert_eq!(
+            parts
+                .rest
+                .expect("rest retains unreadable and samples")
+                .len(),
+            2
+        );
 
         // Unmatched compilation lacking ALBUMARTIST/TCMP=1 stays intact (None).
         let unmatched_comp = Landing {
@@ -1055,10 +1070,10 @@ mod tests {
             ],
             ..Landing::default()
         };
-        let (tagged, rest) =
+        let parts =
             parts_by_album(&comp_vs_solo).expect("compilation vs explicit album_artist splits");
-        assert_eq!(tagged.len(), 2);
-        assert!(rest.is_none());
+        assert_eq!(parts.tagged.len(), 2);
+        assert!(parts.rest.is_none());
 
         // Truncated probes (>MAX_FILES) must not split so unprobed paths are never dropped.
         let truncated_multi = Landing {

@@ -504,17 +504,6 @@ pub fn stat_metrics_for_principal_with_global_on(
     Ok((own.to_public(), None))
 }
 
-/// Compute view-scoped sound and mastering stat-ticket figures for `person`
-/// in one SQLite snapshot, obeying canonical `holdings` visibility rules.
-pub fn stat_metrics_for_principal_on(
-    conn: &Connection,
-    person: &Principal,
-    sound_enabled: bool,
-) -> rusqlite::Result<SoundLayoutStats> {
-    let (stats, _) = stat_metrics_for_principal_with_global_on(conn, person, sound_enabled, None)?;
-    Ok(stats)
-}
-
 /// Where each album in `album_ids` (all live on the server) stands in
 /// `person`'s library.
 pub fn album_places_on(

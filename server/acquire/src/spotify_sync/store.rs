@@ -265,7 +265,11 @@ impl SyncStore {
 
     /// Queue a pass now for each of user `user_id`'s `source` syncs that
     /// failed for want of a working link: they just connected again.
-    pub async fn wake_unlinked(&self, user_id: &str, source: SyncSource) -> Result<usize, JobError> {
+    pub async fn wake_unlinked(
+        &self,
+        user_id: &str,
+        source: SyncSource,
+    ) -> Result<usize, JobError> {
         let (user_id, now, queue) = (user_id.to_owned(), self.now_ms(), self.queue.clone());
         let (lo, hi) = source.ref_range();
         self.db
@@ -510,7 +514,8 @@ mod plan_tests {
                 let (plan, rows) = runtime
                     .db()
                     .read("test.plan.due", move |conn| {
-                        let plan = explain(conn, sql::DUE.text(), &[&10_i64, &spotify, &listenbrainz]);
+                        let plan =
+                            explain(conn, sql::DUE.text(), &[&10_i64, &spotify, &listenbrainz]);
                         let rows = conn
                             .prepare(sql::DUE.text())?
                             .query_map(params![10_i64, spotify, listenbrainz], |row| {
@@ -521,7 +526,10 @@ mod plan_tests {
                     })
                     .await
                     .unwrap();
-                assert_eq!(rows, expected, "DUE rows (analyzed={analyzed}, sp={spotify}, lb={listenbrainz})");
+                assert_eq!(
+                    rows, expected,
+                    "DUE rows (analyzed={analyzed}, sp={spotify}, lb={listenbrainz})"
+                );
                 assert!(
                     plan.contains("idx_acquire_playlist_syncs_due")
                         && !plan.contains("SCAN s")

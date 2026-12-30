@@ -476,10 +476,7 @@ impl Management {
             proposed_settings_revision: None,
         };
         let committed = store::commit_ready_job(
-            &self.parts.db,
-            "management.direct_undo_commit",
-            &self.parts.boot_id,
-            &self.parts.active_staged,
+            self.parts.ready_job_store("management.direct_undo_commit"),
             &new_job,
             &all_items,
             |tx| {

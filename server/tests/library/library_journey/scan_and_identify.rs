@@ -2733,6 +2733,7 @@ async fn each_track_is_measured_once_until_its_file_changes() {
         flac_md5_status: Some(FlacMd5Status::Pass),
         transcode_verdict: Some(TranscodeVerdict::Inconclusive),
         waveform_peaks: Some(vec![0u8; 80]),
+        waveform_rms: Some(vec![0u8; 80]),
         loudness_source: Some(LoudnessSource::Measured),
         ..TrackLevels::default()
     };
@@ -2959,11 +2960,11 @@ async fn sound_edges_are_served_and_old_measurements_are_measured_again() {
 }
 
 /// A measured row that fails to measure again for a new version, with its
-/// file unchanged, keeps its levelling numbers and edges and takes the new
-/// version, so it is not picked again on every pass.
+/// file unchanged, is rewritten honestly as unmeasurable at the new version:
+/// stale levels are cleared and the row is not picked again on every pass.
 #[tokio::test]
-async fn a_failed_measure_again_keeps_the_old_measurement() {
-    use droppedneedle_library::loudness::{Pace, Sweep};
+async fn a_failed_measure_again_records_unmeasurable_at_the_current_version() {
+    use droppedneedle_library::loudness::{Pace, Sweep, TrackLevels};
 
     let (_scratch, library, music) = bare_library("lib-loudness-keep").await;
     std::fs::create_dir_all(music.join("Tone")).expect("mkdir");
@@ -3012,17 +3013,26 @@ async fn a_failed_measure_again_keeps_the_old_measurement() {
         .expect("mtime put back");
 
     assert_eq!(pass().decoded, 1, "measured again for the version");
-    assert_eq!(levels(), measured, "the old numbers stay");
     assert_eq!(
-        db.query_i64(&format!(
-            "SELECT COUNT(*) FROM library_loudness_measurements \
-             WHERE measure_version = {} AND outcome = 'measured'",
-            droppedneedle_library::loudness::MEASURE_VERSION
-        ))
-        .expect("count reads"),
-        1,
-        "the row takes the new version"
+        levels(),
+        TrackLevels::default(),
+        "a failed v3 re-measure clears the stale levels"
     );
+    let (outcome, version, peak, blocks): (String, i64, Option<f64>, Option<Vec<u8>>) = db
+        .read_blocking("test.measurement_row", |conn| {
+            conn.query_row(
+                "SELECT outcome, measure_version, peak, blocks \
+                 FROM library_loudness_measurements WHERE local_track_id = ?1",
+                rusqlite::params![&track],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .map_err(droppedneedle_kernel::db::DbError::from)
+        })
+        .expect("measurement row reads");
+    assert_eq!(outcome, "unmeasurable");
+    assert_eq!(version, droppedneedle_library::loudness::MEASURE_VERSION);
+    assert_eq!(peak, None, "a failed re-measure clears the old peak");
+    assert_eq!(blocks, None, "a failed re-measure clears the old blocks");
     assert_eq!(pass().decoded, 0, "not picked again");
 }
 

@@ -26,7 +26,7 @@ pub use execution::{
 };
 pub use staging::{
     ActiveStaged, ActiveStagedGuard, HiddenItemSlice, PLAN_ITEM_CHUNK_SIZE, ReadyJobCommit,
-    StagingCursor, cleanup_staged_job, commit_ready_job, delete_bundle_items,
+    ReadyJobStore, StagingCursor, cleanup_staged_job, commit_ready_job, delete_bundle_items,
     delete_bundle_items_before_chunk, delete_bundle_items_from_chunk, delete_job_items_chunk,
     fill_in_staging_cursor, fill_in_swap_cursor, has_bundle_items_before, has_replan_hold,
     is_unpublished_staged, parse_staging_cursor, recover_staged_jobs, replan_staging_cursor,

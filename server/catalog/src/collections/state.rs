@@ -3,9 +3,7 @@
 use droppedneedle_kernel::jobs::queue::JobQueue;
 use droppedneedle_kernel::runtime_config::Live;
 use droppedneedle_kernel::runtime_config::secret_sections::SpotifySettings;
-use droppedneedle_kernel::runtime_config::sections::{
-    ListenBrainzSettings, listenbrainz_reads_on,
-};
+use droppedneedle_kernel::runtime_config::sections::{ListenBrainzSettings, listenbrainz_reads_on};
 
 use super::db::CollectionsDb;
 use super::store::Stores;

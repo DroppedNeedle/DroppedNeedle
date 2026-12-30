@@ -863,11 +863,13 @@ fn sculptable_journey_reroll_and_alchemy_work_end_to_end() {
     lufs.insert("via".to_owned(), -11.0);
     lufs.insert("m3".to_owned(), -9.0);
     lufs.insert("b".to_owned(), -7.0);
-    let mut opts = crate::sound::JourneyOptions::default();
-    opts.via_track_id = Some("via".to_owned());
-    opts.banned_track_ids.insert("m1".to_owned());
-    opts.bias = crate::sound::JourneyBias::EnergyRise;
-    opts.lufs_by_track = lufs.clone();
+    let opts = crate::sound::JourneyOptions {
+        via_track_id: Some("via".to_owned()),
+        banned_track_ids: HashSet::from(["m1".to_owned()]),
+        bias: crate::sound::JourneyBias::EnergyRise,
+        lufs_by_track: lufs.clone(),
+        ..crate::sound::JourneyOptions::default()
+    };
 
     let path = idx
         .journey_with_options("a", "b", &AlbumAllow::Everything, 5, &|_| false, &opts)

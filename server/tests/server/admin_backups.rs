@@ -13,6 +13,7 @@ use axum::http::{Request, StatusCode};
 use droppedneedle::admin::AdminSetup;
 use droppedneedle::admin::backups::NightlyBackup;
 use droppedneedle_auth::users::roles::{Role, SessionKind};
+use droppedneedle_kernel::db::manual_covers::MANUAL_COVERS_DIR_NAME;
 use droppedneedle_kernel::db::undo_dir::{Stored, UNDO_DIR_NAME, UndoDir};
 use droppedneedle_kernel::db::{BackupService, DbRuntime, RETENTION};
 use droppedneedle_kernel::jobs::CancellationToken;
@@ -277,7 +278,7 @@ async fn backup_rotation_keeps_the_newest_taken_by_hand() {
                 .to_string_lossy()
                 .into_owned()
         })
-        .filter(|name| name != UNDO_DIR_NAME)
+        .filter(|name| name != UNDO_DIR_NAME && name != MANUAL_COVERS_DIR_NAME)
         .collect();
     files.sort();
     assert_eq!(files.len(), RETENTION.manual * 2, "{files:?}");
@@ -631,7 +632,15 @@ async fn a_backup_carries_the_undo_copies_its_database_names() {
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     left.sort();
-    assert_eq!(left, vec!["library.db", "library.db.lock", UNDO_DIR_NAME]);
+    assert_eq!(
+        left,
+        vec![
+            "library.db",
+            "library.db.lock",
+            MANUAL_COVERS_DIR_NAME,
+            UNDO_DIR_NAME
+        ]
+    );
 
     std::fs::remove_dir(pool.file_path(&lost).unwrap()).unwrap();
     conn.execute("DELETE FROM library_publish_blob_refs", [])

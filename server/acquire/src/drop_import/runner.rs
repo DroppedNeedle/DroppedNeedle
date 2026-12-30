@@ -298,9 +298,9 @@ impl DropImports {
         match identify::identify(library.as_ref(), &landing, name).await {
             Outcome::Matched(summary) => {
                 if identify::holds_another_album(&landing, &summary)
-                    && let Some((tagged, rest)) = identify::parts_by_album(&landing)
+                    && let Some(parts) = identify::parts_by_album(&landing)
                     && let Some(ran) = self
-                        .split_upload(&item, folder, &landing, tagged, rest)
+                        .split_upload(&item, folder, &landing, parts.tagged, parts.rest)
                         .await?
                 {
                     return Ok(ran);
@@ -663,7 +663,9 @@ impl DropImports {
         if landing.truncated {
             return None;
         }
-        let (tagged, rest) = identify::parts_by_album(landing)?;
+        let parts_by_album = identify::parts_by_album(landing)?;
+        let tagged = parts_by_album.tagged;
+        let rest = parts_by_album.rest;
         let albums = tagged.len();
         let has_rest = rest.is_some();
         let mut parts: Vec<super::store::SplitPart> = tagged

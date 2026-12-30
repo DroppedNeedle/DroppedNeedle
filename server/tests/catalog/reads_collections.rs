@@ -3093,7 +3093,9 @@ async fn playlist_summary_sync_attention_is_owner_only() {
         json!({"kind": "not_linked", "stopped": true})
     );
     assert!(
-        by_id(&sp_off_list, &pl_lb_ok).get("sync_attention").is_none(),
+        by_id(&sp_off_list, &pl_lb_ok)
+            .get("sync_attention")
+            .is_none(),
         "spotify off must not mark healthy ListenBrainz playlist"
     );
 

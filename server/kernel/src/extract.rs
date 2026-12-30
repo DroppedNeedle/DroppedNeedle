@@ -3,7 +3,7 @@
 
 use axum::{
     Json,
-    extract::{FromRequest, FromRequestParts, Query, Request},
+    extract::{FromRequest, FromRequestParts, Query, Request, rejection::JsonRejection},
     http::{StatusCode, request::Parts},
 };
 use serde::de::DeserializeOwned;
@@ -16,7 +16,8 @@ pub const INVALID_BODY_MESSAGE: &str = "Invalid request body";
 pub const INVALID_QUERY_MESSAGE: &str = "Invalid query parameters";
 
 /// A JSON body. A malformed one is 400 `INVALID_INPUT`, an oversized one
-/// 413 `PAYLOAD_TOO_LARGE`.
+/// 413 `PAYLOAD_TOO_LARGE`. A syntactically valid body missing a required
+/// field names only that field, never the serde diagnostic.
 pub struct ValidJson<T>(pub T);
 
 impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for ValidJson<T> {
@@ -28,12 +29,33 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for ValidJson<T> {
             Err(cause) if cause.status() == StatusCode::PAYLOAD_TOO_LARGE => {
                 Err(ApiError::too_large())
             }
+            Err(JsonRejection::JsonDataError(cause)) => {
+                tracing::debug!(%cause, "rejected invalid JSON request body");
+                match missing_field_name(&cause.to_string()) {
+                    Some(field) => Err(ApiError::invalid_input(format!(
+                        "The field {field} is required."
+                    ))),
+                    None => Err(ApiError::invalid_input(INVALID_BODY_MESSAGE)),
+                }
+            }
             Err(cause) => {
                 tracing::debug!(%cause, "rejected invalid JSON request body");
                 Err(ApiError::invalid_input(INVALID_BODY_MESSAGE))
             }
         }
     }
+}
+
+/// The field a serde `missing field` error names, when it is a plain key.
+fn missing_field_name(error: &str) -> Option<&str> {
+    let rest = error.split_once("missing field `")?.1;
+    let (field, _) = rest.split_once('`')?;
+    (!field.is_empty()
+        && field.len() <= 64
+        && field
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'))
+    .then_some(field)
 }
 
 /// A query string. A malformed one is 400 `INVALID_INPUT`. It reads only
@@ -61,11 +83,15 @@ mod tests {
     use super::*;
 
     async fn reject(body: Vec<u8>) -> axum::response::Response {
+        reject_as::<serde_json::Value>(body).await
+    }
+
+    async fn reject_as<T: DeserializeOwned>(body: Vec<u8>) -> axum::response::Response {
         let request = Request::put("/")
             .header("content-type", "application/json")
             .body(Body::from(body))
             .unwrap();
-        match ValidJson::<serde_json::Value>::from_request(request, &()).await {
+        match ValidJson::<T>::from_request(request, &()).await {
             Ok(_) => panic!("the body was accepted"),
             Err(error) => error.into_response(),
         }
@@ -90,5 +116,24 @@ mod tests {
         assert!(
             !message.contains("EOF") && !message.contains("line") && !message.contains("column")
         );
+    }
+
+    #[derive(serde::Deserialize)]
+    struct NeedsOrigin {
+        #[allow(dead_code)]
+        origins: Vec<String>,
+    }
+
+    #[tokio::test]
+    async fn a_missing_required_field_names_only_that_field() {
+        let response = reject_as::<NeedsOrigin>(b"{}".to_vec()).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["error"]["code"], "INVALID_INPUT");
+        assert_eq!(json["error"]["message"], "The field origins is required.");
+        assert!(!json.to_string().contains("line"));
     }
 }
