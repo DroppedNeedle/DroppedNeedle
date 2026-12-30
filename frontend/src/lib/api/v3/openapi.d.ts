@@ -39176,6 +39176,11 @@ export interface components {
             /** @description Owner display name (admins only; the "requested by" chip). */
             user_name?: string | null;
             /**
+             * @description A held copy of the album waits for a person: no try runs until it
+             *     is imported or discarded, so `next_retry_at` is absent.
+             */
+            waiting_on_held: boolean;
+            /**
              * Format: int32
              * @description Release year.
              */

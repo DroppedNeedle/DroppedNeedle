@@ -341,16 +341,16 @@ impl RequestsService {
         principal: &Principal,
     ) -> Result<Vec<WantedRetryingItem>, RequestsError> {
         let is_admin = principal.is_admin();
-        let mut out = Vec::new();
+        let mut due = Vec::new();
         for status in [RequestStatus::Failed, RequestStatus::Incomplete] {
             for record in self.store.with_status(RequestKind::Album, status).await? {
                 if !is_admin && !record.has_requester(principal.user_id()) {
                     continue;
                 }
-                let Some(task_id) = record.task_id.as_deref() else {
+                let Some(task_id) = record.task_id.clone() else {
                     continue;
                 };
-                let schedule = match self.dispatch.retry_schedule(task_id).await {
+                let schedule = match self.dispatch.retry_schedule(&task_id).await {
                     Ok(Some(schedule)) => schedule,
                     Ok(None) => continue,
                     Err(error) => {
@@ -358,13 +358,32 @@ impl RequestsService {
                         continue;
                     }
                 };
-                out.push(WantedRetryingItem {
+                due.push((record, task_id, schedule));
+            }
+        }
+        // The retry pass skips an ask with a held copy (`ask_holds`); the
+        // rows say so instead of showing a time that won't come.
+        let ids: Vec<String> = due.iter().map(|(_, task_id, _)| task_id.clone()).collect();
+        let tasks = self
+            .dispatch
+            .tasks_by_ids(&ids)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(?error, "held read failed; retry times shown");
+                std::collections::HashMap::new()
+            });
+        let mut out: Vec<WantedRetryingItem> = due
+            .into_iter()
+            .map(|(record, task_id, schedule)| {
+                let waiting_on_held = tasks.get(&task_id).is_some_and(|task| task.held_for_review);
+                WantedRetryingItem {
                     musicbrainz_id: record.key.clone(),
                     artist_name: record.artist_name.clone(),
                     album_title: record.album_title.clone(),
                     retry_count: schedule.retry_count,
                     max_attempts: schedule.max_attempts,
-                    next_retry_at: Some(schedule.next_retry_at),
+                    next_retry_at: (!waiting_on_held).then_some(schedule.next_retry_at),
+                    waiting_on_held,
                     artist_mbid: record.artist_mbid.clone(),
                     year: record.year,
                     cover_url: None,
@@ -378,10 +397,10 @@ impl RequestsService {
                     } else {
                         None
                     },
-                });
-            }
-        }
-        out.sort_by_key(|item| item.next_retry_at);
+                }
+            })
+            .collect();
+        out.sort_by_key(|item| (item.waiting_on_held, item.next_retry_at));
         Ok(out)
     }
 

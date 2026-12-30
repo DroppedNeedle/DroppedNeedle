@@ -43,7 +43,8 @@ const retrying: WantedRetryingItem = {
 	artist_name: 'Massive Attack',
 	max_attempts: 5,
 	retry_count: 2,
-	next_retry_at: now + 1800
+	next_retry_at: now + 1800,
+	waiting_on_held: false
 };
 
 const trackApproval: RequestItem = {
@@ -78,6 +79,23 @@ describe('requests restores', () => {
 
 		await expect.element(page.getByText('watched for Alice')).toBeInTheDocument();
 		await expect.element(page.getByText('requested by Alice')).toBeInTheDocument();
+	});
+
+	it('says a retry waits for a held copy, not when it runs', async () => {
+		signInAs('user');
+		fakeApi({
+			'GET /api/v3/requests/wanted': {
+				count: 0,
+				items: [],
+				retrying: [{ ...retrying, next_retry_at: undefined, waiting_on_held: true }]
+			}
+		});
+		await renderWithQuery(WantedTab, { active: true });
+
+		await expect
+			.element(page.getByRole('link', { name: 'waiting for you to review a held copy' }))
+			.toHaveAttribute('href', '/downloads#queue-to-decide');
+		await expect.element(page.getByText(/next try/)).not.toBeInTheDocument();
 	});
 
 	it('lets a user stop their own watch', async () => {

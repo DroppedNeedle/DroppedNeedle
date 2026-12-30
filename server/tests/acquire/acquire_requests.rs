@@ -1587,8 +1587,9 @@ async fn quotas_count_durable_rows_and_never_read_as_unlimited() {
 }
 
 // A watch stops and resumes, a fulfilled one refuses to stop, the retrying
-// rows come from the auto-retry schedule, removing a watch takes its seen
-// candidates with it, and clearing takes only the caller's finished watches.
+// rows come from the auto-retry schedule and say when a held copy waits,
+// removing a watch takes its seen candidates with it, and clearing takes
+// only the caller's finished watches.
 // Another user's stop and remove answer 404 in the ownership table.
 #[tokio::test]
 async fn wanted_watches_stop_resume_remove_and_clear() {
@@ -1596,7 +1597,7 @@ async fn wanted_watches_stop_resume_remove_and_clear() {
     const MBID_E: &str = "55555555-5555-4555-8555-555555555555";
 
     let case = "stop and resume";
-    let (state, _db, dispatch) = setup().await;
+    let (state, db, dispatch) = setup().await;
     state.wanted.enrol(watch(MBID_A, "u-ada")).await.unwrap();
     let stop = format!("/api/v3/requests/wanted/{MBID_A}/stop");
     let (_, stopped) = call(&state, Method::POST, &stop, Some(ADA), None).await;
@@ -1636,6 +1637,41 @@ async fn wanted_watches_stop_resume_remove_and_clear() {
     assert_eq!(wanted["retrying"][0]["musicbrainz_id"], MBID_B, "{case}");
     assert_eq!(wanted["retrying"][0]["retry_count"], 0, "{case}");
     assert_eq!(wanted["retrying"][0]["max_attempts"], 6, "{case}");
+    assert_eq!(wanted["retrying"][0]["waiting_on_held"], false, "{case}");
+    assert!(wanted["retrying"][0]["next_retry_at"].is_u64(), "{case}");
+
+    // A copy of the album held from that download waits for a person: the
+    // retry pass skips the ask, so its row says so and shows no time.
+    let case = "waiting on a held copy";
+    let failed = dispatch.task(1);
+    db.write("test.held_copy", move |tx| {
+        tx.execute(
+            "INSERT INTO acquire_held_entries \
+             (id, user_id, origin, group_key, state, created_at, expires_at) \
+             VALUES (1, 'u-tris', 'download', 'held-album', 'held', 1, 2000000000000)",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO acquire_held_files \
+             (entry_id, root, path, original_name, source, source_task_id, reason, state, created_at) \
+             VALUES (1, 'held', 'held.flac', 'held.flac', 'soulseek', ?1, 'weak_match', 'held', 1)",
+            [failed],
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let (_, wanted) = call(
+        &state,
+        Method::GET,
+        "/api/v3/requests/wanted",
+        Some(TRUSTED),
+        None,
+    )
+    .await;
+    assert_eq!(wanted["retrying"][0]["musicbrainz_id"], MBID_B, "{case}");
+    assert_eq!(wanted["retrying"][0]["waiting_on_held"], true, "{case}");
+    assert!(wanted["retrying"][0]["next_retry_at"].is_null(), "{case}");
 
     // Removing a watch takes its seen candidates with it, and an active one
     // goes in one step. Clearing takes only the finished watches the caller

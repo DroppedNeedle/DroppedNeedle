@@ -42,7 +42,8 @@
 {/snippet}
 
 <!-- Read-only: this album is still the retry ladder's job (managed from the
-     downloads queue); the watcher takes over here once the ladder exhausts. -->
+     downloads queue); the watcher takes over here once the ladder exhausts.
+     While a copy of it is held, the ladder waits for that copy's review. -->
 <RequestRow {cover} {aside}>
 	<div class="rq-head">
 		<a
@@ -62,7 +63,11 @@
 	</p>
 	<p class="rq-meta mt-2">
 		<span>retry {attempt} of {item.max_attempts}</span>
-		{#if nextTryLabel}
+		{#if item.waiting_on_held}
+			<a href={withBasePath('/downloads#queue-to-decide')} class="link link-hover">
+				waiting for you to review a held copy
+			</a>
+		{:else if nextTryLabel}
 			<span>next try {nextTryLabel}</span>
 		{/if}
 		{#if ownerName}

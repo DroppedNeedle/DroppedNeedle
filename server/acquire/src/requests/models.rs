@@ -574,6 +574,9 @@ pub struct WantedRetryingItem {
     /// Epoch seconds when the next try is due, when scheduled.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_retry_at: Option<u64>,
+    /// A held copy of the album waits for a person: no try runs until it
+    /// is imported or discarded, so `next_retry_at` is absent.
+    pub waiting_on_held: bool,
     /// Artist MBID.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub artist_mbid: Option<String>,

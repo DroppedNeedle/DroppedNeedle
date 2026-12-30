@@ -110834,7 +110834,8 @@
           "artist_name",
           "album_title",
           "retry_count",
-          "max_attempts"
+          "max_attempts",
+          "waiting_on_held"
         ],
         "properties": {
           "album_title": {
@@ -110897,6 +110898,10 @@
               "null"
             ],
             "description": "Owner display name (admins only; the \"requested by\" chip)."
+          },
+          "waiting_on_held": {
+            "type": "boolean",
+            "description": "A held copy of the album waits for a person: no try runs until it\nis imported or discarded, so `next_retry_at` is absent."
           },
           "year": {
             "type": [
