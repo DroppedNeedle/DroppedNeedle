@@ -68,6 +68,7 @@
 		getLibraryAlbumDetailQuery,
 		getLibraryAlbumStatusQuery
 	} from '$lib/features/library/queries/LibraryQueries.svelte';
+	import SongPlaceActions from '$lib/features/library/components/SongPlaceActions.svelte';
 	import LocalAlbumPage from './LocalAlbumPage.svelte';
 	import {
 		getRatingsQuery,
@@ -153,6 +154,16 @@
 	// The track whose other copies are shown, '' while none.
 	let copiesTrackId = $state('');
 	const verifiedTrackIds = $derived(new Set(albumState.localMatch?.verified_track_ids ?? []));
+	let songPlace = $state<SongPlaceActions>();
+	// What a person can add alone when the copy is short of its edition.
+	const songsHere = $derived.by(() => {
+		const counts = albumState.editionCounts;
+		const copy = localAlbumQuery.data;
+		const short = counts
+			? counts.kept < counts.total
+			: (copy?.expected_track_count ?? 0) > (copy?.track_count ?? 0);
+		return short ? activeCopyTracks.map((track) => track.id) : [];
+	});
 	// An album waiting for approval, or off a restricted person's library:
 	// its local files neither play nor queue.
 	const localPlays = $derived(mayPlay(albumState.libraryStatus?.place));
@@ -163,7 +174,7 @@
 		resolvedNavidrome = null,
 		resolvedPlex = null
 	) => {
-		const resolvedLocal = localPlays ? heldLocal : null;
+		const resolvedLocal = localPlays && mayPlay(heldLocal?.place) ? heldLocal : null;
 		return albumState.getTrackContextMenuItems(
 			track,
 			resolvedLocal,
@@ -175,7 +186,8 @@
 				: undefined,
 			resolvedLocal && verifiedTrackIds.has(resolvedLocal.track_file_id)
 				? () => (copiesTrackId = resolvedLocal.track_file_id)
-				: undefined
+				: undefined,
+			heldLocal ? songPlace?.items({ ...heldLocal, id: heldLocal.track_file_id }) : undefined
 		);
 	};
 	const canForgetEmpty = $derived(
@@ -529,6 +541,7 @@
 			{localAlbumId}
 			coverVersion={localAlbumQuery.data?.cover_version ?? undefined}
 			place={albumState.libraryStatus?.place}
+			{songsHere}
 			{localCopies}
 			noLocalFiles={openCopyEmpty}
 			onshare={shareLink.can && localAlbumId && localAlbumQuery.data && !openCopyEmpty
@@ -671,7 +684,11 @@
 											class="mt-1 flex flex-wrap items-center gap-1.5 font-mono text-xs text-muted"
 										>
 											<span>
-												{trackCountLabel(localCopy.track_count, localCopy.expected_track_count)}
+												{trackCountLabel(
+													localCopy.track_count,
+													localCopy.expected_track_count,
+													localCopy.mine_track_count
+												)}
 											</span>
 											{#if localCopy.format}
 												<LibraryFormatBadge
@@ -813,6 +830,9 @@
 							onFavoriteTrack={(trackId, favorited) =>
 								heart.mutate({ kind: 'track', itemId: trackId, favorited })}
 							onPlaySourceTrack={albumState.playSourceTrack}
+							onAddSong={albumState.libraryStatus?.place === 'yours'
+								? (trackId) => songPlace?.add(trackId)
+								: undefined}
 							onTrackGenerated={albumState.handleTrackGenerated}
 							onQuotaUpdate={albumState.handleQuotaUpdate}
 							getTrackContextMenuItems={trackMenuItems}
@@ -910,11 +930,20 @@
 	<RemoveTrackFileDialog
 		trackTitle={albumState.removeFileTarget.title}
 		removing={albumState.removeFilePending}
-		error={albumState.removeFileError}
+		forEveryone={albumState.removeFileForEveryone}
 		onconfirm={albumState.confirmRemoveFile}
 		onclose={albumState.closeRemoveFileDialog}
 	/>
 {/if}
+
+<SongPlaceActions
+	bind:this={songPlace}
+	album={localAlbumQuery.data && {
+		id: localAlbumQuery.data.id,
+		title: localAlbumQuery.data.title,
+		songs: activeCopyTracks
+	}}
+/>
 
 <ShareLinkModal link={shareLink} />
 

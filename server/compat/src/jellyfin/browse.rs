@@ -108,7 +108,7 @@ async fn fetch_items(
         album_ids.dedup();
         state
             .library
-            .albums_by_ids(user_id, &everything, &album_ids)
+            .albums_by_ids(user_id, &everything, view, &album_ids)
             .await?
             .into_iter()
             .map(|a| (a.id.clone(), a))
@@ -194,7 +194,7 @@ async fn fetch_full_item(
         },
         "album" => state
             .library
-            .album(&user.id, internal)
+            .album(&user.id, &view, internal)
             .await?
             .map(|a| b.album_full(&a)),
         "artist" => match state.library.artist(&user.id, internal).await? {
@@ -846,12 +846,13 @@ pub(super) async fn similar(
         "artist" => Some(internal),
         "track" => state
             .library
-            .track(&ctx.principal.id, &internal)
+            .tracks_by_ids(&ctx.principal.id, &ctx.principal.view(), &[internal])
             .await?
+            .pop()
             .and_then(|t| t.artist_id),
         "album" => state
             .library
-            .album(&ctx.principal.id, &internal)
+            .album(&ctx.principal.id, &ctx.principal.view(), &internal)
             .await?
             .and_then(|a| a.artist_id),
         _ => None,

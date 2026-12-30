@@ -12,11 +12,13 @@ use rusqlite::types::Value;
 use super::models::{SearchKind, SearchResultItem};
 use crate::discover::ownership::{self, Held};
 use crate::local::models::LibraryPlace;
+use crate::local::view::apps::hidden_tracks;
 use crate::local::view::{LibraryView, Seen, album_places_known_on_conn};
 
 /// The places `rows` read for `view`, by local album id, release group and
 /// artist MBID; `None` where the view narrows nothing.
 type Places = Option<(
+    HashMap<String, LibraryPlace>,
     HashMap<String, LibraryPlace>,
     HashMap<String, Held>,
     HashMap<String, Held>,
@@ -68,6 +70,11 @@ pub(super) async fn mark(
                 .collect()
         };
         let (groups, artists) = (wanted(SearchKind::Album), wanted(SearchKind::Artist));
+        let tracks: Vec<String> = held
+            .iter()
+            .filter(|row| row.kind == SearchKind::Track)
+            .filter_map(|row| row.id.clone())
+            .collect();
         let view = view.clone();
         db.read("search.places", move |conn| {
             // The head and the places are one moment of the library.
@@ -77,6 +84,7 @@ pub(super) async fn mark(
             }
             Ok(Some((
                 album_places_known_on_conn(conn, &seen, &albums)?,
+                hidden_tracks(conn, &seen, tracks.iter())?,
                 ownership::held_albums(conn, &seen, &groups)?,
                 ownership::held_artists(conn, &seen, &artists)?,
             )))
@@ -86,7 +94,7 @@ pub(super) async fn mark(
     for row in &mut rows {
         if row.in_library {
             row.local_album_id = album_of(row).or_else(|| {
-                let (_, by_group, _) = places.as_ref()?;
+                let (_, _, by_group, _) = places.as_ref()?;
                 (row.kind == SearchKind::Album)
                     .then(|| mbid(row).and_then(|mbid| by_group.get(&mbid)))
                     .flatten()
@@ -96,8 +104,15 @@ pub(super) async fn mark(
         row.place = match (&places, row.in_library) {
             (_, false) => LibraryPlace::NotHeld,
             (None, true) => LibraryPlace::Yours,
-            (Some((by_album, by_group, by_artist)), true) => match album_of(row) {
-                Some(album) => by_album.get(&album).copied().unwrap_or_default(),
+            (Some((by_album, hidden, by_group, by_artist)), true) => match album_of(row) {
+                Some(album) => row
+                    .id
+                    .as_ref()
+                    .filter(|_| row.kind == SearchKind::Track)
+                    .and_then(|id| hidden.get(id))
+                    .or_else(|| by_album.get(&album))
+                    .copied()
+                    .unwrap_or_default(),
                 None => {
                     let found = if row.kind == SearchKind::Artist {
                         by_artist

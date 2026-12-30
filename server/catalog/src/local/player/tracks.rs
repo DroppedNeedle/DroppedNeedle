@@ -11,7 +11,7 @@ use crate::local::sql;
 use crate::local::sqlite::TextSearch;
 use crate::local::store::{LocalCatalog, count, rows, scalar, unsigned};
 use crate::local::stores::StoreError;
-use crate::local::view::apps::keep_by_album;
+use crate::local::view::apps::keep_tracks;
 use crate::local::view::tracks::sql::CheckpointOrder;
 use crate::local::view::{LibraryView, Seen};
 
@@ -119,7 +119,13 @@ impl LocalCatalog {
                         &values,
                         track_row,
                     )?;
-                    keep_by_album(conn, &seen, &mut tracks, |track| &track.album_id)?;
+                    keep_tracks(
+                        conn,
+                        &seen,
+                        &mut tracks,
+                        |track| &track.album_id,
+                        |track| &track.id,
+                    )?;
                     Ok(tracks)
                 })
                 .await?;

@@ -82,12 +82,30 @@ pub(super) struct TrackStatements {
 }
 
 impl TrackStatements {
+    fn keep_albums(keep: Keep) -> Option<sql::KeepAlbums> {
+        match keep {
+            Keep::Everything => Some(sql::KeepAlbums::Everything),
+            Keep::Mine => Some(sql::KeepAlbums::Mine),
+            Keep::MineSongs => None,
+        }
+    }
+
     pub(super) fn page(&self, sequence: TrackSequence, keep: Keep) -> String {
-        match self.key {
-            TrackKey::Open => sql::player_track_page(self.shape, sequence, keep),
-            TrackKey::Title => sql::player_title_track_page(self.shape, sequence, keep),
-            TrackKey::Album => sql::player_album_track_page(self.shape, AlbumKey::Album, sequence),
-            TrackKey::AlbumAndTitle => {
+        match (self.key, Self::keep_albums(keep)) {
+            (TrackKey::Open, Some(albums)) => sql::player_track_page(self.shape, sequence, albums),
+            (TrackKey::Open, None) => {
+                sql::player_track_page_songs(self.shape, sequence, sql::KeepSongs::MineSongs)
+            }
+            (TrackKey::Title, Some(albums)) => {
+                sql::player_title_track_page(self.shape, sequence, albums)
+            }
+            (TrackKey::Title, None) => {
+                sql::player_title_track_page_songs(self.shape, sequence, sql::KeepSongs::MineSongs)
+            }
+            (TrackKey::Album, _) => {
+                sql::player_album_track_page(self.shape, AlbumKey::Album, sequence)
+            }
+            (TrackKey::AlbumAndTitle, _) => {
                 sql::player_album_track_page(self.shape, AlbumKey::AlbumAndTitle, sequence)
             }
         }
@@ -101,9 +119,18 @@ impl TrackStatements {
     }
 
     pub(super) fn played(&self, order: HistoryKey, descending: bool, keep: Keep) -> String {
-        match self.key.keyed() {
-            None => sql::player_tracks_played(self.shape, order, descending, keep),
-            Some(key) => sql::player_keyed_tracks_played(self.shape, key, order, descending, keep),
+        match (self.key.keyed(), Self::keep_albums(keep)) {
+            (None, _) => sql::player_tracks_played(self.shape, order, descending, keep),
+            (Some(key), Some(albums)) => {
+                sql::player_keyed_tracks_played(self.shape, key, order, descending, albums)
+            }
+            (Some(key), None) => sql::player_keyed_tracks_played_songs(
+                self.shape,
+                key,
+                order,
+                descending,
+                sql::KeepSongs::MineSongs,
+            ),
         }
     }
 
@@ -112,11 +139,18 @@ impl TrackStatements {
     }
 
     pub(super) fn unplayed(&self, descending: bool, listed: bool, keep: Keep) -> String {
-        match self.key.keyed() {
-            None => sql::player_tracks_unplayed(self.shape, descending, listed, keep),
-            Some(key) => {
-                sql::player_keyed_tracks_unplayed(self.shape, key, descending, listed, keep)
+        match (self.key.keyed(), Self::keep_albums(keep)) {
+            (None, _) => sql::player_tracks_unplayed(self.shape, descending, listed, keep),
+            (Some(key), Some(albums)) => {
+                sql::player_keyed_tracks_unplayed(self.shape, key, descending, listed, albums)
             }
+            (Some(key), None) => sql::player_keyed_tracks_unplayed_songs(
+                self.shape,
+                key,
+                descending,
+                listed,
+                sql::KeepSongs::MineSongs,
+            ),
         }
     }
 

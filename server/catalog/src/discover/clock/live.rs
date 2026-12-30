@@ -77,7 +77,7 @@ pub(crate) fn select_right_now(
         let Some(track) = index.track(track_id) else {
             continue;
         };
-        if !allow.allows(track.album_idx)
+        if !allow.allows_track(track)
             || index.track_vector(track_id).is_none()
             || index.track_raw_tags(track_id).is_none()
         {
@@ -346,7 +346,7 @@ pub(crate) fn compute_taste_drift_eras(
             let Some(track) = index.track(track_id) else {
                 continue;
             };
-            if !allow.allows(track.album_idx)
+            if !allow.allows_track(track)
                 || index.track_vector(track_id).is_none()
                 || index.track_raw_tags(track_id).is_none()
             {

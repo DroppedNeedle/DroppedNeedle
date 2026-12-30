@@ -101,6 +101,7 @@ impl Publishing {
         undo: Option<crate::publish::planner::UndoRecord>,
         album_removed: Option<crate::publish::planner::AlbumRemoved>,
         guard: Option<crate::publish::remove::Guard>,
+        refuse_if_others_have: Option<&str>,
         entry: RemovalEntry,
         caller_bundle_id: Option<&str>,
     ) -> Result<RemovalDone, crate::publish::remove::Refusal> {
@@ -135,6 +136,7 @@ impl Publishing {
             )?;
             removal.album_removed = album_removed;
             removal.guard = guard;
+            removal.refuse_if_others_have = refuse_if_others_have.map(str::to_owned);
             let track_ids: Vec<String> = removal
                 .items
                 .iter()

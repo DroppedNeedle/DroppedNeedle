@@ -516,6 +516,27 @@ pub struct Removal {
     /// commit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guard: Option<super::remove::Guard>,
+    /// When set to the acting user's id, the commit refuses if someone else
+    /// holds any track of `items` in their library (closes TOCTOU on
+    /// `OTHERS_HAVE_IT`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refuse_if_others_have: Option<String>,
+}
+
+impl Removal {
+    /// A recycle removal produced by an import that replaces existing files.
+    pub fn file_recycled(actor: Option<String>, items: Vec<RemoveItem>) -> Self {
+        Self {
+            reason_code: "FILE_RECYCLED".to_owned(),
+            actor,
+            items,
+            sidecars: Vec::new(),
+            undo: None,
+            album_removed: None,
+            guard: None,
+            refuse_if_others_have: None,
+        }
+    }
 }
 
 /// The job kind a removed album's clean-up outside the library runs as:

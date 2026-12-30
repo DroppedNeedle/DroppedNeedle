@@ -188,7 +188,8 @@ export function getTrackContextMenuItems(
 	onRemoveLocalFile?: (fileId: string) => void,
 	onShare?: () => void,
 	onFindCopies?: () => void,
-	soundAnalysisEnabled?: boolean
+	soundAnalysisEnabled?: boolean,
+	placeItems: MenuItem[] = []
 ): MenuItem[] {
 	const queueItem = buildTrackQueueItem(
 		track,
@@ -261,6 +262,7 @@ export function getTrackContextMenuItems(
 			onclick: onShare
 		});
 	}
+	items.push(...placeItems);
 	if (resolvedLocal && onRemoveLocalFile) {
 		items.push({
 			label: 'Remove file',

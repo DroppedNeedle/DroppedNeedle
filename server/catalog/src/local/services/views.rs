@@ -16,6 +16,7 @@ use crate::local::models::{
     TrackView,
 };
 use crate::local::rules::validate_cursor_clock;
+use crate::local::sqlite::PlacedPage;
 use crate::local::stores::{
     After, AlbumRecord, AlbumSort, ArtistRecord, ArtistScope, ArtistSort, KeyedPage, RatingBound,
     StoreError, TrackRecord, TrackSort,
@@ -542,7 +543,12 @@ pub(in crate::local) async fn album_views_for(
     mine_list: bool,
 ) -> Result<Vec<AlbumView>, LibraryFailure> {
     let ids: Vec<String> = records.iter().map(|record| record.id.clone()).collect();
-    let (favorites, places) = deps
+    let PlacedPage {
+        favorites,
+        places,
+        hidden_songs,
+        ..
+    } = deps
         .catalog
         .filter_favorites_and_places(view, "album", &ids, &ids, mine_list)
         .await?;
@@ -555,8 +561,12 @@ pub(in crate::local) async fn album_views_for(
             let art_missing = missing.contains(&record.id);
             let expected = tracks.get(&record.id).and_then(|tracks| tracks.expected);
             let place = place_of(&places, &record.id, record.track_count > 0);
+            let mine = hidden_songs
+                .get(&record.id)
+                .map(|hidden| record.track_count.saturating_sub(*hidden));
             AlbumView {
                 expected_track_count: expected,
+                mine_track_count: mine,
                 ..AlbumView::from((record, favorite, art_missing, place))
             }
         })
@@ -730,7 +740,12 @@ pub(super) async fn track_views_for(
         .iter()
         .map(|record| record.album_id.clone())
         .collect();
-    let (favorites, places) = deps
+    let PlacedPage {
+        favorites,
+        places,
+        hidden_tracks,
+        ..
+    } = deps
         .catalog
         .filter_favorites_and_places(view, "track", &ids, &album_ids, mine_list)
         .await?;
@@ -741,7 +756,10 @@ pub(super) async fn track_views_for(
         .map(|record| {
             let favorite = favorites.contains(&record.id);
             let art_missing = missing.contains(&record.album_id);
-            let place = place_of(&places, &record.album_id, true);
+            let place = hidden_tracks
+                .get(&record.id)
+                .copied()
+                .unwrap_or_else(|| place_of(&places, &record.album_id, true));
             TrackView::from((record, favorite, art_missing, place, is_admin))
         })
         .collect())

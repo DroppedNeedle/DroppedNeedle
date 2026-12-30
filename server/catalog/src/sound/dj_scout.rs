@@ -40,8 +40,8 @@ fn discover_fallback_key(artist_key: &str, title: &str) -> String {
 /// - Tier 3 (`include_previews == false` or no real Discover tracks left): nearest
 ///   unowned `ServerTrack` strictly gated by `may_play_on` BEFORE candidate-pool
 ///   truncation (for restricted users), `USER_REMOVED_ALBUMS` (for Whole-mode
-///   users), `Feedback`, `SkipProfile`, `(min_rating, play_unrated)`, and
-///   Mastering-Aware copy preference.
+///   users), `USER_REMOVED_SONGS`, `Feedback`, `SkipProfile`,
+///   `(min_rating, play_unrated)`, and Mastering-Aware copy preference.
 ///
 /// Makes ZERO outbound HTTP calls.
 pub(super) async fn scout_picks(
@@ -94,19 +94,24 @@ pub(super) async fn scout_picks(
         });
     }
 
-    let removed_albums: HashSet<String> = if caller.library_mode() == LibraryMode::Whole {
-        let user = caller.user_id().to_owned();
-        deps.db
-            .read("sound.dj.scout.removed", move |conn| {
-                conn.prepare_cached(sql::USER_REMOVED_ALBUMS.text())?
-                    .query_map([user], |row| row.get::<_, String>(0))?
-                    .collect::<rusqlite::Result<HashSet<String>>>()
-                    .map_err(DbError::from)
-            })
-            .await?
-    } else {
-        HashSet::new()
-    };
+    let user = caller.user_id().to_owned();
+    let whole = caller.library_mode() == LibraryMode::Whole;
+    let (removed_albums, removed_songs) = deps
+        .db
+        .read("sound.dj.scout.removed", move |conn| {
+            let ids = |statement: &'static str| -> rusqlite::Result<HashSet<String>> {
+                conn.prepare_cached(statement)?
+                    .query_map([&user], |row| row.get(0))?
+                    .collect()
+            };
+            let albums = if whole {
+                ids(sql::USER_REMOVED_ALBUMS.text())?
+            } else {
+                HashSet::new()
+            };
+            Ok::<_, DbError>((albums, ids(sql::USER_REMOVED_SONGS.text())?))
+        })
+        .await?;
 
     let idx = Arc::clone(&ctx.index);
     let Some(own_allow) = ctx.own_allow.clone() else {
@@ -116,6 +121,7 @@ pub(super) async fn scout_picks(
     };
     let own_allow_for_upgrade = own_allow.clone();
     let removed_for_upgrade = removed_albums.clone();
+    let removed_songs_for_upgrade = removed_songs.clone();
     let extra_playable = ctx.extra_playable.clone();
     let cur_owned = ctx.cur_id.clone();
     let excl = ctx.exclude.clone();
@@ -134,7 +140,7 @@ pub(super) async fn scout_picks(
         let mut scored: Vec<(f32, f32, usize)> = Vec::new();
         for (pos, track) in idx.tracks().iter().enumerate() {
             // Must be outside caller's own library and never explicitly removed.
-            if own_allow.allows(track.album_idx) {
+            if own_allow.allows_track_at(pos, track.album_idx) {
                 continue;
             }
             // Security invariant: for restricted users, enforce `may_play_on`
@@ -147,6 +153,7 @@ pub(super) async fn scout_picks(
             }
             let album = idx.album(track.album_idx);
             if removed_albums.contains(&album.id)
+                || removed_songs.contains(&*track.track_id)
                 || excl.contains(&*track.track_id)
                 || skips_clone.is_rested(&track.track_id)
                 || track.same_song(cur_track)
@@ -249,10 +256,8 @@ pub(super) async fn scout_picks(
         |cand| {
             !ctx.exclude.contains(cand.candidate_track_id)
                 && !removed_for_upgrade.contains(cand.local_album_id)
-                && !ctx
-                    .index
-                    .album_index(cand.local_album_id)
-                    .is_some_and(|a_idx| own_allow_for_upgrade.allows(a_idx))
+                && !removed_songs_for_upgrade.contains(cand.candidate_track_id)
+                && !own_allow_for_upgrade.allows_track_id(&ctx.index, cand.candidate_track_id)
                 && !ctx.skips.is_rested(cand.candidate_track_id)
                 && !ctx
                     .feedback

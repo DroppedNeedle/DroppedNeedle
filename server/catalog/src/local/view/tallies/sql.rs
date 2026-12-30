@@ -1,37 +1,72 @@
 //! The statements of one person's aggregates: formats, genres,
 //! decades, stats, favourite counts and an artist's album counts.
 
-use droppedneedle_library::{member_rows, view_sees_album};
+use droppedneedle_library::{
+    mark_hides, member_rows, view_hides_track, view_sees_album, view_whole_sees_album,
+};
 
 use super::super::artists::sql::{ViewCountKind, view_counts_cte};
 use super::super::sql::{
-    ViewEmptiedLead, ViewLead, ViewOffsetLead, ViewRule, ViewTally, ViewWalkRule,
+    REMOVED_ROWS, ViewEmptiedLead, ViewLead, ViewOffsetLead, ViewRule, ViewTally, ViewWalkRule,
 };
 use crate::local::sql::{
     ALBUM_FORMAT_COUNTS, ALBUM_RELEASE_KEY, ALBUM_RELEASE_YEAR, APPEARANCE_FILTER, DECADES,
-    FAVORITE_ALBUMS, FAVORITE_ARTISTS, FAVORITE_TRACKS, GENRES, LIVE_TRACK, musicbrainz,
-    owned_album, owned_album_indexed, track_codec,
+    FAVORITE_ALBUMS, FAVORITE_ARTISTS, FAVORITE_TRACKS, GENRES, LIVE_TRACK, LIVE_TRACK_WALK,
+    first_co_credit, musicbrainz, owned_album, owned_album_indexed, track_codec,
 };
 
+droppedneedle_kernel::sql_choice! {
+    /// Whole-mode single-song complement delta (`Everything - (removed_albums + single_tracks)`).
+    pub(crate) enum ViewSongDelta {
+        RemovedSongs,
+    }
+}
+
 droppedneedle_kernel::sql! {
+    /// Bounded probe of how many `by_album = 0` hiding track marks `:view_user`
+    /// has (capped at 501) to pick the mark-driven complement fast path.
+    pub(in crate::local::view) SINGLE_MARK_COUNT = (concat!(
+        "SELECT COUNT(*) FROM ( \
+            SELECT 1 FROM library_user_track_marks km \
+            INDEXED BY idx_library_user_track_marks_single \
+            WHERE km.user_id = :view_user AND km.by_album = 0 AND ",
+        mark_hides!("km"),
+        " LIMIT 501)"
+    ));
     /// Combined single-pass left-out stats delta (removed albums, emptied
     /// artists, and per-format track counts & bytes) sharing one `view_albums` CTE.
     family VIEW_STATS_DELTA = view_stats_delta;
-    /// One row of [`VIEW_STATS_DELTA`]: `format = None` carries `(removed_albums,
-    /// emptied_artists)`, `format = Some(fmt)` carries `(tracks, bytes)`.
-    pub(in crate::local::view) row StatsDeltaRow for family [view_stats_delta] {
+    /// Mark-driven stats delta for whole-mode users with small single-track
+    /// removal counts: exact subtraction over removed albums plus hidden single
+    /// tracks on visible albums (including emptied guest artist appearances).
+    family VIEW_STATS_SONG_DELTA = view_stats_song_delta;
+    /// One row of [`VIEW_STATS_DELTA`] or [`VIEW_STATS_SONG_DELTA`]: `format = None`
+    /// carries `(removed_albums, emptied_artists)`, `format = Some(fmt)` carries
+    /// `(tracks, bytes)`.
+    pub(in crate::local::view) row StatsDeltaRow for family [view_stats_delta, view_stats_song_delta] {
         format: Option<String>,
         first: i64,
         second: i64,
     }
     /// Albums per primary format, most first.
     family VIEW_ALBUM_FORMATS = view_album_formats;
+    /// Mark-driven album format delta for whole-mode users with small
+    /// single-track removal counts: removed albums plus albums emptied by
+    /// single-track removals.
+    family VIEW_ALBUM_FORMATS_SONG_DELTA = view_album_formats_song_delta;
     /// Genres by track count, name tiebreak.
     family VIEW_GENRES = view_genres;
+    /// Mark-driven genre delta for whole-mode users with small single-track
+    /// removal counts: exact lost tracks and lost albums per genre.
+    family VIEW_GENRES_SONG_DELTA = view_genres_song_delta;
     /// Streamable tracks and their bytes per file format.
     family VIEW_TRACK_FORMATS = view_track_formats;
     /// Owned albums per decade, oldest first.
     family VIEW_DECADES = view_decades;
+    /// Mark-driven decade delta for whole-mode users with small single-track
+    /// removal counts: removed albums plus albums emptied by single-track
+    /// removals.
+    family VIEW_DECADES_SONG_DELTA = view_decades_song_delta;
     /// The newest album of a decade with art of its own, or with a
     /// release group to ask for one.
     family VIEW_DECADE_COVER = view_decade_cover;
@@ -70,6 +105,222 @@ pub(crate) fn view_stats_delta(lead: ViewEmptiedLead) -> String {
          WHERE t.availability = 'indexed' GROUP BY 1",
         view_counts_cte(lead.lead(), false, false, ViewCountKind::Both),
         track_codec!("t"),
+    )
+}
+
+/// Mark-driven stats delta for whole-mode users with small single-track
+/// removal counts (`Everything - (removed_albums + single_tracks)`), avoiding
+/// 100k track scans while keeping artist and format totals exact.
+pub(crate) fn view_stats_song_delta(_delta: ViewSongDelta) -> String {
+    let (from, clause) = ViewLead::Removed.albums();
+    format!(
+        "WITH view_albums(id, leader) AS MATERIALIZED ( \
+             SELECT a.id, a.album_artist_id FROM {from} WHERE {owned_a}{clause} \
+         ), single_tracks(id, local_album_id, file_size_bytes, fmt) AS MATERIALIZED ( \
+             SELECT t.id, t.local_album_id, t.file_size_bytes, LOWER({codec_t}) \
+             FROM library_user_track_marks km \
+             INDEXED BY idx_library_user_track_marks_single \
+             CROSS JOIN local_tracks t ON t.id = km.local_track_id AND +t.availability = 'indexed' \
+             CROSS JOIN local_albums a ON a.id = t.local_album_id \
+               AND {owned_a} AND {sees_a} \
+             WHERE km.user_id = :view_user AND km.by_album = 0 AND {hides_km} \
+         ), touched_single_albums(id) AS MATERIALIZED ( \
+             SELECT DISTINCT local_album_id FROM single_tracks \
+         ), emptied_single_albums(id, leader) AS MATERIALIZED ( \
+             SELECT ta.id, a.album_artist_id \
+             FROM touched_single_albums ta \
+             CROSS JOIN local_albums a ON a.id = ta.id \
+             WHERE NOT EXISTS ( \
+                 SELECT 1 FROM local_tracks lt \
+                 INDEXED BY idx_local_tracks_album_availability \
+                 WHERE lt.local_album_id = ta.id AND lt.availability = 'indexed' \
+                   AND NOT {hides_lt} \
+             ) \
+         ), view_counts(artist_id, album_count, appearance_count) AS ( \
+             SELECT artist_id, SUM(led), SUM(appears) FROM ( \
+                 SELECT va.leader AS artist_id, 1 AS led, 0 AS appears FROM view_albums va \
+                 UNION ALL \
+                 SELECT laa.local_artist_id, 1, 0 FROM view_albums va \
+                 CROSS JOIN local_album_artists laa ON laa.local_album_id = va.id \
+                 WHERE laa.local_artist_id != va.leader AND {co_credit} \
+                 UNION ALL \
+                 SELECT ea.leader AS artist_id, 1 AS led, 0 AS appears FROM emptied_single_albums ea \
+                 UNION ALL \
+                 SELECT laa.local_artist_id, 1, 0 FROM emptied_single_albums ea \
+                 CROSS JOIN local_album_artists laa ON laa.local_album_id = ea.id \
+                 WHERE laa.local_artist_id != ea.leader AND {co_credit} \
+                 UNION ALL \
+                 SELECT p.local_artist_id, 0, 1 FROM view_albums va \
+                 CROSS JOIN library_artist_album_credits p ON p.local_album_id = va.id \
+                 WHERE +p.appearance = 1 \
+                 UNION ALL \
+                 SELECT p.local_artist_id, 0, 1 FROM touched_single_albums ta \
+                 CROSS JOIN library_artist_album_credits p ON p.local_album_id = ta.id \
+                 WHERE +p.appearance = 1 \
+                   AND NOT EXISTS ( \
+                       SELECT 1 FROM local_tracks lt \
+                       INDEXED BY idx_local_tracks_album_availability \
+                       CROSS JOIN local_track_artists lta \
+                         ON lta.local_track_id = lt.id AND lta.local_artist_id = p.local_artist_id \
+                       WHERE lt.local_album_id = ta.id AND lt.availability = 'indexed' \
+                         AND NOT {hides_lt} \
+                   ) \
+             ) GROUP BY artist_id \
+         ) \
+         SELECT NULL AS format, \
+                (SELECT COUNT(*) FROM view_albums) + (SELECT COUNT(*) FROM emptied_single_albums) AS first, \
+                (SELECT COUNT(*) FROM view_counts v \
+                 CROSS JOIN library_artist_counts c ON c.local_artist_id = v.artist_id \
+                 WHERE c.album_count <= v.album_count \
+                   AND c.appearance_count <= v.appearance_count) AS second \
+         UNION ALL \
+         SELECT format, SUM(tracks) AS first, SUM(bytes) AS second FROM ( \
+             SELECT LOWER({codec_t}) AS format, COUNT(*) AS tracks, \
+                    COALESCE(SUM(t.file_size_bytes), 0) AS bytes \
+             FROM view_albums va \
+             CROSS JOIN local_tracks t INDEXED BY idx_local_tracks_album_availability \
+               ON t.local_album_id = va.id \
+             WHERE t.availability = 'indexed' GROUP BY 1 \
+             UNION ALL \
+             SELECT fmt AS format, COUNT(*) AS tracks, \
+                    COALESCE(SUM(file_size_bytes), 0) AS bytes \
+             FROM single_tracks GROUP BY 1 \
+         ) GROUP BY 1",
+        owned_a = owned_album!("a"),
+        codec_t = track_codec!("t"),
+        sees_a = view_whole_sees_album!("a", "id"),
+        hides_km = mark_hides!("km"),
+        co_credit = first_co_credit!("laa", "lae"),
+        hides_lt = view_hides_track!("lt"),
+    )
+}
+
+/// Mark-driven genre delta for whole-mode users with small single-track
+/// removal counts: exact lost tracks and lost albums (per-touched-album
+/// remaining-genre check) subtracted from cached `Everything` genres.
+pub(crate) fn view_genres_song_delta(_delta: ViewSongDelta) -> String {
+    let (from, clause) = ViewLead::Removed.albums();
+    let _ = REMOVED_ROWS;
+    format!(
+        "WITH view_albums(id) AS MATERIALIZED ( \
+             SELECT a.id FROM {from} WHERE {owned_a}{clause} \
+         ), single_tracks(id, local_album_id) AS MATERIALIZED ( \
+             SELECT t.id, t.local_album_id \
+             FROM library_user_track_marks km \
+             INDEXED BY idx_library_user_track_marks_single \
+             CROSS JOIN local_tracks t ON t.id = km.local_track_id AND +t.availability = 'indexed' \
+             CROSS JOIN local_albums a ON a.id = t.local_album_id \
+               AND {owned_a} AND {sees_a} \
+             WHERE km.user_id = :view_user AND km.by_album = 0 AND {hides_km} \
+         ), removed_album_genres(folded_name, track_count, album_count) AS ( \
+             SELECT g.folded_name, COUNT(*) AS track_count, \
+                    COUNT(DISTINCT t.local_album_id) AS album_count \
+             FROM view_albums va \
+             CROSS JOIN local_tracks t INDEXED BY idx_local_tracks_album_availability \
+               ON t.local_album_id = va.id \
+             CROSS JOIN local_track_genres g ON g.local_track_id = t.id \
+             WHERE t.availability = 'indexed' GROUP BY g.folded_name \
+         ), single_song_genres(folded_name, track_count, album_count) AS ( \
+             SELECT g.folded_name, COUNT(*) AS track_count, \
+                    COUNT(DISTINCT CASE WHEN NOT EXISTS ( \
+                        SELECT 1 FROM local_tracks lt \
+                        INDEXED BY idx_local_tracks_album_availability \
+                        CROSS JOIN local_track_genres lg \
+                          ON lg.local_track_id = lt.id AND lg.folded_name = g.folded_name \
+                        WHERE lt.local_album_id = st.local_album_id \
+                          AND lt.availability = 'indexed' AND NOT {hides_lt} \
+                    ) THEN st.local_album_id END) AS album_count \
+             FROM single_tracks st \
+             CROSS JOIN local_track_genres g ON g.local_track_id = st.id \
+             GROUP BY g.folded_name \
+         ) \
+         SELECT folded_name, '' AS name, SUM(track_count) AS track_count, \
+                SUM(album_count) AS album_count \
+         FROM ( \
+             SELECT folded_name, track_count, album_count FROM removed_album_genres \
+             UNION ALL \
+             SELECT folded_name, track_count, album_count FROM single_song_genres \
+         ) GROUP BY folded_name",
+        owned_a = owned_album!("a"),
+        sees_a = view_whole_sees_album!("a", "id"),
+        hides_km = mark_hides!("km"),
+        hides_lt = view_hides_track!("lt"),
+    )
+}
+
+/// Mark-driven album format delta for whole-mode users with small single-track
+/// removal counts: removed albums plus any albums left with zero visible
+/// indexed tracks by single-track removals.
+pub(crate) fn view_album_formats_song_delta(_delta: ViewSongDelta) -> String {
+    let (from, clause) = ViewLead::Removed.albums();
+    format!(
+        "WITH view_albums(id, primary_format) AS MATERIALIZED ( \
+             SELECT a.id, a.primary_format FROM {from} \
+             WHERE {owned_a} AND a.primary_format IS NOT NULL{clause} \
+         ), touched_single_albums(id, primary_format) AS MATERIALIZED ( \
+             SELECT DISTINCT a.id, a.primary_format \
+             FROM library_user_track_marks km \
+             INDEXED BY idx_library_user_track_marks_single \
+             CROSS JOIN local_tracks t ON t.id = km.local_track_id AND +t.availability = 'indexed' \
+             CROSS JOIN local_albums a ON a.id = t.local_album_id \
+               AND {owned_a} AND a.primary_format IS NOT NULL AND {sees_a} \
+             WHERE km.user_id = :view_user AND km.by_album = 0 AND {hides_km} \
+         ), emptied_single_albums(id, primary_format) AS ( \
+             SELECT ta.id, ta.primary_format FROM touched_single_albums ta \
+             WHERE NOT EXISTS ( \
+                 SELECT 1 FROM local_tracks lt \
+                 INDEXED BY idx_local_tracks_album_availability \
+                 WHERE lt.local_album_id = ta.id AND lt.availability = 'indexed' \
+                   AND NOT {hides_lt} \
+             ) \
+         ) \
+         SELECT primary_format AS format, COUNT(*) AS albums FROM ( \
+             SELECT primary_format FROM view_albums \
+             UNION ALL \
+             SELECT primary_format FROM emptied_single_albums \
+         ) GROUP BY 1",
+        owned_a = owned_album!("a"),
+        sees_a = view_whole_sees_album!("a", "id"),
+        hides_km = mark_hides!("km"),
+        hides_lt = view_hides_track!("lt"),
+    )
+}
+
+/// Mark-driven decade delta for whole-mode users with small single-track
+/// removal counts: removed albums plus any albums left with zero visible
+/// indexed tracks by single-track removals.
+pub(crate) fn view_decades_song_delta(_delta: ViewSongDelta) -> String {
+    let (from, clause) = ViewLead::Removed.albums();
+    format!(
+        "WITH view_albums(id, decade) AS MATERIALIZED ( \
+             SELECT a.id, ({ALBUM_RELEASE_YEAR} / 10 * 10) FROM {from} \
+             WHERE {owned_a} AND {ALBUM_RELEASE_KEY} > ''{clause} \
+         ), touched_single_albums(id, decade) AS MATERIALIZED ( \
+             SELECT DISTINCT a.id, ({ALBUM_RELEASE_YEAR} / 10 * 10) \
+             FROM library_user_track_marks km \
+             INDEXED BY idx_library_user_track_marks_single \
+             CROSS JOIN local_tracks t ON t.id = km.local_track_id AND +t.availability = 'indexed' \
+             CROSS JOIN local_albums a ON a.id = t.local_album_id \
+               AND {owned_a} AND {ALBUM_RELEASE_KEY} > '' AND {sees_a} \
+             WHERE km.user_id = :view_user AND km.by_album = 0 AND {hides_km} \
+         ), emptied_single_albums(id, decade) AS ( \
+             SELECT ta.id, ta.decade FROM touched_single_albums ta \
+             WHERE NOT EXISTS ( \
+                 SELECT 1 FROM local_tracks lt \
+                 INDEXED BY idx_local_tracks_album_availability \
+                 WHERE lt.local_album_id = ta.id AND lt.availability = 'indexed' \
+                   AND NOT {hides_lt} \
+             ) \
+         ) \
+         SELECT decade, COUNT(*) AS album_count FROM ( \
+             SELECT decade FROM view_albums \
+             UNION ALL \
+             SELECT decade FROM emptied_single_albums \
+         ) GROUP BY decade",
+        owned_a = owned_album!("a"),
+        sees_a = view_whole_sees_album!("a", "id"),
+        hides_km = mark_hides!("km"),
+        hides_lt = view_hides_track!("lt"),
     )
 }
 
@@ -116,6 +367,10 @@ pub(in crate::local::view) fn tally_tracks_from(tally: ViewTally) -> (String, St
                 from.to_owned(),
                 format!("t.availability = 'indexed'{clause}"),
             )
+        }
+        ViewTally::MembersSongs | ViewTally::WalkSongs | ViewTally::RestSongs => {
+            let (from, clause) = tally.lead().tracks();
+            (from.to_owned(), format!("{LIVE_TRACK_WALK}{clause}"))
         }
         ViewTally::Everything => unreachable!(),
     }
@@ -298,7 +553,7 @@ pub(crate) fn view_favorite_counts(rule: ViewWalkRule) -> String {
                 "FROM {FAVORITE_TRACKS} \
                  CROSS JOIN local_albums ta ON ta.id = t.local_album_id \
                  WHERE t.availability = 'indexed'{} AND ta.retired_into_album_id IS NULL",
-                rule.on("t", "local_album_id"),
+                rule.on_track("t"),
             ),
         ),
     };

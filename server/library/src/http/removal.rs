@@ -18,7 +18,7 @@ use utoipa::{IntoParams, ToSchema};
 
 use super::blocking;
 use super::error::refused;
-use crate::removal::{MutationError, Mutations, RemovalKind, SeenAlbum};
+use crate::removal::{Doomed, MutationError, Mutations, RemovalKind, SeenAlbum};
 use crate::scan::models::{Disposition, ScanState};
 use crate::wiring::LibraryServices;
 use droppedneedle_auth::{Admin, Curator};
@@ -153,6 +153,10 @@ pub struct RemoveAlbumQuery {
     /// replacement: a fulfilled watch starts watching again.
     #[serde(default = "default_true")]
     pub stop_wanted: bool,
+    /// Remove it even when someone else has it in their library. An admin's
+    /// word only: ignored for anyone else, who is refused (OTHERS_HAVE_IT).
+    #[serde(default)]
+    pub for_everyone: bool,
 }
 
 /// Track removal options.
@@ -165,6 +169,10 @@ pub struct RemoveTrackQuery {
     /// Move the track's file into the recycle bin too. On by default.
     #[serde(default = "default_true")]
     pub delete_file: bool,
+    /// Remove it even when someone else has it in their library. An admin's
+    /// word only: ignored for anyone else, who is refused (OTHERS_HAVE_IT).
+    #[serde(default)]
+    pub for_everyone: bool,
 }
 
 fn default_true() -> bool {
@@ -268,7 +276,7 @@ impl From<MutationError> for ApiError {
         (status = 401, description = "Not authenticated"),
         (status = 403, description = "Admin role required"),
         (status = 404, description = "Album not found"),
-        (status = 409, description = "The album or its tracks changed since the values sent, the library is busy or off, or a file is outside the library folders"),
+        (status = 409, description = "Someone else has the album or a song of it in their library (OTHERS_HAVE_IT), it changed since the values sent, the library is busy or off, or a file is outside the library folders"),
         (status = 422, description = "A file could not be recycled; nothing changed"),
     )
 )]
@@ -280,7 +288,8 @@ pub async fn remove_album(
 ) -> Result<Json<RemovalResponse>, ApiError> {
     let actor = caller.user_id().to_owned();
     let removed = blocking(move || {
-        mutations.remove_album_now(
+        mutations.check_others(Doomed::Album(&album_id), &actor, query.for_everyone)?;
+        mutations.remove_album_now_for(
             &album_id,
             SeenAlbum {
                 revision: query.expected_revision,
@@ -289,6 +298,7 @@ pub async fn remove_album(
             query.delete_files,
             query.stop_wanted,
             &actor,
+            query.for_everyone,
         )
     })
     .await?;
@@ -359,7 +369,7 @@ pub async fn forget_album(
         (status = 401, description = "Not authenticated"),
         (status = 403, description = "Curator role required"),
         (status = 404, description = "Track not found"),
-        (status = 409, description = "The track changed since the revision sent, the library is busy or off, or the file is outside the library folders"),
+        (status = 409, description = "Someone else has the track in their library (OTHERS_HAVE_IT), it changed since the revision sent, the library is busy or off, or the file is outside the library folders"),
         (status = 422, description = "The file could not be recycled; nothing changed"),
     )
 )]
@@ -370,12 +380,16 @@ pub async fn remove_track(
     ValidQuery(query): ValidQuery<RemoveTrackQuery>,
 ) -> Result<Json<RemovalResponse>, ApiError> {
     let actor = caller.user_id().to_owned();
+    let for_everyone = query.for_everyone && caller.is_admin();
     let removed = blocking(move || {
-        mutations.remove_track_now(
+        let song = std::slice::from_ref(&track_id);
+        mutations.check_others(Doomed::Tracks(song), &actor, for_everyone)?;
+        mutations.remove_track_now_for(
             &track_id,
             query.expected_revision,
             query.delete_file,
             &actor,
+            for_everyone,
         )
     })
     .await?;

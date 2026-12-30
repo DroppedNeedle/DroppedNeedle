@@ -1,6 +1,6 @@
 import { page, userEvent } from 'vitest/browser';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { fakeApi, type RouteData } from '$lib/test/api';
+import { apiError, fakeApi, type RouteData } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 import { queryClient } from '$lib/queries/QueryClient';
 
@@ -111,9 +111,9 @@ describe('library tracks page', () => {
 		const beforeLast = beforeQueries.at(-1);
 		await page.getByRole('button', { name: 'Columns' }).click();
 		const checkboxes = page.getByRole('checkbox');
-		await expect.element(checkboxes.nth(6)).toHaveAccessibleName('My plays');
-		await expect.element(checkboxes.nth(7)).toHaveAccessibleName('Server plays');
-		await expect.element(checkboxes.nth(8)).toHaveAccessibleName('Last played');
+		await expect.element(checkboxes.nth(8)).toHaveAccessibleName('My plays');
+		await expect.element(checkboxes.nth(9)).toHaveAccessibleName('Server plays');
+		await expect.element(checkboxes.nth(10)).toHaveAccessibleName('Last played');
 		await page.getByRole('checkbox', { name: 'Server plays', exact: true }).click();
 		await expect
 			.element(list.getByRole('columnheader', { name: 'Server plays' }))
@@ -400,6 +400,7 @@ describe('library tracks page', () => {
 					next: null
 				};
 			},
+			'GET /api/v3/library/tracks/{id}/loudness': apiError(404, 'NOT_FOUND', 'No loudness'),
 			'GET /api/v3/library/stats': stats
 		});
 		await renderWithQuery(TracksPage, {});
@@ -427,6 +428,14 @@ describe('library tracks page', () => {
 		await page.getByRole('radio', { name: 'On the server' }).click();
 		await expect.element(page.getByRole('button', { name: 'Play Server Song' })).toBeDisabled();
 		expect(page.getByRole('button', { name: 'Play all tracks' }).elements()).toHaveLength(0);
+
+		// Its menu asks for the song alone.
+		api.use({ 'POST /api/v3/me/library/tracks': { tracks: [{ id: 's1', place: 'waiting' }] } });
+		await page.getByLabelText('More actions').click();
+		await page.getByRole('menuitem', { name: 'Ask to add' }).click();
+		await expect
+			.poll(() => api.calls('POST /api/v3/me/library/tracks').map((call) => call.body))
+			.toEqual([{ track_ids: ['s1'] }]);
 	});
 
 	it('sorts by album, A to Z', async () => {
@@ -502,6 +511,7 @@ describe('library tracks page', () => {
 					{ name: 'Holiday', track_count: 14, album_count: 2 }
 				]
 			},
+			'GET /api/v3/library/tracks/{id}/loudness': apiError(404, 'NOT_FOUND', 'No loudness'),
 			'GET /api/v3/library/stats': stats
 		});
 		await renderWithQuery(TracksPage, {});

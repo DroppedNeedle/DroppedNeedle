@@ -12,7 +12,7 @@ use crate::local::sql;
 use crate::local::sqlite::like_pattern;
 use crate::local::store::{LocalCatalog, count, first, rows, unsigned};
 use crate::local::stores::{ArtistRecord, StoreError};
-use crate::local::view::apps::keep_by_album;
+use crate::local::view::apps::{hidden_songs_on_conn, keep_by_album};
 use crate::local::view::{LibraryView, Seen};
 
 use super::models::{
@@ -26,25 +26,34 @@ use super::query::{
 
 /// Player album, artist and history reads.
 impl LocalCatalog {
-    /// The albums among `ids` that `view` keeps, in no particular order. An
-    /// album opened by id reads [`LibraryView::everything`].
+    /// The albums among `ids` that `view` keeps, in no particular order, with
+    /// song counts trimmed to what `person` sees on albums of theirs. An album
+    /// opened by id passes `view = LibraryView::everything()` and `person = caller`.
     pub async fn albums_by_ids(
         &self,
         view: &LibraryView,
+        person: &LibraryView,
         ids: &[String],
     ) -> Result<Vec<PlayerAlbum>, StoreError> {
-        Ok(self.albums_in(view, ids).await?.into_values().collect())
+        Ok(self
+            .albums_in(view, person, ids)
+            .await?
+            .into_values()
+            .collect())
     }
 
+    /// The albums among `ids` that `view` keeps, each with the songs `person`
+    /// has of it.
     pub(in crate::local) async fn albums_in(
         &self,
         view: &LibraryView,
+        person: &LibraryView,
         ids: &[String],
     ) -> Result<HashMap<String, PlayerAlbum>, StoreError> {
         let mut out = HashMap::with_capacity(ids.len());
         for chunk in ids.chunks(500) {
             let values = id_values(chunk);
-            let view = view.clone();
+            let (view, person) = (view.clone(), person.clone());
             let albums = self
                 .read("player.albums", move |conn| {
                     let seen = Seen::rule_in(conn, &view)?;
@@ -55,6 +64,20 @@ impl LocalCatalog {
                         player_album_row,
                     )?;
                     keep_by_album(conn, &seen, &mut albums, |album| &album.record.id)?;
+                    let ids: Vec<String> =
+                        albums.iter().map(|album| album.record.id.clone()).collect();
+                    let hidden = hidden_songs_on_conn(conn, &person, &ids)?;
+                    for album in &mut albums {
+                        let record = &mut album.record;
+                        if let Some(songs) = hidden.get(&record.id) {
+                            record.track_count =
+                                record.track_count.saturating_sub(unsigned(songs.tracks));
+                            record.total_duration_seconds =
+                                (record.total_duration_seconds - songs.seconds).max(0.0);
+                            record.total_size_bytes =
+                                (record.total_size_bytes - songs.bytes).max(0);
+                        }
+                    }
                     Ok(albums)
                 })
                 .await?;
@@ -141,7 +164,9 @@ impl LocalCatalog {
                 .await?
             }
         };
-        let mut by_id = self.albums_in(&LibraryView::everything(), &ids).await?;
+        let mut by_id = self
+            .albums_in(&LibraryView::everything(), view, &ids)
+            .await?;
         Ok((ids.iter().filter_map(|id| by_id.remove(id)).collect(), seen))
     }
 

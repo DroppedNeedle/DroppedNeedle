@@ -552,11 +552,12 @@ pub fn artist_album_counts(ids: ListLen, rule: ViewWalkRule) -> String {
     }
     let rule_la = rule.on("la", "id");
     let rule_lb = rule.on("lb", "id");
+    let (tracks_la, tracks_lb) = (rule.album_tracks("la"), rule.album_tracks("lb"));
     format!(
         "SELECT artist_id AS id, SUM(total) AS total, SUM(tracks) AS tracks \
          FROM ( \
              SELECT la.album_artist_id AS artist_id, COUNT(*) AS total, \
-                    SUM(la.indexed_track_count) AS tracks \
+                    SUM({tracks_la}) AS tracks \
              FROM local_albums la \
              WHERE la.album_artist_id IN ({ids}) AND {}{rule_la} \
              GROUP BY la.album_artist_id \
@@ -564,7 +565,7 @@ pub fn artist_album_counts(ids: ListLen, rule: ViewWalkRule) -> String {
              SELECT co.artist_id, COUNT(*) AS total, SUM(co.tracks) AS tracks \
              FROM ( \
                  SELECT DISTINCT laa.local_artist_id AS artist_id, lb.id AS album_id, \
-                        lb.indexed_track_count AS tracks \
+                        {tracks_lb} AS tracks \
                  FROM local_album_artists laa \
                  JOIN local_albums lb ON lb.id = laa.local_album_id \
                  WHERE laa.local_artist_id IN ({ids}) AND lb.album_artist_id != laa.local_artist_id \
@@ -580,11 +581,12 @@ pub fn artist_album_counts(ids: ListLen, rule: ViewWalkRule) -> String {
 /// artist id, from the kept artist and album pairs of the view's live
 /// albums. An appearance is on an album led by someone else.
 pub fn artist_credit_counts(ids: ListLen, rule: ViewWalkRule) -> String {
-    let p_where = rule.on("p", "local_album_id");
+    let p_where = rule.on_credit("p", false);
+    let tracks = rule.credit_tracks("p");
     format!(
-        "SELECT p.local_artist_id AS id, SUM(p.indexed_tracks) AS tracks, \
+        "SELECT p.local_artist_id AS id, SUM({tracks}) AS tracks, \
          SUM(p.appearance) AS appearances, \
-         SUM(p.appearance * p.indexed_tracks) AS appearance_tracks \
+         SUM(p.appearance * {tracks}) AS appearance_tracks \
          FROM library_artist_album_credits p \
          WHERE p.local_artist_id IN ({}) AND p.live = 1{p_where} GROUP BY 1",
         ids.marks(),

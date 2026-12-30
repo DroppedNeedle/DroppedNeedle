@@ -32,6 +32,7 @@ pub mod custom;
 pub mod duplicates;
 pub mod edition_tags;
 pub mod enrich;
+mod error;
 mod fill_in;
 pub mod genre;
 pub mod genre_catalog;

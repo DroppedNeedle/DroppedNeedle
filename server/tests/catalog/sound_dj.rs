@@ -3261,3 +3261,445 @@ async fn scout_respects_may_play_and_feedback() {
     trap_handle.abort();
     app.stop().await;
 }
+
+/// A song taken out by itself is no pick of its album's: the map, its album's
+/// sample, the tags, similar songs and journeys leave it out of the person's
+/// library, and the server's view says it is not theirs.
+#[tokio::test]
+async fn a_song_taken_out_leaves_the_sound_picks_of_ones_library() {
+    let app = TestApp::start_with("sound-song-out", closed_outbound()).await;
+    let admin = app.login_admin().await;
+    let settings = json!({ "sound_analysis_enabled": true, "sound_analysis_paused": false });
+    let (status, body) = api(
+        &app,
+        &admin,
+        "PUT",
+        "/api/v3/settings/library/sound-analysis",
+        Some(settings),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let ada = app.login_user("ada").await;
+    let ada_id = ada.user_id.clone();
+    app.seed_tx(move |tx| -> Result<(), rusqlite::Error> {
+        for (artist, album, track, no, degrees) in [
+            ("ar_seed", "al_seed", "t_seed", 1, 0.0),
+            ("ar_pair", "al_pair", "t_out", 1, 4.0),
+            ("ar_pair", "al_pair", "t_kept", 2, 8.0),
+        ] {
+            insert_album_track(
+                tx,
+                artist,
+                artist,
+                None,
+                album,
+                album,
+                None,
+                track,
+                track,
+                no,
+                1,
+                200.0,
+                degrees,
+                &[(28, 220)],
+            )?;
+        }
+        tx.execute(
+            "UPDATE auth_users SET library_mode = 'own', adds_need_approval = 0 WHERE id = ?1",
+            [&ada_id],
+        )?;
+        tx.execute(
+            "INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+             VALUES (?1, 'al_seed', 'added', 1000), (?1, 'al_pair', 'added', 1000)",
+            [&ada_id],
+        )?;
+        Ok(())
+    })
+    .await
+    .expect("seeds");
+
+    let ask = async |method: &str, uri: &str, body: Option<Value>| {
+        api(&app, &ada.authorization, method, uri, body).await
+    };
+    let analysed = async || ask("GET", "/api/v3/sound/tags?view=mine", None).await.1;
+    assert_eq!(analysed().await["total_analysed_tracks"], json!(3));
+
+    let song = Some(json!({ "track_ids": ["t_out"] }));
+    let (status, body) = ask("DELETE", "/api/v3/me/library/tracks", song).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    assert_eq!(analysed().await["total_analysed_tracks"], json!(2));
+    let pair = |view: &str| Some(json!({ "album_ids": ["al_pair"], "view": view }));
+    let places = |body: &Value| -> Vec<(String, String)> {
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        body["tracks"]
+            .as_array()
+            .expect("tracks")
+            .iter()
+            .map(|track| (text(&track["track_id"]), text(&track["place"])))
+            .collect()
+    };
+    let of = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(track, place)| ((*track).to_owned(), (*place).to_owned()))
+            .collect()
+    };
+    let (_, body) = ask("POST", "/api/v3/sound/map/tracks", pair("mine")).await;
+    assert_eq!(places(&body), of(&[("t_kept", "yours")]), "{body}");
+    let (_, body) = ask("POST", "/api/v3/sound/map/tracks", pair("server")).await;
+    assert_eq!(
+        places(&body),
+        of(&[("t_out", "on_server"), ("t_kept", "yours")]),
+        "{body}"
+    );
+    let (_, body) = ask("POST", "/api/v3/sound/map/inspect", pair("mine")).await;
+    assert_eq!(
+        body["albums"][0]["sample_track_id"],
+        json!("t_kept"),
+        "{body}"
+    );
+    assert_eq!(body["albums"][0]["track_count"], json!(1), "{body}");
+    let to = |id: &str| Some(json!({ "from_track_id": "t_seed", "to_track_id": id, "steps": 3 }));
+    let (status, _) = ask("POST", "/api/v3/sound/journey", to("t_out")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, body) = ask("POST", "/api/v3/sound/journey", to("t_kept")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// A restricted user holding only 1 of 2 tracks on a partial album cannot fetch
+/// the unowned track by id, inspect its spectrogram, or receive/seed it across
+/// Sound Hub, DJ modes, Alchemy, Journey, Sound Map, Track Sound, Similar, or Clock.
+#[tokio::test]
+async fn restricted_user_partial_album_never_leaks_unowned_tracks() {
+    let app = TestApp::start_with("sound-restricted-partial", closed_outbound()).await;
+    let admin = app.login_admin().await;
+    let (status, body) = api(
+        &app,
+        &admin,
+        "PUT",
+        "/api/v3/settings/library/sound-analysis",
+        Some(json!({ "sound_analysis_enabled": true, "sound_analysis_paused": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let ada = app.login_user("ada").await;
+    let ada_id = ada.user_id.clone();
+    let now_ms = app.state().auth.session_auth.clock.now_ms();
+    let recent_day_ms = (now_ms / 86_400_000 - 1) * 86_400_000;
+    let mb_seed = "11111111-1111-4111-8111-111111111101";
+    let mb_pair = "11111111-1111-4111-8111-111111111102";
+    let mb_extra = "11111111-1111-4111-8111-111111111103";
+    let mb_deep = "11111111-1111-4111-8111-111111111104";
+    let mb_pub = "11111111-1111-4111-8111-111111111105";
+    app.seed_tx(move |tx| -> Result<(), rusqlite::Error> {
+        for (artist, artist_mbid, album, track, no, degrees) in [
+            ("ar_seed", Some(mb_seed), "al_seed", "t_seed", 1, 0.0),
+            ("ar_pair", Some(mb_pair), "al_pair", "t_out", 1, 12.0),
+            ("ar_pair", Some(mb_pair), "al_pair", "t_kept", 2, 16.0),
+            ("ar_deep", Some(mb_deep), "al_deep", "t_deep", 1, 20.0),
+            ("ar_extra", Some(mb_extra), "al_extra", "t_extra_1", 1, 24.0),
+            ("ar_extra", Some(mb_extra), "al_extra", "t_extra_2", 2, 28.0),
+            ("ar_extra", Some(mb_extra), "al_extra", "t_extra_3", 3, 34.0),
+            ("ar_night", None, "al_night", "t_night_1", 1, 140.0),
+            ("ar_night", None, "al_night", "t_night_2", 2, 150.0),
+            ("ar_night", None, "al_night", "t_night_3", 3, 160.0),
+            ("ar_night", None, "al_night", "t_night_4", 4, 165.0),
+            ("ar_night", None, "al_night", "t_night_5", 5, 170.0),
+            ("ar_pub", Some(mb_pub), "al_pub", "t_pub", 1, 18.0),
+        ] {
+            insert_album_track(
+                tx,
+                artist,
+                artist,
+                artist_mbid,
+                album,
+                album,
+                None,
+                track,
+                track,
+                no,
+                1,
+                200.0,
+                degrees,
+                &[(28, 220)],
+            )?;
+        }
+        tx.execute(
+            "UPDATE auth_users SET library_mode = 'own', adds_need_approval = 1 WHERE id = ?1",
+            [&ada_id],
+        )?;
+        // Ada has `al_seed`, `al_deep`, `al_extra`, `al_night` whole and ONLY `t_kept` on `al_pair` (`t_out` is absent).
+        // `t_pub` is unowned by Ada but in an admin's public playlist so `scout` has a valid playable pick.
+        tx.execute(
+            "INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+             VALUES (?1, 'al_seed', 'added', 1000), (?1, 'al_pair', 'added', 1000), \
+                    (?1, 'al_deep', 'added', 1000), (?1, 'al_extra', 'added', 1000), \
+                    (?1, 'al_night', 'added', 1000)",
+            [&ada_id],
+        )?;
+        let admin_id: String = tx.query_row(
+            "SELECT id FROM auth_users WHERE role = 'admin' LIMIT 1",
+            [],
+            |row| row.get(0),
+        )?;
+        tx.execute(
+            "INSERT INTO catalog_playlists (id, name, created_at, updated_at, user_id, is_public) \
+             VALUES ('pl_scout_pub', 'Public Scout Mix', 1000, 1000, ?1, 1)",
+            [&admin_id],
+        )?;
+        tx.execute(
+            "INSERT INTO catalog_playlist_tracks \
+             (id, playlist_id, position, track_name, artist_name, album_name, source_type, created_at, library_file_id) \
+             VALUES ('pe_scout_1', 'pl_scout_pub', 0, 't_pub', 'ar_pub', 'al_pub', 'local', 1000, 't_pub')",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO library_user_partial_albums (user_id, local_album_id) \
+             VALUES (?1, 'al_pair')",
+            [&ada_id],
+        )?;
+        tx.execute(
+            "INSERT INTO library_user_track_marks (user_id, local_track_id, state, changed_at) \
+             VALUES (?1, 't_out', 'absent', 1000)",
+            [&ada_id],
+        )?;
+        // Seed band-link lineage from ar_seed -> ar_pair so DJ `lineage` MUST return
+        // `t_kept` (and NEVER the closer unowned `t_out` on the same album!).
+        tx.execute(
+            "INSERT INTO catalog_band_links \
+             (artist_mbid, position, kind, direction, linked_mbid, linked_name, ended) \
+             VALUES (?1, 0, 'member_of_band', 'backward', ?2, 'ar_pair', 0)",
+            rusqlite::params![mb_seed, mb_pair],
+        )?;
+        // Seed ready Sound Clock prefs & play history across morning & night slots
+        // so both live (`?tz=`) and default clock paths return non-empty mixes.
+        tx.execute(
+            "INSERT OR REPLACE INTO user_listening_prefs (user_id, timezone, updated_at) \
+             VALUES (?1, 'UTC', 1)",
+            [&ada_id],
+        )?;
+        let morning_clock_tracks = [
+            ("t_seed", "al_seed", "ar_seed"),
+            ("t_kept", "al_pair", "ar_pair"),
+            ("t_extra_1", "al_extra", "ar_extra"),
+            ("t_extra_2", "al_extra", "ar_extra"),
+            ("t_extra_3", "al_extra", "ar_extra"),
+        ];
+        let night_clock_tracks = [
+            ("t_night_1", "al_night", "ar_night"),
+            ("t_night_2", "al_night", "ar_night"),
+            ("t_night_3", "al_night", "ar_night"),
+            ("t_night_4", "al_night", "ar_night"),
+            ("t_night_5", "al_night", "ar_night"),
+        ];
+        for i in 0..10usize {
+            let (tid, aid, arid) = morning_clock_tracks[i % morning_clock_tracks.len()];
+            tx.execute(
+                "INSERT INTO library_play_history \
+                 (id, user_id, local_track_id, local_album_id, local_artist_id, track_name, artist_name, played_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'Morning', 'Artist', ?6)",
+                rusqlite::params![
+                    format!("rp-m-{i}"),
+                    &ada_id,
+                    tid,
+                    aid,
+                    arid,
+                    recent_day_ms + 8 * 3_600_000 + (i as i64) * 60_000,
+                ],
+            )?;
+            let (tid, aid, arid) = night_clock_tracks[i % night_clock_tracks.len()];
+            tx.execute(
+                "INSERT INTO library_play_history \
+                 (id, user_id, local_track_id, local_album_id, local_artist_id, track_name, artist_name, played_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'Night', 'Artist', ?6)",
+                rusqlite::params![
+                    format!("rp-n-{i}"),
+                    &ada_id,
+                    tid,
+                    aid,
+                    arid,
+                    recent_day_ms + 3_600_000 + (i as i64) * 60_000,
+                ],
+            )?;
+        }
+        Ok(())
+    })
+    .await
+    .expect("seeds");
+
+    let ask = async |method: &str, uri: &str, body: Option<Value>| {
+        api(&app, &ada.authorization, method, uri, body).await
+    };
+
+    // 1. PR #1212 single-track lookup & spectrogram guard: unowned track -> 404, owned track -> 200.
+    let (status, _) = ask("GET", "/api/v3/library/tracks/t_out", None).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "restricted user must get 404 on unowned track by id"
+    );
+    let (status, body) = ask("GET", "/api/v3/library/tracks/t_kept", None).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "owned track on partial album opens: {body}"
+    );
+    let (status, _) = ask("GET", "/api/v3/library/tracks/t_out/spectrogram", None).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "restricted user must get 404 on unowned spectrogram"
+    );
+
+    // 2. Sound Map album tracks, inspect, and tracks never leak `t_out`.
+    let (status, body) = ask(
+        "GET",
+        "/api/v3/sound/map/album/al_pair/tracks?view=mine",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        !body.to_string().contains("t_out"),
+        "map/album/tracks leaked t_out: {body}"
+    );
+    assert!(
+        body.to_string().contains("t_kept"),
+        "map/album/tracks must include t_kept: {body}"
+    );
+
+    let (status, body) = ask(
+        "POST",
+        "/api/v3/sound/map/inspect",
+        Some(json!({ "album_ids": ["al_pair"], "view": "mine" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["albums"][0]["sample_track_id"],
+        json!("t_kept"),
+        "{body}"
+    );
+
+    // 3. Track Sound & Similar never leak `t_out`.
+    let (status, _) = ask("GET", "/api/v3/library/tracks/t_out/sound", None).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "restricted user must get 404 on unowned track sound"
+    );
+    let (status, body) = ask(
+        "GET",
+        "/api/v3/library/tracks/t_seed/similar?view=mine",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        !body.to_string().contains("t_out"),
+        "similar tracks leaked t_out: {body}"
+    );
+    assert!(
+        body.to_string().contains("t_kept"),
+        "similar tracks must return non-empty owned candidate t_kept: {body}"
+    );
+
+    // 4. Alchemy, Journey, Sound Tags, and DJ modes never return or seed from `t_out`.
+    let (status, _) = ask(
+        "POST",
+        "/api/v3/sound/alchemy",
+        Some(json!({ "seed_a_track_id": "t_out", "view": "mine" })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "alchemy must 404 on unowned seed"
+    );
+    let (status, body) = ask(
+        "POST",
+        "/api/v3/sound/alchemy",
+        Some(json!({ "seed_a_track_id": "t_seed", "view": "mine" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        !body.to_string().contains("t_out"),
+        "alchemy leaked t_out: {body}"
+    );
+    assert!(
+        body.to_string().contains("t_kept"),
+        "alchemy must return owned t_kept: {body}"
+    );
+
+    let (status, _) = ask(
+        "POST",
+        "/api/v3/sound/dj/picks",
+        Some(json!({ "mode": "freeze", "current_track_id": "t_out", "view": "mine" })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "dj/picks must 404 on unowned seed"
+    );
+
+    for mode in ["freeze", "arc", "timepiece", "deep_cut", "scout", "lineage"] {
+        let (status, body) = ask(
+            "POST",
+            "/api/v3/sound/dj/picks",
+            Some(json!({ "mode": mode, "current_track_id": "t_seed", "view": "mine" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "dj mode {mode}: {body}");
+        assert!(
+            !body["picks"].as_array().is_none_or(|p| p.is_empty()),
+            "dj mode {mode} must return non-empty picks (non-vacuous): {body}"
+        );
+        assert!(
+            !body.to_string().contains("t_out"),
+            "dj mode {mode} leaked t_out: {body}"
+        );
+        if mode == "lineage" {
+            assert!(
+                body.to_string().contains("t_kept"),
+                "lineage must pick owned band-linked t_kept instead of t_out: {body}"
+            );
+        }
+    }
+
+    let (status, body) = ask(
+        "GET",
+        "/api/v3/sound/tags/tracks?tags=ambient&view=mine",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        !body.to_string().contains("t_out"),
+        "sound/tags/tracks leaked t_out: {body}"
+    );
+    assert!(
+        body.to_string().contains("t_kept"),
+        "sound/tags/tracks must include t_kept: {body}"
+    );
+
+    // 5. Sound Clock (both default build path and `?tz=` live path) return non-empty mixes excluding `t_out`.
+    for uri in [
+        "/api/v3/sound/clock?view=mine",
+        "/api/v3/sound/clock?tz=America/New_York&view=mine",
+    ] {
+        let (status, body) = ask("GET", uri, None).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        assert_eq!(body["status"]["state"], json!("ready"), "{uri}: {body}");
+        assert!(
+            !body["mixes"].as_array().is_none_or(|m| m.is_empty()),
+            "{uri} must return non-empty mixes (non-vacuous): {body}"
+        );
+        assert!(
+            !body.to_string().contains("t_out"),
+            "{uri} leaked t_out: {body}"
+        );
+    }
+}

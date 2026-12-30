@@ -81,19 +81,14 @@ pub(super) async fn arc_picks(
         let mut scored: Vec<(f32, f32, usize)> = Vec::new();
         for (pos, track) in index.tracks().iter().enumerate() {
             if pos == cur_pos
-                || !allow.allows(track.album_idx)
+                || !allow.allows_track_at(pos, track.album_idx)
                 || exclude.contains(&*track.track_id)
                 || skips.is_rested(&track.track_id)
                 || track.same_song(cur_track)
             {
                 continue;
             }
-            if is_restricted_unplayable(
-                own_allow.as_ref(),
-                extra_playable.as_ref(),
-                track.album_idx,
-                &track.track_id,
-            ) {
+            if is_restricted_unplayable(own_allow.as_ref(), extra_playable.as_ref(), track) {
                 continue;
             }
             let album = index.album(track.album_idx);
@@ -339,19 +334,14 @@ pub(super) async fn timepiece_picks(
 
         for (pos, track) in index.tracks().iter().enumerate() {
             if pos == cur_pos
-                || !allow.allows(track.album_idx)
+                || !allow.allows_track_at(pos, track.album_idx)
                 || exclude.contains(&*track.track_id)
                 || skips.is_rested(&track.track_id)
                 || track.same_song(cur_track)
             {
                 continue;
             }
-            if is_restricted_unplayable(
-                own_allow.as_ref(),
-                extra_playable.as_ref(),
-                track.album_idx,
-                &track.track_id,
-            ) {
+            if is_restricted_unplayable(own_allow.as_ref(), extra_playable.as_ref(), track) {
                 continue;
             }
             let album = index.album(track.album_idx);
@@ -578,7 +568,7 @@ pub(super) async fn deep_cut_picks(
         let mut normal: Vec<(f32, f32, usize)> = Vec::new();
         let mut skits: Vec<(f32, f32, usize)> = Vec::new();
         for (pos, track) in idx.tracks().iter().enumerate() {
-            if !allow.allows(track.album_idx)
+            if !allow.allows_track_at(pos, track.album_idx)
                 || track.album_idx == cur_track.album_idx
                 || excl.contains(&*track.track_id)
                 || skips_clone.is_rested(&track.track_id)
@@ -587,12 +577,7 @@ pub(super) async fn deep_cut_picks(
             {
                 continue;
             }
-            if is_restricted_unplayable(
-                own_allow.as_ref(),
-                extra_playable.as_ref(),
-                track.album_idx,
-                &track.track_id,
-            ) {
+            if is_restricted_unplayable(own_allow.as_ref(), extra_playable.as_ref(), track) {
                 continue;
             }
             let album = idx.album(track.album_idx);

@@ -1618,15 +1618,8 @@ impl Imports {
             policy_revision: crate::publish::session::policy_revision_u64(ctx.registry),
             put_back: None,
             added: None,
-            removal: (!removals.is_empty()).then(|| Removal {
-                reason_code: "FILE_RECYCLED".to_owned(),
-                actor: ctx.import.actor.clone(),
-                items: removals,
-                sidecars: Vec::new(),
-                undo: None,
-                album_removed: None,
-                guard: None,
-            }),
+            removal: (!removals.is_empty())
+                .then(|| Removal::file_recycled(ctx.import.actor.clone(), removals)),
             from_match: false,
             commit_as_undone: false,
         };

@@ -27,6 +27,8 @@ pub(crate) mod kept;
 pub(crate) mod marks;
 pub(crate) mod playable;
 mod reads;
+mod songs;
+pub use apps::song_places_on_conn;
 pub(crate) mod sql;
 pub(crate) mod tallies;
 pub(crate) mod tracks;
@@ -128,6 +130,12 @@ impl LibraryView {
     pub(crate) fn is_admin(&self) -> bool {
         self.admin
     }
+
+    /// Whether the caller is a restricted own-library user whose adds require
+    /// approval (`LibrarySetting::restricted`).
+    pub(crate) fn is_restricted(&self) -> bool {
+        !self.whole && !self.open
+    }
 }
 
 /// How much the server holds, for the estimates: a little old is as good.
@@ -163,6 +171,9 @@ pub(crate) mod internals {
         pub(super) rows: f64,
         pub(super) stamp: i64,
         pub(super) empty: bool,
+        /// The person does not see every song of the albums their library
+        /// shows, so lists and totals of songs test each one.
+        pub(super) by_song: bool,
         /// Catalog revision read in the same snapshot, reused by follow-up memos.
         pub(super) revision: Option<i64>,
     }
@@ -210,6 +221,7 @@ impl Seen {
             rows: 0.0,
             stamp: 0,
             empty: false,
+            by_song: false,
             revision,
         }
     }
@@ -295,9 +307,10 @@ impl Seen {
             head.members
         });
         let mine = view.kind == LibraryViewKind::Mine;
-        // With no row to go by, a whole library lacks nothing and an own
-        // one holds nothing.
-        if driving == 0 {
+        // With no row to go by, a whole library lacks nothing but single
+        // songs and an own one holds nothing.
+        seen.by_song = head.marks && (view.whole || driving > 0);
+        if driving == 0 && !seen.by_song {
             if mine == view.whole {
                 return Ok(Self::everything_at(revision));
             }
@@ -332,6 +345,7 @@ impl Seen {
                 removed: 0,
                 members: 0,
                 stamp: 0,
+                marks: false,
             }))
     }
 
@@ -368,9 +382,26 @@ impl Seen {
     /// Mode-split rule for this view. Uses the few-removal partial-index
     /// `NOT IN` Bloom filter when `prefer_in` is true below [`WHOLE_NOT_IN_MAX`],
     /// and direct correlated `LIMIT 1` PK probes otherwise.
+    /// Never the `IN` forms where songs are tested one by one.
     pub(crate) fn walk_rule(&self, prefer_in: bool) -> ViewWalkRule {
+        if self.by_song {
+            return match (self.rule, self.view.whole) {
+                (ViewRule::NotMine, true) => ViewWalkRule::NotMineWholeSongs,
+                (ViewRule::NotMine, false) => ViewWalkRule::NotMineOwnSongs,
+                (_, true) => ViewWalkRule::WalkWholeSongs,
+                (_, false) => ViewWalkRule::WalkOwnSongs,
+            };
+        }
+        self.album_walk_rule(prefer_in)
+    }
+
+    /// [`Self::walk_rule`] for a statement that reads albums only.
+    fn album_walk_rule(&self, prefer_in: bool) -> ViewWalkRule {
         match self.rule {
             ViewRule::Everything => ViewWalkRule::Everything,
+            ViewRule::MineSongs | ViewRule::NotMineSongs => {
+                unreachable!("a view's own rule is over albums")
+            }
             ViewRule::Mine if prefer_in && self.view.whole && self.rows <= WHOLE_NOT_IN_MAX => {
                 ViewWalkRule::WalkWholeNotIn
             }
@@ -383,10 +414,10 @@ impl Seen {
     }
 
     /// Map a [`ViewLead`] to the lean [`ViewPageLead`] specialized for this
-    /// person's library mode and set size.
+    /// person's library mode and set size. Leads song by song have none.
     pub(crate) fn page_lead(&self, lead: ViewLead) -> Option<ViewPageLead> {
         match lead {
-            ViewLead::Walk => match self.walk_rule(true) {
+            ViewLead::Walk => match self.album_walk_rule(true) {
                 ViewWalkRule::WalkWholeNotIn => Some(ViewPageLead::WalkWholeNotIn),
                 ViewWalkRule::WalkWhole => Some(ViewPageLead::WalkWhole),
                 ViewWalkRule::WalkOwn if self.rows <= OWN_IN_MAX => Some(ViewPageLead::WalkOwnIn),
@@ -397,7 +428,12 @@ impl Seen {
             ViewLead::Rest if !self.view.whole => Some(ViewPageLead::RestOwn),
             ViewLead::Rest => None,
             ViewLead::Removed => Some(ViewPageLead::Removed),
-            ViewLead::Everything | ViewLead::RestAlbums | ViewLead::Nobody => None,
+            ViewLead::Everything
+            | ViewLead::RestAlbums
+            | ViewLead::Nobody
+            | ViewLead::WalkSongs
+            | ViewLead::MembersSongs
+            | ViewLead::RestSongs => None,
         }
     }
 
@@ -405,7 +441,7 @@ impl Seen {
     /// albums) for `VIEW_FAVORITE_COUNTS_SMALL`, or `None` when per-favorite
     /// probes win.
     pub(crate) fn favorite_counts_small_lead(&self) -> Option<sql::ViewOffsetLead> {
-        if self.rows > SMALL_SET_MAX {
+        if self.rows > SMALL_SET_MAX || self.by_song {
             return None;
         }
         if self.rule == ViewRule::Mine && !self.view.whole {
@@ -442,6 +478,10 @@ impl Seen {
         if self.rows * self.per_album() >= decade {
             return None;
         }
+        if self.by_song {
+            return (self.rule == ViewRule::Mine && !self.view.whole)
+                .then_some(RandomPick::MembersSongsOfYears);
+        }
         if self.rule == ViewRule::Mine && !self.view.whole {
             Some(RandomPick::MembersOfYears)
         } else if self.rule == ViewRule::NotMine && self.view.whole {
@@ -457,6 +497,10 @@ impl Seen {
     pub(crate) fn sampled_pick(&self) -> Option<RandomPick> {
         if self.share() >= 0.5 {
             return None;
+        }
+        if self.by_song {
+            return (self.rule == ViewRule::Mine && !self.view.whole)
+                .then_some(RandomPick::MembersSongs);
         }
         if self.rule == ViewRule::Mine && !self.view.whole {
             Some(RandomPick::Members)
@@ -513,12 +557,13 @@ impl Seen {
     /// row to test the view.
     pub fn track_page(&self, walked: Walked, covered: bool) -> (ViewLead, f64) {
         let weight = if covered { 1.0 } else { 2.0 };
-        self.page(
+        let (lead, cost) = self.page(
             walked,
             self.size_or_default().tracks,
             self.per_album(),
             weight,
-        )
+        );
+        (self.over_songs(lead), cost)
     }
 
     /// The cost pick. Walking the order reads rows until the page is full:
@@ -542,6 +587,9 @@ impl Seen {
         };
         match self.rule {
             ViewRule::Everything => (ViewLead::Everything, walk),
+            ViewRule::MineSongs | ViewRule::NotMineSongs => {
+                unreachable!("a view's own rule is over albums")
+            }
             ViewRule::Nobody => (ViewLead::Nobody, size.albums),
             ViewRule::Mine if self.view.whole => (ViewLead::Walk, walk),
             ViewRule::Mine if self.size.is_none() => (ViewLead::Members, from_rows),
@@ -563,6 +611,9 @@ impl Seen {
             .map_or(self.rows <= SMALL_SET_MAX, |s| self.rows * 2.0 <= s.albums);
         match self.rule {
             ViewRule::Everything => (ViewTally::Everything, false),
+            ViewRule::MineSongs | ViewRule::NotMineSongs => {
+                unreachable!("a view's own rule is over albums")
+            }
             ViewRule::Nobody => (ViewTally::Nobody, false),
             ViewRule::Mine if self.view.whole => (ViewTally::Removed, true),
             ViewRule::NotMine if self.view.whole => (ViewTally::Removed, false),
@@ -573,9 +624,9 @@ impl Seen {
         }
     }
 
-    /// The artists of the view, counted as [`Seen::totals`].
+    /// The artists of the view, counted as [`Seen::song_totals`].
     pub(crate) fn artists(&self) -> ArtistTally {
-        let (lead, less) = self.totals();
+        let (lead, less) = self.song_totals();
         ArtistTally::of(lead, less)
     }
 
@@ -598,13 +649,23 @@ impl Seen {
         !self.is_everything() && walk < counted
     }
 
-    /// Run `count` for the view's total over `conn`: once, or for everyone
-    /// and for the albums the view leaves out.
+    /// [`Self::song_total`] for a total of albums.
     pub(crate) fn total<F>(&self, conn: &Connection, count: F) -> rusqlite::Result<u64>
     where
         F: Fn(&Connection, &Self, ViewLead) -> rusqlite::Result<u64>,
     {
-        let (tally, less) = self.totals();
+        self.total_of(conn, self.totals(), count)
+    }
+
+    fn total_of<F>(
+        &self,
+        conn: &Connection,
+        (tally, less): (ViewTally, bool),
+        count: F,
+    ) -> rusqlite::Result<u64>
+    where
+        F: Fn(&Connection, &Self, ViewLead) -> rusqlite::Result<u64>,
+    {
         let counted = count(conn, self, tally.lead())?;
         if less {
             Ok(count(conn, self, ViewLead::Everything)?.saturating_sub(counted))
@@ -613,8 +674,9 @@ impl Seen {
         }
     }
 
-    /// Totals over the view inside an already-open WAL snapshot, recalling
-    /// from `memo` or computing and storing on `conn` in one pooled read.
+    /// Totals of albums over the view inside an already-open WAL snapshot,
+    /// recalling from `memo` or computing and storing on `conn` in one
+    /// pooled read.
     pub(crate) fn totals_on_conn<F>(
         &self,
         conn: &Connection,
@@ -626,19 +688,17 @@ impl Seen {
     where
         F: Fn(&Connection, &Self, ViewLead) -> rusqlite::Result<Vec<u64>>,
     {
-        self.totals_on_conn_guarded(conn, memo, key, personal, None, count)
+        self.totals_of(conn, memo, key, personal, self.totals(), None, count)
     }
 
-    /// [`Seen::totals_on_conn`] with an optional pre-snapshot `topics::SOUND`
-    /// revision guard: when `expected_sound` is `Some(rev)` and `topics::SOUND`
-    /// has moved past `rev`, bypasses both recall and storage so a stale WAL
-    /// snapshot can never populate `memo` under a newer sound revision.
-    pub(crate) fn totals_on_conn_guarded<F>(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn totals_of<F>(
         &self,
         conn: &Connection,
         memo: &CatalogMemo,
         key: &str,
         personal: bool,
+        (tally, less): (ViewTally, bool),
         expected_sound: Option<u64>,
         count: F,
     ) -> rusqlite::Result<Vec<u64>>
@@ -665,7 +725,6 @@ impl Seen {
             }
             Ok(value)
         };
-        let (tally, less) = self.totals();
         let counted = recall_or(tally.lead())?;
         if !less {
             return Ok(counted);
@@ -713,11 +772,13 @@ impl Seen {
     }
 
     /// Named tallies over the view inside an already-open WAL snapshot,
-    /// recalling from `memo` or computing and storing on `conn` in one read.
+    /// recalling from `memo` or computing and storing on `conn` in one read:
+    /// of albums by [`Seen::totals`], of songs by [`Seen::song_totals`].
     pub(crate) fn tallies_on_conn(
         &self,
         conn: &Connection,
         memo: &CatalogMemo,
+        (tally, less): (ViewTally, bool),
         name: &'static str,
         statement: fn(ViewTally) -> String,
         map: fn(&Row<'_>) -> rusqlite::Result<Tally>,
@@ -747,7 +808,6 @@ impl Seen {
             }
             Ok(value)
         };
-        let (tally, less) = self.totals();
         let counted = recall_or(tally)?;
         if !less {
             return Ok(counted);
@@ -762,7 +822,7 @@ impl Seen {
         match rule {
             ViewRule::Everything => Some(key.to_owned()),
             ViewRule::Nobody => None,
-            ViewRule::Mine | ViewRule::NotMine => {
+            ViewRule::Mine | ViewRule::NotMine | ViewRule::MineSongs | ViewRule::NotMineSongs => {
                 Some(format!("{} {rule:?} {key}", self.generation(self.stamp)))
             }
         }

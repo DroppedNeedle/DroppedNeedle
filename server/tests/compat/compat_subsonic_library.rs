@@ -4385,3 +4385,200 @@ async fn a_restricted_library_plays_only_what_it_may() {
     assert_eq!(zipped(ok_computer).await, (200, Some(1)));
     rig.stop().await;
 }
+
+/// On a partial album (owning only `Airbag` of `OK Computer`, `Paranoid Android`
+/// absent), a restricted own-mode user:
+/// - never sees `Paranoid Android` in `tracks_of_recordings` (Subsonic song links)
+///   or `artist_songs` (artist top songs),
+/// - gets 70 / empty when seeding `getSimilarSongs`, `getSonicSimilarTracks`, or
+///   `findSonicPath` (either start or end) with hidden `Paranoid Android`,
+/// - gets trimmed `songCount == 1` on `getAlbumList2?type=recent` / `frequent`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn partial_album_hides_unowned_tracks_in_song_links_sound_and_history() {
+    let rig = CompatApp::start("compat-sub-partial").await;
+    for (title, degrees) in SOUNDS {
+        rig.plant_sound(title, degrees).await;
+    }
+    rig.plant_sound(LAST_SOUND.0, LAST_SOUND.1).await;
+    rig.set_sound_analysis(true).await;
+
+    let admin_client = Client::player(&rig);
+    let ids = Ids::read(&admin_client).await;
+    let airbag_sub = ids.song("Airbag");
+    let paranoid_sub = ids.song("Paranoid Android");
+    let one_sub = ids.song("One");
+    let airbag_id = airbag_sub.strip_prefix("tr-").unwrap().to_owned();
+    let paranoid_id = paranoid_sub.strip_prefix("tr-").unwrap().to_owned();
+    let one_id = one_sub.strip_prefix("tr-").unwrap().to_owned();
+
+    let (ok_computer_id, radiohead_mbid, one_album_id): (String, String, String) = {
+        let conn = rig.app.db();
+        let album_id: String = conn
+            .query_row(
+                "SELECT local_album_id FROM local_tracks WHERE id = ?1",
+                [&airbag_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let artist_id: String = conn
+            .query_row(
+                "SELECT album_artist_id FROM local_albums WHERE id = ?1",
+                [&album_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let one_album: String = conn
+            .query_row(
+                "SELECT local_album_id FROM local_tracks WHERE id = ?1",
+                [&one_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let mbid = "99999999-1111-4111-8111-111111111101".to_owned();
+        drop(conn);
+        rig.app
+            .seed(format!(
+                "INSERT INTO local_artist_external_identities \
+                 (local_artist_id, provider, provider_artist_id, decision_source, selected_at) \
+                 VALUES ('{artist_id}', 'musicbrainz', '{mbid}', 'manual', 1) \
+                 ON CONFLICT (local_artist_id, provider) DO UPDATE SET provider_artist_id = excluded.provider_artist_id; \
+                 UPDATE local_tracks SET embedded_recording_mbid = 'aaaaaaaa-1111-4111-8111-111111111101' WHERE id = '{airbag_id}'; \
+                 UPDATE local_tracks SET embedded_recording_mbid = 'aaaaaaaa-1111-4111-8111-111111111102' WHERE id = '{paranoid_id}';"
+            ))
+            .await;
+        (album_id, mbid, one_album)
+    };
+
+    // Create a restricted own-mode user `ada` who owns `Airbag` (partial on OK Computer)
+    // and whole `One`'s album, with a play on `Airbag` so history lists OK Computer.
+    let ada_auth = rig.app.login_user("ada").await;
+    let ada_id = ada_auth.user_id.clone();
+    let ada_pw = rig.app_password(&ada_auth.authorization).await;
+    rig.app
+        .seed(format!(
+            "UPDATE auth_users SET library_mode = 'own', adds_need_approval = 1 WHERE id = '{ada_id}'; \
+             INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) VALUES \
+               ('{ada_id}', '{ok_computer_id}', 'added', 1000), \
+               ('{ada_id}', '{one_album_id}', 'added', 1000); \
+             INSERT INTO library_user_partial_albums (user_id, local_album_id) \
+               VALUES ('{ada_id}', '{ok_computer_id}'); \
+             INSERT INTO library_user_track_marks (user_id, local_track_id, state, changed_at) \
+               VALUES ('{ada_id}', '{paranoid_id}', 'absent', 1000); \
+             INSERT INTO library_play_history \
+               (id, user_id, local_track_id, local_album_id, track_name, artist_name, played_at) \
+               VALUES ('ph-ada-1', '{ada_id}', '{airbag_id}', '{ok_computer_id}', 'Airbag', 'Radiohead', 1700000000000);"
+        ))
+        .await;
+    let ada_client = Client {
+        rig: &rig,
+        user: "ada".to_owned(),
+        secret: ada_pw,
+    };
+
+    // 1. Blocker #2: `tracks_of_recordings` and `artist_songs` exclude hidden `Paranoid Android`.
+    let ada_principal = droppedneedle_auth::Principal::acting_for(
+        ada_id.clone(),
+        droppedneedle_auth::Role::User,
+        droppedneedle_auth::LibrarySetting::from_stored(droppedneedle_auth::LibraryMode::Own, true),
+        Some("ada".to_owned()),
+    );
+    let ada_view = droppedneedle_catalog::local::view::LibraryView::mine(&ada_principal);
+    let rec_hits = rig
+        .app
+        .state()
+        .catalog
+        .local
+        .catalog
+        .tracks_of_recordings(
+            &ada_view,
+            &[
+                "aaaaaaaa-1111-4111-8111-111111111101".to_owned(),
+                "aaaaaaaa-1111-4111-8111-111111111102".to_owned(),
+            ],
+        )
+        .await
+        .expect("tracks_of_recordings");
+    let rec_titles: Vec<&str> = rec_hits.iter().map(|t| t.title.as_str()).collect();
+    assert_eq!(
+        rec_titles,
+        vec!["Airbag"],
+        "tracks_of_recordings must exclude unowned track on partial album"
+    );
+    let top_songs = rig
+        .app
+        .state()
+        .catalog
+        .local
+        .catalog
+        .artist_songs(&ada_view, &radiohead_mbid)
+        .await
+        .expect("artist_songs");
+    let top_titles: Vec<&str> = top_songs.iter().map(|s| s.title.as_str()).collect();
+    assert_eq!(
+        top_titles,
+        vec!["Airbag"],
+        "artist_songs must exclude unowned track on partial album"
+    );
+
+    // 2. Blocker #3: Subsonic sound endpoints reject hidden seed track IDs.
+    let sim = ada_client
+        .get("getSimilarSongs", &[("id", &paranoid_sub)])
+        .await;
+    assert_code(&sim, 70, "getSimilarSongs rejects hidden partial track");
+    let sonic_sim = ada_client
+        .get("getSonicSimilarTracks", &[("id", &paranoid_sub)])
+        .await;
+    assert_code(
+        &sonic_sim,
+        70,
+        "getSonicSimilarTracks rejects hidden partial track",
+    );
+    let path_hidden_start = ada_client
+        .get(
+            "findSonicPath",
+            &[("startSongId", &paranoid_sub), ("endSongId", &one_sub)],
+        )
+        .await;
+    assert_code(
+        &path_hidden_start,
+        70,
+        "findSonicPath rejects hidden startSongId",
+    );
+    let path_hidden_end = ada_client
+        .get(
+            "findSonicPath",
+            &[("startSongId", &airbag_sub), ("endSongId", &paranoid_sub)],
+        )
+        .await;
+    assert_code(
+        &path_hidden_end,
+        70,
+        "findSonicPath rejects hidden endSongId",
+    );
+    // Sanity: owned `Airbag` succeeds and NEVER returns `Paranoid Android`.
+    let owned_sim = ada_client
+        .ok("getSonicSimilarTracks", &[("id", &airbag_sub)])
+        .await;
+    assert!(
+        !owned_sim.to_string().contains("Paranoid Android"),
+        "owned sonic similar must not leak hidden track: {owned_sim}"
+    );
+
+    // 3. Major #7: Subsonic history album lists report trimmed songCount == 1 for partial OK Computer.
+    for kind in ["recent", "frequent"] {
+        let body = ada_client.ok("getAlbumList2", &[("type", kind)]).await;
+        let albums = body["albumList2"]["album"]
+            .as_array()
+            .unwrap_or_else(|| panic!("expected albums for {kind}: {body}"));
+        let okc = albums
+            .iter()
+            .find(|a| a["name"] == "OK Computer")
+            .unwrap_or_else(|| panic!("expected OK Computer in {kind}: {body}"));
+        assert_eq!(
+            okc["songCount"],
+            json!(1),
+            "history album {kind} must report trimmed partial songCount == 1: {okc}"
+        );
+    }
+    rig.stop().await;
+}

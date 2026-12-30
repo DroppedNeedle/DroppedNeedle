@@ -1260,7 +1260,7 @@ droppedneedle_kernel::sql! {
     OR (t.relative_path > ?2 || '/' AND t.relative_path < ?2 || '0'))";
     /// Mark one listed path (`?2` under root `?1`) missing at `?3`, only while run `?4` still walked past it.
     pub(super) MARK_WALKED_PAST_MISSING = "UPDATE local_tracks AS t SET availability = 'missing', missing_at = ?3 \
-     WHERE t.root_id = ?1 AND t.relative_path = ?2 AND t.availability = 'indexed' AND " + (walked_past!("?4"));
+     WHERE t.root_id = ?1 AND t.relative_path = ?2 AND t.availability = 'indexed' AND " + (walked_past!("?4")) + " RETURNING local_album_id";
     /// Whether run `?1` lifts the hold aliased `h`: the run completed and walked a folder covering it to the end, refused no folder covering it or inside it, held back no folder equal to or inside it (nor any ancestor unless `h` itself was confirmed for this run), and either the admin confirmed `h` for this run or no file under it went missing in the run from an album that holds no indexed file and is not merged into another. `?2` is now, for a run with no start. `+t.root_id` keeps the missing-track read on the run's missing tracks: before the new depth index has statistics the planner would walk the whole root by it, once per held folder.
     pub(super) fragment HOLD_LIFTS = "EXISTS (SELECT 1 FROM library_scan_runs r \
        JOIN library_scan_run_scopes s ON s.run_id = r.id \

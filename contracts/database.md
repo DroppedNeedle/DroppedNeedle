@@ -63,10 +63,13 @@ single DB open, `rusqlite`-only, `STRICT`, FK indexes, `spelled!` checks, no
 - **Trigger-dependent rebuilds**: rebuilding `local_tracks`, `local_albums`,
   either identity table, `library_album_match_state`, or
   `library_custom_edition_active` must recreate `library_track_recordings`
-  views/triggers (`trg_track_recordings_*`). Rebuilding those or
+  views/triggers (`trg_track_recordings_*`). Rebuilding `local_tracks` must
+  also recreate `trg_library_track_arrives` and `trg_library_track_moves`
+  (0249). Rebuilding those or
   `catalog_user_ratings` also recreates rating-sharing views/triggers;
   rebuilding `library_user_albums` recreates `trg_library_user_stats_*` and
-  re-backfills `library_user_stats`.
+  re-backfills `library_user_stats`; rebuilding `library_user_track_marks`
+  recreates `trg_library_user_track_marks_{insert,update,delete}`.
 
 ## Single-owner read models and special stores
 
@@ -85,6 +88,9 @@ Read the owning module's `//!` before changing any of these:
   - Album-artist ownership (`library_artist_counts` / `library_artist_album_credits`):
     trigger-kept union of `local_albums.album_artist_id` and `local_album_artists`.
   - `acquire_album_waits`: owned by `server/acquire/src/requests/waits.rs`.
+    `acquire_wait_origins` (0249) carries the sole `ON UPDATE CASCADE` FK
+    exception to `acquire_album_waits(request_key, user_id)` so wait-origin
+    rows follow `request_key` rewrites atomically.
 - **Discover outputs**: not trigger-kept; rebuilt whole by `engine/taste_store.rs`,
   `engine/pool_store.rs`, `weekly_store::keep` (write-once per week), and
   `discover/mixes/store.rs::keep` (once per UTC day). Discover provider facts

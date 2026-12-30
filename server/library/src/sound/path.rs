@@ -554,7 +554,7 @@ fn select_corridor(
         if at == start_at || at == end_at || constraints.blocked_indices.contains(&at) {
             continue;
         }
-        if !allow.allows(track.album_idx) {
+        if !allow.allows_track_at(at, track.album_idx) {
             continue;
         }
         if skip(track)
@@ -667,7 +667,7 @@ fn select_corridor(
                 for (at, track) in tracks.iter().enumerate() {
                     if seen.contains(&at)
                         || constraints.blocked_indices.contains(&at)
-                        || !allow.allows(track.album_idx)
+                        || !allow.allows_track_at(at, track.album_idx)
                         || skip(track)
                         || track.same_song(start_track)
                         || track.same_song(end_track)

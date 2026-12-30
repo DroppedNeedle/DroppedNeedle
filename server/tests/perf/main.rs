@@ -4014,7 +4014,7 @@ async fn a_natural_page_from_a_checkpoint_matches_the_walk() {
                     sql::player_track_page(
                         TrackShape::OPEN,
                         TrackSequence::Title,
-                        Keep::Everything,
+                        sql::KeepAlbums::Everything,
                     ),
                 ),
             ] {
@@ -9840,7 +9840,12 @@ async fn player_read(
         ),
         PlayerRead::AlbumYears => drop(catalog.album_years(view).await.expect("years")),
         PlayerRead::TracksByIds => drop(catalog.tracks_by_ids(view, tracks).await.expect("tracks")),
-        PlayerRead::AlbumsByIds => drop(catalog.albums_by_ids(view, albums).await.expect("albums")),
+        PlayerRead::AlbumsByIds => drop(
+            catalog
+                .albums_by_ids(view, view, albums)
+                .await
+                .expect("albums"),
+        ),
         PlayerRead::ArtistsByIds => drop(
             catalog
                 .kept_artists(view, artists, artists.len())

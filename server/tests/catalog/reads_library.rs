@@ -5328,3 +5328,320 @@ async fn lyrics_route_exposes_word_cues_agents_layers_and_omits_empty_for_plain_
     assert_eq!(u_words, vec!["(intro) ", "東京", " ", "🎵", "!"]);
     assert_eq!(u_words.concat(), "(intro) 東京 🎵!");
 }
+
+/// Verifies:
+/// 1. `mine_track_count` is `Some(k)` for own-mode partial albums and whole-mode
+///    albums with single-track removals, and `None` when the user holds every
+///    indexed track of the album.
+/// 2. When a whole-mode user removes `t1` of a 2-track album and `t2` leaves the
+///    server, `stats`, `genres`, `albums/formats`, and `decades` agree (both via
+///    defense-in-depth song-delta queries and after `drop_emptied`), and no album
+///    appears with `mine_track_count: Some(0)`.
+/// 3. Switching a whole-mode user to restricted `own` mode via the production
+///    `PUT /api/v3/admin/users/{id}/library` route seeds mixed approved and
+///    unapproved songs on the same album and >500 total written track marks cleanly.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mine_track_count_whole_emptied_and_switch_chunking() {
+    let rig = TestApp::start("reads-mine-count-whole-empty").await;
+    let admin = rig.login_admin().await;
+    let ada = rig.login_user("ada").await;
+    let bob = rig.login_user("bob").await;
+    let admin_hdr = [("authorization", admin.as_str())];
+    let ada_hdr = [("authorization", ada.authorization.as_str())];
+    let bob_hdr = [("authorization", bob.authorization.as_str())];
+
+    rig.seed(
+        "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) \
+           VALUES ('ar-a', 'Artist A', 'artist a', 'group', 1, 1), \
+                  ('ar-b', 'Artist B', 'artist b', 'group', 1, 1); \
+         INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+           album_artist_name, album_artist_name_folded, album_artist_id, year, primary_format, \
+           grouping_source, created_at, updated_at) VALUES \
+           ('al-1', 'root', 'k1', 'Album One', 'album one', 'Artist A', 'artist a', 'ar-a', \
+            1994, 'flac', 'automatic', 10, 10), \
+           ('al-2', 'root', 'k2', 'Album Two', 'album two', 'Artist B', 'artist b', 'ar-b', \
+            2005, 'mp3', 'automatic', 20, 20); \
+         INSERT INTO local_album_artists (local_album_id, position, local_artist_id, role) \
+           VALUES ('al-1', 0, 'ar-a', 'main'), ('al-2', 0, 'ar-b', 'main'); \
+         INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, path_hash, \
+           file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, artist_name, \
+           artist_name_folded, album_title, album_title_folded, album_artist_name, \
+           album_artist_name_folded, track_number, duration_seconds, file_format, availability, \
+           ingest_source, imported_at, membership_source) VALUES \
+           ('t1', 'al-1', 'root', '/m/1.flac', '1.flac', 'h1', 1000, 1, 's1', 'One', 'one', \
+            'Artist A', 'artist a', 'Album One', 'album one', 'Artist A', 'artist a', 1, 180.0, \
+            'flac', 'indexed', 'scan', 1, 'automatic'), \
+           ('t2', 'al-1', 'root', '/m/2.flac', '2.flac', 'h2', 2000, 1, 's2', 'Two', 'two', \
+            'Artist A', 'artist a', 'Album One', 'album one', 'Artist A', 'artist a', 2, 180.0, \
+            'flac', 'indexed', 'scan', 1, 'automatic'), \
+           ('t3', 'al-2', 'root', '/m/3.mp3', '3.mp3', 'h3', 3000, 1, 's3', 'Three', 'three', \
+            'Artist B', 'artist b', 'Album Two', 'album two', 'Artist B', 'artist b', 1, 200.0, \
+            'mp3', 'indexed', 'scan', 1, 'automatic'); \
+         INSERT INTO local_track_artists (local_track_id, position, local_artist_id, role) \
+           VALUES ('t1', 0, 'ar-a', 'main'), ('t2', 0, 'ar-a', 'main'), ('t3', 0, 'ar-b', 'main'); \
+         INSERT INTO local_track_genres (local_track_id, position, name, folded_name, source) \
+           VALUES ('t1', 0, 'Shoegaze', 'shoegaze', 'local'), \
+                  ('t2', 0, 'Shoegaze', 'shoegaze', 'local'), \
+                  ('t3', 0, 'Ambient', 'ambient', 'local');",
+    )
+    .await;
+
+    // 1. Verify mine_track_count for:
+    // - own-mode Ada holding partial al-1 (1 of 2) and complete al-2 (1 of 1)
+    // - whole-mode Bob after removing t1 of al-1 (1 of 2) while holding complete al-2
+    rig.seed(format!(
+        "UPDATE auth_users SET library_mode = 'own' WHERE id = '{ada_id}'; \
+         INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) VALUES \
+           ('{ada_id}', 'al-1', 'added', 100), ('{ada_id}', 'al-2', 'added', 100); \
+         INSERT INTO library_user_partial_albums (user_id, local_album_id) \
+           VALUES ('{ada_id}', 'al-1'); \
+         INSERT INTO library_user_track_marks (user_id, local_track_id, state, changed_at) \
+           VALUES ('{ada_id}', 't2', 'absent', 100), \
+                  ('{bob_id}', 't1', 'removed', 100);",
+        ada_id = ada.user_id,
+        bob_id = bob.user_id,
+    ))
+    .await;
+
+    for (who, hdr) in [
+        ("ada (own partial)", &ada_hdr),
+        ("bob (whole single-track removal)", &bob_hdr),
+    ] {
+        let (st, list) = rig
+            .call("GET", "/api/v3/library/albums?limit=20", hdr, None)
+            .await;
+        assert_eq!(st, StatusCode::OK, "{who}: {list}");
+        let by_id: HashMap<String, Value> = list["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .map(|a| (a["id"].as_str().unwrap().to_owned(), a.clone()))
+            .collect();
+        assert_eq!(
+            by_id["al-1"]["mine_track_count"],
+            serde_json::json!(1),
+            "{who}: partial/trimmed al-1 must expose mine_track_count = 1"
+        );
+        assert!(
+            by_id["al-2"].get("mine_track_count").is_none()
+                || by_id["al-2"]["mine_track_count"].is_null(),
+            "{who}: complete al-2 must omit/null mine_track_count: {}",
+            by_id["al-2"]
+        );
+    }
+
+    // 2. Whole-mode Bob removed t1 of al-1; now t2 leaves disk (marked missing).
+    // First test defense-in-depth song-delta tallies even BEFORE drop_emptied runs,
+    // then run drop_emptied and verify al-1 is gone (no mine_track_count: 0 ghost)
+    // and stats/genres/formats/decades all agree!
+    rig.seed(
+        "UPDATE local_tracks SET availability = 'missing' WHERE id = 't2'; \
+         UPDATE library_catalog_revision SET value = value + 1 WHERE singleton = 1;",
+    )
+    .await;
+    for phase in [
+        "before drop_emptied (song-delta defense)",
+        "after drop_emptied (root cause)",
+    ] {
+        if phase.starts_with("after") {
+            rig.seed_tx(|tx| {
+                droppedneedle_library::holdings::drop_emptied(tx, "al-1")?;
+                tx.execute(
+                    "UPDATE library_catalog_revision SET value = value + 1 WHERE singleton = 1",
+                    [],
+                )?;
+                Ok::<_, rusqlite::Error>(())
+            })
+            .await
+            .expect("drop_emptied");
+        }
+        let (st, stats) = rig
+            .call("GET", "/api/v3/library/stats", &bob_hdr, None)
+            .await;
+        assert_eq!(st, StatusCode::OK, "{phase}: {stats}");
+        assert_eq!(
+            stats["total_albums"], 1,
+            "{phase}: stats total_albums: {stats}"
+        );
+        assert_eq!(
+            stats["total_artists"], 1,
+            "{phase}: stats total_artists: {stats}"
+        );
+        assert_eq!(
+            stats["total_tracks"], 1,
+            "{phase}: stats total_tracks: {stats}"
+        );
+
+        let (st, genres) = rig
+            .call("GET", "/api/v3/library/genres", &bob_hdr, None)
+            .await;
+        assert_eq!(st, StatusCode::OK, "{phase}: {genres}");
+        assert_eq!(
+            genres["items"].as_array().expect("genres").len(),
+            1,
+            "{phase}: only Ambient remains: {genres}"
+        );
+        assert_eq!(genres["items"][0]["name"], "Ambient");
+
+        let (st, formats) = rig
+            .call("GET", "/api/v3/library/albums/formats", &bob_hdr, None)
+            .await;
+        assert_eq!(st, StatusCode::OK, "{phase}: {formats}");
+        let fmt_items = formats["items"].as_array().expect("formats");
+        assert_eq!(
+            fmt_items.len(),
+            1,
+            "{phase}: only mp3 album format remains: {formats}"
+        );
+        assert_eq!(fmt_items[0]["format"], "mp3");
+        assert_eq!(fmt_items[0]["album_count"], 1);
+
+        let (st, decades) = rig
+            .call("GET", "/api/v3/library/decades", &bob_hdr, None)
+            .await;
+        assert_eq!(st, StatusCode::OK, "{phase}: {decades}");
+        let dec_items = decades["items"].as_array().expect("decades");
+        assert_eq!(
+            dec_items.len(),
+            1,
+            "{phase}: only 2000s decade remains: {decades}"
+        );
+        assert_eq!(dec_items[0]["decade"], 2000);
+        assert_eq!(dec_items[0]["album_count"], 1);
+    }
+    let (st, bob_albums) = rig
+        .call("GET", "/api/v3/library/albums?limit=20", &bob_hdr, None)
+        .await;
+    assert_eq!(st, StatusCode::OK, "{bob_albums}");
+    assert_eq!(
+        bob_albums["total"], 1,
+        "no 0-track ghost album: {bob_albums}"
+    );
+    assert_eq!(bob_albums["items"][0]["id"], "al-2");
+
+    // 3. Real production switch seeding (`PUT /api/v3/admin/users/{id}/library`)
+    // with mixed approved + unapproved songs on the same album AND >500 total
+    // written track marks across albums (including non-indexed tracks).
+    let carol = rig.login_user("carol").await;
+    let carol_id = carol.user_id.clone();
+    {
+        let mut sql = String::from(
+            "INSERT INTO catalog_playlists (id, user_id, name, created_at, updated_at) \
+               VALUES ('pl-carol', '__CAROL__', 'Carol Mix', 100, 100);",
+        )
+        .replace("__CAROL__", &carol_id);
+        let mut pos = 0;
+        // 30 albums x 20 tracks each = 600 total tracks (>500 written track marks).
+        // Album 0 has BOTH an approved track request (t0-0) and an unapproved playlist
+        // track (t0-1), plus 18 unseeded tracks (including 5 missing tracks counted in
+        // total local_tracks by MARK_OTHERS).
+        for a in 0..30usize {
+            let aid = format!("sw-al-{a:02}");
+            sql.push_str(&format!(
+                "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+                   album_artist_name, album_artist_name_folded, album_artist_id, grouping_source, \
+                   created_at, updated_at) VALUES \
+                   ('{aid}', 'root', '{aid}', '{aid}', '{aid}', 'Artist A', 'artist a', 'ar-a', \
+                    'automatic', 100, 100);"
+            ));
+            for t in 0..20usize {
+                let tid = format!("sw-t-{a:02}-{t:02}");
+                let avail = if t >= 15 { "missing" } else { "indexed" };
+                sql.push_str(&format!(
+                    "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+                       path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+                       artist_name, artist_name_folded, album_title, album_title_folded, \
+                       album_artist_name, album_artist_name_folded, track_number, duration_seconds, \
+                       file_format, availability, ingest_source, imported_at, membership_source) VALUES \
+                       ('{tid}', '{aid}', 'root', '/m/{tid}.flac', '{tid}.flac', '{tid}', 1000, 1, \
+                        's', '{tid}', '{tid}', 'Artist A', 'artist a', '{aid}', '{aid}', 'Artist A', \
+                        'artist a', {}, 180.0, 'flac', '{avail}', 'scan', 1, 'automatic');",
+                    t + 1
+                ));
+            }
+            // Seed track 0 as an approved song request (dispatch_authorized = 1).
+            let rec = format!("rec-approved-{a:02}");
+            sql.push_str(&format!(
+                "INSERT INTO local_track_external_identities (local_track_id, provider, recording_mbid, \
+                   decision_source, selected_at) VALUES ('sw-t-{a:02}-00', 'musicbrainz', '{rec}', 'manual', 1); \
+                 INSERT INTO request_history (musicbrainz_id_lower, musicbrainz_id, request_kind, \
+                   artist_name, album_title, requested_at, status, user_id, dispatch_authorized) VALUES \
+                   ('{rec}', '{rec}', 'track', 'Artist A', '{aid}', 100, 'imported', '{carol_id}', 1); \
+                 INSERT INTO request_history_requesters (user_id, musicbrainz_id_lower, requested_at) \
+                   VALUES ('{carol_id}', '{rec}', 100);"
+            ));
+            // Also seed track 1 on album 0 as an UNAPPROVED playlist track (mixed approval on same album!).
+            if a == 0 {
+                pos += 1;
+                sql.push_str(&format!(
+                    "INSERT INTO catalog_playlist_tracks (id, playlist_id, position, track_name, \
+                       artist_name, album_name, source_type, created_at, library_file_id) VALUES \
+                       ('pe-{pos}', 'pl-carol', {pos}, 'sw-t-00-01', 'Artist A', '{aid}', 'local', \
+                        100, 'sw-t-00-01');"
+                ));
+            }
+        }
+        rig.seed(sql).await;
+    }
+
+    let (st, switched) = rig
+        .call(
+            "PUT",
+            &format!("/api/v3/admin/users/{carol_id}/library"),
+            &admin_hdr,
+            Some(serde_json::json!({
+                "library_mode": "own",
+                "adds_need_approval": true,
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{switched}");
+    assert_eq!(switched["library_mode"], "own");
+    assert_eq!(switched["adds_need_approval"], true);
+
+    let db = rig.db();
+    let partials: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM library_user_partial_albums WHERE user_id = ?1",
+            [&carol_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(partials, 30, "all 30 albums seeded in part across chunks");
+    let total_marks: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM library_user_track_marks WHERE user_id = ?1",
+            [&carol_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        total_marks,
+        30 * 19,
+        "all 570 non-approved tracks marked (including missing tracks and mixed-approval asked mark)"
+    );
+    let mixed_asked_state: String = db
+        .query_row(
+            "SELECT state FROM library_user_track_marks \
+             WHERE user_id = ?1 AND local_track_id = 'sw-t-00-01'",
+            [&carol_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        mixed_asked_state, "asked",
+        "unapproved song on same album as approved song must wait as asked"
+    );
+    let approved_mark: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM library_user_track_marks \
+             WHERE user_id = ?1 AND local_track_id = 'sw-t-00-00'",
+            [&carol_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        approved_mark, 0,
+        "approved song on mixed album is owned immediately"
+    );
+}

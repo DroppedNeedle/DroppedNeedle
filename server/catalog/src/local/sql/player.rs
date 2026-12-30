@@ -9,10 +9,43 @@ use crate::local::player::{
     AlbumKey, AlbumSequence, AlbumShape, HistoryKey, ItemKind, KeyedBy, PlayedFilter, TextMatch,
     TrackKey, TrackSequence, TrackShape,
 };
-use crate::local::view::sql::{MineRule, kept_on};
+use crate::local::view::sql::{MineRule, kept_on, kept_track};
 
 use super::macros::shuffle_key;
 use super::*;
+
+droppedneedle_kernel::sql_choice! {
+    /// Album-level variants of [`Keep`], used to keep large player track
+    /// statement families under `MAX_COMBINATIONS` alongside [`KeepSongs`].
+    pub enum KeepAlbums {
+        Everything,
+        Mine,
+    }
+}
+
+impl From<KeepAlbums> for Keep {
+    fn from(keep: KeepAlbums) -> Self {
+        match keep {
+            KeepAlbums::Everything => Self::Everything,
+            KeepAlbums::Mine => Self::Mine,
+        }
+    }
+}
+
+droppedneedle_kernel::sql_choice! {
+    /// Per-song variant of [`Keep`] (`MineSongs`).
+    pub enum KeepSongs {
+        MineSongs,
+    }
+}
+
+impl From<KeepSongs> for Keep {
+    fn from(keep: KeepSongs) -> Self {
+        match keep {
+            KeepSongs::MineSongs => Self::MineSongs,
+        }
+    }
+}
 
 /// The streamable-track test, with a unary plus when the page walks the
 /// table or another index (insertion order, year, a play-history order):
@@ -90,7 +123,7 @@ fn player_track_filter(shape: TrackShape, key: TrackKey, row_check: bool, keep: 
         PlayedFilter::Played => " AND t.id IN (SELECT value FROM json_each(?))",
         PlayedFilter::Unplayed => " AND t.id NOT IN (SELECT value FROM json_each(?))",
     });
-    text.push_str(&kept_on(keep, "t.local_album_id"));
+    text.push_str(&kept_track(keep, "t"));
     text
 }
 
@@ -130,13 +163,22 @@ pub fn player_drawn_tracks(keep: Keep) -> String {
         "SELECT t.id FROM json_each(?) d \
          CROSS JOIN local_tracks t ON t.search_key = d.value \
          WHERE t.availability = 'indexed'{} ORDER BY d.key",
-        kept_on(keep, "t.local_album_id"),
+        kept_track(keep, "t"),
     )
 }
 
-/// One page of player track ids over the whole library.
-pub fn player_track_page(shape: TrackShape, sequence: TrackSequence, keep: Keep) -> String {
-    track_page(shape, TrackKey::Open, sequence, keep)
+/// One page of player track ids over the whole library (album-level views).
+pub fn player_track_page(shape: TrackShape, sequence: TrackSequence, keep: KeepAlbums) -> String {
+    track_page(shape, TrackKey::Open, sequence, keep.into())
+}
+
+/// One page of player track ids over the whole library (per-song view).
+pub fn player_track_page_songs(
+    shape: TrackShape,
+    sequence: TrackSequence,
+    keep: KeepSongs,
+) -> String {
+    track_page(shape, TrackKey::Open, sequence, keep.into())
 }
 
 /// One page of one album's player track ids.
@@ -148,9 +190,22 @@ pub fn player_album_track_page(
     track_page(shape, key.into(), sequence, Keep::Everything)
 }
 
-/// One page of the player track ids with an exact title.
-pub fn player_title_track_page(shape: TrackShape, sequence: TrackSequence, keep: Keep) -> String {
-    track_page(shape, TrackKey::Title, sequence, keep)
+/// One page of the player track ids with an exact title (album-level views).
+pub fn player_title_track_page(
+    shape: TrackShape,
+    sequence: TrackSequence,
+    keep: KeepAlbums,
+) -> String {
+    track_page(shape, TrackKey::Title, sequence, keep.into())
+}
+
+/// One page of the player track ids with an exact title (per-song view).
+pub fn player_title_track_page_songs(
+    shape: TrackShape,
+    sequence: TrackSequence,
+    keep: KeepSongs,
+) -> String {
+    track_page(shape, TrackKey::Title, sequence, keep.into())
 }
 
 /// One page of player track ids: the seed of a shuffle, the filters, limit,
@@ -230,7 +285,7 @@ pub fn player_tracks_of_recordings(ids: ListLen, keep: Keep) -> String {
          AND lower(embedded_recording_mbid) IN ({marks})) \
          ORDER BY a.title_folded, a.id, t.disc_number, t.track_number, t.id",
         owned_album!("a"),
-        kept_on(keep, "a.id"),
+        kept_track(keep, "t"),
         recording_mbid!("te", "t"),
     )
 }
@@ -431,15 +486,27 @@ pub fn player_tracks_played(
 }
 
 /// A page of the played tracks of one album or one exact title in a
-/// play-history order.
+/// play-history order (album-level views).
 pub fn player_keyed_tracks_played(
     shape: TrackShape,
     key: KeyedBy,
     order: HistoryKey,
     descending: bool,
-    keep: Keep,
+    keep: KeepAlbums,
 ) -> String {
-    History::tracks(shape, key.into(), keep).played(order, descending)
+    History::tracks(shape, key.into(), keep.into()).played(order, descending)
+}
+
+/// A page of the played tracks of one album or one exact title in a
+/// play-history order (per-song view).
+pub fn player_keyed_tracks_played_songs(
+    shape: TrackShape,
+    key: KeyedBy,
+    order: HistoryKey,
+    descending: bool,
+    keep: KeepSongs,
+) -> String {
+    History::tracks(shape, key.into(), keep.into()).played(order, descending)
 }
 
 /// A page of the unplayed tracks in id order, over the whole library.
@@ -452,15 +519,28 @@ pub fn player_tracks_unplayed(
     History::tracks(shape, TrackKey::Open, keep).unplayed(descending, listed)
 }
 
-/// A page of the unplayed tracks of one album or one exact title.
+/// A page of the unplayed tracks of one album or one exact title (album-level
+/// views).
 pub fn player_keyed_tracks_unplayed(
     shape: TrackShape,
     key: KeyedBy,
     descending: bool,
     listed: bool,
-    keep: Keep,
+    keep: KeepAlbums,
 ) -> String {
-    History::tracks(shape, key.into(), keep).unplayed(descending, listed)
+    History::tracks(shape, key.into(), keep.into()).unplayed(descending, listed)
+}
+
+/// A page of the unplayed tracks of one album or one exact title (per-song
+/// view).
+pub fn player_keyed_tracks_unplayed_songs(
+    shape: TrackShape,
+    key: KeyedBy,
+    descending: bool,
+    listed: bool,
+    keep: KeepSongs,
+) -> String {
+    History::tracks(shape, key.into(), keep.into()).unplayed(descending, listed)
 }
 
 /// How many played tracks pass the filters.

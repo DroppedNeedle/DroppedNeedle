@@ -36,7 +36,8 @@
 		FileText,
 		TriangleAlert,
 		TrendingUp,
-		Check
+		Check,
+		Plus
 	} from 'lucide-svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
@@ -51,6 +52,8 @@
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { createRequestUpgradeTrackMutation } from '$lib/features/downloads/queries/UpgradeQueries.svelte';
 	import { toastStore } from '$lib/stores/toast';
+	import PlaceMark from './PlaceMark.svelte';
+	import { addLabel, addWord, mayPlay, notMine } from '$lib/features/library/state/place';
 
 	const integrations = useIntegrationStatus();
 
@@ -102,6 +105,11 @@
 			discNumber: number,
 			title: string
 		) => void;
+		/**
+		 * Add one song to the caller's library. Set on an album of theirs: a song
+		 * they lack shows in muted ink with where it stands and Add.
+		 */
+		onAddSong?: (trackId: string) => void;
 		onTrackGenerated: (link: YouTubeTrackLink) => void;
 		onQuotaUpdate: (q: YouTubeQuotaStatus) => void;
 		getTrackContextMenuItems: (
@@ -150,6 +158,7 @@
 		onRateTrack,
 		onFavoriteTrack,
 		onPlaySourceTrack,
+		onAddSong,
 		onTrackGenerated,
 		onQuotaUpdate,
 		getTrackContextMenuItems
@@ -329,9 +338,12 @@
 				!!upgradeRecordingId &&
 				!trackTask &&
 				integrations.current.download_client}
+			{@const songId = libMeta?.id ?? localTrack?.track_file_id}
+			{@const songPlace = libMeta?.place ?? localTrack?.place}
+			{@const lacks = Boolean(onAddSong) && !video && notMine(songPlace)}
 			{@const rateTrack = libMeta && onRateTrack ? onRateTrack : null}
 			{@const primaryPlaySource = !video
-				? showLocalBtn && localTrack
+				? showLocalBtn && localTrack && mayPlay(localTrack.place)
 					? ('local' as const)
 					: showJellyfinBtn && jellyfinTrack
 						? ('jellyfin' as const)
@@ -378,7 +390,11 @@
 
 					<div class="order-2 min-w-0 flex-1 py-1">
 						<div class="flex flex-wrap items-center gap-1.5">
-							<div class="text-[0.9375rem] leading-snug font-semibold break-words">
+							<div
+								class="text-[0.9375rem] leading-snug font-semibold break-words {lacks
+									? 'text-muted'
+									: ''}"
+							>
 								{track.title}
 							</div>
 							{#if trackAnomalyChip(libMeta ?? localTrack)}
@@ -386,6 +402,9 @@
 								<StatusChip size="xs" tone={anomaly.tone}>{anomaly.label}</StatusChip>
 							{/if}
 						</div>
+						{#if lacks && songPlace}
+							<PlaceMark place={songPlace} quiet />
+						{/if}
 						{#if libMeta?.artist_name && libMeta.artist_name !== album.artist_name}
 							<div class="text-xs text-muted">{libMeta.artist_name}</div>
 						{/if}
@@ -450,8 +469,19 @@
 						{localTrack && localTrack.size_bytes > 0 ? formatBytes(localTrack.size_bytes) : '-'}
 					</div>
 
-					{#if !video && (youtubeEnabled || showPreview || showJellyfinBtn || showLocalBtn || showNavidromeBtn || showPlexBtn || showRequest || showTrackDownload || heldMeta || showUpgrade)}
+					{#if !video && (youtubeEnabled || showPreview || showJellyfinBtn || showLocalBtn || showNavidromeBtn || showPlexBtn || showRequest || showTrackDownload || heldMeta || showUpgrade || lacks)}
 						<div class="order-7 ml-auto flex shrink-0 items-center gap-1">
+							{#if lacks && songId && songPlace === 'on_server'}
+								<Button
+									variant="outline"
+									size="xs"
+									icon={Plus}
+									aria-label={addLabel(track.title)}
+									onclick={() => onAddSong?.(songId)}
+								>
+									{addWord()}
+								</Button>
+							{/if}
 							{#if showTrackDownload && trackTask}
 								<TrackDownloadStatus task={trackTask} />
 							{/if}
@@ -546,7 +576,7 @@
 
 							{#if showLocalBtn}
 								<TrackSourceButton
-									available={localTrack !== null}
+									available={localTrack !== null && mayPlay(localTrack.place)}
 									sourceColor="var(--color-accent)"
 									onclick={() =>
 										onPlaySourceTrack('local', track.position, trackDiscNumber, track.title)}

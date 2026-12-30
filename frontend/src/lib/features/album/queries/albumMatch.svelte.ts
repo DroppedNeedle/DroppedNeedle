@@ -32,6 +32,7 @@ function toLocalTrack(track: components['schemas']['TrackView']): LocalTrackInfo
 		art_missing: track.art_missing,
 		genre: track.genre,
 		row_revision: track.row_revision,
+		place: track.place,
 		title: track.title,
 		track_number: track.track_number,
 		disc_number: track.disc_number,

@@ -495,6 +495,7 @@ fn artist_min_led_tracks_walk(artist_id: &str, rule: ViewWalkRule, hidden: bool)
     }
     artist_led_tracks_over(
         artist_id,
+        |album| rule.album_tracks(album),
         &rule.on_with_hidden("mla", "id", hidden),
         &rule.on_with_hidden("mlb", "id", hidden),
     )
@@ -504,10 +505,11 @@ fn artist_min_led_tracks_walk(artist_id: &str, rule: ViewWalkRule, hidden: bool)
 /// number of appearances in the mode-split [`ViewWalkRule`] form.
 fn artist_min_appearances_walk(artist_id: &str, rule: ViewWalkRule, hidden: bool) -> String {
     format!(
-        "(SELECT COALESCE(SUM(map.indexed_tracks), 0) \
+        "(SELECT COALESCE(SUM({}), 0) \
          FROM library_artist_album_credits map WHERE map.local_artist_id = {artist_id} \
          AND map.live = 1 AND map.appearance = 1{}) > ?",
-        rule.on_with_hidden("map", "local_album_id", hidden),
+        rule.credit_tracks("map"),
+        rule.on_credit("map", hidden),
     )
 }
 

@@ -378,7 +378,7 @@ pub(super) async fn dj_picks(
         let check_hidden = |tid: &str| -> bool {
             index
                 .track(tid)
-                .is_some_and(|track| !allow.allows(track.album_idx))
+                .is_some_and(|track| !allow.allows_track(track))
         };
         if check_hidden(cur_id)
             || req
@@ -520,12 +520,7 @@ async fn bridge_picks(
                 if fb.hides_album(album.release_group_mbid.as_deref(), artist_mbid) {
                     return true;
                 }
-                is_restricted_unplayable(
-                    own_allow.as_ref(),
-                    extra_playable.as_ref(),
-                    t.album_idx,
-                    &t.track_id,
-                )
+                is_restricted_unplayable(own_allow.as_ref(), extra_playable.as_ref(), t)
             })
         })
         .await?;
@@ -677,7 +672,7 @@ async fn freeze_picks(
         };
         let mut scored: Vec<(f32, f32, usize)> = Vec::new();
         for (pos, track) in idx.tracks().iter().enumerate() {
-            if !allow.allows(track.album_idx)
+            if !allow.allows_track_at(pos, track.album_idx)
                 || excl.contains(&*track.track_id)
                 || *track.track_id == *anc_owned
                 || skips_clone.is_rested(&track.track_id)
@@ -686,12 +681,7 @@ async fn freeze_picks(
             {
                 continue;
             }
-            if is_restricted_unplayable(
-                own_allow.as_ref(),
-                extra_playable.as_ref(),
-                track.album_idx,
-                &track.track_id,
-            ) {
+            if is_restricted_unplayable(own_allow.as_ref(), extra_playable.as_ref(), track) {
                 continue;
             }
             let album = idx.album(track.album_idx);

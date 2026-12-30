@@ -29,16 +29,20 @@ use crate::flows::stores::UpgradeWorklist;
 use crate::held::store::HeldRows;
 use crate::requests::error::RequestsError;
 use crate::requests::ledger::{EditionMark, validate_mbid};
+use crate::requests::models::RequestKind;
 use crate::requests::models::{
     EditionAcquireResponse, EditionAcquireStatus, EditionFetchResponse, EditionFetchState,
     EditionFetchTrack, EditionFetchTrackState, EditionFetchView,
 };
 use crate::requests::sql;
+use crate::requests::sqlite::{lane_error, row_key};
+use crate::requests::waits;
 use droppedneedle_auth::Curator;
 use droppedneedle_kernel::db::DbError;
 use droppedneedle_library::edition::plan::EditionPlan;
 use droppedneedle_library::edition::plan::FileFate;
 use droppedneedle_library::edition::plan::PlanTrack;
+use droppedneedle_library::holdings;
 use droppedneedle_library::jobs::models::OperationError;
 use rusqlite::OptionalExtension;
 
@@ -386,6 +390,12 @@ impl RequestsService {
         } else {
             ""
         };
+        // Nothing to fetch: someone with a part of the copy has it whole now.
+        if let Some(gap) = &gap
+            && gap.missing.is_empty()
+        {
+            self.whole_for(curator, &gap.album_id, None).await?;
+        }
         if let Some(gap) = &gap {
             if gap.missing.is_empty() && gap.upgrades.is_empty() && gap.versions.is_empty() {
                 response.status = EditionAcquireStatus::AlreadyComplete;
@@ -440,6 +450,10 @@ impl RequestsService {
         // With no source set up the queued download waits for the worker,
         // which starts it once a source is saved.
         let waiting = !self.readiness.sources.can_acquire();
+        let fills = planned_album
+            .as_ref()
+            .filter(|_| gap.as_ref().is_none_or(|gap| !gap.missing.is_empty()))
+            .map(|planned| planned.album_id.clone());
         let request = DispatchRequest {
             user_id: curator.user_id().to_owned(),
             target: DispatchTarget::Album {
@@ -463,6 +477,9 @@ impl RequestsService {
             ))),
             Ok(DispatchOutcome::Active { task_id }) => Ok(already_in_progress(task_id)),
             Ok(DispatchOutcome::Dispatched { task_id }) => {
+                if let Some(album) = fills {
+                    self.whole_for(curator, &album, Some(&mbid)).await?;
+                }
                 self.editions
                     .set(EditionMark {
                         key: mbid,
@@ -486,6 +503,41 @@ impl RequestsService {
                 Ok(response)
             }
         }
+    }
+
+    /// `curator` wants all of `album`: when they have only a part of it, the
+    /// whole is theirs now, or once the fetch for release group `awaits`
+    /// lands. Someone who has it whole gets its new songs anyway, and
+    /// someone without it asked for nothing.
+    async fn whole_for(
+        &self,
+        curator: &Curator,
+        album: &str,
+        awaits: Option<&str>,
+    ) -> Result<(), RequestsError> {
+        let person = curator.principal().clone();
+        let album = album.to_owned();
+        let key = awaits.map(|group| row_key(RequestKind::Album, group));
+        let at = self.library.clock().now_ms();
+        self.library
+            .write("editions.whole_for", move |tx| {
+                let album = std::slice::from_ref(&album);
+                if holdings::held_parts(tx, &person, album)?
+                    .iter()
+                    .all(|part| part.whole)
+                {
+                    return Ok(());
+                }
+                match key {
+                    Some(key) => waits::request(tx, &key, person.user_id(), true, at)?,
+                    None => {
+                        holdings::add(tx, &person, album, true, at)?;
+                    }
+                }
+                Ok::<_, DbError>(())
+            })
+            .await
+            .map_err(|error| lane_error("editions.whole_for", error))
     }
 
     /// The album's current or last edition fetch, with where each track it

@@ -15,7 +15,7 @@ use crate::local::sql::{
 };
 use crate::local::stores::ArtistScope;
 use crate::local::view::artists::sql::artist_kept_scope;
-use crate::local::view::sql::{MineRule, kept_on};
+use crate::local::view::sql::{MineRule, kept_on, kept_track};
 
 droppedneedle_kernel::sql! {
     /// Optional track filters after `fav.user_id`:
@@ -283,7 +283,7 @@ pub fn player_favorite_track_page(
          CROSS JOIN local_albums a ON a.id = t.local_album_id{seed}{marks_join} \
          WHERE +t.availability = 'indexed' AND +a.retired_into_album_id IS NULL{}{}{FAV_TRACK_FILTERS} \
          ORDER BY {order_sql} LIMIT ? OFFSET ?",
-        kept_on(keep, "t.local_album_id"),
+        kept_track(keep, "t"),
         track_played_clause(played),
     )
 }
@@ -293,7 +293,7 @@ pub fn player_favorite_track_count(played: PlayedFilter, keep: Keep) -> String {
         "SELECT COUNT(*) FROM {FAVORITE_TRACKS} \
          CROSS JOIN local_albums a ON a.id = t.local_album_id \
          WHERE +t.availability = 'indexed' AND +a.retired_into_album_id IS NULL{}{}{FAV_TRACK_FILTERS}",
-        kept_on(keep, "t.local_album_id"),
+        kept_track(keep, "t"),
         track_played_clause(played),
     )
 }

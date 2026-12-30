@@ -5,7 +5,6 @@
 //! products, kept strictly separate from session `skip` exclusion so small
 //! `Keep::Mine` libraries are never starved and `same_song` dedup stays intact.
 
-use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -17,6 +16,7 @@ use super::models::{
 use super::path::{self, JourneyOptions, JourneyPath};
 use super::scope::AlbumAllow;
 use super::tags::{self, CuratedSoundTag, TagStats};
+use super::topk::{TopKEntry, push_bounded_topk};
 use super::vectors::{CslsStats, CsrIndex, SlabbedVectors, dot200};
 
 #[path = "index_build.rs"]
@@ -285,12 +285,23 @@ impl SoundIndex {
         &self.artists[track.artist_idx as usize].key
     }
 
-    /// O(1) first analysed track id for `album_idx` by `(disc, track, id)`.
+    /// The first analysed track id of `album_idx` by `(disc, track, id)` that
+    /// `allow` permits: O(1) but for a caller who does not see that song.
     #[inline]
     #[must_use]
-    pub fn album_sample_track_id(&self, album_idx: u32) -> Option<&str> {
+    pub fn album_sample_track_id(&self, album_idx: u32, allow: &AlbumAllow) -> Option<&str> {
         let pos = self.albums.get(album_idx as usize)?.sample_track_pos? as usize;
-        self.tracks.get(pos).map(|t| t.track_id.as_ref())
+        let sample = self.tracks.get(pos)?;
+        if allow.allows_track_at(pos, album_idx) {
+            return Some(sample.track_id.as_ref());
+        }
+        self.tracks
+            .iter()
+            .enumerate()
+            .find(|&(at, track)| {
+                track.album_idx == album_idx && allow.allows_track_at(at, album_idx)
+            })
+            .map(|(_, track)| track.track_id.as_ref())
     }
 
     /// Ordered hit-share curated tags for `album_idx` matching `album_curated_mask`.
@@ -478,7 +489,7 @@ impl SoundIndex {
         let mut heap: BinaryHeap<TopKEntry> = BinaryHeap::with_capacity(ask + 1);
         let mut skipped_heap: BinaryHeap<TopKEntry> = BinaryHeap::new();
         for at in 0..self.tracks.len() {
-            if at == seed_at || !allow.allows(self.tracks[at].album_idx) {
+            if at == seed_at || !allow.allows_track_at(at, self.tracks[at].album_idx) {
                 continue;
             }
             let dot = dot200(seed_vec, self.vector(at));
@@ -548,7 +559,7 @@ impl SoundIndex {
         let mut heap: BinaryHeap<TopKEntry> = BinaryHeap::with_capacity(ask + 1);
         let mut skipped_heap: BinaryHeap<TopKEntry> = BinaryHeap::new();
         for at in 0..self.tracks.len() {
-            if !allow.allows(self.tracks[at].album_idx) {
+            if !allow.allows_track_at(at, self.tracks[at].album_idx) {
                 continue;
             }
             let dot = dot200(&centre, self.vector(at));
@@ -645,7 +656,8 @@ impl SoundIndex {
         .collect();
 
         for at in 0..self.tracks.len() {
-            if seed_positions.contains(&at) || !allow.allows(self.tracks[at].album_idx) {
+            if seed_positions.contains(&at) || !allow.allows_track_at(at, self.tracks[at].album_idx)
+            {
                 continue;
             }
             let track = &self.tracks[at];
@@ -915,7 +927,7 @@ impl SoundIndex {
         let mut multi_track: Vec<(f32, f32, usize)> = Vec::new();
         let mut singles: Vec<(f32, f32, usize)> = Vec::new();
         for (idx, album) in self.albums.iter().enumerate() {
-            if idx == seed_idx || !allow.allows(idx as u32) {
+            if idx == seed_idx || !allow.allows_album(idx as u32) {
                 continue;
             }
             if album.is_various_artists || self.album_centroid_norms[idx] <= 0.0 {
@@ -1008,8 +1020,8 @@ impl SoundIndex {
         let selected_mask = selected.iter().fold(0u16, |m, tag| m | tag.bit());
         let mut counts = [0u32; 14];
         let mut matching = 0u32;
-        for track in &self.tracks {
-            if !allow.allows(track.album_idx) {
+        for (at, track) in self.tracks.iter().enumerate() {
+            if !allow.allows_track_at(at, track.album_idx) {
                 continue;
             }
             if (track.curated_mask & selected_mask) != selected_mask {
@@ -1052,7 +1064,7 @@ impl SoundIndex {
         let inv_k = 1.0 / selected.len() as f32;
         let mut scored: Vec<(f32, usize)> = Vec::new();
         for (at, track) in self.tracks.iter().enumerate() {
-            if !allow.allows(track.album_idx)
+            if !allow.allows_track_at(at, track.album_idx)
                 || (track.curated_mask & selected_mask) != selected_mask
                 || skip_rested.contains(&*track.track_id)
             {
@@ -1130,65 +1142,5 @@ impl SoundIndex {
             });
         }
         out
-    }
-}
-
-/// Entry held in a bounded max-heap (largest `rank_dist` at the root so the
-/// worst candidate is evicted in O(log K)).
-#[derive(Clone, Copy)]
-struct TopKEntry {
-    rank_dist: f32,
-    raw_dist: f32,
-    at: usize,
-}
-
-impl PartialEq for TopKEntry {
-    fn eq(&self, other: &Self) -> bool {
-        self.at == other.at
-            && self.rank_dist.to_bits() == other.rank_dist.to_bits()
-            && self.raw_dist.to_bits() == other.raw_dist.to_bits()
-    }
-}
-
-impl Eq for TopKEntry {}
-
-impl PartialOrd for TopKEntry {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for TopKEntry {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.rank_dist
-            .total_cmp(&other.rank_dist)
-            .then_with(|| self.raw_dist.total_cmp(&other.raw_dist))
-            .then_with(|| self.at.cmp(&other.at))
-    }
-}
-
-#[inline]
-fn push_bounded_topk(
-    heap: &mut BinaryHeap<TopKEntry>,
-    entry: TopKEntry,
-    cap: usize,
-    tracks: &[SoundTrack],
-) {
-    if cap == 0 {
-        return;
-    }
-    if heap.len() < cap {
-        heap.push(entry);
-    } else if let Some(&worst) = heap.peek() {
-        let better = entry
-            .rank_dist
-            .total_cmp(&worst.rank_dist)
-            .then_with(|| entry.raw_dist.total_cmp(&worst.raw_dist))
-            .then_with(|| tracks[entry.at].track_id.cmp(&tracks[worst.at].track_id))
-            == Ordering::Less;
-        if better {
-            let _ = heap.pop();
-            heap.push(entry);
-        }
     }
 }

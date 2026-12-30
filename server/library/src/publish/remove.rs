@@ -524,6 +524,7 @@ pub fn plan(
         undo,
         album_removed: None,
         guard: None,
+        refuse_if_others_have: None,
     })
 }
 
@@ -777,6 +778,19 @@ pub(super) fn commit(
             format!("the rows bundle {bundle_id} was asked against changed").into(),
         ));
     }
+    if let Some(actor) = &removal.refuse_if_others_have {
+        let track_ids: Vec<String> = removal
+            .items
+            .iter()
+            .map(|item| item.track_id.clone())
+            .collect();
+        if crate::holdings::others_have(conn, actor, &track_ids)? {
+            return Err(PublishError::Catalog(
+                format!("someone else holds a track in bundle {bundle_id}").into(),
+            ));
+        }
+    }
+    let mut touched_albums: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     for item in &removal.items {
         let marked = mark_removed(
             conn,
@@ -791,6 +805,10 @@ pub(super) fn commit(
                 format!("track {} is no longer listed", item.track_id).into(),
             ));
         }
+        touched_albums.insert(item.seal.album_id.as_str());
+    }
+    for album_id in touched_albums {
+        crate::holdings::drop_emptied(conn, album_id)?;
     }
     let emptied: std::collections::BTreeSet<(&str, &str)> = removal
         .sidecars

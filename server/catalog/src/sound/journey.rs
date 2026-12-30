@@ -151,7 +151,7 @@ pub(super) async fn journey(
             let check_visible = |tid: &str| -> bool {
                 index
                     .track(tid)
-                    .is_some_and(|t| scope != SoundViewScope::Mine || allow.allows(t.album_idx))
+                    .is_some_and(|t| scope != SoundViewScope::Mine || allow.allows_track(t))
             };
             if !check_visible(&from_owned) || !check_visible(&to_owned) {
                 return Ok::<_, SoundError>(None);
@@ -181,17 +181,17 @@ pub(super) async fn journey(
                 index
                     .tracks()
                     .iter()
-                    .filter(|t| {
-                        allow.allows(t.album_idx)
+                    .enumerate()
+                    .filter(|&(at, t)| {
+                        allow.allows_track_at(at, t.album_idx)
                             && !is_restricted_unplayable(
                                 own_allow.as_ref(),
                                 extra_for_prep.as_ref(),
-                                t.album_idx,
-                                &t.track_id,
+                                t,
                             )
                             && !played_tracks.contains(&*t.track_id)
                     })
-                    .map(|t| t.track_id.to_string())
+                    .map(|(_, t)| t.track_id.to_string())
                     .collect()
             } else {
                 HashSet::new()
@@ -213,13 +213,12 @@ pub(super) async fn journey(
                     .tracks()
                     .iter()
                     .enumerate()
-                    .filter(|(_, t)| {
-                        allow.allows(t.album_idx)
+                    .filter(|&(pos, t)| {
+                        allow.allows_track_at(pos, t.album_idx)
                             && !is_restricted_unplayable(
                                 own_allow.as_ref(),
                                 extra_for_prep.as_ref(),
-                                t.album_idx,
-                                &t.track_id,
+                                t,
                             )
                     })
                     .filter_map(|(pos, _)| {
@@ -281,12 +280,7 @@ pub(super) async fn journey(
                 if skips_for_dp.is_rested(&track.track_id) {
                     return true;
                 }
-                if is_restricted_unplayable(
-                    own_allow.as_ref(),
-                    extra_playable.as_ref(),
-                    track.album_idx,
-                    &track.track_id,
-                ) {
+                if is_restricted_unplayable(own_allow.as_ref(), extra_playable.as_ref(), track) {
                     return true;
                 }
                 let album = idx_for_dp.album(track.album_idx);
@@ -455,7 +449,7 @@ pub(super) async fn reroll_hop(
                 return Ok::<_, SoundError>(None);
             };
             if scope == SoundViewScope::Mine
-                && (!allow.allows(prev_track.album_idx) || !allow.allows(next_track.album_idx))
+                && (!allow.allows_track(prev_track) || !allow.allows_track(next_track))
             {
                 return Ok(None);
             }
@@ -477,12 +471,8 @@ pub(super) async fn reroll_hop(
                     if skips_for_cpu.is_rested(&track.track_id) {
                         return true;
                     }
-                    if is_restricted_unplayable(
-                        own_allow.as_ref(),
-                        extra_playable.as_ref(),
-                        track.album_idx,
-                        &track.track_id,
-                    ) {
+                    if is_restricted_unplayable(own_allow.as_ref(), extra_playable.as_ref(), track)
+                    {
                         return true;
                     }
                     let album = index.album(track.album_idx);

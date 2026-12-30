@@ -149,13 +149,13 @@ macro_rules! first_co_credit {
 }
 
 /// The owned albums artist `artist_id` leads, as its first album artist or
-/// at its first other credit, once each, as `mla.{column}` / `mlb.{column}`
-/// rows. `on_mla` and `on_mlb` keep the view's albums on each arm.
-fn artist_led_albums(artist_id: &str, column: &str, on_mla: &str, on_mlb: &str) -> String {
+/// at its first other credit, once each, as the columns given for `mla` and
+/// `mlb`. `on_mla` and `on_mlb` keep the view's albums on each arm.
+fn artist_led_albums(artist_id: &str, [mla, mlb]: [&str; 2], on_mla: &str, on_mlb: &str) -> String {
     format!(
-        "SELECT mla.{column} FROM local_albums mla \
+        "SELECT {mla} FROM local_albums mla \
          INDEXED BY idx_local_albums_artist_id WHERE mla.album_artist_id = {artist_id} AND {}{on_mla} \
-         UNION ALL SELECT mlb.{column} FROM local_album_artists mlaa \
+         UNION ALL SELECT {mlb} FROM local_album_artists mlaa \
          INDEXED BY idx_local_album_artists_reverse \
          JOIN local_albums mlb ON mlb.id = mlaa.local_album_id \
          WHERE mlaa.local_artist_id = {artist_id} AND mlb.album_artist_id != {artist_id} AND {}{on_mlb} \
@@ -168,11 +168,17 @@ fn artist_led_albums(artist_id: &str, column: &str, on_mla: &str, on_mlb: &str) 
 
 /// Whether artist `artist_id` leads more than `?` indexed tracks on
 /// [`artist_led_albums`], summing the trigger-kept `indexed_track_count`
-/// without touching `local_tracks`.
-pub fn artist_led_tracks_over(artist_id: &str, on_mla: &str, on_mlb: &str) -> String {
+/// without touching `local_tracks`. `tracks` counts one album alias's.
+pub fn artist_led_tracks_over(
+    artist_id: &str,
+    tracks: impl Fn(&str) -> String,
+    on_mla: &str,
+    on_mlb: &str,
+) -> String {
+    let columns = ["mla", "mlb"].map(|album| format!("{} AS tracks", tracks(album)));
     format!(
         "(SELECT COALESCE(SUM(owned.tracks), 0) FROM ( {}) owned) > ?",
-        artist_led_albums(artist_id, "indexed_track_count AS tracks", on_mla, on_mlb),
+        artist_led_albums(artist_id, [&columns[0], &columns[1]], on_mla, on_mlb),
     )
 }
 
@@ -185,13 +191,19 @@ pub fn artist_led_tracks_over(artist_id: &str, on_mla: &str, on_mlb: &str) -> St
 pub fn artist_min_led_tracks(artist_id: &str, rule: ViewRule) -> String {
     let (on_mla, on_mlb) = (rule.on("mla.id"), rule.on("mlb.id"));
     if rule != ViewRule::Everything {
-        return artist_led_tracks_over(artist_id, &on_mla, &on_mlb);
+        let tracks = |album: &str| format!("{album}.indexed_track_count");
+        return artist_led_tracks_over(artist_id, tracks, &on_mla, &on_mlb);
     }
     format!(
         "EXISTS (SELECT 1 FROM ({}) owned \
          JOIN local_tracks ml INDEXED BY idx_local_tracks_album_availability ON {} \
          LIMIT 1 OFFSET ?)",
-        artist_led_albums(artist_id, "id AS album_id", &on_mla, &on_mlb),
+        artist_led_albums(
+            artist_id,
+            ["mla.id AS album_id", "mlb.id AS album_id"],
+            &on_mla,
+            &on_mlb
+        ),
         album_track!("ml", "owned.album_id"),
     )
 }

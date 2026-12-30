@@ -1,6 +1,7 @@
 //! Batched owned-album identity lookup statements (by release MBID and by
 //! verified recording MBID).
 
+use super::super::sql::{holds_recording, owned_album};
 use crate::accepted;
 
 droppedneedle_kernel::sql! {
@@ -38,4 +39,15 @@ droppedneedle_kernel::sql! {
              WHERE +t.availability = 'indexed' \
                AND +a.retired_into_album_id IS NULL \
                AND " + (accepted!("ai"));
+    /// The oldest live album holding recording `?1` (lowered) on proof: its
+    /// match row (provider `?2`) names it on an album whose match is
+    /// accepted, or it has no match row and its file's own tags name it. A
+    /// guess's recording holds nothing.
+    pub(super) RECORDING_ALBUM = "SELECT r.album_id FROM ("
+        + (holds_recording!("= ?1", "?2")) + ") r JOIN local_albums ra ON ra.id = r.album_id \
+         WHERE " + (owned_album!("ra")) + " ORDER BY r.album_created_at, r.album_id LIMIT 1";
+    /// The indexed tracks holding recording `?1` (lowercased) on proof on
+    /// album `?3`.
+    pub(super) RECORDING_TRACKS = "SELECT r.track_id FROM ("
+        + (holds_recording!("= ?1", "?2")) + ") r WHERE r.album_id = ?3 ORDER BY r.track_id";
 }

@@ -6,16 +6,16 @@
 //! no view: a caller who sees the whole library and removed nothing pays
 //! one head seek in the read's own snapshot and nothing else.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::Connection;
 use rusqlite::types::Value;
 
 use super::sql::{RandomPick, ViewRule, ViewWalkRule, view_random_tracks};
 use super::tracks::sql::{CheckpointOrder, view_track_marks, view_tracks_from};
-use super::{LibraryView, Seen, album_places_known_on_conn};
+use super::{LibraryView, Seen, album_places_known_on_conn, album_places_on_conn};
 use crate::local::models::LibraryPlace;
-use crate::local::player::first_text;
+use crate::local::player::{PlayerTrack, first_text};
 use crate::local::sql;
 use crate::local::store::{LocalCatalog, count, rows, scalar, unsigned};
 use crate::local::stores::StoreError;
@@ -105,6 +105,129 @@ pub(crate) fn keep_by_album<T>(
     Ok(())
 }
 
+/// Which of the tracks `ids` the person of `view` does not see though their
+/// library shows the album, and whether each waits for an admin, in `conn`'s
+/// snapshot. Nothing to read for a person who sees every song of their
+/// albums.
+pub(crate) fn hidden_tracks_on_conn(
+    conn: &Connection,
+    view: &LibraryView,
+    ids: &[String],
+) -> rusqlite::Result<HashMap<String, LibraryPlace>> {
+    match Seen::with_marks(conn, view)? {
+        Some(seen) => hidden_tracks(conn, &seen, ids.iter()),
+        None => Ok(HashMap::new()),
+    }
+}
+
+/// [`hidden_tracks_on_conn`] for a view already read.
+pub(crate) fn hidden_tracks<'a>(
+    conn: &Connection,
+    seen: &Seen,
+    ids: impl IntoIterator<Item = &'a String>,
+) -> rusqlite::Result<HashMap<String, LibraryPlace>> {
+    if !seen.by_song() {
+        return Ok(HashMap::new());
+    }
+    let list = json_list(&ids.into_iter().collect::<Vec<_>>())?;
+    let hidden = seen.rows(
+        conn,
+        super::sql::HIDDEN_AMONG.text(),
+        &[list],
+        super::sql::HiddenTrack::read,
+    )?;
+    Ok(hidden
+        .into_iter()
+        .map(|row| {
+            let place = if row.asked {
+                LibraryPlace::Waiting
+            } else {
+                LibraryPlace::OnServer
+            };
+            (row.track_id, place)
+        })
+        .collect())
+}
+
+/// Where each of the tracks `ids` the server knows stands for the person of
+/// `view`, in `conn`'s snapshot: where its album does, but for a song they
+/// lack or wait for on an album their library shows.
+pub fn song_places_on_conn(
+    conn: &Connection,
+    view: &LibraryView,
+    ids: &[String],
+) -> rusqlite::Result<HashMap<String, LibraryPlace>> {
+    let placed = droppedneedle_library::holdings::placed_songs(conn, ids)?;
+    let albums: Vec<String> = placed.iter().map(|placed| placed.album.clone()).collect();
+    let on_albums = album_places_on_conn(conn, view, &albums)?;
+    let mut places = HashMap::with_capacity(ids.len());
+    for album in placed {
+        if let Some(place) = on_albums.get(&album.album) {
+            places.extend(album.tracks.into_iter().map(|track| (track, *place)));
+        }
+    }
+    places.extend(hidden_tracks_on_conn(conn, view, ids)?);
+    Ok(places)
+}
+
+/// The streamable songs of one album a person does not see.
+pub(crate) struct HiddenPart {
+    pub(crate) tracks: i64,
+    pub(crate) seconds: f64,
+    pub(crate) bytes: i64,
+}
+
+/// The streamable songs of each of `albums` the person of `view` does not
+/// see though their library shows the album; albums they see all of are
+/// absent.
+pub(crate) fn hidden_songs_on_conn(
+    conn: &Connection,
+    view: &LibraryView,
+    albums: &[String],
+) -> rusqlite::Result<HashMap<String, HiddenPart>> {
+    let Some(seen) = Seen::with_marks(conn, view)? else {
+        return Ok(HashMap::new());
+    };
+    let hidden = seen.rows(
+        conn,
+        super::sql::HIDDEN_ON_ALBUMS.text(),
+        &[json_list(albums)?],
+        super::sql::HiddenSongs::read,
+    )?;
+    Ok(hidden
+        .into_iter()
+        .map(|row| {
+            let part = HiddenPart {
+                tracks: row.tracks,
+                seconds: row.seconds,
+                bytes: row.bytes,
+            };
+            (row.album_id, part)
+        })
+        .collect())
+}
+
+fn json_list<S: serde::Serialize>(ids: &[S]) -> rusqlite::Result<Value> {
+    serde_json::to_string(ids)
+        .map(Value::Text)
+        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
+}
+
+/// Drop the tracks of `rows` the view `seen` does not keep: on an album it
+/// does not keep, or not seen themselves.
+pub(crate) fn keep_tracks<T>(
+    conn: &Connection,
+    seen: &Seen,
+    rows: &mut Vec<T>,
+    album_of: impl Fn(&T) -> &String,
+    id_of: impl Fn(&T) -> &String,
+) -> rusqlite::Result<()> {
+    keep_by_album(conn, seen, rows, album_of)?;
+    let hidden = hidden_tracks(conn, seen, rows.iter().map(&id_of))?;
+    rows.retain(|row| !hidden.contains_key(id_of(row)));
+    Ok(())
+}
+
 /// Draws of random search keys before a random page sorts instead.
 const DRAW_ROUNDS: usize = 4;
 
@@ -127,6 +250,25 @@ fn checkpoints(mut found: rusqlite::Rows<'_>, step: usize) -> rusqlite::Result<V
 
 /// The player track pages' own shortcuts.
 impl LocalCatalog {
+    /// Drop the tracks of `rows` (read whatever the library holds) the person
+    /// of `view` does not see though their library shows the album.
+    pub async fn without_hidden(
+        &self,
+        view: &LibraryView,
+        rows: Vec<PlayerTrack>,
+    ) -> Result<Vec<PlayerTrack>, StoreError> {
+        let view = view.clone();
+        self.read("player.tracks_hidden", move |conn| {
+            let ids: Vec<String> = rows.iter().map(|track| track.id.clone()).collect();
+            let hidden = hidden_tracks_on_conn(conn, &view, &ids)?;
+            Ok(rows
+                .into_iter()
+                .filter(|track| !hidden.contains_key(&track.id))
+                .collect())
+        })
+        .await
+    }
+
     /// A deep page in insertion or title order, for the player apps' full
     /// syncs, read with the head in one read. A view that narrows nothing
     /// starts from everyone's checkpoint in either order: every `every`-th
@@ -316,7 +458,11 @@ impl LocalCatalog {
                     if seen.rule() == ViewRule::Mine && !seen.is_whole() && seen.rows <= 2000.0 {
                         let found = seen.rows(
                             conn,
-                            &view_random_tracks(RandomPick::PlayerMembers),
+                            &view_random_tracks(if seen.by_song() {
+                                RandomPick::PlayerMembersSongs
+                            } else {
+                                RandomPick::PlayerMembers
+                            }),
                             &[count(limit)],
                             first_text,
                         )?;

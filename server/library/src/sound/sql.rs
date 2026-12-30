@@ -304,6 +304,35 @@ droppedneedle_kernel::sql! {
          WHERE ",
         crate::member_rows!("vm")
     ));
+    /// The songs the person does not see one by one, whatever their album.
+    pub(super) HIDDEN_SONGS = (concat!(
+        "SELECT hm.local_track_id FROM library_user_track_marks hm \
+         WHERE hm.user_id = :view_user AND ",
+        crate::mark_hides!("hm")
+    ));
+    /// Indexed songs hidden by a track mark on an album the person's library
+    /// shows (so subtracting them from visible-album totals never double-counts
+    /// already-hidden albums).
+    pub(super) HIDDEN_SONGS_ON_VISIBLE_ALBUMS = (concat!(
+        "SELECT hm.local_track_id FROM library_user_track_marks hm \
+         JOIN local_tracks t ON t.id = hm.local_track_id AND +t.availability = 'indexed' \
+         WHERE hm.user_id = :view_user AND ",
+        crate::mark_hides!("hm"),
+        " AND ",
+        crate::view_sees_album!("t", "local_album_id")
+    ));
+    /// Which of the tracks in `:track_ids` (JSON array) the person does not see
+    /// one by one, and whether each waits for an admin.
+    pub(super) SOUND_HIDDEN_AMONG = (concat!(
+        "SELECT hm.local_track_id AS track_id, hm.state = 'asked' AS asked \
+         FROM json_each(:track_ids) q CROSS JOIN library_user_track_marks hm \
+         ON hm.user_id = :view_user AND hm.local_track_id = q.value WHERE ",
+        crate::mark_hides!("hm")
+    ));
+    pub(super) row SoundHiddenTrackRow for [SOUND_HIDDEN_AMONG] {
+        track_id: String,
+        asked: bool,
+    }
     /// Where each album in JSON array `?1` stands in the caller's library.
     /// Where each album in `:album_ids` (JSON array) stands in `:view_user`'s
     /// library (`seen` and `asked` flags). Uses a named parameter so it never
@@ -464,6 +493,16 @@ droppedneedle_kernel::sql! {
                                               ON s.local_track_id = t.id AND s.analysis_version = ?1 \
                                             WHERE s.outcome = 'analysed' \
                                               AND s.stat_revision = t.stat_revision";
+    /// Analysed indexed tracks at version `?1` whose track id is in JSON array `?2`,
+    /// driven from `json_each` -> PK `local_tracks` -> PK `local_albums` -> PK `library_sound_analyses`.
+    pub(super) ANALYSED_TRACKS_IN_TRACKS = "SELECT COUNT(*) \
+                                            FROM json_each(?2) q \
+                                            JOIN local_tracks t ON t.id = q.value AND +t.availability = 'indexed' \
+                                            JOIN local_albums a ON a.id = t.local_album_id AND a.retired_into_album_id IS NULL \
+                                            JOIN library_sound_analyses s \
+                                              ON s.local_track_id = t.id AND s.analysis_version = ?1 \
+                                            WHERE s.outcome = 'analysed' \
+                                              AND s.stat_revision = t.stat_revision";
     /// Mastering and audio-health aggregates across all measured indexed tracks on
     /// live albums (every output term requires a matching `library_loudness_measurements`
     /// row, so driving from `m` reaches `local_tracks` and `local_albums` by PK).
@@ -515,9 +554,34 @@ droppedneedle_kernel::sql! {
           ON t.local_album_id = a.id AND t.availability = 'indexed' \
         LEFT JOIN library_loudness_measurements m \
           ON m.local_track_id = t.id AND m.stat_revision = t.stat_revision";
+    /// Mastering and audio-health aggregates for indexed tracks whose track id
+    /// is in JSON array `?1`, driven from `json_each` -> PK `local_tracks`.
+    pub(super) MASTERING_STATS_IN_TRACKS = "SELECT \
+        COALESCE(SUM(CASE \
+            WHEN m.outcome = 'measured' \
+             AND (CASE WHEN LOWER(COALESCE(t.file_format, '')) = 'm4a' AND t.bit_depth IS NOT NULL THEN 'alac' ELSE LOWER(COALESCE(t.file_format, '')) END) IN ('flac','alac','wav','aiff','aif','ape','wv','dsf','dff') \
+             AND m.transcode_verdict IS NOT 'suspect' \
+             AND m.flac_md5_status IS NOT 'fail' \
+             AND COALESCE(m.bit_depth_padded, 0) = 0 \
+            THEN 1 ELSE 0 END), 0) AS verified_lossless, \
+        COALESCE(SUM(CASE WHEN m.outcome = 'measured' AND m.dr_score IS NOT NULL THEN m.dr_score ELSE 0.0 END), 0.0) AS dr_sum, \
+        COALESCE(SUM(CASE WHEN m.outcome = 'measured' AND m.dr_score IS NOT NULL THEN 1 ELSE 0 END), 0) AS dr_count, \
+        COALESCE(SUM(CASE \
+            WHEN m.local_track_id IS NOT NULL AND ( \
+                m.flac_md5_status = 'fail' \
+                OR m.outcome = 'unmeasurable' \
+                OR m.transcode_verdict = 'suspect' \
+                OR m.bit_depth_padded = 1 \
+            ) THEN 1 ELSE 0 END), 0) AS audio_health_issues \
+        FROM json_each(?1) q \
+        JOIN local_tracks t ON t.id = q.value AND +t.availability = 'indexed' \
+        JOIN local_albums a ON a.id = t.local_album_id AND a.retired_into_album_id IS NULL \
+        LEFT JOIN library_loudness_measurements m \
+          ON m.local_track_id = t.id AND m.stat_revision = t.stat_revision";
     pub(super) row MasteringStatsRow for [
         MASTERING_STATS_ALL,
-        MASTERING_STATS_IN_ALBUMS
+        MASTERING_STATS_IN_ALBUMS,
+        MASTERING_STATS_IN_TRACKS
     ] {
         verified_lossless: i64,
         dr_sum: f64,
@@ -554,6 +618,7 @@ pub(super) fn bench_seed(kept: Keep) -> String {
 fn keep(kept: Keep) -> &'static str {
     match kept {
         Keep::Everything => "",
-        Keep::Mine => concat!(" AND ", crate::view_sees_track!("t")),
+        Keep::Mine => concat!(" AND ", crate::view_sees_album!("t", "local_album_id")),
+        Keep::MineSongs => concat!(" AND ", crate::view_sees_track!("t")),
     }
 }

@@ -104,7 +104,7 @@ pub(super) async fn alchemy(
             let check_visible = |tid: &str| -> bool {
                 index
                     .track(tid)
-                    .is_some_and(|t| scope != SoundViewScope::Mine || allow.allows(t.album_idx))
+                    .is_some_and(|t| scope != SoundViewScope::Mine || allow.allows_track(t))
             };
             if !check_visible(&seed_a_owned) {
                 return Ok::<_, SoundError>(None);
@@ -148,12 +148,7 @@ pub(super) async fn alchemy(
                     {
                         return true;
                     }
-                    is_restricted_unplayable(
-                        own_allow.as_ref(),
-                        extra_playable.as_ref(),
-                        track.album_idx,
-                        &track.track_id,
-                    )
+                    is_restricted_unplayable(own_allow.as_ref(), extra_playable.as_ref(), track)
                 },
             ))
         })

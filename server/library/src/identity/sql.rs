@@ -221,6 +221,7 @@ macro_rules! holds_recording {
         )
     };
 }
+pub(super) use holds_recording;
 
 /// An album identification has not reached yet, over an album alias: no
 /// match row and no flag row of any state. Only then may a file's own tags
@@ -408,6 +409,7 @@ macro_rules! owned_album_indexed {
         )
     };
 }
+pub(super) use owned_album;
 
 /// The `asked(g)` table an [`owns_group!`] list form reads,
 /// one bound lowered group per row, ready to go before its `SELECT`.
@@ -752,13 +754,6 @@ droppedneedle_kernel::sql! {
              WHERE b.id = (" + (copy_of_group!("= ?1")) + ") AND b.has_indexed_track = 1";
     /// Whether any album owns release group `?1` (lowered).
     pub(super) GROUP_OWNED = "SELECT EXISTS (" + (owns_group!("= ?1")) + ")";
-    /// The oldest live album holding recording `?1` (lowered) on proof: its
-    /// match row (provider `?2`) names it on an album whose match is
-    /// accepted, or it has no match row and its file's own tags name it. A
-    /// guess's recording holds nothing.
-    pub(super) RECORDING_ALBUM = "SELECT r.album_id FROM ("
-        + (holds_recording!("= ?1", "?2")) + ") r JOIN local_albums ra ON ra.id = r.album_id \
-         WHERE " + (owned_album!("ra")) + " ORDER BY r.album_created_at, r.album_id LIMIT 1";
     /// The live album a local-only album would repeat: one titled `?1` by
     /// `?2` (both folded), one that owns release group `?3` (lowered), or
     /// one the scan keyed on its release, `?4` (`mbid:` and the lowered

@@ -21,10 +21,12 @@
 //! the async workers.
 
 pub mod forget;
+mod reasons;
 pub mod recycle_bin;
 pub(crate) mod sql;
 
 pub use forget::ForgottenAlbum;
+pub use reasons::*;
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
@@ -36,9 +38,10 @@ use rusqlite::{OptionalExtension, Transaction, params};
 
 use crate::catalog_actions::ActionKind;
 use crate::catalog_revision::bump_catalog;
+use crate::holdings;
 use crate::management::takeover;
 use crate::publish::PublishError;
-use crate::publish::bin::{BinsUnknown, fresh_entry, serving};
+use crate::publish::bin::{fresh_entry, serving};
 use crate::publish::paths::Root;
 use crate::publish::planner::UndoRecord;
 pub use crate::publish::planner::{ALBUM_REMOVED, AlbumRemoved, AlbumRemovedJob};
@@ -55,273 +58,14 @@ use crate::wiring::LibrarySetup;
 /// Most hops followed through merged (retired) albums.
 const MAX_RETIRED_HOPS: usize = 8;
 
-const fn reason(code: &'static str, message: &'static str, action: &'static str) -> Reason {
-    Reason {
-        code,
-        message,
-        action,
-    }
+/// What a person is about to remove from the server.
+#[derive(Debug, Clone, Copy)]
+pub enum Doomed<'a> {
+    /// A live album, by its local id.
+    Album(&'a str),
+    /// Single songs.
+    Tracks(&'a [String]),
 }
-
-pub const ALBUM_NOT_FOUND: Reason = reason(
-    "ALBUM_NOT_FOUND",
-    "This album is not in the library.",
-    "Rescan the library, then open the album again.",
-);
-pub const TRACK_NOT_FOUND: Reason = reason(
-    "TRACK_NOT_FOUND",
-    "This track is not in the library any more.",
-    "Refresh the album page; it may already have been removed.",
-);
-pub const ALBUM_HAS_NO_FILES: Reason = reason(
-    "ALBUM_HAS_NO_FILES",
-    "None of this album's files are in the library, so there is nothing to rescan.",
-    "Run a full library scan to pick the files up again.",
-);
-pub const FILE_OUTSIDE_ROOT: Reason = reason(
-    "FILE_OUTSIDE_ROOT",
-    "A file of this album is not inside a configured library folder, so it was left alone.",
-    "Check the library folders under Settings > Library, then rescan.",
-);
-pub const LIBRARY_FOLDER_MISSING: Reason = reason(
-    "LIBRARY_FOLDER_MISSING",
-    "The library folder isn't there, so nothing was removed.",
-    "Check that its drive or share is mounted, then try again.",
-);
-pub const LIBRARY_FOLDER_LEFT_OUT: Reason = reason(
-    "LIBRARY_FOLDER_LEFT_OUT",
-    "This library folder links into another library folder, so it takes no file changes.",
-    "Point the library folder at its own folder under Settings > Library.",
-);
-pub const RECYCLE_FAILED: Reason = reason(
-    "RECYCLE_FAILED",
-    "A file could not be moved into the recycle bin, so nothing was removed.",
-    "Check that the server can write to the library folder and the recycle bin, then try again.",
-);
-pub const RESTORE_FAILED: Reason = reason(
-    "RESTORE_FAILED",
-    "A file could not be moved into the recycle bin, and another could not be put back. It is kept under a hidden name beside where it was.",
-    "Look for a hidden .droppedneedle-management file in the album's folder, move it back by hand, then rescan.",
-);
-pub const REMOVAL_CHANGED: Reason = reason(
-    "REMOVAL_CHANGED",
-    "A file or its track changed while it was being removed, so nothing was removed.",
-    "Reload the page and try again.",
-);
-pub const FILE_NOT_LINKABLE: Reason = reason(
-    "FILE_NOT_LINKABLE",
-    "A file could not be moved safely, so nothing was removed: the server can't link it to keep a way back.",
-    "Check the file's owner and permissions, or that its disk supports hard links, then try again.",
-);
-pub const NO_RECYCLE_BIN: Reason = reason(
-    "NO_RECYCLE_BIN",
-    "This library folder has no usable recycle bin, so nothing was removed: its .recycle links somewhere it may not.",
-    "Make .recycle a plain folder, or set a recycle bin in Library Management.",
-);
-/// The code of every refusal while no recycle bin is known.
-pub const RECYCLE_BIN_UNKNOWN: &str = "RECYCLE_BIN_UNKNOWN";
-
-/// What was being done when no recycle bin was known, for its wording.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BinUse {
-    /// Removing files into the bin.
-    Removal,
-    /// Putting removed files back from the bin.
-    PutBack,
-    /// Applying a change by hand.
-    Change,
-    /// An incoming file waiting to replace a library copy.
-    Wait,
-    /// A management job, which goes back to the queue by itself.
-    Run,
-}
-
-/// The wordings, in [`BinUse`] order, for one cause.
-macro_rules! bin_reasons {
-    ($lead:literal, $fix:literal) => {
-        [
-            reason(
-                RECYCLE_BIN_UNKNOWN,
-                concat!($lead, ", so nothing was removed."),
-                concat!($fix, ", then try again."),
-            ),
-            reason(
-                RECYCLE_BIN_UNKNOWN,
-                concat!($lead, ", so nothing was put back."),
-                concat!($fix, ", then try again."),
-            ),
-            reason(
-                RECYCLE_BIN_UNKNOWN,
-                concat!($lead, ", so nothing was changed."),
-                concat!($fix, ", then try again."),
-            ),
-            reason(
-                RECYCLE_BIN_UNKNOWN,
-                concat!($lead, ", so this file waits."),
-                concat!($fix, ". It goes ahead by itself."),
-            ),
-            reason(
-                RECYCLE_BIN_UNKNOWN,
-                concat!($lead, ", so this run waits."),
-                concat!($fix, ". It carries on by itself."),
-            ),
-        ]
-    };
-}
-
-const SETTINGS_UNREAD: [Reason; 5] = bin_reasons!(
-    "No recycle bin is known while the Library Management settings can't be read",
-    "Open the Automation tab of Library Management and save it"
-);
-const DOWNLOADS_UNREAD: [Reason; 5] = bin_reasons!(
-    "No recycle bin is known while the slskd, SABnzbd or download plugin settings can't be read",
-    "Open those settings and save them again"
-);
-const BIN_UNREACHABLE: [Reason; 5] = bin_reasons!(
-    "The recycle bin folder can't be reached",
-    "Check that its drive or share is mounted and the server can open it"
-);
-const BIN_UNMARKED: [Reason; 5] = bin_reasons!(
-    "DroppedNeedle can't tell the recycle bin folder is the one used before",
-    "If its share isn't mounted, mount it (and restart DroppedNeedle if it started while the share was down); otherwise choose Use this folder under Library Management"
-);
-
-/// The saved recycle bin path is not the one an admin chose to use.
-pub const BIN_PATH_CHANGED: Reason = reason(
-    "STALE_REVISION",
-    "The recycle bin path changed, so nothing was marked.",
-    "Reload the page and try again.",
-);
-/// The saved settings would not use the folder an admin chose as the bin.
-pub const BIN_NOT_USED: Reason = reason(
-    RECYCLE_BIN_UNKNOWN,
-    "The saved recycle bin folder can't be used right now, so nothing was marked.",
-    "Check the recycle bin warning under Library Management.",
-);
-/// The marker could not be made in the folder an admin chose as the bin.
-pub const BIN_UNWRITABLE: Reason = reason(
-    RECYCLE_BIN_UNKNOWN,
-    "The recycle bin folder can't be written to, so nothing was marked.",
-    "Check that the server can write to it, then try again.",
-);
-
-/// What a person reads while no recycle bin is known because `cause`,
-/// worded for what was being done.
-pub fn bins_unknown(cause: BinsUnknown, during: BinUse) -> Reason {
-    tracing::debug!(%cause, "no recycle bin is known");
-    let wordings = match cause {
-        BinsUnknown::SettingsUnread => &SETTINGS_UNREAD,
-        BinsUnknown::DownloadsUnread => &DOWNLOADS_UNREAD,
-        BinsUnknown::Unreachable => &BIN_UNREACHABLE,
-        BinsUnknown::Unmarked => &BIN_UNMARKED,
-    };
-    wordings[during as usize]
-}
-pub const LIBRARY_BUSY: Reason = reason(
-    "LIBRARY_BUSY",
-    "A scan or a management run is working in this library folder right now.",
-    "Wait for it to finish, then try again.",
-);
-pub const STALE_EXCLUSION: Reason = reason(
-    "STALE_REVISION",
-    "The album's management exclusion changed before it could be removed.",
-    "Reload the album page and try again.",
-);
-pub const STALE_ALBUM_REMOVAL: Reason = reason(
-    "STALE_REVISION",
-    "This album changed after you opened it, so nothing was removed.",
-    "Check the album, then remove it again.",
-);
-pub const STALE_TRACK_REMOVAL: Reason = reason(
-    "STALE_REVISION",
-    "This track changed after you opened it, so nothing was removed.",
-    "Check the album page, then remove it again.",
-);
-pub const SCAN_REFUSED: Reason = reason(
-    "SCAN_REFUSED",
-    "The library folders changed while the rescan was being set up.",
-    "Reload the album page and try again.",
-);
-macro_rules! library_off_message {
-    () => {
-        "The local library is switched off, so no files can be changed."
-    };
-}
-macro_rules! library_off_action {
-    () => {
-        "Turn it on under Settings > Library."
-    };
-}
-
-/// The library-wide switch is off. Its code is the `CONFLICT` a scan and
-/// Library Management answer with while the library is off.
-pub const LIBRARY_DISABLED: Reason = reason(
-    "CONFLICT",
-    "The local library is switched off, so nothing can be rescanned.",
-    "Turn the library on under Settings > Library, then try again.",
-);
-/// A file change refused while the library-wide switch is off, in the
-/// words Library Management uses.
-pub const LIBRARY_OFF: Reason = reason("CONFLICT", library_off_message!(), library_off_action!());
-/// [`LIBRARY_OFF`] as one text, for answers that carry no action.
-pub const LIBRARY_OFF_TEXT: &str = concat!(library_off_message!(), " ", library_off_action!());
-
-pub const HAND_BACK_UNREADABLE: Reason = reason(
-    "HAND_BACK_UNREADABLE",
-    "The album's files could not be read, so it was not handed back and stays unmanaged.",
-    "Check that the library folder is mounted and readable, then try again.",
-);
-
-pub const NOTHING_TO_RESTORE: Reason = reason(
-    "NOTHING_TO_RESTORE",
-    "This removal was already put back, or its files have left the recycle bin.",
-    "The album page shows what can still be put back.",
-);
-pub const RESTORE_PATH_OCCUPIED: Reason = reason(
-    "RESTORE_PATH_OCCUPIED",
-    "Another file now sits where a removed file was, so nothing was put back.",
-    "Move or rename the file that is in the way, then put the files back again. The removed files are still in the recycle bin.",
-);
-pub const RESTORE_CHANGED: Reason = reason(
-    "RESTORE_CHANGED",
-    "A removed file or its track changed while it was being put back, so nothing was put back.",
-    "Reload the page and try again.",
-);
-pub const RECYCLED_FILES_GONE: Reason = reason(
-    "RECYCLED_FILES_GONE",
-    "None of the removed files are in the recycle bin as they were, so nothing was put back.",
-    "If you moved them back by hand, rescan the album.",
-);
-pub const RESTORE_FOLDER_EXCLUDED: Reason = reason(
-    "RESTORE_FOLDER_EXCLUDED",
-    "The folder these files came from is now excluded from the library, so nothing was put back.",
-    "Include the folder again under Settings > Library, or move the files back by hand.",
-);
-pub const RESTORE_TRACK_ELSEWHERE: Reason = reason(
-    "RESTORE_TRACK_ELSEWHERE",
-    "A removed file's track is listed somewhere else in the library now, so nothing was put back.",
-    "Remove that copy of the track first, or move the files back by hand.",
-);
-pub const RESTORE_NEEDS_ATTENTION: Reason = reason(
-    "RESTORE_NEEDS_ATTENTION",
-    "The removal of these files needs an admin's look first, so nothing was put back.",
-    "Settle it under \"Some file writes need you\" on the Library Management page, then try again.",
-);
-pub const RESTORE_REMOVAL_UNDONE: Reason = reason(
-    "RESTORE_REMOVAL_UNDONE",
-    "A file's removal was undone part way, so it has no copy to put back.",
-    "Rescan the album. If a file is still missing, move it back from the recycle bin by hand.",
-);
-pub const RECYCLED_COPY_UNREADABLE: Reason = reason(
-    "RECYCLED_COPY_UNREADABLE",
-    "A removed file's copy in the recycle bin can't be read, so nothing was put back.",
-    "Check that the server can read the recycle bin, then try again.",
-);
-pub const PUT_BACK_FAILED: Reason = reason(
-    "PUT_BACK_FAILED",
-    "The files could not be put back. They are still in the recycle bin.",
-    "Check that the server can write to the library folder, then try again.",
-);
 
 /// Why a mutation did not happen.
 #[derive(Debug)]
@@ -459,6 +203,7 @@ impl Mutations {
             delete_files,
             stop_wanted,
             actor,
+            true,
             RemovalEntry::Wait,
         )
     }
@@ -474,16 +219,58 @@ impl Mutations {
         stop_wanted: bool,
         actor: &str,
     ) -> Result<Removed, MutationError> {
+        self.remove_album_now_for(album_id, seen, delete_files, stop_wanted, actor, false)
+    }
+
+    /// [`Self::remove_album_now`], refusing atomically inside the commit when
+    /// someone else holds a song of the album unless `for_everyone` is set.
+    pub fn remove_album_now_for(
+        &self,
+        album_id: &str,
+        seen: SeenAlbum,
+        delete_files: bool,
+        stop_wanted: bool,
+        actor: &str,
+        for_everyone: bool,
+    ) -> Result<Removed, MutationError> {
         self.remove_album_with(
             album_id,
             Some(seen),
             delete_files,
             stop_wanted,
             actor,
+            for_everyone,
             RemovalEntry::Now,
         )
     }
 
+    /// Refuse removing songs from the server that someone but `actor` added
+    /// to their library, unless `for_everyone`: an admin said so.
+    pub fn check_others(
+        &self,
+        what: Doomed<'_>,
+        actor: &str,
+        for_everyone: bool,
+    ) -> Result<(), MutationError> {
+        if for_everyone {
+            return Ok(());
+        }
+        let others = self.db.read_blocking("mutations.others_have", |conn| {
+            Ok::<_, MutationError>(match what {
+                Doomed::Album(album) => {
+                    let songs = holdings::album_songs(conn, album)?;
+                    holdings::others_have(conn, actor, &songs)?
+                }
+                Doomed::Tracks(songs) => holdings::others_have(conn, actor, songs)?,
+            })
+        })?;
+        if others {
+            return Err(MutationError::Conflict(OTHERS_HAVE_IT));
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn remove_album_with(
         &self,
         album_id: &str,
@@ -491,6 +278,7 @@ impl Mutations {
         delete_files: bool,
         stop_wanted: bool,
         actor: &str,
+        for_everyone: bool,
         entry: RemovalEntry,
     ) -> Result<Removed, MutationError> {
         let canonical = self
@@ -538,6 +326,7 @@ impl Mutations {
             undo_album: Some(&canonical),
             seen,
             guard: Some(guard),
+            check_others: !for_everyone,
             album_removed: release_group_mbid
                 .clone()
                 .map(|release_group_mbid| AlbumRemoved {
@@ -568,11 +357,25 @@ impl Mutations {
         delete_file: bool,
         actor: &str,
     ) -> Result<Removed, MutationError> {
+        self.remove_track_now_for(track_id, expected_revision, delete_file, actor, false)
+    }
+
+    /// [`Self::remove_track_now`], refusing atomically inside the commit when
+    /// someone else holds the track unless `for_everyone` is set.
+    pub fn remove_track_now_for(
+        &self,
+        track_id: &str,
+        expected_revision: i64,
+        delete_file: bool,
+        actor: &str,
+        for_everyone: bool,
+    ) -> Result<Removed, MutationError> {
         self.remove_track_with(
             track_id,
             expected_revision,
             delete_file,
             actor,
+            for_everyone,
             RemovalEntry::Now,
         )
     }
@@ -583,6 +386,7 @@ impl Mutations {
         expected_revision: i64,
         delete_file: bool,
         actor: &str,
+        for_everyone: bool,
         entry: RemovalEntry,
     ) -> Result<Removed, MutationError> {
         let track = self.indexed_track(track_id, None)?;
@@ -609,6 +413,7 @@ impl Mutations {
                 track_id: track_id.to_owned(),
                 revision: expected_revision,
             }),
+            check_others: !for_everyone,
             bundle_id: None,
         };
         let done = self.remove_tracks(&[track], delete_file, &removal)?;
@@ -648,6 +453,7 @@ impl Mutations {
             album_removed: None,
             seen: None,
             guard: None,
+            check_others: false,
             bundle_id: Some(bundle_id),
         };
         let done = self.remove_tracks(&[track], true, &removal)?;
@@ -658,6 +464,25 @@ impl Mutations {
             recycled: done.recycled,
             removal_id: done.removal_id,
         })
+    }
+
+    /// Whoever had song `track_id`, whose file a duplicate resolution
+    /// recycled, has the copy that stayed at `root_id:relative_path`.
+    pub(crate) fn holders_follow_copy(
+        &self,
+        track_id: &str,
+        (root_id, relative_path): (&str, &str),
+    ) -> Result<(), MutationError> {
+        self.db
+            .write_blocking(Lane::Background, "mutations.holders_follow_copy", |tx| {
+                if let Some(kept) =
+                    crate::management::store::lookup_track_at_path(tx, root_id, relative_path)?
+                {
+                    holdings::songs::follow_track(tx, track_id, &kept, true)?;
+                    bump_catalog(tx)?;
+                }
+                Ok::<_, MutationError>(())
+            })
     }
 
     /// Move files the album's edition has no place for, which a person
@@ -672,6 +497,7 @@ impl Mutations {
         track_ids: Vec<String>,
         expected_identity_revision: i64,
         actor: &str,
+        for_everyone: bool,
     ) -> Result<Removed, ExtrasError> {
         use crate::edition::plan::FileFate;
         use crate::jobs::models::OperationError;
@@ -704,10 +530,12 @@ impl Mutations {
         }
         let mutations = self.clone();
         let (album_id, actor) = (album_id.to_owned(), actor.to_owned());
-        tokio::task::spawn_blocking(move || mutations.recycle_extras(&album_id, &track_ids, &actor))
-            .await
-            .map_err(|error| ExtrasError::Remove(MutationError::Store(error.to_string())))?
-            .map_err(ExtrasError::Remove)
+        tokio::task::spawn_blocking(move || {
+            mutations.recycle_extras(&album_id, &track_ids, &actor, for_everyone)
+        })
+        .await
+        .map_err(|error| ExtrasError::Remove(MutationError::Store(error.to_string())))?
+        .map_err(ExtrasError::Remove)
     }
 
     /// Move some of one album's files into the recycle bin. The undo
@@ -718,6 +546,7 @@ impl Mutations {
         album_id: &str,
         track_ids: &[String],
         actor: &str,
+        for_everyone: bool,
     ) -> Result<Removed, MutationError> {
         let mut tracks = Vec::with_capacity(track_ids.len());
         for track_id in track_ids {
@@ -732,6 +561,7 @@ impl Mutations {
             album_removed: None,
             seen: None,
             guard: None,
+            check_others: !for_everyone,
             bundle_id: None,
         };
         let done = self.remove_tracks(&tracks, true, &removal)?;
@@ -966,10 +796,15 @@ impl Mutations {
             let changed =
                 self.db
                     .write_blocking(Lane::Foreground, "mutations.remove_tracks", |tx| {
-                        removal.still_asked(tx)?;
+                        removal.still_asked(tx, tracks)?;
                         let now = self.clock.now_secs();
                         let changed =
                             mark_missing(tx, tracks, removal.reason_code, removal.actor, now)?;
+                        let touched_albums: std::collections::BTreeSet<&str> =
+                            tracks.iter().map(|track| track.album_id.as_str()).collect();
+                        for album_id in touched_albums {
+                            holdings::drop_emptied(tx, album_id)?;
+                        }
                         if let Some(removed) = &removal.album_removed {
                             let removal_id = uuid::Uuid::new_v4().to_string();
                             AlbumRemovedJob::enqueue(tx, jobs, &removal_id, removed, now).map_err(
@@ -1009,7 +844,7 @@ impl Mutations {
         }
         let sidecars = self.sidecars(tracks, &registry);
         // Reading the files above takes time on a large album.
-        self.still_asked(removal)?;
+        self.still_asked(removal, tracks)?;
         let done = self
             .publishing
             .publish_removal(
@@ -1022,6 +857,7 @@ impl Mutations {
                 }),
                 removal.album_removed.clone(),
                 removal.guard.clone(),
+                removal.check_others.then_some(removal.actor),
                 removal.entry,
                 removal.bundle_id,
             )
@@ -1035,7 +871,7 @@ impl Mutations {
                         kept: false
                     }
                 );
-                match self.still_asked(removal) {
+                match self.still_asked(removal, tracks) {
                     Err(stale @ MutationError::Conflict(_)) if changed => stale,
                     _ => refusal(refused),
                 }
@@ -1159,9 +995,14 @@ impl Mutations {
     }
 
     /// [`Removal::still_asked`] on a read connection.
-    fn still_asked(&self, removal: &Removal<'_>) -> Result<(), MutationError> {
-        self.db
-            .read_blocking("mutations.still_asked", |conn| removal.still_asked(conn))
+    fn still_asked(
+        &self,
+        removal: &Removal<'_>,
+        tracks: &[TrackFile],
+    ) -> Result<(), MutationError> {
+        self.db.read_blocking("mutations.still_asked", |conn| {
+            removal.still_asked(conn, tracks)
+        })
     }
 
     fn album_tracks(&self, album_id: &str) -> Result<Vec<TrackFile>, MutationError> {
@@ -1295,6 +1136,9 @@ struct Removal<'a> {
     /// The rows the removal was asked against, checked again in its
     /// commit.
     guard: Option<Guard>,
+    /// Refuse inside the commit when someone other than `actor` holds any of
+    /// the removed tracks in their library.
+    check_others: bool,
     /// Caller-provided publish bundle id (used by management apply work so
     /// the work row and publish journal share one bundle id).
     bundle_id: Option<&'a str>,
@@ -1303,19 +1147,32 @@ struct Removal<'a> {
 impl Removal<'_> {
     /// Refuse a removal whose rows moved on from what it was asked against:
     /// what the person saw, then the row's revision as read when it was
-    /// asked.
-    fn still_asked(&self, conn: &rusqlite::Connection) -> Result<(), MutationError> {
+    /// asked, then whether someone else holds any of the tracks.
+    fn still_asked(
+        &self,
+        conn: &rusqlite::Connection,
+        tracks: &[TrackFile],
+    ) -> Result<(), MutationError> {
         if let Some(seen) = self.seen {
             seen.check(conn)?;
         }
         match &self.guard {
-            Some(guard) if !guard.holds(conn)? => Err(MutationError::Conflict(match self.seen {
-                Some(Seen::Album { .. }) => STALE_ALBUM_REMOVAL,
-                Some(Seen::Track { .. }) => STALE_TRACK_REMOVAL,
-                None => REMOVAL_CHANGED,
-            })),
-            _ => Ok(()),
+            Some(guard) if !guard.holds(conn)? => {
+                return Err(MutationError::Conflict(match self.seen {
+                    Some(Seen::Album { .. }) => STALE_ALBUM_REMOVAL,
+                    Some(Seen::Track { .. }) => STALE_TRACK_REMOVAL,
+                    None => REMOVAL_CHANGED,
+                }));
+            }
+            _ => {}
         }
+        if self.check_others && !tracks.is_empty() {
+            let ids: Vec<String> = tracks.iter().map(|track| track.id.clone()).collect();
+            if holdings::others_have(conn, self.actor, &ids)? {
+                return Err(MutationError::Conflict(OTHERS_HAVE_IT));
+            }
+        }
+        Ok(())
     }
 }
 

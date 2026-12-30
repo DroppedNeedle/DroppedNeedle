@@ -3336,3 +3336,174 @@ async fn started_bounded_start_time_and_favorites_filters_and_hls_head() {
         );
     }
 }
+
+/// A restricted own-mode user holding only `Airbag` of `OK Computer`
+/// (`Paranoid Android` absent) sees ONLY `Airbag` (with `TotalRecordCount == 1`)
+/// on `/jellyfin/Items?ParentId=<album>` and `/jellyfin/Users/{id}/Items?ParentId=<album>`,
+/// and gets an empty response when requesting `/jellyfin/Items/{hidden}/Similar`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn partial_album_children_and_similar_hide_unowned_tracks() {
+    let rig = CompatApp::start("compat-jf-partial").await;
+    for (title, degrees) in [
+        ("Airbag", 0.0_f64),
+        ("Paranoid Android", 12.0),
+        ("Teardrop", 18.0),
+        ("Song A", 24.0),
+        ("One", 30.0),
+        ("桃源へ", 36.0),
+    ] {
+        rig.plant_sound(title, degrees).await;
+    }
+    rig.set_sound_analysis(true).await;
+
+    let admin_auth = rig.jellyfin_auth();
+    let all_tracks = json(
+        &rig,
+        "/jellyfin/Items?Recursive=true&IncludeItemTypes=Audio",
+        &admin_auth,
+    )
+    .await;
+    let items = all_tracks["Items"].as_array().expect("items");
+    let airbag_item = items
+        .iter()
+        .find(|it| it["Name"] == "Airbag")
+        .expect("Airbag");
+    let paranoid_item = items
+        .iter()
+        .find(|it| it["Name"] == "Paranoid Android")
+        .expect("Paranoid Android");
+    let ok_computer_jf = airbag_item["AlbumId"]
+        .as_str()
+        .expect("album id")
+        .to_owned();
+    let paranoid_jf = paranoid_item["Id"]
+        .as_str()
+        .expect("paranoid id")
+        .to_owned();
+
+    let (ok_computer_id, paranoid_id): (String, String) = {
+        let conn = rig.app.db();
+        let paranoid_id: String = conn
+            .query_row(
+                "SELECT id FROM local_tracks WHERE title = 'Paranoid Android'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let album_id: String = conn
+            .query_row(
+                "SELECT local_album_id FROM local_tracks WHERE id = ?1",
+                [&paranoid_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        (album_id, paranoid_id)
+    };
+
+    // Create restricted own-mode user `ada` owning only `Airbag` on OK Computer.
+    let ada = rig.app.login_user("ada").await;
+    let ada_id = ada.user_id.clone();
+    let ada_pw = rig.app_password(&ada.authorization).await;
+    let ada_jf_auth = format!("MediaBrowser Client=\"PartialTest\", Token=\"{ada_pw}\"");
+    rig.app
+        .seed(format!(
+            "UPDATE auth_users SET library_mode = 'own', adds_need_approval = 1 WHERE id = '{ada_id}'; \
+             INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+               VALUES ('{ada_id}', '{ok_computer_id}', 'added', 1000); \
+             INSERT INTO library_user_partial_albums (user_id, local_album_id) \
+               VALUES ('{ada_id}', '{ok_computer_id}'); \
+             INSERT INTO library_user_track_marks (user_id, local_track_id, state, changed_at) \
+               VALUES ('{ada_id}', '{paranoid_id}', 'absent', 1000);"
+        ))
+        .await;
+
+    let item_names = |v: &Value| -> Vec<String> {
+        v["Items"]
+            .as_array()
+            .expect("Items")
+            .iter()
+            .map(|it| it["Name"].as_str().expect("Name").to_owned())
+            .collect()
+    };
+
+    // 1. Blocker #4: Both `/Items?ParentId=` and `/Users/{id}/Items?ParentId=`
+    // return ONLY `Airbag` with `TotalRecordCount == 1`, and album item metadata
+    // reports trimmed `ChildCount == 1` and trimmed `RunTimeTicks`.
+    let admin_album = json(
+        &rig,
+        &format!("/jellyfin/Items/{ok_computer_jf}"),
+        &admin_auth,
+    )
+    .await;
+    let admin_ticks = admin_album["RunTimeTicks"]
+        .as_i64()
+        .expect("admin album RunTimeTicks");
+    let mut airbag_ticks = None;
+    for uri in [
+        format!("/jellyfin/Items?ParentId={ok_computer_jf}"),
+        format!("/jellyfin/Users/{ada_id}/Items?ParentId={ok_computer_jf}"),
+    ] {
+        let body = json(&rig, &uri, &ada_jf_auth).await;
+        assert_eq!(
+            body["TotalRecordCount"],
+            json!(1),
+            "{uri} must report TotalRecordCount == 1: {body}"
+        );
+        assert_eq!(
+            item_names(&body),
+            vec!["Airbag".to_owned()],
+            "{uri} must return only owned track Airbag: {body}"
+        );
+        airbag_ticks = body["Items"][0]["RunTimeTicks"].as_i64();
+    }
+    let airbag_ticks = airbag_ticks.expect("Airbag RunTimeTicks");
+    assert!(
+        airbag_ticks > 0 && airbag_ticks < admin_ticks,
+        "partial album duration ({airbag_ticks}) must be strictly less than full album ({admin_ticks})"
+    );
+    for uri in [
+        format!("/jellyfin/Items/{ok_computer_jf}"),
+        format!("/jellyfin/Users/{ada_id}/Items/{ok_computer_jf}"),
+    ] {
+        let album_item = json(&rig, &uri, &ada_jf_auth).await;
+        assert_eq!(
+            album_item["ChildCount"],
+            json!(1),
+            "{uri} must report trimmed ChildCount == 1: {album_item}"
+        );
+        assert_eq!(
+            album_item["RunTimeTicks"],
+            json!(airbag_ticks),
+            "{uri} must report trimmed RunTimeTicks == Airbag ({airbag_ticks}): {album_item}"
+        );
+    }
+
+    // 2. Blocker #3: `/Items/{hidden}/Similar` returns 0 items (sound AND artist fallback blocked).
+    let sim = json(
+        &rig,
+        &format!("/jellyfin/Items/{paranoid_jf}/Similar"),
+        &ada_jf_auth,
+    )
+    .await;
+    assert_eq!(
+        sim["TotalRecordCount"],
+        json!(0),
+        "Similar on hidden partial track must be empty: {sim}"
+    );
+    assert!(
+        item_names(&sim).is_empty(),
+        "Similar on hidden partial track must leak no tracks: {sim}"
+    );
+
+    // 3. Major #7: FavoriteItems on partial album succeeds with caller view.
+    let fav = send(
+        &rig,
+        "POST",
+        &format!("/jellyfin/Users/{ada_id}/FavoriteItems/{ok_computer_jf}"),
+        Some(&ada_jf_auth),
+        None,
+    )
+    .await;
+    assert_eq!(fav.status, StatusCode::OK, "FavoriteItems on partial album");
+    rig.stop().await;
+}

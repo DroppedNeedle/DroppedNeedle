@@ -122,6 +122,7 @@
 		"components/LocalAlbumTrackList.svelte",
 		"components/LocalIdentityBadge.svelte",
 		"components/NoFilesBadge.svelte",
+		"components/SongPlaceActions.svelte",
 		"components/TagEditor.svelte",
 		"components/audioHealthBadges.ts",
 		"components/edition/EditionPlate.svelte",

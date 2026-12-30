@@ -53,6 +53,7 @@ pub mod scope;
 pub mod search;
 pub(crate) mod sql;
 pub mod tags;
+mod topk;
 mod vectors;
 
 pub use crate::sweep::{PACE, Pace};

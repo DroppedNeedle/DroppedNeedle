@@ -8,7 +8,9 @@ use droppedneedle_auth::Principal;
 use droppedneedle_kernel::db::DbError;
 use droppedneedle_library::holdings::LibraryPlace;
 use droppedneedle_library::sound::path::smoothness_pct;
-use droppedneedle_library::sound::scope::{album_places_on, is_playable_in_library};
+use droppedneedle_library::sound::scope::{
+    album_places_on, is_playable_in_library, track_places_on,
+};
 use droppedneedle_library::sound::{
     CuratedSoundTag, MODEL_LABEL, MapLabelTag, SoundViewScope, album_track_offsets,
 };
@@ -104,7 +106,7 @@ pub(super) async fn hydrate_tracks(
     let (rows, places, may_play_allowed) = deps
         .db
         .read("sound.hydrate_tracks", move |conn| {
-            // One snapshot so track rows, album places, and MAY_PLAY agree.
+            // One snapshot so track rows, their places, and MAY_PLAY agree.
             let rows = mine_rows(
                 conn,
                 &view,
@@ -115,11 +117,14 @@ pub(super) async fn hydrate_tracks(
             if scope == SoundViewScope::Mine || rows.is_empty() {
                 return Ok::<_, DbError>((rows, HashMap::new(), HashSet::new()));
             }
-            let album_ids: Vec<String> = rows.iter().map(|r| r.album_id.clone()).collect();
-            let places = album_places_on(conn, &caller_owned, &album_ids)?;
+            let tracks: Vec<(String, String)> = rows
+                .iter()
+                .map(|r| (r.track_id.clone(), r.album_id.clone()))
+                .collect();
+            let places = track_places_on(conn, &caller_owned, &tracks)?;
             let restricted_check: Vec<String> = if caller_owned.restricted() {
                 rows.iter()
-                    .filter(|r| places.get(&r.album_id).copied() != Some(LibraryPlace::Yours))
+                    .filter(|r| places.get(&r.track_id).copied() != Some(LibraryPlace::Yours))
                     .map(|r| r.track_id.clone())
                     .collect()
             } else {
@@ -151,7 +156,7 @@ pub(super) async fn hydrate_tracks(
         let place = match scope {
             SoundViewScope::Mine => LibraryPlace::Yours,
             SoundViewScope::Server => places
-                .get(&row.album_id)
+                .get(&row.track_id)
                 .copied()
                 .unwrap_or(LibraryPlace::OnServer),
         };
@@ -450,10 +455,16 @@ pub(super) async fn map_album_tracks(
         .sound_search
         .query_index_for(caller, scope, move |index, allow| {
             let album_idx = index.album_index(&resolved_for_cpu)?;
-            if scope == SoundViewScope::Mine && !allow.allows(album_idx) {
+            if scope == SoundViewScope::Mine && !allow.allows_album(album_idx) {
                 return None;
             }
-            Some(album_track_offsets(index, album_idx))
+            let offsets: Vec<(String, f32, f32)> = album_track_offsets(index, album_idx)
+                .into_iter()
+                .filter(|(id, _, _)| {
+                    scope != SoundViewScope::Mine || allow.allows_track_id(index, id)
+                })
+                .collect();
+            Some(offsets)
         })
         .await?
         .ok_or(SoundApiError::SoundOff)?
@@ -518,13 +529,15 @@ pub(super) async fn map_inspect(
             HashMap::new()
         } else {
             deps.sound_search
-                .query_index(move |idx| {
+                .query_index_for(caller, scope, move |idx, allow| {
                     let mut info = HashMap::with_capacity(hydrated_ids.len());
                     for id in hydrated_ids {
                         if let Some(album_idx) = idx.album_index(&id) {
                             let sa = idx.album(album_idx);
                             let top_tags = idx.album_curated_tags(album_idx as usize);
-                            let sample = idx.album_sample_track_id(album_idx).map(str::to_owned);
+                            let sample = idx
+                                .album_sample_track_id(album_idx, allow)
+                                .map(str::to_owned);
                             info.insert(id, (sa.analysed_count, top_tags, sample));
                         }
                     }
@@ -541,10 +554,7 @@ pub(super) async fn map_inspect(
         let check_ids: Vec<String> = ordered_ids
             .iter()
             .filter_map(|id| {
-                let (_, place, _) = hydrated.get(id)?;
-                if *place == LibraryPlace::Yours {
-                    return None;
-                }
+                let _ = hydrated.get(id)?;
                 sound_info.get(id).and_then(|(_, _, sample)| sample.clone())
             })
             .collect();
@@ -574,10 +584,13 @@ pub(super) async fn map_inspect(
         let playable = match scope {
             SoundViewScope::Mine => true,
             SoundViewScope::Server => {
-                is_playable_in_library(caller, place)
-                    || sample_track_id
+                if caller.restricted() {
+                    sample_track_id
                         .as_deref()
                         .is_some_and(|tid| sample_playable.contains(tid))
+                } else {
+                    is_playable_in_library(caller, place)
+                }
             }
         };
         albums.push(SoundMapAlbumDetail {
@@ -649,7 +662,7 @@ pub(super) async fn map_tracks(
             let wanted_albums: Vec<u32> = asked_for_cpu
                 .iter()
                 .filter_map(|id| index.album_index(id))
-                .filter(|&idx| allow.allows(idx))
+                .filter(|&idx| allow.allows_album(idx))
                 .collect();
             if wanted_albums.is_empty() {
                 return Vec::new();
@@ -669,7 +682,9 @@ pub(super) async fn map_tracks(
                 for &pos_u32 in index.album_track_indices(album_idx) {
                     let at = pos_u32 as usize;
                     let track = &tracks[at];
-                    if skips_for_cpu.is_rested(&track.track_id) {
+                    if !allow.allows_track_at(at, album_idx)
+                        || skips_for_cpu.is_rested(&track.track_id)
+                    {
                         continue;
                     }
                     let track_artist_mbid = index.track_artist_mbid(track).or(album_artist_mbid);
@@ -830,7 +845,7 @@ pub(super) async fn similar_albums_by_ear(
                 .map(|hit| {
                     let sample = index
                         .album_index(&hit.album_id)
-                        .and_then(|a_idx| index.album_sample_track_id(a_idx))
+                        .and_then(|a_idx| index.album_sample_track_id(a_idx, allow))
                         .map(str::to_owned);
                     (hit, sample)
                 })

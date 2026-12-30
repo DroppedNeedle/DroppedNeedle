@@ -180,7 +180,7 @@ impl crate::removal::Mutations {
         track_ids: &[String],
         actor: &str,
     ) -> Result<Removed, MutationError> {
-        self.recycle_extras(album_id, track_ids, actor)
+        self.recycle_extras(album_id, track_ids, actor, true)
     }
 }
 

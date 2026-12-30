@@ -618,7 +618,7 @@ pub fn project_with_map(
     let mut artist_remap: HashMap<u32, u32> = HashMap::new();
 
     for &pt in map.points.iter() {
-        if !allow.allows(pt.album_idx) {
+        if !allow.allows_album(pt.album_idx) {
             continue;
         }
         let album = index.album(pt.album_idx);

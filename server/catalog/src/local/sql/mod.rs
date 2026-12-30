@@ -1063,14 +1063,16 @@ droppedneedle_kernel::sql! {
     /// The streamable tracks among drawn search keys (a JSON list), in
     /// the order drawn, keeping only albums the view shows.
     family PLAYER_DRAWN_TRACKS = player_drawn_tracks;
-    /// One page of player track ids in a catalog order, over the whole
-    /// library.
+    /// One page of player track ids in a catalog order, over the whole library.
     family PLAYER_TRACK_PAGE = player_track_page;
-    /// One page of one album's player track ids, with or without an exact
-    /// title.
+    /// Same as [`PLAYER_TRACK_PAGE`] for a per-song view.
+    family PLAYER_TRACK_PAGE_SONGS = player_track_page_songs;
+    /// One page of one album's player track ids, with or without an exact title.
     family PLAYER_ALBUM_TRACK_PAGE = player_album_track_page;
     /// One page of the player track ids with an exact title.
     family PLAYER_TITLE_TRACK_PAGE = player_title_track_page;
+    /// Same as [`PLAYER_TITLE_TRACK_PAGE`] for a per-song view.
+    family PLAYER_TITLE_TRACK_PAGE_SONGS = player_title_track_page_songs;
     /// How many tracks pass the player filters, over the whole library.
     family PLAYER_TRACK_COUNT = player_track_count;
     /// How many tracks of one album or one exact title pass the filters.
@@ -1092,20 +1094,21 @@ droppedneedle_kernel::sql! {
     family PLAYER_TRACK_VALUES = player_track_values;
     /// A play-history page of the played tracks, over the whole library.
     family PLAYER_TRACKS_PLAYED = player_tracks_played;
-    /// A play-history page of the played tracks of one album or one exact
-    /// title.
+    /// A play-history page of the played tracks of one album or exact title.
     family PLAYER_KEYED_TRACKS_PLAYED = player_keyed_tracks_played;
+    /// Same as [`PLAYER_KEYED_TRACKS_PLAYED`] for a per-song view.
+    family PLAYER_KEYED_TRACKS_PLAYED_SONGS = player_keyed_tracks_played_songs;
     /// A play-history page of the unplayed tracks, over the whole library.
     family PLAYER_TRACKS_UNPLAYED = player_tracks_unplayed;
-    /// A play-history page of the unplayed tracks of one album or one exact
-    /// title.
+    /// A play-history page of the unplayed tracks of one album or exact title.
     family PLAYER_KEYED_TRACKS_UNPLAYED = player_keyed_tracks_unplayed;
+    /// Same as [`PLAYER_KEYED_TRACKS_UNPLAYED`] for a per-song view.
+    family PLAYER_KEYED_TRACKS_UNPLAYED_SONGS = player_keyed_tracks_unplayed_songs;
     /// How many played tracks pass the filters.
     family PLAYER_TRACKS_PLAYED_COUNT = player_tracks_played_count;
     /// How many unplayed tracks pass the filters, over the whole library.
     family PLAYER_TRACKS_UNPLAYED_COUNT = player_tracks_unplayed_count;
-    /// How many unplayed tracks of one album or one exact title pass the
-    /// filters.
+    /// How many unplayed tracks of one album or exact title pass the filters.
     family PLAYER_KEYED_TRACKS_UNPLAYED_COUNT = player_keyed_tracks_unplayed_count;
 
     /// The listener's marks as `m`, read through their primary key: with
@@ -1237,11 +1240,9 @@ droppedneedle_kernel::sql! {
     family PLAYER_EXISTING = player_existing;
     /// The match and tag ids of some albums.
     family PLAYER_ALBUM_IDS = player_album_ids;
-    /// The track and disc totals the tags of some albums' tracks carry,
-    /// per disc.
+    /// The track and disc totals the tags of some albums' tracks carry, per disc.
     family PLAYER_ALBUM_DISC_TOTALS = player_album_disc_totals;
-    /// Some albums' held tracks and the release that may tell their
-    /// edition's count.
+    /// Some albums' held tracks and the release that may tell their edition's count.
     family ALBUM_EDITION_TRACKS = album_edition_tracks;
     /// The first indexed track title of some albums, for distinguishing copies.
     family ALBUM_SAMPLE_TRACKS = album_sample_tracks;
@@ -1251,8 +1252,7 @@ droppedneedle_kernel::sql! {
         sample_track_title: Option<String>,
         sample_relative_path: Option<String>,
     }
-    /// The newest locally stored MusicBrainz release document for each asked
-    /// release MBID.
+    /// The newest locally stored MusicBrainz release document per release MBID.
     family STORED_RELEASE_DOCUMENTS = stored_release_documents;
     /// One stored release document row.
     pub row StoredReleaseDocumentRow for family [stored_release_documents] {
@@ -1267,8 +1267,7 @@ droppedneedle_kernel::sql! {
     family PLAYER_ALBUM_ARTIST_PAGE = player_album_artist_page;
     /// Every year an owned album has, ascending.
     family PLAYER_ALBUM_YEARS = super::view::sql::player_album_years;
-    /// The summed length and count of the streamable tracks crediting some
-    /// artists.
+    /// The summed length and count of the streamable tracks crediting some artists.
     family PLAYER_ARTIST_DURATIONS = player_artist_durations;
     /// Live album-artist credits for some albums, in position order.
     family ALBUM_ARTIST_CREDITS = album_artist_credits;

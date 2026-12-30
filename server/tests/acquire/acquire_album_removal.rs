@@ -712,3 +712,84 @@ async fn album_cleanup_chunks_over_500_tasks_and_releases_held_claims_on_error()
         "held entry claimed before error must be released back to 'held', not stuck in 'placing'"
     );
 }
+
+/// Blocker #5: When an album is removed and re-armed for replacement
+/// (`stop_wanted = false`), a restricted own-mode user who holds a partial
+/// album (`library_user_albums.state = 'added'`) AND has a pending whole-album
+/// ask (`library_user_partial_albums.whole_asked = 1`) must carry an
+/// UNAPPROVED wait (`approved = 0`), never auto-approving the whole album.
+#[tokio::test]
+async fn replacement_rearm_keeps_restricted_partial_whole_ask_unapproved() {
+    let db = AcquireDb::scratch().expect("scratch db");
+    let (platform, queue) = start(&db).await;
+    let conn = droppedneedle_kernel::db::open_connection(db.path()).expect("db opens");
+    let removed_at = removal_time();
+    let before_ms = millis(removed_at - 60.0);
+
+    conn.execute_batch(&format!(
+        "BEGIN; \
+         INSERT INTO auth_users (id, display_name, role, created_at, library_mode, adds_need_approval) VALUES \
+           ('u_whole_ask', 'WholeAsk', 'user', 0, 'own', 1), \
+           ('u_part_only', 'PartOnly', 'user', 0, 'own', 1), \
+           ('u_owner', 'Owner', 'user', 0, 'own', 0); \
+         INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+           album_artist_id, grouping_source, created_at, updated_at) VALUES \
+           ('al-old', 'music', 'al-old', 'Old', 'old', '00000000-0000-4000-8000-000000000002', \
+            'automatic', 0, 0); \
+         INSERT INTO wanted_watches (release_group_mbid_lower, release_group_mbid, user_id, \
+           artist_name, album_title, kind, state, created_at, next_check_at, check_count) VALUES \
+           ('rg-rep', 'rg-rep', 'u_owner', 'Artist', 'Old', 'missing', 'fulfilled', {before_ms}, \
+            {before_ms}, 1); \
+         INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) VALUES \
+           ('u_whole_ask', 'al-old', 'added', {before_ms}), \
+           ('u_part_only', 'al-old', 'added', {before_ms}); \
+         INSERT INTO library_user_partial_albums (user_id, local_album_id, whole_asked) VALUES \
+           ('u_whole_ask', 'al-old', 1), \
+           ('u_part_only', 'al-old', 0); \
+         COMMIT;"
+    ))
+    .expect("seed replacement state");
+
+    let job = AlbumRemovedJob {
+        release_group_mbid: "rg-rep".to_owned(),
+        local_album_id: Some("al-old".to_owned()),
+        stop_wanted: false,
+        removed_at,
+    };
+    run_job(&platform.db, &queue, "removal-rep", &job).await;
+
+    let whole_ask_approved: bool = conn
+        .query_row(
+            "SELECT approved FROM acquire_album_waits \
+             WHERE request_key = 'rg-rep' AND user_id = 'u_whole_ask'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("u_whole_ask wait row");
+    assert!(
+        !whole_ask_approved,
+        "partial holder with whole_asked = 1 must NOT be auto-approved on replacement"
+    );
+
+    let part_only_approved: bool = conn
+        .query_row(
+            "SELECT approved FROM acquire_album_waits \
+             WHERE request_key = 'rg-rep' AND user_id = 'u_part_only'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("u_part_only wait row");
+    assert!(
+        part_only_approved,
+        "partial holder without whole_asked carries their existing approved part"
+    );
+    let carried_from: Option<String> = conn
+        .query_row(
+            "SELECT carried_from FROM acquire_wait_origins \
+             WHERE request_key = 'rg-rep' AND user_id = 'u_part_only'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("u_part_only origin");
+    assert_eq!(carried_from.as_deref(), Some("al-old"));
+}

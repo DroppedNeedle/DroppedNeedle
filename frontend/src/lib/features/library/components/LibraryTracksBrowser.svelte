@@ -36,6 +36,7 @@
 	import { mayPlay } from '$lib/features/library/state/place';
 	import LibraryViewSwitch, { readView } from './LibraryViewSwitch.svelte';
 	import NobodyEmpty from './NobodyEmpty.svelte';
+	import SongPlaceActions from './SongPlaceActions.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import ListPageHeader from '$lib/ui/ListPageHeader.svelte';
 	import LibraryFormatBadge from '$lib/features/library/components/LibraryFormatBadge.svelte';
@@ -608,8 +609,11 @@
 	}
 
 	const integrations = useIntegrationStatus();
+	let songPlace = $state<SongPlaceActions>();
 
 	function getTrackMenuItems(track: TrackView): MenuItem[] {
+		const place = songPlace?.items(track) ?? [];
+		if (!mayPlay(track.place)) return place;
 		return [
 			...queueMenuItems(() => fromLibrary([track]), {
 				library: true,
@@ -627,7 +631,8 @@
 				album_title: track.album_title,
 				art_missing: track.art_missing,
 				duration_seconds: track.duration_seconds ?? null
-			})
+			}),
+			...place
 		];
 	}
 
@@ -711,6 +716,7 @@
 	{@const serverPlays = serverPlaysAt(index, track)}
 	{@const compactItems = hasCompactDetails ? compactEntries(track, plays, serverPlays) : []}
 	{@const playable = mayPlay(track.place)}
+	{@const menuItems = getTrackMenuItems(track)}
 	<div
 		role="presentation"
 		class="group grid items-center gap-3 px-3 transition-colors hover:[--dn-quiet-ink:currentColor] focus-within:[--dn-quiet-ink:currentColor] {hasCompactDetails
@@ -828,7 +834,7 @@
 				? '[@media(hover:hover)]:lg:opacity-0 group-focus-within:opacity-100 group-hover:opacity-100'
 				: ''}"
 		>
-			{#if !wide.current}
+			{#if !wide.current && playable}
 				<FavoriteHeart
 					quiet
 					favorite={track.favorite ?? false}
@@ -836,10 +842,10 @@
 					onchange={(favorited) => heart.mutate({ kind: 'track', itemId: track.id, favorited })}
 				/>
 			{/if}
-			{#if playable}
+			{#if menuItems.length > 0}
 				<div class="lt-coarse-menu">
 					<ContextMenu
-						items={getTrackMenuItems(track)}
+						items={menuItems}
 						position="end"
 						size="xs"
 						label="More actions for {track.title}"
@@ -1085,6 +1091,8 @@
 		</div>
 	</QueryBoundary>
 </div>
+
+<SongPlaceActions bind:this={songPlace} />
 
 <RuleFilterSheet
 	bind:open={rulesOpen}

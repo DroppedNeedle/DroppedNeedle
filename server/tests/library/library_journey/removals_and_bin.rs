@@ -75,6 +75,335 @@ async fn removal_recycles_files_and_rescan_targets_the_album() {
     );
 }
 
+/// What someone else added stays on the server, song by song, until an
+/// admin says it goes for everyone. A whole library that merely shows it
+/// is nobody's word for it.
+#[tokio::test]
+async fn what_others_have_is_not_removed_from_the_server() {
+    use droppedneedle_library::removal::{Doomed, MutationError, Mutations, OTHERS_HAVE_IT};
+
+    let (_scratch, library, music) = bare_library("lib-others-have").await;
+    let songs = ["01", "02"].map(|name| {
+        plant(&music, &format!("Band/LP/{name}.flac"), "flac_full_01.flac");
+        format!("Band/LP/{name}.flac")
+    });
+    add_music_root(&library, &music).await;
+    let [first, second] = songs.map(|path| {
+        library
+            .scan_store
+            .track_at("music", &path)
+            .unwrap()
+            .expect("track indexed")
+    });
+    let db = library.scan_store.db();
+    db.run_sql(&format!(
+        "INSERT INTO auth_users (id, display_name, role, created_at) \
+           VALUES ('admin', 'A', 'admin', 0), ('bob', 'B', 'user', 0); \
+         INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+           SELECT 'bob', local_album_id, 'added', 1 FROM local_tracks WHERE id = '{first}'; \
+         INSERT INTO library_user_track_marks (user_id, local_track_id, state, changed_at) \
+           VALUES ('bob', '{second}', 'removed', 1);"
+    ))
+    .expect("seeds");
+    let album: String = db
+        .read_blocking("test.album", |conn| {
+            conn.query_row(
+                "SELECT local_album_id FROM local_tracks WHERE id = ?1",
+                [&first],
+                |row| row.get(0),
+            )
+            .map_err(droppedneedle_kernel::db::DbError::from)
+        })
+        .expect("album id");
+    let mutations = Mutations::new(&library);
+    let refused = |what: Doomed<'_>, actor: &str, for_everyone: bool| match mutations.check_others(
+        what,
+        actor,
+        for_everyone,
+    ) {
+        Ok(()) => false,
+        Err(MutationError::Conflict(reason)) if reason == OTHERS_HAVE_IT => true,
+        Err(other) => panic!("another refusal: {other:?}"),
+    };
+    let song = std::slice::from_ref;
+    assert!(refused(Doomed::Tracks(song(&first)), "admin", false));
+    assert!(refused(Doomed::Album(&album), "admin", false));
+    assert!(!refused(Doomed::Tracks(song(&second)), "admin", false));
+    assert!(!refused(Doomed::Album(&album), "bob", false));
+    assert!(!refused(Doomed::Album(&album), "admin", true));
+}
+
+/// Atomic `OTHERS_HAVE_IT` refusal fires inside BOTH non-recycle delete and
+/// recycle-bin `publish::remove::commit`, as well as `remove_extras`, whenever
+/// another user holds a track via whole-mode `absent` marks, an own-mode
+/// partial album, or an open `asked` album/track, and succeeds with
+/// `for_everyone: true`.
+#[tokio::test]
+async fn atomic_others_have_refuses_non_recycle_recycle_and_extras_across_holding_shapes() {
+    use droppedneedle_kernel::db::DurableLane;
+    use droppedneedle_kernel::runtime_config::sections::LibraryManagement;
+    use droppedneedle_library::removal::{MutationError, Mutations, OTHERS_HAVE_IT, SeenAlbum};
+
+    let (scratch, library, music) = bare_library("lib-others-atomic").await;
+    let bin_dir = scratch.to_path_buf().join("recycle-bin");
+    std::fs::create_dir_all(&bin_dir).expect("bin dir");
+    let configured_bin = bin_dir.display().to_string();
+    library
+        .settings
+        .store()
+        .update_blocking::<LibraryManagement, String, _>(
+            DurableLane::Foreground,
+            move |mut stored| {
+                stored.recycle_bin_path = configured_bin;
+                Ok(stored)
+            },
+        )
+        .expect("bin saved");
+
+    for name in ["01", "02", "03"] {
+        plant(&music, &format!("Band/LP/{name}.flac"), "flac_full_01.flac");
+    }
+    add_music_root(&library, &music).await;
+    let [t1, t2, t3] = ["01", "02", "03"].map(|name| {
+        library
+            .scan_store
+            .track_at("music", &format!("Band/LP/{name}.flac"))
+            .unwrap()
+            .expect("track indexed")
+    });
+    let db = library.scan_store.db();
+    let (album, album_rev, listing_rev): (String, i64, i64) = db
+        .read_blocking("test.album_revs", |conn| {
+            conn.query_row(
+                "SELECT a.id, a.row_revision, a.listing_revision \
+                 FROM local_albums a JOIN local_tracks t ON t.local_album_id = a.id \
+                 WHERE t.id = ?1",
+                [&t1],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .map_err(droppedneedle_kernel::db::DbError::from)
+        })
+        .expect("album revs");
+    db.run_sql(
+        "INSERT INTO auth_users (id, display_name, role, created_at, library_mode, adds_need_approval) VALUES \
+           ('admin', 'A', 'admin', 0, 'whole', 0), \
+           ('whole_u', 'W', 'user', 0, 'whole', 0), \
+           ('own_part', 'P', 'user', 0, 'own', 0), \
+           ('own_ask', 'K', 'user', 0, 'own', 1);",
+    )
+    .expect("users");
+
+    let mutations = Mutations::new(&library);
+
+    // 1. Non-recycle path (`delete_files = false`): whole-mode user with `added` album + `absent`
+    //    mark on t1 still sees t1, refusing both remove_track_now_for and remove_album_now_for.
+    db.run_sql(&format!(
+        "INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+           VALUES ('whole_u', '{album}', 'added', 10); \
+         INSERT INTO library_user_track_marks (user_id, local_track_id, state, changed_at) \
+           VALUES ('whole_u', '{t1}', 'absent', 10);"
+    ))
+    .expect("seed whole absent");
+    let err = mutations
+        .remove_track_now_for(&t1, seen_track(&library, &t1), false, "admin", false)
+        .expect_err("non-recycle remove_track must refuse for whole-mode absent mark");
+    assert!(
+        matches!(err, MutationError::Conflict(r) if r == OTHERS_HAVE_IT),
+        "{err:?}"
+    );
+    let err = mutations
+        .remove_album_now_for(
+            &album,
+            SeenAlbum {
+                revision: album_rev,
+                listing_revision: listing_rev,
+            },
+            false,
+            true,
+            "admin",
+            false,
+        )
+        .expect_err("non-recycle remove_album must refuse");
+    assert!(
+        matches!(err, MutationError::Conflict(r) if r == OTHERS_HAVE_IT),
+        "{err:?}"
+    );
+    db.run_sql("DELETE FROM library_user_track_marks; DELETE FROM library_user_albums;")
+        .expect("clear");
+
+    // 2. Recycle-bin `publish::remove::commit` path (`delete_files = true`):
+    //    own-mode partial album (owns t2, t1/t3 absent) refuses t2 until `for_everyone = true`.
+    db.run_sql(&format!(
+        "INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+           VALUES ('own_part', '{album}', 'added', 10); \
+         INSERT INTO library_user_partial_albums (user_id, local_album_id, whole_asked) \
+           VALUES ('own_part', '{album}', 0); \
+         INSERT INTO library_user_track_marks (user_id, local_track_id, state, changed_at) \
+           VALUES ('own_part', '{t1}', 'absent', 10), ('own_part', '{t3}', 'absent', 10);"
+    ))
+    .expect("seed own partial");
+    let err = mutations
+        .remove_track_now_for(&t2, seen_track(&library, &t2), true, "admin", false)
+        .expect_err("recycle remove_track must refuse for own-mode partial holder");
+    assert!(
+        matches!(err, MutationError::Conflict(r) if r == OTHERS_HAVE_IT),
+        "{err:?}"
+    );
+    mutations
+        .remove_track_now_for(&t2, seen_track(&library, &t2), true, "admin", true)
+        .expect("recycle remove_track with for_everyone = true must succeed");
+    assert!(
+        !music.join("Band/LP/02.flac").exists(),
+        "02.flac must be moved to recycle bin"
+    );
+    db.run_sql(
+        "DELETE FROM library_user_track_marks; DELETE FROM library_user_partial_albums; \
+         DELETE FROM library_user_albums;",
+    )
+    .expect("clear");
+
+    // 3. Open `asked` album refuses recycle removal of t3 until `for_everyone = true`.
+    db.run_sql(&format!(
+        "INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+           VALUES ('own_ask', '{album}', 'asked', 10);"
+    ))
+    .expect("seed own ask");
+    let err = mutations
+        .remove_track_now_for(&t3, seen_track(&library, &t3), true, "admin", false)
+        .expect_err("recycle remove_track must refuse for open album ask");
+    assert!(
+        matches!(err, MutationError::Conflict(r) if r == OTHERS_HAVE_IT),
+        "{err:?}"
+    );
+    mutations
+        .remove_track_now_for(&t3, seen_track(&library, &t3), true, "admin", true)
+        .expect("recycle remove_track with for_everyone = true must succeed");
+    assert!(
+        !music.join("Band/LP/03.flac").exists(),
+        "03.flac must be moved to recycle bin when for_everyone = true"
+    );
+
+    // 4. `remove_extras` (via edition/extras endpoint) refuses without `for_everyone` when another
+    //    user holds the extra track in a partial album, and succeeds with `for_everyone: true`.
+    let rig = Rig::start("lib-others-extras").await;
+    let app = &rig.app;
+    let auth = app.login_admin().await;
+    let headers = [("authorization", auth.as_str())];
+    let rig_music = app.config.root_app_dir.join("music");
+    let (ed_album, fit) = identified_album(&rig, &rig_music, "album-extra-guard").await;
+    // Plant a 3rd file on the identified 2-track edition so it is an edition extra.
+    let extra_path = plant(
+        &rig_music,
+        "album-extra-guard/03-bonus.flac",
+        "flac_full_01.flac",
+    );
+    let mut commits = rig.scan_store.db().commits();
+    let (status, body) = app
+        .call(
+            "POST",
+            &format!("/api/v3/library/albums/{ed_album}/rescan"),
+            &headers,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while rig
+        .scan_store
+        .track_at("music", "album-extra-guard/03-bonus.flac")
+        .unwrap()
+        .is_none()
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "03-bonus.flac was not indexed by album rescan"
+        );
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), commits.changed()).await;
+    }
+    rig.identify.set_recall(recall_of(vec![fit]));
+    let (status, plan) = app
+        .call(
+            "GET",
+            &format!("/api/v3/library/albums/{ed_album}/edition/plan"),
+            &headers,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{plan}");
+    let id_rev = plan["identity_revision"].as_i64().expect("id rev");
+    let extra_entry = plan["files"]
+        .as_array()
+        .expect("files")
+        .iter()
+        .find(|f| f["fate"] != json!("keep"))
+        .expect("extra file");
+    let extra_id = extra_entry["local_track_id"]
+        .as_str()
+        .expect("extra track id")
+        .to_owned();
+    let extra_disk_path = std::path::PathBuf::from(
+        rig.scan_store
+            .db()
+            .read_blocking("test.extra_path", |conn| {
+                conn.query_row(
+                    "SELECT file_path FROM local_tracks WHERE id = ?1",
+                    [&extra_id],
+                    |row| row.get::<_, String>(0),
+                )
+                .map_err(droppedneedle_kernel::db::DbError::from)
+            })
+            .expect("extra file_path"),
+    );
+    let _ = extra_path;
+    let bob = app.login_user("bob").await;
+    app.seed(format!(
+        "UPDATE auth_users SET library_mode = 'own' WHERE id = '{}'; \
+         INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+           VALUES ('{}', '{ed_album}', 'added', 10); \
+         INSERT INTO library_user_partial_albums (user_id, local_album_id, whole_asked) \
+           VALUES ('{}', '{ed_album}', 0);",
+        bob.user_id, bob.user_id, bob.user_id
+    ))
+    .await;
+    let extras_uri = format!("/api/v3/library/albums/{ed_album}/edition/extras/remove");
+    let (status, body) = app
+        .call(
+            "POST",
+            &extras_uri,
+            &headers,
+            Some(json!({
+                "track_ids": [&extra_id],
+                "expected_identity_revision": id_rev,
+                "for_everyone": false
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], json!("OTHERS_HAVE_IT"), "{body}");
+    assert!(
+        extra_disk_path.exists(),
+        "extra file must remain on disk after refusal"
+    );
+
+    let (status, body) = app
+        .call(
+            "POST",
+            &extras_uri,
+            &headers,
+            Some(json!({
+                "track_ids": [&extra_id],
+                "expected_identity_revision": id_rev,
+                "for_everyone": true
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        !extra_disk_path.exists(),
+        "extra file recycled when for_everyone = true"
+    );
+}
+
 /// The bin Library Management names is the one removals use. While it
 /// can't be reached a removal is refused, saying so, the file stays and no
 /// `.recycle` stands in; once it can be, the file lands in that folder.

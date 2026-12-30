@@ -388,7 +388,7 @@ async fn by_ear_suggestions(
             // Close `Keep::Mine` seed-visibility leak: never query neighbours of an album
             // hidden from the caller's own library view.
             if scope == droppedneedle_library::sound::SoundViewScope::Mine
-                && !allow.allows(seed_album_idx)
+                && !allow.allows_track(seed_track)
             {
                 return Vec::new();
             }
@@ -828,10 +828,14 @@ pub async fn track(
     let Some(record) = deps.catalog.get_track(id).await? else {
         return Err(LibraryFailure::NotFound);
     };
-    track_views(deps, view, vec![record])
+    let track = track_views(deps, view, vec![record])
         .await?
         .pop()
-        .ok_or(LibraryFailure::NotFound)
+        .ok_or(LibraryFailure::NotFound)?;
+    if view.is_restricted() && track.place != crate::local::models::LibraryPlace::Yours {
+        return Err(LibraryFailure::NotFound);
+    }
+    Ok(track)
 }
 
 /// Resolve track positions (album id, disc, track) to playable local

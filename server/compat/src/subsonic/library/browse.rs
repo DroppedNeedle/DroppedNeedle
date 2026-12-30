@@ -537,9 +537,11 @@ async fn similar_seed_artist(
             .ok_or_else(not_found),
         IdKind::Track => ctx
             .store
-            .get_track(internal)
+            .get_tracks_in_order(&[internal.to_owned()])
             .await
             .map_err(Ctx::store_err)?
+            .into_iter()
+            .next()
             .and_then(|track| track.album_artist_mbid.or(track.artist_mbid))
             .ok_or_else(not_found),
         IdKind::Playlist | IdKind::SmartPlaylist | IdKind::Jam | IdKind::Genre => Err(
@@ -559,10 +561,10 @@ async fn sonic_song(ctx: &Ctx<'_>, key: &str) -> Result<String, SubsonicError> {
     let internal = current_id(ctx, IdKind::Track, internal).await?;
     if ctx
         .store
-        .get_track(&internal)
+        .get_tracks_in_order(std::slice::from_ref(&internal))
         .await
         .map_err(Ctx::store_err)?
-        .is_none()
+        .is_empty()
     {
         return Err(SubsonicError::new(NOT_FOUND, "Song not found"));
     }

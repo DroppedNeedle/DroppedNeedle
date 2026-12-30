@@ -189,7 +189,7 @@ pub async fn get_similar_tracks(
         if scope == SoundViewScope::Mine
             && !index
                 .track(&track_id)
-                .is_some_and(|t| allow.allows(t.album_idx))
+                .is_some_and(|t| allow.allows_track(t))
         {
             return Ok(Some((index.analysis_version(), None)));
         }
@@ -266,13 +266,25 @@ pub async fn get_similar_tracks(
 )]
 pub async fn get_track_sound(
     State(sound): State<SoundAnalysis>,
-    _caller: User,
+    User(caller): User,
     Path(track_id): Path<String>,
 ) -> Result<Json<TrackSoundView>, ApiError> {
     switched_on(&sound)?;
-    let stored = blocking(move || sound.track(&track_id))
-        .await?
-        .ok_or_else(ApiError::not_found)?;
+    let stored = blocking(move || {
+        if caller.restricted() {
+            let search = sound.search();
+            let Some(index) = search.index()? else {
+                return Ok(None);
+            };
+            let allow = search.allow_for_principal(&caller, SoundViewScope::Mine, &index)?;
+            if !allow.allows_track_id(&index, &track_id) {
+                return Ok(None);
+            }
+        }
+        sound.track(&track_id)
+    })
+    .await?
+    .ok_or_else(ApiError::not_found)?;
     Ok(Json(TrackSoundView {
         measures: stored.vector,
     }))

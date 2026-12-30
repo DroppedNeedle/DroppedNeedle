@@ -240,7 +240,14 @@ impl CompatSound {
             .collect();
         let found = self
             .run_on_index(user_id, move |index, allow, hides, skips| {
-                let own: HashSet<String> = seeds
+                let allowed_seeds: Vec<Seed> = seeds
+                    .into_iter()
+                    .filter(|seed| allow.allows_track_id(index, &seed.track_id))
+                    .collect();
+                if allowed_seeds.is_empty() {
+                    return Vec::new();
+                }
+                let own: HashSet<String> = allowed_seeds
                     .iter()
                     .filter_map(|seed| {
                         index
@@ -258,7 +265,7 @@ impl CompatSound {
                     skip_penalties: &skips.demoted,
                     sound_only: true,
                 };
-                station_in(index, &seeds, &steering, allow, count)
+                station_in(index, &allowed_seeds, &steering, allow, count)
                     .into_iter()
                     .map(|found| found.track_id)
                     .collect::<Vec<_>>()
@@ -286,9 +293,11 @@ impl CompatSound {
         let seed = track_id.to_owned();
         let found = self
             .run_on_index(user_id, move |index, allow, hides, skips| {
-                let own = index
-                    .track_artist_mbid(index.track(&seed)?)
-                    .map(str::to_owned);
+                let seed_track = index.track(&seed)?;
+                if !allow.allows_track(seed_track) {
+                    return None;
+                }
+                let own = index.track_artist_mbid(seed_track).map(str::to_owned);
                 let skip = |track: &SoundTrack| {
                     skips.is_rested(&track.track_id)
                         || index
@@ -337,9 +346,14 @@ impl CompatSound {
         let (start, end) = (start.to_owned(), end.to_owned());
         let found = self
             .run_on_index(user_id, move |index, allow, hides, skips| {
-                let ends: HashSet<String> = [&start, &end]
+                let start_track = index.track(&start)?;
+                let end_track = index.track(&end)?;
+                if !allow.allows_track(start_track) || !allow.allows_track(end_track) {
+                    return None;
+                }
+                let ends: HashSet<String> = [start_track, end_track]
                     .iter()
-                    .filter_map(|id| index.track_artist_mbid(index.track(id)?).map(str::to_owned))
+                    .filter_map(|track| index.track_artist_mbid(track).map(str::to_owned))
                     .collect();
                 let skip = |track: &SoundTrack| {
                     skips.is_rested(&track.track_id)

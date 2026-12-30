@@ -68,6 +68,7 @@
 	import { notMine } from '$lib/features/library/state/place';
 	import { albumIntegrityChip } from '$lib/features/library/components/audioHealthBadges';
 	import type { components } from '$lib/api/v3/openapi';
+	import { trackCountLabel } from '$lib/utils/trackCount';
 
 	interface Props {
 		album: AlbumBasicInfo;
@@ -98,6 +99,8 @@
 		coverVersion?: number;
 		/** Where the active copy stands in the caller's library, once its status is read. */
 		place?: components['schemas']['LibraryPlace'];
+		/** The open copy's songs, by local track id, when it is short of its edition. */
+		songsHere?: string[];
 		localCopies?: AlbumView[];
 		/** True when the open local copy has zero files, even when `localCopies` is filtered empty. */
 		noLocalFiles?: boolean;
@@ -179,6 +182,7 @@
 		localAlbumId = '',
 		coverVersion = undefined,
 		place,
+		songsHere = [],
 		localCopies = [],
 		noLocalFiles = false,
 		onshare,
@@ -326,6 +330,11 @@
 	const otherPlace = $derived(owned && notMine(shownPlace));
 	// The copy the place actions act on: the open one, else the one the header names.
 	const placeAlbumId = $derived(localAlbumId || album.local_album_id || '');
+	const activeCopy = $derived(
+		localCopies.find((copy) => copy.id === placeAlbumId) ?? localCopies[0]
+	);
+	// How many songs of the open copy are theirs, when that is not all.
+	const mineTrackCount = $derived(activeCopy?.mine_track_count);
 	let placeMenu = $state<{ items: () => MenuItem[] } | null>(null);
 
 	const facts = $derived.by(() => {
@@ -456,7 +465,7 @@
 >
 	{#snippet cover()}
 		<AlbumImage
-			albumId={localAlbumId || localCopies[0]?.id}
+			albumId={placeAlbumId || activeCopy?.id}
 			{coverVersion}
 			mbid={album.musicbrainz_id}
 			customUrl={album.cover_url}
@@ -558,6 +567,7 @@
 				title={album.title}
 				artist={album.artist_name}
 				place={shownPlace}
+				{songsHere}
 			/>
 		{:else if otherPlace}
 			<PlaceMark place={shownPlace} long size="md" />
@@ -569,21 +579,31 @@
 					title={album.title}
 					artist={album.artist_name}
 					place="yours"
+					part={mineTrackCount != null}
+					{songsHere}
 				/>
 			{/if}
 			{#if libraryUnmatchedOnly}
 				<StatusChip tone="error" size="md" icon={TriangleAlert}>Unmatched files only</StatusChip>
+			{:else if mineTrackCount != null && activeCopy}
+				<StatusChip tone="action" size="md" icon={Check}>
+					In your library<span aria-hidden="true">&nbsp;·&nbsp;</span>{trackCountLabel(
+						activeCopy.track_count,
+						null,
+						mineTrackCount
+					)}
+				</StatusChip>
 			{:else if libraryComplete || !editionCounts}
 				<StatusChip tone="action" size="md" icon={Check}>In your library</StatusChip>
 			{:else}
 				<StatusChip tone="warning" size="md" icon={Check}>
-					In your library · {editionCounts.kept}/{editionCounts.total}
+					In your library<span aria-hidden="true">&nbsp;·&nbsp;</span>{editionCounts.kept}/{editionCounts.total}
 				</StatusChip>
 			{/if}
 			<AlbumDownloadButton
-				albumId={localCopies[0]?.id || null}
-				mbid={localCopies[0]?.id ? null : releaseGroupMbid || album.musicbrainz_id || null}
-				totalSizeBytes={localCopies[0]?.total_size_bytes ?? null}
+				albumId={activeCopy?.id || null}
+				mbid={activeCopy?.id ? null : releaseGroupMbid || album.musicbrainz_id || null}
+				totalSizeBytes={activeCopy?.total_size_bytes ?? null}
 				trackCount={libraryTrackCount}
 				{downloadAllowed}
 			/>

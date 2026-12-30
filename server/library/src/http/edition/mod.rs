@@ -61,7 +61,7 @@ use crate::jobs::service::Operations;
 use crate::management::models::ManagementError;
 use crate::management::service::Management;
 use crate::reasons;
-use crate::removal::{ExtrasError, Mutations};
+use crate::removal::{Doomed, ExtrasError, Mutations};
 use crate::wiring::LibraryServices;
 
 /// Largest page of the unconfirmed list.
@@ -554,6 +554,10 @@ pub struct RemoveExtrasBody {
     pub track_ids: Vec<String>,
     /// The `identity_revision` the edition plan showed.
     pub expected_identity_revision: i64,
+    /// Remove it even when someone else has it in their library. An admin's
+    /// word only: ignored for anyone else, who is refused (OTHERS_HAVE_IT).
+    #[serde(default)]
+    pub for_everyone: bool,
 }
 
 /// What removing extras did.
@@ -578,7 +582,7 @@ pub struct RemoveExtrasView {
         (status = 401, description = "Not authenticated"),
         (status = 403, description = "Curator role required"),
         (status = 404, description = "Unknown album or track"),
-        (status = 409, description = "The edition changed since the plan was read (STALE_REVISION), the library is busy or off, or a file is outside the library folders"),
+        (status = 409, description = "Someone else has a picked file in their library (OTHERS_HAVE_IT), the edition changed since the plan was read (STALE_REVISION), the library is busy or off, or a file is outside the library folders"),
         (status = 422, description = "A file could not be recycled; nothing changed"),
         (status = 503, description = "MusicBrainz is not answering"),
     )
@@ -589,12 +593,17 @@ pub async fn remove_extras(
     Path(album_id): Path<String>,
     ValidJson(body): ValidJson<RemoveExtrasBody>,
 ) -> Result<Json<RemoveExtrasView>, ApiError> {
+    let for_everyone = body.for_everyone && caller.is_admin();
+    let (check, songs) = (mutations.clone(), body.track_ids.clone());
+    let actor = caller.user_id().to_owned();
+    blocking(move || check.check_others(Doomed::Tracks(&songs), &actor, for_everyone)).await?;
     let removed = mutations
         .remove_extras(
             &album_id,
             body.track_ids,
             body.expected_identity_revision,
             caller.user_id(),
+            for_everyone,
         )
         .await
         .map_err(|error| match error {

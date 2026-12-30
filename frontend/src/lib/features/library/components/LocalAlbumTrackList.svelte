@@ -1,6 +1,7 @@
 <script lang="ts">
-	import { ChevronDown, ChevronUp, FileText } from 'lucide-svelte';
+	import { ChevronDown, ChevronUp, FileText, Plus } from 'lucide-svelte';
 	import { SvelteSet } from 'svelte/reactivity';
+	import Button from '$lib/ui/Button.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import RatingStars from '$lib/ui/RatingStars.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
@@ -18,6 +19,8 @@
 	} from '$lib/features/player/playback/queueHelpers';
 	import { formatBytes, formatDurationSec } from '$lib/utils/formatting';
 	import type { TrackView } from '$lib/features/library/queries/types';
+	import PlaceMark from '$lib/features/album/components/PlaceMark.svelte';
+	import { addLabel, addWord, mayPlay, notMine, songsToPlay } from '../state/place';
 	import { artistHref, localArtistHref } from '$lib/utils/entityRoutes';
 	import ContextMenu, { type MenuItem } from '$lib/ui/ContextMenu.svelte';
 
@@ -38,6 +41,11 @@
 		framed?: boolean;
 		/** Off while the album waits for approval: the rows show in muted ink and do not play. */
 		playable?: boolean;
+		/**
+		 * Add one song to the caller's library. Set on an album of theirs: a song
+		 * they lack shows in muted ink with where it stands and Add.
+		 */
+		onAddSong?: (trackId: string) => void;
 	}
 
 	let {
@@ -49,10 +57,21 @@
 		onRateTrack,
 		onFavoriteTrack,
 		framed = true,
-		playable = true
+		playable = true,
+		onAddSong
 	}: Props = $props();
 
 	const rated = $derived(Boolean(onRateTrack || onFavoriteTrack));
+
+	// The album's songs from the one pressed on.
+	function play(track: TrackView): void {
+		const songs = songsToPlay(tracks, track);
+		playerStore.playQueue(
+			withPlayedFrom(buildDiscoveryQueueFromLocal(songs), { kind: 'album', id: track.album_id }),
+			songs.indexOf(track),
+			false
+		);
+	}
 
 	// Rows expand to show file details (and on narrow screens, size, stars and heart).
 	const opened = new SvelteSet<string>();
@@ -85,7 +104,9 @@
 		? 'mt-3 divide-line overflow-hidden rounded-box border border-line bg-base-100'
 		: 'divide-paper-border'}"
 >
-	{#each tracks as track, index (track.id)}
+	{#each tracks as track (track.id)}
+		{@const lacks = Boolean(onAddSong) && notMine(track.place)}
+		{@const plays = playable && mayPlay(track.place)}
 		{@const isCurrentTrack =
 			Boolean(playerStore.nowPlaying) &&
 			(playerStore.currentQueueItem?.trackSourceId === track.id ||
@@ -106,21 +127,11 @@
 					width="wide"
 					playing={isCurrentlyPlaying}
 					paused={isCurrentlyPaused}
-					{playable}
-					disabledButton={!playable}
+					playable={plays}
+					disabledButton={!plays}
 					label={`Play ${track.title}`}
 					pauseLabel={`Pause ${track.title}`}
-					onclick={() =>
-						isCurrentTrack
-							? playerStore.togglePlay()
-							: playerStore.playQueue(
-									withPlayedFrom(buildDiscoveryQueueFromLocal(tracks), {
-										kind: 'album',
-										id: track.album_id
-									}),
-									index,
-									false
-								)}
+					onclick={() => (isCurrentTrack ? playerStore.togglePlay() : play(track))}
 				/>
 				{#if popularRecordings}
 					<TrackPopularityBadge
@@ -148,7 +159,7 @@
 						<p
 							class="text-[0.9375rem] leading-snug font-semibold break-words {isCurrentTrack
 								? 'text-primary'
-								: playable
+								: plays && !lacks
 									? ''
 									: 'text-muted'}"
 						>
@@ -159,20 +170,25 @@
 							<StatusChip size="xs" tone={anomaly.tone}>{anomaly.label}</StatusChip>
 						{/if}
 					</div>
-					{#if track.artist_mbid || track.artist_id}
-						<a
-							href={track.artist_mbid
-								? artistHref(track.artist_mbid)
-								: localArtistHref(track.artist_id!)}
-							class="text-xs text-muted hover:underline"
-						>
-							{track.artist_name || 'Unknown artist'}
-						</a>
-					{:else}
-						<span class="block text-xs text-muted">
-							{track.artist_name || 'Unknown artist'}
-						</span>
-					{/if}
+					<div class="flex flex-wrap items-center gap-x-1.5">
+						{#if track.artist_mbid || track.artist_id}
+							<a
+								href={track.artist_mbid
+									? artistHref(track.artist_mbid)
+									: localArtistHref(track.artist_id!)}
+								class="text-xs text-muted hover:underline"
+							>
+								{track.artist_name || 'Unknown artist'}
+							</a>
+						{:else}
+							<span class="block text-xs text-muted">
+								{track.artist_name || 'Unknown artist'}
+							</span>
+						{/if}
+						{#if lacks}
+							<PlaceMark place={track.place} quiet />
+						{/if}
+					</div>
 					{#if notes?.get(track.id)}
 						<p class="text-xs text-info">{notes.get(track.id)}</p>
 					{/if}
@@ -185,6 +201,18 @@
 				<span class="order-6 hidden w-16 shrink-0 text-right text-sm tabular-nums sm:block">
 					{track.file_size_bytes > 0 ? formatBytes(track.file_size_bytes) : '-'}
 				</span>
+				{#if lacks && track.place === 'on_server'}
+					<Button
+						variant="outline"
+						size="xs"
+						icon={Plus}
+						class="la-coarse-add order-7 shrink-0"
+						aria-label={addLabel(track.title)}
+						onclick={() => onAddSong?.(track.id)}
+					>
+						{addWord()}
+					</Button>
+				{/if}
 				{#if getTrackMenuItems}
 					<div class="la-coarse-menu order-7">
 						<ContextMenu
@@ -242,6 +270,10 @@
 		ol :global(.la-coarse-btn) {
 			width: 2.75rem;
 			height: 2.75rem;
+		}
+		ol :global(.la-coarse-add) {
+			min-width: 2.75rem;
+			min-height: 2.75rem;
 		}
 	}
 </style>

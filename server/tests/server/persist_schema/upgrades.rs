@@ -10,7 +10,8 @@ use droppedneedle_kernel::schema::{BRIDGE_FROM, CHAIN, MIGRATIONS, latest_versio
 use rusqlite::Connection;
 
 use super::{
-    SchemaRow, column_names, query_plan_lines, scalar, schema_rows, table_names, table_rows, texts,
+    SchemaRow, column_names, migrated, query_plan_lines, scalar, schema_rows, table_names,
+    table_rows, texts,
 };
 use crate::common::ScratchDir;
 
@@ -320,6 +321,7 @@ fn forward_walk_upgrades() {
                 246 => upgrade_0245_to_0246_scheduled_requests(step),
                 247 => upgrade_0246_to_0247_audio_forensics(step),
                 248 => upgrade_0247_to_0248_mastering_lab_v2(step),
+                249 => per_track_libraries_upgrade_keeps_everyones_songs(step),
                 other => panic!(
                     "migration {other} ({}) has no upgrade verification in forward_walk_upgrades",
                     migration.name
@@ -2626,6 +2628,10 @@ const SHIPPED: &[(&str, &str)] = &[
     (
         "0248_mastering_lab_v2.sql",
         "e5d06e74cbe6dd5a73fc83b21d1abe7e12b86761526d59963646569565379045",
+    ),
+    (
+        "0249_per_track_libraries.sql",
+        "5f3a349a05488183eba47f47209c75d4b46fc61087d2890f1640925ded412774",
     ),
 ];
 
@@ -10163,14 +10169,15 @@ fn holdings_write_perf_upgrade_drops_trigger_and_widens_album_index(step: Upgrad
         .flat_map(|file| file.declared)
         .find_map(|declared| match declared {
             Declared::Statement(one)
-                if one.name() == "droppedneedle_library::holdings::sql::FOLLOW_MOVED_ALBUM" =>
+                if one.name() == "droppedneedle_library::holdings::sql::PEOPLE_ON" =>
             {
                 Some(one.text().to_owned())
             }
             _ => None,
         })
-        .expect("FOLLOW_MOVED_ALBUM must be registered");
-    let plan: Vec<String> = connection
+        .expect("PEOPLE_ON must be registered");
+    let latest = migrated();
+    let plan: Vec<String> = latest
         .prepare(&format!("EXPLAIN QUERY PLAN {follow_sql}"))
         .unwrap()
         .query_map(rusqlite::params!["a", "b"], |row| row.get::<_, String>(3))
@@ -10180,7 +10187,7 @@ fn holdings_write_perf_upgrade_drops_trigger_and_widens_album_index(step: Upgrad
     assert!(
         plan.iter()
             .any(|line| line.contains("COVERING INDEX idx_library_user_albums_album")),
-        "FOLLOW_MOVED_ALBUM must use covering index: {plan:?}"
+        "PEOPLE_ON must use covering index: {plan:?}"
     );
     let kept = texts(
         &connection,
@@ -10197,7 +10204,7 @@ fn holdings_write_perf_upgrade_drops_trigger_and_widens_album_index(step: Upgrad
 /// set-based `LAND_MANY` matching single-row `LAND`).
 fn library_user_stats_upgrade_and_triggers_match_holdings(step: UpgradeStep<'_>) {
     use droppedneedle_auth::{LibraryMode, LibrarySetting, Principal, Role};
-    use droppedneedle_library::holdings::{self, Holder};
+    use droppedneedle_library::holdings::{self, Holder, Placed, Wants};
 
     let connection = step.pre_clone();
     let album = |id: &str| {
@@ -10314,6 +10321,9 @@ fn library_user_stats_upgrade_and_triggers_match_holdings(step: UpgradeStep<'_>)
     assert_eq!(revision_of(&connection, "u1"), Some(1));
     assert_eq!(revision_of(&connection, "u3"), None);
 
+    // The writers need the whole schema (0245 keeps single songs).
+    let connection = migrate(connection, &Chain::new(MIGRATIONS, None)).unwrap();
+
     // Real holdings writers: single-row LAND, set-based LAND_MANY (verified
     // identical to looping single-row LAND across added/asked/old-removed/new-removed),
     // from_playlist, follow_moved_albums, follow_album, and account cascade delete.
@@ -10331,21 +10341,28 @@ fn library_user_stats_upgrade_and_triggers_match_holdings(step: UpgradeStep<'_>)
                  ('u4', 'a4', 'removed', 500);",
         )
         .unwrap();
-    let batch = ["a1", "a2", "a3", "a4", "a5"].map(str::to_owned);
+    let batch = ["a1", "a2", "a3", "a4", "a5"].map(|album| Placed {
+        album: album.to_owned(),
+        tracks: Vec::new(),
+    });
     let u3_holder = [Holder {
         user_id: "u3".to_owned(),
         approval: true,
         asked_at: 300,
+        wants: Wants::Album,
+        pressed_at: None,
     }];
     let u4_holder = [Holder {
         user_id: "u4".to_owned(),
         approval: true,
         asked_at: 300,
+        wants: Wants::Album,
+        pressed_at: None,
     }];
     // Single-row loop on u3 vs set-based LAND_MANY on u4.
     let u3_rev = revision_of(&connection, "u3").unwrap();
-    for album_id in &batch {
-        holdings::land(&connection, std::slice::from_ref(album_id), &u3_holder, 600).unwrap();
+    for placed in &batch {
+        holdings::land(&connection, std::slice::from_ref(placed), &u3_holder, 600).unwrap();
     }
     holdings::land(&connection, &batch, &u4_holder, 600).unwrap();
     assert!(revision_of(&connection, "u3").unwrap() > u3_rev);
@@ -10380,7 +10397,13 @@ fn library_user_stats_upgrade_and_triggers_match_holdings(step: UpgradeStep<'_>)
     .unwrap();
     check_parity(&connection, "from_playlist");
 
-    holdings::follow_moved_albums(&connection, [("a1", "a5")]).unwrap();
+    connection
+        .execute(
+            "UPDATE local_tracks SET local_album_id = 'a5' WHERE local_album_id = 'a1'",
+            [],
+        )
+        .unwrap();
+    holdings::follow_moved_albums(&connection).unwrap();
     check_parity(&connection, "follow_moved_albums");
 
     holdings::follow_album(&connection, "a4", "a5").unwrap();
@@ -12276,6 +12299,148 @@ fn upgrade_0247_to_0248_mastering_lab_v2(step: UpgradeStep<'_>) {
                 "[{phase}] {idx} must not use temp B-tree: {p:?}"
             );
         }
+    };
+    assert_plans(&connection, "without sqlite_stat1");
+    connection.execute_batch("ANALYZE;").unwrap();
+    assert_plans(&connection, "with sqlite_stat1");
+}
+
+/// 0249 leaves everyone the songs they had: no row but for the songs of an
+/// album someone had taken out, and its triggers keep up from there.
+fn per_track_libraries_upgrade_keeps_everyones_songs(step: UpgradeStep<'_>) {
+    let connection = step.pre_clone();
+    let track = |id: &str, album: &str, imported_at: i64| {
+        format!(
+            "INSERT INTO local_tracks (id, local_album_id, root_id, file_path,
+                 relative_path, path_hash, file_size_bytes, file_mtime_ns,
+                 stat_revision, title, title_folded, album_title, album_title_folded,
+                 file_format, availability, ingest_source, imported_at, membership_source)
+             VALUES ('{id}', '{album}', 'r', '{id}', '{id}', '{id}', 1000, 1, '1:1', '{id}',
+                 '{id}', 'A', 'a', 'flac', 'indexed', 'scan', {imported_at}, 'automatic');"
+        )
+    };
+    connection
+        .execute_batch(&format!(
+            "INSERT INTO auth_users (id, display_name, created_at, library_mode)
+               VALUES ('whole', 'W', 1, 'whole'), ('own', 'O', 1, 'own');
+             INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+                 album_artist_id, grouping_source, created_at, updated_at)
+               SELECT value, 'r', value, 'A', 'a', '00000000-0000-4000-8000-000000000002',
+                 'automatic', 1, 1 FROM json_each('[\"a1\",\"a2\"]');
+             {} {} {} {}
+             INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at)
+               VALUES ('whole', 'a1', 'removed', 10), ('own', 'a1', 'added', 5);",
+            track("t1", "a1", 1),
+            track("t2", "a1", 10),
+            track("later", "a1", 11),
+            track("t4", "a2", 1),
+        ))
+        .unwrap();
+    let rows = |connection: &Connection| {
+        let mut rows = ["auth_users", "local_tracks"]
+            .map(|table| table_rows(connection, table, "*"))
+            .concat();
+        rows.extend(texts(
+            connection,
+            "SELECT user_id || ' ' || local_album_id || ' ' || state || ' ' || changed_at \
+             FROM library_user_albums ORDER BY 1",
+            [],
+        ));
+        rows
+    };
+    let before = rows(&connection);
+
+    let connection = step.apply_and_match_schema(connection);
+    assert_eq!(rows(&connection), before);
+    let marks = || {
+        texts(
+            &connection,
+            "SELECT user_id || ' ' || local_track_id || ' ' || state || ' ' || changed_at \
+             || ' ' || by_album FROM library_user_track_marks ORDER BY 1",
+            [],
+        )
+    };
+    assert_eq!(marks(), ["whole t1 removed 10 1", "whole t2 removed 10 1"]);
+    for empty in [
+        "library_user_partial_albums",
+        "library_track_moves",
+        "acquire_wait_origins",
+    ] {
+        assert_eq!(
+            scalar(&connection, &format!("SELECT COUNT(*) FROM {empty}")),
+            0,
+            "{empty}"
+        );
+    }
+
+    let revision =
+        "SELECT COALESCE((SELECT revision FROM library_user_stats WHERE user_id = 'own'), 0)";
+    let was = scalar(&connection, revision);
+    connection
+        .execute_batch(&format!(
+            "INSERT INTO library_user_partial_albums (user_id, local_album_id) VALUES ('own', 'a1');
+             {}
+             UPDATE local_tracks SET local_album_id = 'a2' WHERE id = 't1';",
+            track("new", "a1", 20)
+        ))
+        .unwrap();
+    assert_eq!(
+        marks()[0],
+        "own new absent 0 0",
+        "a song new on a part is not in it"
+    );
+    assert!(scalar(&connection, revision) > was, "the library moved on");
+    assert_eq!(
+        texts(
+            &connection,
+            "SELECT local_track_id || ' ' || from_album_id FROM library_track_moves",
+            []
+        ),
+        ["t1 a1"]
+    );
+
+    // Flipping by_album on an existing mark must advance library_user_stats.revision.
+    let whole_rev =
+        "SELECT COALESCE((SELECT revision FROM library_user_stats WHERE user_id = 'whole'), 0)";
+    let rev_before = scalar(&connection, whole_rev);
+    connection
+        .execute(
+            "UPDATE library_user_track_marks SET by_album = 0 \
+             WHERE user_id = 'whole' AND local_track_id = 't1'",
+            [],
+        )
+        .unwrap();
+    assert!(
+        scalar(&connection, whole_rev) > rev_before,
+        "by_album flip must bump library_user_stats.revision"
+    );
+
+    // Verify covering partial indexes with and without sqlite_stat1.
+    let assert_plans = |conn: &Connection, phase: &str| {
+        let asked_plan = query_plan_lines(
+            conn,
+            "SELECT m.user_id, m.local_track_id, m.changed_at \
+             FROM library_user_track_marks m INDEXED BY idx_library_user_track_marks_asked \
+             WHERE m.user_id = 'own' AND m.state = 'asked' AND m.by_album = 0",
+        );
+        assert!(
+            asked_plan
+                .iter()
+                .any(|l| l.contains("USING COVERING INDEX idx_library_user_track_marks_asked")),
+            "[{phase}] asked single-song lookup must use covering partial index: {asked_plan:?}"
+        );
+        let whole_asked_plan = query_plan_lines(
+            conn,
+            "SELECT p.user_id, p.local_album_id \
+             FROM library_user_partial_albums p INDEXED BY idx_library_user_partial_albums_whole_asked \
+             WHERE p.user_id = 'own' AND p.whole_asked = 1",
+        );
+        assert!(
+            whole_asked_plan.iter().any(|l| {
+                l.contains("USING COVERING INDEX idx_library_user_partial_albums_whole_asked")
+            }),
+            "[{phase}] whole_asked lookup must use covering partial index: {whole_asked_plan:?}"
+        );
     };
     assert_plans(&connection, "without sqlite_stat1");
     connection.execute_batch("ANALYZE;").unwrap();

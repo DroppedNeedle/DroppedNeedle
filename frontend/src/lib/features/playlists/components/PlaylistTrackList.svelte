@@ -63,7 +63,10 @@
 		ExternalLink
 	} from 'lucide-svelte';
 	import PlaceMark from '$lib/features/album/components/PlaceMark.svelte';
-	import { createAddToLibraryMutation } from '$lib/features/library/queries/LibraryPlaces.svelte';
+	import {
+		createAddSongsToLibraryMutation,
+		createAddToLibraryMutation
+	} from '$lib/features/library/queries/LibraryPlaces.svelte';
 	import { addWord } from '$lib/features/library/state/place';
 	import VinylRecord from '$lib/ui/VinylRecord.svelte';
 	import PaperPanel from '$lib/ui/PaperPanel.svelte';
@@ -117,6 +120,7 @@
 	const tracksMutation = createRequestPlaylistTracksMutation();
 	const keepMutation = createKeepSpotifyAlbumMutation();
 	const addAlbum = createAddToLibraryMutation();
+	const addSongs = createAddSongsToLibraryMutation();
 	// Keyed on the entry, so only the rows the server names carry a state.
 	const entries = $derived(
 		new Map((requestState.data?.entries ?? []).map((entry) => [entry.entry_id, entry]))
@@ -586,6 +590,14 @@
 			});
 		}
 		const albumId = track.local_album_id;
+		const songId = track.library_file_id;
+		if (track.place === 'on_server' && songId) {
+			items.push({
+				label: addWord() === 'Ask' ? 'Ask to add song' : 'Add song',
+				icon: Plus,
+				onclick: () => addSongs.mutate([songId])
+			});
+		}
 		if (track.place === 'on_server' && albumId) {
 			items.push({
 				label: addWord() === 'Ask' ? 'Ask to add album' : 'Add album',

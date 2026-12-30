@@ -172,13 +172,25 @@ impl SqliteScanStore {
         }
         let marked = self.write_chunked(stop, "scan_mark_missing", relative_paths, |chunk, tx| {
             let mut marked = 0usize;
+            let mut touched_albums = std::collections::BTreeSet::new();
             {
                 let mut stmt =
                     tx.prepare_cached(crate::scan::sql::MARK_WALKED_PAST_MISSING.text())?;
                 for path in chunk {
-                    marked +=
-                        stmt.execute(params![root_id, path, crate::clock::ms(now), run_id])?;
+                    let albums: Vec<Option<String>> = stmt
+                        .query_map(
+                            params![root_id, path, crate::clock::ms(now), run_id],
+                            |row| row.get(0),
+                        )?
+                        .collect::<rusqlite::Result<_>>()?;
+                    marked += albums.len();
+                    for album_id in albums.into_iter().flatten() {
+                        touched_albums.insert(album_id);
+                    }
                 }
+            }
+            for album_id in touched_albums {
+                crate::holdings::drop_emptied(tx, &album_id)?;
             }
             tx.execute(
                 crate::scan::sql::MARK_MISSING.text(),
@@ -236,6 +248,7 @@ impl SqliteScanStore {
         let retired = self.write_chunked(stop, "scan_retire_yielded", moves, |chunk, tx| {
             let mut pairs: Vec<(String, String)> = Vec::new();
             let mut gone = 0usize;
+            let mut touched_albums = std::collections::BTreeSet::new();
             {
                 let mut find = tx.prepare_cached(crate::scan::sql::TRACK_AT.text())?;
                 let mut mark =
@@ -246,12 +259,16 @@ impl SqliteScanStore {
                         .optional()?
                     else {
                         if absent.contains(path.as_str()) {
-                            gone += mark.execute(params![
-                                root_id,
-                                path,
-                                crate::clock::ms(now),
-                                run_id
-                            ])?;
+                            let albums: Vec<Option<String>> = mark
+                                .query_map(
+                                    params![root_id, path, crate::clock::ms(now), run_id],
+                                    |row| row.get(0),
+                                )?
+                                .collect::<rusqlite::Result<_>>()?;
+                            gone += albums.len();
+                            for album_id in albums.into_iter().flatten() {
+                                touched_albums.insert(album_id);
+                            }
                         }
                         continue;
                     };
@@ -261,7 +278,16 @@ impl SqliteScanStore {
                     else {
                         continue;
                     };
-                    if mark.execute(params![root_id, path, crate::clock::ms(now), run_id])? > 0 {
+                    let albums: Vec<Option<String>> = mark
+                        .query_map(
+                            params![root_id, path, crate::clock::ms(now), run_id],
+                            |row| row.get(0),
+                        )?
+                        .collect::<rusqlite::Result<_>>()?;
+                    if !albums.is_empty() {
+                        for album_id in albums.into_iter().flatten() {
+                            touched_albums.insert(album_id);
+                        }
                         pairs.push((old, home));
                     }
                 }
@@ -282,6 +308,9 @@ impl SqliteScanStore {
                 now,
                 self.track_retargeter.as_ref(),
             )?;
+            for album_id in touched_albums {
+                crate::holdings::drop_emptied(tx, &album_id)?;
+            }
             Ok(marked)
         });
         let mut guard = self.lock();

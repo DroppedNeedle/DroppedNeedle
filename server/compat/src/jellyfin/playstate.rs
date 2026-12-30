@@ -20,16 +20,19 @@ use droppedneedle_media::playback::events::PlayClient;
 async fn item_state(
     state: &JellyfinState,
     user_id: &str,
+    view: &droppedneedle_catalog::local::view::LibraryView,
     kind: &str,
     internal: &str,
 ) -> Result<Option<UserItemDataDto>, ReadFailed> {
     let mut b = builder(state);
-    Ok(match state.library.item(user_id, kind, internal).await? {
-        Some(ItemView::Track(track)) => b.audio(&track).user_data,
-        Some(ItemView::Album(album)) => b.album(&album).user_data,
-        Some(ItemView::Artist(artist)) => b.artist(&artist).user_data,
-        None => None,
-    })
+    Ok(
+        match state.library.item(user_id, view, kind, internal).await? {
+            Some(ItemView::Track(track)) => b.audio(&track).user_data,
+            Some(ItemView::Album(album)) => b.album(&album).user_data,
+            Some(ItemView::Artist(artist)) => b.artist(&artist).user_data,
+            None => None,
+        },
+    )
 }
 
 /// Change one item's state for the caller with `write`, then answer the
@@ -41,6 +44,7 @@ async fn item_state(
 async fn change_item<W>(
     state: &JellyfinState,
     user_id: &str,
+    view: &droppedneedle_catalog::local::view::LibraryView,
     item_id: &str,
     missing: Response,
     write: impl FnOnce(String, String) -> W,
@@ -56,7 +60,7 @@ where
     if kind != "artist" && kind != "album" && kind != "track" {
         return error(StatusCode::BAD_REQUEST);
     }
-    match item_state(state, user_id, &kind, &internal).await {
+    match item_state(state, user_id, view, &kind, &internal).await {
         Ok(Some(_)) => {}
         Ok(None) => return missing,
         Err(failed) => return ApiError::from(failed).into_response(),
@@ -66,7 +70,7 @@ where
     }
     // The write is done: a busy read now answers 500, since a busy answer
     // tells the app nothing was written.
-    match item_state(state, user_id, &kind, &internal).await {
+    match item_state(state, user_id, view, &kind, &internal).await {
         Ok(Some(answer)) => json(StatusCode::OK, &answer),
         Ok(None) => missing,
         Err(ReadFailed::Busy(cause) | ReadFailed::Failed(cause)) => {
@@ -78,6 +82,7 @@ where
 pub(super) async fn set_favorite(
     state: &JellyfinState,
     user_id: &str,
+    view: &droppedneedle_catalog::local::view::LibraryView,
     item_id: &str,
     add: bool,
     missing: Response,
@@ -85,6 +90,7 @@ pub(super) async fn set_favorite(
     change_item(
         state,
         user_id,
+        view,
         item_id,
         missing,
         |kind, internal| async move {
@@ -103,6 +109,7 @@ pub(super) async fn set_favorite(
 pub(super) async fn set_played(
     state: &JellyfinState,
     user_id: &str,
+    view: &droppedneedle_catalog::local::view::LibraryView,
     item_id: &str,
     played: bool,
     missing: Response,
@@ -110,6 +117,7 @@ pub(super) async fn set_played(
     change_item(
         state,
         user_id,
+        view,
         item_id,
         missing,
         |kind, internal| async move {
@@ -129,7 +137,15 @@ pub(super) async fn favorite_add_legacy(
     request: Request<Body>,
 ) -> Response {
     let missing = not_found_item(&request);
-    set_favorite(&state, &ctx.principal.id, &item_id, true, missing).await
+    set_favorite(
+        &state,
+        &ctx.principal.id,
+        &ctx.principal.view(),
+        &item_id,
+        true,
+        missing,
+    )
+    .await
 }
 
 pub(super) async fn favorite_add_modern(
@@ -139,7 +155,15 @@ pub(super) async fn favorite_add_modern(
     request: Request<Body>,
 ) -> Response {
     let missing = not_found_item(&request);
-    set_favorite(&state, &ctx.principal.id, &item_id, true, missing).await
+    set_favorite(
+        &state,
+        &ctx.principal.id,
+        &ctx.principal.view(),
+        &item_id,
+        true,
+        missing,
+    )
+    .await
 }
 
 pub(super) async fn favorite_remove_legacy(
@@ -149,7 +173,15 @@ pub(super) async fn favorite_remove_legacy(
     request: Request<Body>,
 ) -> Response {
     let missing = not_found_item(&request);
-    set_favorite(&state, &ctx.principal.id, &item_id, false, missing).await
+    set_favorite(
+        &state,
+        &ctx.principal.id,
+        &ctx.principal.view(),
+        &item_id,
+        false,
+        missing,
+    )
+    .await
 }
 
 pub(super) async fn favorite_remove_modern(
@@ -159,7 +191,15 @@ pub(super) async fn favorite_remove_modern(
     request: Request<Body>,
 ) -> Response {
     let missing = not_found_item(&request);
-    set_favorite(&state, &ctx.principal.id, &item_id, false, missing).await
+    set_favorite(
+        &state,
+        &ctx.principal.id,
+        &ctx.principal.view(),
+        &item_id,
+        false,
+        missing,
+    )
+    .await
 }
 
 pub(super) async fn played_add_legacy(
@@ -169,7 +209,15 @@ pub(super) async fn played_add_legacy(
     request: Request<Body>,
 ) -> Response {
     let missing = not_found_item(&request);
-    set_played(&state, &ctx.principal.id, &item_id, true, missing).await
+    set_played(
+        &state,
+        &ctx.principal.id,
+        &ctx.principal.view(),
+        &item_id,
+        true,
+        missing,
+    )
+    .await
 }
 
 pub(super) async fn played_add_modern(
@@ -179,7 +227,15 @@ pub(super) async fn played_add_modern(
     request: Request<Body>,
 ) -> Response {
     let missing = not_found_item(&request);
-    set_played(&state, &ctx.principal.id, &item_id, true, missing).await
+    set_played(
+        &state,
+        &ctx.principal.id,
+        &ctx.principal.view(),
+        &item_id,
+        true,
+        missing,
+    )
+    .await
 }
 
 pub(super) async fn played_remove_legacy(
@@ -189,7 +245,15 @@ pub(super) async fn played_remove_legacy(
     request: Request<Body>,
 ) -> Response {
     let missing = not_found_item(&request);
-    set_played(&state, &ctx.principal.id, &item_id, false, missing).await
+    set_played(
+        &state,
+        &ctx.principal.id,
+        &ctx.principal.view(),
+        &item_id,
+        false,
+        missing,
+    )
+    .await
 }
 
 pub(super) async fn played_remove_modern(
@@ -199,7 +263,15 @@ pub(super) async fn played_remove_modern(
     request: Request<Body>,
 ) -> Response {
     let missing = not_found_item(&request);
-    set_played(&state, &ctx.principal.id, &item_id, false, missing).await
+    set_played(
+        &state,
+        &ctx.principal.id,
+        &ctx.principal.view(),
+        &item_id,
+        false,
+        missing,
+    )
+    .await
 }
 
 // ===== Playback reporting / scrobbling (all 204, lenient bodies) =====

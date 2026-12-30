@@ -94,7 +94,8 @@ droppedneedle_kernel::sql! {
     }
     /// Look up one indexed track's file path, stat revision, and stored cutoff
     /// for on-demand spectrogram generation. When `?2` is true (restricted user),
-    /// requires the album to be `added` in `library_user_albums` for `?3`.
+    /// requires the album to be `added` in `library_user_albums` for `?3` and the
+    /// track not to be hidden by `library_user_track_marks`.
     pub(super) TRACK_FOR_SPECTROGRAM = "SELECT t.id, t.file_path, t.relative_path, t.stat_revision, \
                                         CASE WHEN m.measure_version >= 3 AND m.outcome = 'measured' \
                                              THEN m.spectral_cutoff_hz END AS spectral_cutoff_hz \
@@ -102,10 +103,14 @@ droppedneedle_kernel::sql! {
                                         LEFT JOIN library_loudness_measurements m \
                                         ON m.local_track_id = t.id AND m.stat_revision = t.stat_revision \
                                         WHERE t.id = ?1 AND t.availability = 'indexed' AND t.stat_revision <> '' \
-                                        AND (?2 = 0 OR EXISTS ( \
+                                        AND (?2 = 0 OR (EXISTS ( \
                                             SELECT 1 FROM library_user_albums h \
                                             WHERE h.user_id = ?3 AND h.local_album_id = t.local_album_id \
-                                              AND h.state = 'added'))";
+                                              AND h.state = 'added') \
+                                          AND NOT EXISTS ( \
+                                            SELECT 1 FROM library_user_track_marks hm \
+                                            WHERE hm.user_id = ?3 AND hm.local_track_id = t.id \
+                                              AND hm.state IN ('absent', 'asked', 'removed'))))";
     pub(super) row TrackForSpectrogram for [TRACK_FOR_SPECTROGRAM] {
         id: String,
         file_path: String,

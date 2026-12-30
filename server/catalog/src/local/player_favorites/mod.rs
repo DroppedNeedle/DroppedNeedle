@@ -271,7 +271,9 @@ impl LocalCatalog {
                 page_binds,
             )
             .await?;
-        let mut by_id = self.albums_in(&LibraryView::everything(), &ids).await?;
+        let mut by_id = self
+            .albums_in(&LibraryView::everything(), view, &ids)
+            .await?;
         let albums = ids.iter().filter_map(|id| by_id.remove(id)).collect();
         let total = if counted {
             let mut count_binds = Vec::with_capacity(filter_binds.len() + 1);

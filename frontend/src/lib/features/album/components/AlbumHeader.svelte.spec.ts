@@ -1,6 +1,6 @@
 import { page } from 'vitest/browser';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fakeApi, type RouteData } from '$lib/test/api';
+import { apiError, fakeApi, type RouteData } from '$lib/test/api';
 import { signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
 import { clearCoverRefresh, coverRefreshToken } from '$lib/media/coverRefresh.svelte';
@@ -484,5 +484,54 @@ describe('AlbumHeader matched local album features', () => {
 			genres: []
 		});
 		expect(page.getByRole('link', { name: 'Post-Punk' }).query()).toBeNull();
+	});
+
+	it('shows visible Option A hero actions on owned partial albums and incomplete server copies', async () => {
+		signInAs('user');
+		const api = fakeApi({
+			'GET /api/v3/discover/found': { items: [] },
+			'GET /api/v3/library/albums/{album_id}/edition': apiError(404, 'NOT_FOUND', 'No edition'),
+			'POST /api/v3/me/library/albums': { albums: [{ id: 'local-part-1', place: 'yours' }] },
+			'POST /api/v3/me/library/tracks': { tracks: [{ id: 'tr-1', place: 'yours' }] }
+		});
+
+		const ownedPartial = await renderWithQuery(AlbumHeader, {
+			...defaultProps(),
+			libraryInLibrary: true,
+			localAlbumId: 'local-part-1',
+			place: 'yours',
+			localCopies: [
+				{
+					id: 'local-part-1',
+					title: baseAlbum.title,
+					artist_name: baseAlbum.artist_name,
+					track_count: 12,
+					mine_track_count: 3,
+					total_size_bytes: 1024,
+					place: 'yours',
+					formats: ['FLAC']
+				} as never
+			]
+		});
+		await expect.element(page.getByText(/3 of 12 tracks/)).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Add whole album' })).toBeVisible();
+		await page.getByRole('button', { name: 'Add whole album' }).click();
+		await vi.waitFor(() =>
+			expect(api.calls('POST /api/v3/me/library/albums').map((c) => c.body)).toEqual([
+				{ album_ids: ['local-part-1'] }
+			])
+		);
+		ownedPartial.unmount();
+
+		const singleTrackHere = await renderWithQuery(AlbumHeader, {
+			...defaultProps(),
+			libraryInLibrary: true,
+			localAlbumId: 'local-part-2',
+			place: 'on_server',
+			songsHere: ['tr-1']
+		});
+		await expect.element(page.getByRole('button', { name: 'Add only this track' })).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Add whole album' })).toBeVisible();
+		singleTrackHere.unmount();
 	});
 });

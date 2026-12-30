@@ -319,12 +319,27 @@ pub fn recording_album(
     if recording_mbid.is_empty() {
         return Ok(None);
     }
-    conn.prepare_cached(identity_sql::RECORDING_ALBUM.text())?
+    conn.prepare_cached(sql::RECORDING_ALBUM.text())?
         .query_row(
             params![recording_mbid.to_ascii_lowercase(), PROVIDER],
             |row| row.get(0),
         )
         .optional()
+}
+
+/// The streamable tracks of `recording_mbid` (any case) on proof, as
+/// [`recording_album`] judges it, on album `album_id`.
+pub fn recording_tracks(
+    conn: &Connection,
+    recording_mbid: &str,
+    album_id: &str,
+) -> rusqlite::Result<Vec<String>> {
+    conn.prepare_cached(sql::RECORDING_TRACKS.text())?
+        .query_map(
+            params![recording_mbid.to_ascii_lowercase(), PROVIDER, album_id],
+            |row| row.get(0),
+        )?
+        .collect()
 }
 
 /// The title and album artist of a live album a local-only album titled

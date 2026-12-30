@@ -451,25 +451,19 @@ async fn intersect_lineage_artists(
             let tracks = idx.tracks();
             let mut visited_pos: HashSet<usize> = HashSet::new();
             let mut scored: Vec<(f32, u8, String, String, usize)> = Vec::new();
-
             let mut inspect_pos = |pos: usize, matched_mbid: &str, link: &LineageArtist| {
                 if !visited_pos.insert(pos) {
                     return;
                 }
                 let track = &tracks[pos];
-                if !allow.allows(track.album_idx)
+                if !allow.allows_track_at(pos, track.album_idx)
                     || excl.contains(&*track.track_id)
                     || skips_clone.is_rested(&track.track_id)
                     || track.same_song(cur_track)
                 {
                     return;
                 }
-                if is_restricted_unplayable(
-                    own_allow.as_ref(),
-                    extra_playable.as_ref(),
-                    track.album_idx,
-                    &track.track_id,
-                ) {
+                if is_restricted_unplayable(own_allow.as_ref(), extra_playable.as_ref(), track) {
                     return;
                 }
                 let album = idx.album(track.album_idx);
@@ -515,7 +509,7 @@ async fn intersect_lineage_artists(
             // Pass 2: tracks on albums led by linked album artists (CSR `artist_albums` -> `album_tracks`).
             for (&artist_idx, &(mbid, link)) in &linked_by_artist {
                 for &album_idx in idx.artist_album_indices(artist_idx) {
-                    if !allow.allows(album_idx) {
+                    if !allow.allows_album(album_idx) {
                         continue;
                     }
                     for &pos_u32 in idx.album_track_indices(album_idx) {

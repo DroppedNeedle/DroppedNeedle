@@ -1,35 +1,37 @@
 <script lang="ts">
-	import Button from '$lib/ui/Button.svelte';
-	import Modal from '$lib/ui/Modal.svelte';
+	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 
 	interface Props {
 		trackTitle: string;
 		removing: boolean;
-		error: string | null;
-		onconfirm: () => void;
+		/** The error asked whether to remove it for everyone, which Remove now does. */
+		forEveryone?: boolean;
+		onconfirm: () => void | Promise<void>;
 		onclose: () => void;
 	}
 
-	let { trackTitle, removing, error, onconfirm, onclose }: Props = $props();
+	let { trackTitle, removing, forEveryone = false, onconfirm, onclose }: Props = $props();
 
 	let open = $state(true);
-
-	function cancel() {
-		open = false;
-		onclose();
-	}
 </script>
 
-<Modal bind:open title="Remove File" dismissible={!removing} {onclose}>
+<ConfirmDialog
+	bind:open
+	title={forEveryone ? 'Remove for everyone?' : 'Remove File'}
+	confirmLabel={forEveryone ? 'Remove for everyone' : 'Remove'}
+	tone="danger"
+	paper
+	pending={removing}
+	{onconfirm}
+	oncancel={onclose}
+>
 	<p class="text-muted">
-		Remove <span class="font-semibold text-base-content">{trackTitle}</span> from your library? Its file
-		goes to the recycle bin. Put it back from the album page.
+		{#if forEveryone}
+			Remove <span class="font-semibold text-base-content">{trackTitle}</span> from the server for
+			everyone? Its file goes to the recycle bin. Put it back from the album page.
+		{:else}
+			Remove <span class="font-semibold text-base-content">{trackTitle}</span> from your library? Its
+			file goes to the recycle bin. Put it back from the album page.
+		{/if}
 	</p>
-	{#if error}
-		<p class="pt-3 text-sm text-error" role="alert">{error}</p>
-	{/if}
-	{#snippet actions()}
-		<Button size="sm" onclick={cancel} disabled={removing} autofocus>Cancel</Button>
-		<Button variant="danger" size="sm" loading={removing} onclick={onconfirm}>Remove</Button>
-	{/snippet}
-</Modal>
+</ConfirmDialog>

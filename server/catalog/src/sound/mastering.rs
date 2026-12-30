@@ -6,8 +6,8 @@ use std::collections::{HashMap, HashSet};
 use droppedneedle_auth::Principal;
 use droppedneedle_kernel::db::{Db, DbError};
 use droppedneedle_library::holdings::LibraryPlace;
-use droppedneedle_library::sound::scope::album_places_on;
-use droppedneedle_library::sound::{AlbumAllow, SoundViewScope};
+use droppedneedle_library::sound::scope::track_places_on;
+use droppedneedle_library::sound::{AlbumAllow, SoundTrack, SoundViewScope};
 use droppedneedle_library::tags::loudness::BlockSummary;
 use droppedneedle_media::stream::local_files::may_play_on;
 use rusqlite::params;
@@ -35,14 +35,13 @@ pub(crate) struct MasteringCandidate<'a> {
 pub(crate) fn is_restricted_unplayable(
     own_allow: Option<&AlbumAllow>,
     extra_playable: Option<&HashSet<String>>,
-    album_idx: u32,
-    track_id: &str,
+    track: &SoundTrack,
 ) -> bool {
     let Some(extra) = extra_playable else {
         return false;
     };
-    let in_own = own_allow.is_some_and(|own| own.allows(album_idx));
-    !in_own && !extra.contains(track_id)
+    let in_own = own_allow.is_some_and(|own| own.allows_track(track));
+    !in_own && !extra.contains(&*track.track_id)
 }
 
 /// Lossless audio containers eligible for verified-lossless preference.
@@ -138,12 +137,15 @@ pub(crate) async fn prefer_best_mastered_copies_where(
                 return Ok::<_, DbError>(rows);
             }
             if require_on_server {
-                let album_ids: Vec<String> =
-                    rows.iter().map(|r| r.local_album_id.clone()).collect();
-                let places = album_places_on(conn, &caller_owned, &album_ids)?;
+                let tracks: Vec<(String, String)> = rows
+                    .iter()
+                    .map(|r| (r.candidate_track_id.clone(), r.local_album_id.clone()))
+                    .collect();
+                let places = track_places_on(conn, &caller_owned, &tracks)?;
                 rows.retain(|r| {
                     r.candidate_track_id == r.requested_track_id
-                        || places.get(&r.local_album_id).copied() == Some(LibraryPlace::OnServer)
+                        || places.get(&r.candidate_track_id).copied()
+                            == Some(LibraryPlace::OnServer)
                 });
             }
             if restricted && !rows.is_empty() {

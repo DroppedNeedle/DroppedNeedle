@@ -160,7 +160,7 @@ pub(super) fn album_spine_tracks(
 
     let mut valid_albums: Vec<usize> = (0..index.album_count())
         .filter(|&a| {
-            (a == start_album || a == end_album || allow.allows(a as u32))
+            (a == start_album || a == end_album || allow.allows_album(a as u32))
                 && index.album(a as u32).analysed_count >= 1
                 && index.album_centroid_norm(a) > 0.0
         })
@@ -331,7 +331,7 @@ pub(super) fn album_spine_tracks(
                     return None;
                 }
                 let track = &tracks[at];
-                if !allow.allows(track.album_idx)
+                if !allow.allows_track_at(at, track.album_idx)
                     || skip(track)
                     || track.same_song(start_track)
                     || track.same_song(end_track)
@@ -398,7 +398,7 @@ pub fn reroll_hop_shortlist(
     for (at, track) in tracks.iter().enumerate() {
         if at == prev_at
             || at == next_at
-            || !allow.allows(track.album_idx)
+            || !allow.allows_track_at(at, track.album_idx)
             || banned_track_ids.contains(&*track.track_id)
             || skip(track)
             || track.same_song(prev_track)
@@ -556,7 +556,7 @@ pub fn reroll_hop(
     for (at, track) in tracks.iter().enumerate() {
         if at == prev_at
             || at == next_at
-            || !allow.allows(track.album_idx)
+            || !allow.allows_track_at(at, track.album_idx)
             || banned_track_ids.contains(&*track.track_id)
             || skip(track)
             || track.same_song(prev_track)

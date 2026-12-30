@@ -40,4 +40,4 @@ pub(crate) use filters::{
     Start, TextSearch, album_filter_values, albums_by_id_on_conn, any_dash, dashes_as_spaces,
     first_total, key_of, like_pattern, name_filter, rating_values, split_page, track_filter_values,
 };
-pub(crate) use tracks_and_meta::tracks_for_ids_on_conn;
+pub(crate) use tracks_and_meta::{PlacedPage, tracks_for_ids_on_conn};

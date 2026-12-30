@@ -3,7 +3,8 @@
 //! [`AlbumAllow`] packs a caller's visible albums into a compact bitset
 //! (`1.25 KB` at 10,000 albums) indexed by `SoundTrack::album_idx`, evaluated
 //! BEFORE any cosine dot product so small `Keep::Mine` libraries are never
-//! starved by `CUT_OFF` or top-N truncation.
+//! starved by `CUT_OFF` or top-N truncation. Someone who took out or lacks
+//! single songs carries those songs beside it ([`AlbumAllow::allows_track`]).
 
 use std::collections::{HashMap, HashSet};
 
@@ -12,6 +13,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use super::models::SoundTrack;
 use super::search::SoundIndex;
 use super::sql;
 use crate::holdings::sql::Keep;
@@ -28,26 +30,36 @@ pub enum SoundViewScope {
     Server,
 }
 
-/// Compact per-caller album filter over [`SoundIndex`]'s interned album table.
+/// Compact per-caller album and track filter over [`SoundIndex`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AlbumAllow {
-    /// Every album in the index is allowed.
+    /// Every track and album in the index is allowed.
     Everything,
-    /// No album in the index is allowed.
+    /// No track or album in the index is allowed.
     Empty,
-    /// Bitset indexed by `SoundTrack::album_idx` (`u32`).
+    /// Whole-album bitset indexed by `SoundTrack::album_idx` (`u32`).
     Mask(Vec<u64>),
+    /// Per-track bitset indexed by `SoundIndex::tracks()` position (`at: usize`),
+    /// derived album bitset (true iff at least one track on that album is allowed),
+    /// and hidden track ids for O(1) lookup by `&SoundTrack`.
+    Tracks {
+        albums: Vec<u64>,
+        tracks: Vec<u64>,
+        hidden: HashSet<String>,
+    },
 }
 
 impl AlbumAllow {
-    /// Whether interned album `album_idx` is permitted by this scope.
+    /// Whether interned album `album_idx` has at least one track permitted by
+    /// this scope. For track-level checks, use [`Self::allows_track_at`] or
+    /// [`Self::allows_track`].
     #[inline]
     #[must_use]
-    pub fn allows(&self, album_idx: u32) -> bool {
+    pub fn allows_album(&self, album_idx: u32) -> bool {
         match self {
             Self::Everything => true,
             Self::Empty => false,
-            Self::Mask(words) => {
+            Self::Mask(words) | Self::Tracks { albums: words, .. } => {
                 let word = (album_idx as usize) >> 6;
                 let bit = album_idx & 63;
                 words.get(word).is_some_and(|w| (w >> bit) & 1 != 0)
@@ -55,7 +67,42 @@ impl AlbumAllow {
         }
     }
 
-    /// Whether no album is permitted.
+    /// Whether the track at slice index `at` in `SoundIndex::tracks()` (on
+    /// `album_idx`) is permitted. O(1) bitset test with zero hashing.
+    #[inline]
+    #[must_use]
+    pub fn allows_track_at(&self, at: usize, album_idx: u32) -> bool {
+        match self {
+            Self::Everything => true,
+            Self::Empty => false,
+            Self::Mask(_) => self.allows_album(album_idx),
+            Self::Tracks { tracks, .. } => {
+                let word = at >> 6;
+                let bit = at & 63;
+                tracks.get(word).is_some_and(|w| (w >> bit) & 1 != 0)
+            }
+        }
+    }
+
+    /// Whether `track` itself is permitted: its album, and not a song of it
+    /// the caller does not see.
+    #[inline]
+    #[must_use]
+    pub fn allows_track(&self, track: &SoundTrack) -> bool {
+        self.allows_album(track.album_idx)
+            && !matches!(self, Self::Tracks { hidden, .. } if hidden.contains(track.track_id.as_ref()))
+    }
+
+    /// Whether the track named `track_id` in `index` is permitted.
+    #[inline]
+    #[must_use]
+    pub fn allows_track_id(&self, index: &SoundIndex, track_id: &str) -> bool {
+        index
+            .track(track_id)
+            .is_some_and(|track| self.allows_track(track))
+    }
+
+    /// Whether no album or track is permitted.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         matches!(self, Self::Empty)
@@ -146,9 +193,55 @@ impl AlbumAllow {
         if scope == SoundViewScope::Server {
             return Ok(Self::Everything);
         }
-        if holdings::keep(conn, person)? == Keep::Everything {
+        let kept = holdings::keep(conn, person)?;
+        if kept == Keep::Everything {
             return Ok(Self::Everything);
         }
+        let albums = Self::albums_of(conn, person, index)?;
+        if kept != Keep::MineSongs || albums.is_empty() {
+            return Ok(albums);
+        }
+        let mut stmt = conn.prepare_cached(sql::HIDDEN_SONGS.text())?;
+        holdings::bind_view(&mut stmt, person)?;
+        let mut rows = stmt.raw_query();
+        let mut hidden = HashSet::new();
+        while let Some(row) = rows.next()? {
+            hidden.insert(row.get::<_, String>(0)?);
+        }
+        if hidden.is_empty() {
+            return Ok(albums);
+        }
+        let all_tracks = index.tracks();
+        let mut track_words = vec![0u64; all_tracks.len().div_ceil(64)];
+        let mut album_words = vec![0u64; index.album_count().div_ceil(64)];
+        let mut allowed_tracks = 0usize;
+        for (at, track) in all_tracks.iter().enumerate() {
+            if albums.allows_album(track.album_idx) && !hidden.contains(track.track_id.as_ref()) {
+                track_words[at >> 6] |= 1u64 << (at & 63);
+                let a = track.album_idx as usize;
+                if let Some(word) = album_words.get_mut(a >> 6) {
+                    *word |= 1u64 << (a & 63);
+                }
+                allowed_tracks += 1;
+            }
+        }
+        if allowed_tracks == 0 {
+            Ok(Self::Empty)
+        } else {
+            Ok(Self::Tracks {
+                albums: album_words,
+                tracks: track_words,
+                hidden,
+            })
+        }
+    }
+
+    /// The albums a narrowed `person`'s library shows.
+    fn albums_of(
+        conn: &Connection,
+        person: &Principal,
+        index: &SoundIndex,
+    ) -> rusqlite::Result<Self> {
         if person.library_mode() == LibraryMode::Whole {
             let mut stmt = conn.prepare_cached(sql::WHOLE_HIDDEN_ALBUMS.text())?;
             holdings::bind_view(&mut stmt, person)?;
@@ -294,6 +387,50 @@ fn stat_metrics_in_albums_on(
     })
 }
 
+fn stat_metrics_in_tracks_on(
+    conn: &Connection,
+    track_ids_json: &str,
+    sound_enabled: bool,
+) -> rusqlite::Result<RawSoundLayoutStats> {
+    let sound_analysed = if sound_enabled {
+        let version = super::serving_version_on(conn)?;
+        conn.prepare_cached(sql::ANALYSED_TRACKS_IN_TRACKS.text())?
+            .query_row(rusqlite::params![version, track_ids_json], |row| row.get(0))?
+    } else {
+        0
+    };
+    let row = conn
+        .prepare_cached(sql::MASTERING_STATS_IN_TRACKS.text())?
+        .query_row([track_ids_json], sql::MasteringStatsRow::read)?;
+    Ok(RawSoundLayoutStats {
+        verified_lossless: row.verified_lossless,
+        dr_sum: row.dr_sum,
+        dr_count: row.dr_count,
+        sound_analysed,
+        audio_health_issues: row.audio_health_issues,
+    })
+}
+
+fn hidden_visible_song_metrics_on(
+    conn: &Connection,
+    person: &Principal,
+    sound_enabled: bool,
+) -> rusqlite::Result<Option<RawSoundLayoutStats>> {
+    let mut stmt = conn.prepare_cached(sql::HIDDEN_SONGS_ON_VISIBLE_ALBUMS.text())?;
+    holdings::bind_view(&mut stmt, person)?;
+    let mut rows = stmt.raw_query();
+    let mut hidden_tracks = Vec::new();
+    while let Some(row) = rows.next()? {
+        hidden_tracks.push(row.get::<_, String>(0)?);
+    }
+    if hidden_tracks.is_empty() {
+        return Ok(None);
+    }
+    let refs: Vec<&str> = hidden_tracks.iter().map(String::as_str).collect();
+    let json = holdings::json_ids(&refs)?;
+    Ok(Some(stat_metrics_in_tracks_on(conn, &json, sound_enabled)?))
+}
+
 /// Compute view-scoped sound and mastering stat-ticket figures for `person`
 /// in one SQLite snapshot, obeying canonical `holdings` visibility rules.
 /// Accepts an optional commit-generation-cached `cached_global` server-wide
@@ -305,7 +442,8 @@ pub fn stat_metrics_for_principal_with_global_on(
     sound_enabled: bool,
     cached_global: Option<RawSoundLayoutStats>,
 ) -> rusqlite::Result<(SoundLayoutStats, Option<RawSoundLayoutStats>)> {
-    if holdings::keep(conn, person)? == Keep::Everything {
+    let kept = holdings::keep(conn, person)?;
+    if kept == Keep::Everything {
         let (all, fresh) = match cached_global {
             Some(cached) => (cached, None),
             None => {
@@ -330,13 +468,19 @@ pub fn stat_metrics_for_principal_with_global_on(
                 (computed, Some(computed))
             }
         };
-        if hidden.is_empty() {
-            return Ok((all.to_public(), fresh));
+        let mut totals = if hidden.is_empty() {
+            all
+        } else {
+            let refs: Vec<&str> = hidden.iter().map(String::as_str).collect();
+            let json = holdings::json_ids(&refs)?;
+            all.subtract(stat_metrics_in_albums_on(conn, &json, sound_enabled)?)
+        };
+        if kept == Keep::MineSongs
+            && let Some(hidden_songs) = hidden_visible_song_metrics_on(conn, person, sound_enabled)?
+        {
+            totals = totals.subtract(hidden_songs);
         }
-        let refs: Vec<&str> = hidden.iter().map(String::as_str).collect();
-        let json = holdings::json_ids(&refs)?;
-        let hidden_stats = stat_metrics_in_albums_on(conn, &json, sound_enabled)?;
-        return Ok((all.subtract(hidden_stats).to_public(), fresh));
+        return Ok((totals.to_public(), fresh));
     }
 
     let mut stmt = conn.prepare_cached(sql::OWN_MEMBER_ALBUMS.text())?;
@@ -351,7 +495,12 @@ pub fn stat_metrics_for_principal_with_global_on(
     }
     let refs: Vec<&str> = members.iter().map(String::as_str).collect();
     let json = holdings::json_ids(&refs)?;
-    let own = stat_metrics_in_albums_on(conn, &json, sound_enabled)?;
+    let mut own = stat_metrics_in_albums_on(conn, &json, sound_enabled)?;
+    if kept == Keep::MineSongs
+        && let Some(hidden_songs) = hidden_visible_song_metrics_on(conn, person, sound_enabled)?
+    {
+        own = own.subtract(hidden_songs);
+    }
     Ok((own.to_public(), None))
 }
 
@@ -405,7 +554,46 @@ pub fn album_places_on(
     Ok(out)
 }
 
-/// Whether `person` may directly play a server track whose owning album stands
+/// Where each track in `tracks` (id and album id, all live on the server)
+/// stands in `person`'s library: where its album does, but for a song they
+/// lack or wait for on an album their library shows.
+pub fn track_places_on(
+    conn: &Connection,
+    person: &Principal,
+    tracks: &[(String, String)],
+) -> rusqlite::Result<HashMap<String, LibraryPlace>> {
+    let album_ids: Vec<String> = tracks.iter().map(|(_, album)| album.clone()).collect();
+    let albums = album_places_on(conn, person, &album_ids)?;
+    let mut places: HashMap<String, LibraryPlace> = tracks
+        .iter()
+        .filter_map(|(track, album)| Some((track.clone(), *albums.get(album)?)))
+        .collect();
+    if holdings::keep(conn, person)? != Keep::MineSongs {
+        return Ok(places);
+    }
+    let track_ids: Vec<&str> = tracks.iter().map(|(track, _)| track.as_str()).collect();
+    let mut stmt = conn.prepare_cached(sql::SOUND_HIDDEN_AMONG.text())?;
+    if let Some(at) = stmt.parameter_index(":track_ids")? {
+        stmt.raw_bind_parameter(at, holdings::json_ids(&track_ids)?)?;
+    }
+    holdings::bind_view(&mut stmt, person)?;
+    let mut rows = stmt.raw_query();
+    while let Some(row) = rows.next()? {
+        let row = sql::SoundHiddenTrackRow::read(row)?;
+        if let Some(place) = places.get_mut(&row.track_id)
+            && *place == LibraryPlace::Yours
+        {
+            *place = if row.asked {
+                LibraryPlace::Waiting
+            } else {
+                LibraryPlace::OnServer
+            };
+        }
+    }
+    Ok(places)
+}
+
+/// Whether `person` may directly play a server track which stands
 /// at `place` (restricted users may play only `Yours` from library lists).
 #[must_use]
 pub fn is_playable_in_library(person: &Principal, place: LibraryPlace) -> bool {

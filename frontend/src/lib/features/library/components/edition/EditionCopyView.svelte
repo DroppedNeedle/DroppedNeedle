@@ -3,10 +3,12 @@
 	import Modal from '$lib/ui/Modal.svelte';
 	import AsyncButton from '$lib/ui/AsyncButton.svelte';
 	import Button from '$lib/ui/Button.svelte';
+	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import SelectField from '$lib/ui/SelectField.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
+	import { FOR_EVERYONE } from '$lib/features/library/state/place';
 	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
 	import type { AlbumView } from '$lib/features/library/queries/types';
 	import EditionList from './EditionList.svelte';
@@ -380,6 +382,17 @@
 		</div>
 	{/snippet}
 </Modal>
+
+<ConfirmDialog
+	bind:open={copyActions.confirmEveryone}
+	title="Remove for everyone?"
+	message={FOR_EVERYONE}
+	confirmLabel="Remove for everyone"
+	tone="danger"
+	paper
+	pending={copyActions.removingExtras}
+	onconfirm={() => copyActions.moveExtras(copyActions.everyonesExtras, true)}
+/>
 
 {#snippet primaryAction()}
 	{#if data.primaryKind === 'keep'}

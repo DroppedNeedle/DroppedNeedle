@@ -876,6 +876,7 @@ const CALLER_KEYED_OPERATIONS: &[(&str, &str)] = &[
     ("DELETE", "/api/v3/discover/stated-artists/{artist_mbid}"),
     ("PUT", "/api/v3/library/albums/{album_id}/looks-wrong"),
     ("GET", "/api/v3/library/albums/{id}/similar-by-ear"),
+    ("GET", "/api/v3/sound/map/album/{id}/tracks"),
     ("GET", "/api/v3/me/year-in-review/{year}"),
     ("GET", "/api/v3/me/layouts/{page}"),
     ("PUT", "/api/v3/me/layouts/{page}"),
@@ -1136,6 +1137,11 @@ const EXACT_EXEMPTIONS: &[(&str, &str, &str)] = &[
         "POST",
         "/api/v3/library/reviews/jobs/{job_id}/control",
         "review jobs are a shared curator queue: any curator may pause, resume or stop one",
+    ),
+    (
+        "GET",
+        "/api/v3/held/files/{file_id}/spectrogram",
+        "curator-only held-file spectrogram inspection",
     ),
     (
         "DELETE",
@@ -3433,7 +3439,7 @@ async fn caller_keyed_state_stays_with_its_caller() {
         Some(0),
         "B must not see A's album under view=mine: {body}"
     );
-    // Asking similar-by-ear for A's album under view=mine returns only B's own library albums.
+    // Asking similar-by-ear or sound map album tracks for A's album under view=mine refuses with 404.
     let (status, body) = call(
         &app,
         &bob,
@@ -3442,13 +3448,33 @@ async fn caller_keyed_state_stays_with_its_caller() {
         None,
     )
     .await;
-    ok(
+    assert_eq!(
         status,
-        &body,
-        "B reads similar-by-ear for A's album under view=mine",
+        StatusCode::NOT_FOUND,
+        "B must get 404 on similar-by-ear for A's album under view=mine: {body}"
     );
-    assert_eq!(body["albums"].as_array().map(Vec::len), Some(1), "{body}");
-    assert_eq!(body["albums"][0]["album_id"], json!("al_sbe_1"), "{body}");
+    let (status, body) = call(
+        &app,
+        &bob,
+        "GET",
+        "/api/v3/sound/map/album/al_sbe_1/tracks?view=mine",
+        None,
+    )
+    .await;
+    ok(status, &body, "B reads sound map tracks for own album");
+    let (status, body) = call(
+        &app,
+        &bob,
+        "GET",
+        "/api/v3/sound/map/album/al_sbe_2/tracks?view=mine",
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "B must get 404 on sound map tracks for A's album under view=mine: {body}"
+    );
     app.stop().await;
 }
 
@@ -3926,9 +3952,8 @@ async fn body_ids_never_reach_another_users_resources() {
         "A's journey must not include B's private track as interior step: {body}"
     );
 
-    // 4. POST /api/v3/sound/dj/picks (non-vacuous caller isolation: with `t_body_a2` unexcluded,
-    //    B receives only `t_body_b1`, A receives only `t_body_a2`, and foreign `anchor_track_id`
-    //    is neither returned nor hydrated into B's trace).
+    // 4. POST /api/v3/sound/dj/picks (non-vacuous caller isolation: foreign seeds or anchors
+    //    under mine/default view refuse with 404; own seeds return only caller's tracks).
     for payload in [
         json!({"mode": "freeze", "current_track_id": "t_body_a1"}),
         json!({"mode": "freeze", "current_track_id": "t_body_a1", "view": "mine"}),
@@ -3943,19 +3968,8 @@ async fn body_ids_never_reach_another_users_resources() {
         .await;
         assert_eq!(
             status,
-            StatusCode::OK,
-            "B calls dj/picks freeze under mine/default view: {body}"
-        );
-        let bob_picked: Vec<&str> = body["picks"]
-            .as_array()
-            .expect("picks")
-            .iter()
-            .filter_map(|p| p["track"]["track_id"].as_str())
-            .collect();
-        assert_eq!(
-            bob_picked,
-            vec!["t_body_b1"],
-            "B must receive own track and never A's unexcluded t_body_a2: {body}"
+            StatusCode::NOT_FOUND,
+            "B calling dj/picks with A's track under mine/default view must 404: {body}"
         );
 
         let (status, body) =
@@ -3979,31 +3993,15 @@ async fn body_ids_never_reach_another_users_resources() {
     }
 
     for payload in [
-        json!({"mode": "freeze", "current_track_id": "t_body_a1", "anchor_track_id": "t_body_a2"}),
-        json!({"mode": "freeze", "current_track_id": "t_body_a1", "anchor_track_id": "t_body_a2", "view": "mine"}),
+        json!({"mode": "freeze", "current_track_id": "t_body_b1", "anchor_track_id": "t_body_a2"}),
+        json!({"mode": "freeze", "current_track_id": "t_body_b1", "anchor_track_id": "t_body_a2", "view": "mine"}),
     ] {
         let (status, body) =
             call(&app, &bob, "POST", "/api/v3/sound/dj/picks", Some(payload)).await;
         assert_eq!(
             status,
-            StatusCode::OK,
-            "B calls dj/picks freeze with A's anchor under mine/default view: {body}"
-        );
-        let picked: Vec<&str> = body["picks"]
-            .as_array()
-            .expect("picks")
-            .iter()
-            .filter_map(|p| p["track"]["track_id"].as_str())
-            .collect();
-        assert_eq!(
-            picked,
-            vec!["t_body_b1"],
-            "B must still receive own track and never A's tracks: {body}"
-        );
-        let trace = body["picks"][0]["trace"].as_str().unwrap_or("");
-        assert!(
-            !trace.contains("t_body_a2"),
-            "dj/picks trace must not hydrate A's private anchor title for B: {body}"
+            StatusCode::NOT_FOUND,
+            "B calling dj/picks with A's anchor under mine/default view must 404: {body}"
         );
     }
     app.stop().await;

@@ -1,4 +1,6 @@
+import { authStore } from '$lib/stores/authStore.svelte';
 import { toastStore } from '$lib/stores/toast';
+import { isOthersHaveIt } from '$lib/api/errors';
 import type { AlbumView } from '$lib/features/library/queries/types';
 import { createSetAlbumGroupingLockMutation } from '$lib/features/library/queries/LibraryCatalogMutations.svelte';
 import {
@@ -68,6 +70,9 @@ class EditionCopyActions {
 	// Without a download source the download is held until one is saved.
 	getMissing = $state(true);
 	replaceVersions = $state(true);
+	// The extras someone else has too, for an admin to remove for everyone.
+	everyonesExtras = $state<string[]>([]);
+	confirmEveryone = $state(false);
 
 	#choose = createChooseAlbumEditionMutation();
 	#confirm = createConfirmAlbumEditionMutation();
@@ -105,6 +110,9 @@ class EditionCopyActions {
 	get lockingGrouping(): boolean {
 		return this.#setGroupingLock.isPending;
 	}
+	get removingExtras(): boolean {
+		return this.#removeExtras.isPending;
+	}
 
 	resetAll(): void {
 		this.chosen = null;
@@ -112,6 +120,8 @@ class EditionCopyActions {
 		this.actionError = null;
 		this.noneRight = { done: null, error: null };
 		this.tracks = null;
+		this.confirmEveryone = false;
+		this.everyonesExtras = [];
 	}
 
 	resetForCopyChange(): void {
@@ -119,6 +129,8 @@ class EditionCopyActions {
 		this.actionError = null;
 		this.noneRight = { done: null, error: null };
 		this.tracks = null;
+		this.confirmEveryone = false;
+		this.everyonesExtras = [];
 	}
 
 	resetForSelect(): void {
@@ -334,16 +346,26 @@ class EditionCopyActions {
 		}
 	};
 
-	moveExtras = async (trackIds: string[]): Promise<void> => {
+	moveExtras = async (trackIds: string[], forEveryone = false): Promise<void> => {
 		this.actionError = null;
 		try {
 			await this.#removeExtras.mutateAsync({
 				localId: this.#deps.copyId(),
 				trackIds,
-				identityRevision: this.#deps.selectedPlan()?.identity_revision ?? 0
+				identityRevision: this.#deps.selectedPlan()?.identity_revision ?? 0,
+				forEveryone
 			});
 		} catch (error) {
-			this.actionError = failureSentence(error, "The files couldn't be moved.");
+			if (isOthersHaveIt(error) && authStore.isAdmin) {
+				this.everyonesExtras = trackIds;
+				this.confirmEveryone = true;
+				return;
+			}
+			const message = failureSentence(error, "The files couldn't be moved.");
+			if (forEveryone) {
+				throw new Error(message, { cause: error });
+			}
+			this.actionError = message;
 		}
 	};
 

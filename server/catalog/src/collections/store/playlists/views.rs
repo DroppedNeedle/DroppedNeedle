@@ -16,6 +16,7 @@ use super::models::{
     CoverImage, EditablePlaylists, EntryNames, Listed, NewEntry, PlaylistRow, StrayPlaylists,
     VisiblePlaylists, Written,
 };
+use crate::local::view::apps::hidden_tracks_on_conn;
 use crate::local::view::playable::refuses_entries;
 use crate::local::view::{LibraryView, places_in_order};
 
@@ -381,8 +382,17 @@ impl VisiblePlaylists<'_> {
                     .map(|track| track.local_album_id.as_deref())
                     .collect();
                 let places = places_in_order(conn, &view, &albums)?;
+                let files: Vec<String> = tracks
+                    .iter()
+                    .filter_map(|track| track.library_file_id.clone())
+                    .collect();
+                let hidden = hidden_tracks_on_conn(conn, &view, &files)?;
                 for (track, place) in tracks.iter_mut().zip(places) {
-                    track.place = Some(place);
+                    let own = track
+                        .library_file_id
+                        .as_ref()
+                        .and_then(|id| hidden.get(id).copied());
+                    track.place = Some(own.unwrap_or(place));
                 }
                 Ok(tracks)
             })

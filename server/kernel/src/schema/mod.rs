@@ -134,6 +134,7 @@ pub static MIGRATIONS: &[Migration<'static>] = &[
     migration!(246, "0246_scheduled_requests.sql"),
     migration!(247, "0247_audio_forensics.sql"),
     migration!(248, "0248_mastering_lab_v2.sql"),
+    migration!(249, "0249_per_track_libraries.sql"),
 ];
 
 /// The stamp of a database made by the migration chain the baseline

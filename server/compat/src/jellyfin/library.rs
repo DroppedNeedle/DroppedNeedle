@@ -335,17 +335,19 @@ impl JellyfinLibrary {
     }
 
     /// The albums with a streamable track among `ids` that `kept` keeps, in
-    /// the order asked.
+    /// the order asked, with song counts trimmed to what `person` sees on albums
+    /// of theirs.
     async fn read_albums(
         &self,
         user_id: &str,
         kept: &LibraryView,
+        person: &LibraryView,
         ids: &[String],
     ) -> Result<Vec<AlbumView>, CompatError> {
         let local_first = self.library.local_art_first();
         let found = self
             .library
-            .albums_in_order(kept, ids)
+            .albums_in_order_for(kept, person, ids)
             .await?
             .into_iter()
             .filter(|album| album.record.track_count > 0)
@@ -466,7 +468,20 @@ impl JellyfinLibrary {
         };
         let order = sort.track_order(|| self.library.track_shuffle(user_id, &query, to_u64(start)));
         let (limit, offset) = (to_u64(limit), to_u64(start));
-        let (tracks, total) = if counted {
+        let (tracks, total) = if filter.album.is_some() {
+            let all = self
+                .library
+                .track_page(view, &query, order, u64::MAX >> 1, 0)
+                .await?;
+            let visible = self.library.without_hidden(view, all).await?;
+            let total = counted.then_some(visible.len());
+            let page = visible
+                .into_iter()
+                .skip(start)
+                .take(to_usize(limit))
+                .collect();
+            (page, total)
+        } else if counted {
             let (tracks, total) = self
                 .library
                 .tracks(view, &query, order, limit, offset)
@@ -570,25 +585,32 @@ impl JellyfinLibrary {
         Ok((self.overlay_albums(user_id, views).await?, total))
     }
 
-    /// The albums among `ids` that `kept` keeps, in the order asked;
-    /// unknown ids drop out. Albums named by id keep
-    /// [`LibraryView::everything`].
+    /// The albums among `ids` that `kept` keeps, in the order asked, with
+    /// counts trimmed to what `person` sees on albums of theirs; unknown ids
+    /// drop out. Albums named by id keep [`LibraryView::everything`].
     pub async fn albums_by_ids(
         &self,
         user_id: &str,
         kept: &LibraryView,
+        person: &LibraryView,
         ids: &[String],
     ) -> Result<Vec<AlbumView>, ReadFailed> {
-        Ok(self.read_albums(user_id, kept, ids).await?)
+        Ok(self.read_albums(user_id, kept, person, ids).await?)
     }
 
     pub async fn album(
         &self,
         user_id: &str,
+        person: &LibraryView,
         rg_mbid: &str,
     ) -> Result<Option<AlbumView>, ReadFailed> {
         Ok(self
-            .albums_by_ids(user_id, &LibraryView::everything(), &[rg_mbid.to_owned()])
+            .albums_by_ids(
+                user_id,
+                &LibraryView::everything(),
+                person,
+                &[rg_mbid.to_owned()],
+            )
             .await?
             .pop())
     }
@@ -665,6 +687,7 @@ impl JellyfinLibrary {
     pub async fn item(
         &self,
         user_id: &str,
+        view: &LibraryView,
         kind: &str,
         internal: &str,
     ) -> Result<Option<ItemView>, ReadFailed> {
@@ -677,7 +700,7 @@ impl JellyfinLibrary {
                 .pop()
                 .map(|item| ItemView::Track(Box::new(item))),
             "album" => self
-                .read_albums(user_id, &everything, &ids)
+                .read_albums(user_id, &everything, view, &ids)
                 .await?
                 .pop()
                 .map(|item| ItemView::Album(Box::new(item))),
