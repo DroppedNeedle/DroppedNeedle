@@ -541,3 +541,43 @@ pub fn seed_on_switch(
     }
     Ok(())
 }
+
+/// Every indexed track explicitly removed by at least one person that nobody
+/// currently holds or asks for, with its newest removal timestamp (unix ms).
+/// Call on `read_long`.
+pub fn taken_out_by_all(conn: &Connection) -> rusqlite::Result<Vec<(String, i64)>> {
+    let mut statement = conn.prepare_cached(sql::TAKEN_OUT_BY_ALL.text())?;
+    let rows = statement.query_map([], |row| {
+        let parsed = sql::UnheldTrack::read(row)?;
+        Ok((parsed.local_track_id, parsed.removed_at))
+    })?;
+    rows.collect()
+}
+
+/// The subset of `track_ids` that are still indexed, explicitly removed by at
+/// least one person, and held or asked for by nobody, with each track's newest
+/// removal timestamp (unix ms).
+pub fn unheld_among(
+    conn: &Connection,
+    track_ids: &[String],
+) -> rusqlite::Result<Vec<(String, i64)>> {
+    if track_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut statement = conn.prepare_cached(sql::UNHELD_AMONG.text())?;
+    let rows = statement.query_map(params![json_ids(track_ids)?], |row| {
+        let parsed = sql::UnheldTrack::read(row)?;
+        Ok((parsed.local_track_id, parsed.removed_at))
+    })?;
+    rows.collect()
+}
+
+/// Whether any account (including untouched `whole`-mode accounts) currently
+/// holds or asks for any track in `track_ids`.
+pub fn anyone_holds_tracks(conn: &Connection, track_ids: &[String]) -> rusqlite::Result<bool> {
+    if track_ids.is_empty() {
+        return Ok(false);
+    }
+    conn.prepare_cached(sql::ANYONE_HOLDS_AMONG.text())?
+        .query_row(params![json_ids(track_ids)?], |row| row.get(0))
+}

@@ -49236,6 +49236,56 @@
         ]
       }
     },
+    "/api/v3/settings/retention/unheld-preview": {
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Read-only dry-run preview of songs nobody holds anymore, for the Retention\nsettings card and its confirmation dialog before enabling or shortening the\ngrace period.",
+        "operationId": "preview_unheld_songs",
+        "parameters": [
+          {
+            "name": "days",
+            "in": "query",
+            "description": "Grace period in days (1..=3650); defaults to saved `unheld_songs_retention_days`.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Dry-run counts of unheld and due songs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnheldSongsPreviewResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Grace period days out of range (1..=3650)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/settings/security": {
       "get": {
         "tags": [
@@ -53874,6 +53924,17 @@
             "format": "int64",
             "description": "Store-prune cadence hours.",
             "default": 6
+          },
+          "unheld_songs_auto_recycle_enabled": {
+            "type": "boolean",
+            "description": "Opt-in switch: move songs nobody holds anymore into the recycle bin after\n`unheld_songs_retention_days` days. Off by default.",
+            "default": false
+          },
+          "unheld_songs_retention_days": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Grace period in days before unheld songs move to the recycle bin (1..=3650).",
+            "default": 30
           }
         }
       },
@@ -106988,6 +107049,75 @@
           "direct",
           "preview"
         ]
+      },
+      "UnheldSongsPreviewResponse": {
+        "type": "object",
+        "description": "Read-only dry-run preview of songs currently held by nobody (and not\nprotected by playlists, active shares, live Jams, open waits, or active\nwanted watches).",
+        "required": [
+          "tracking_active",
+          "days",
+          "unheld_tracks",
+          "unheld_albums",
+          "unheld_bytes",
+          "due_now_tracks",
+          "due_now_bytes",
+          "whole_library_users"
+        ],
+        "properties": {
+          "days": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Grace period in days evaluated by this preview."
+          },
+          "due_now_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Combined file size of `due_now_tracks`, in bytes (always `0` when off).",
+            "minimum": 0
+          },
+          "due_now_tracks": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Tracked songs already past `days` (always `0` when `tracking_active` is false).",
+            "minimum": 0
+          },
+          "recycle_bin_retention_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Recycle bin retention window in days, or `None` if unreadable."
+          },
+          "tracking_active": {
+            "type": "boolean",
+            "description": "Whether auto-recycle is currently enabled in saved settings."
+          },
+          "unheld_albums": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Distinct albums holding those unheld songs.",
+            "minimum": 0
+          },
+          "unheld_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Combined file size of those unheld songs, in bytes.",
+            "minimum": 0
+          },
+          "unheld_tracks": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Indexed unheld songs currently eligible.",
+            "minimum": 0
+          },
+          "whole_library_users": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Accounts using whole-library mode whose unremoved songs stay protected.",
+            "minimum": 0
+          }
+        }
       },
       "UnicodeNormalization": {
         "type": "string",

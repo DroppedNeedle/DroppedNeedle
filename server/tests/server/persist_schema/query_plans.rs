@@ -2261,3 +2261,167 @@ fn loose_import_and_owned_album_queries_use_indexes_with_and_without_sqlite_stat
 
     check("STAT1_100K");
 }
+
+/// Unheld-song discovery, protection checks, due-track selection, and preview
+/// queries stay indexed with zero table scans across all ten involved tables
+/// and zero `TEMP B-TREE` on `TAKEN_OUT_BY_ALL` and `DUE_UNHELD_TRACKS`, both
+/// before `ANALYZE` and under synthetic 100k `sqlite_stat1`.
+#[test]
+fn unheld_songs_queries_use_indexes_with_and_without_sqlite_stat1() {
+    let dir = crate::common::ScratchDir::new("unheld-plans");
+    let path = dir.join("app.db");
+    crate::common::migrated_db(&path);
+    let app = rusqlite::Connection::open(&path).expect("template opens");
+
+    let mut statements: BTreeMap<&str, String> = BTreeMap::new();
+    for file in droppedneedle_library::test_support::statement_files()
+        .into_iter()
+        .chain(droppedneedle_acquire::test_support::statement_files())
+    {
+        for declared in file.declared {
+            if let Declared::Statement(one) = declared {
+                statements.insert(one.name(), one.text().to_owned());
+            }
+        }
+    }
+
+    let plan_of = |name: &str| -> Vec<String> {
+        let text = statements
+            .get(name)
+            .unwrap_or_else(|| panic!("{name} not registered"));
+        let mut stmt = app
+            .prepare(&format!("EXPLAIN QUERY PLAN {text}"))
+            .expect("statement prepares");
+        let mut rows = stmt.raw_query();
+        let mut details = Vec::new();
+        while let Some(row) = rows.next().expect("plan row reads") {
+            details.push(row.get::<_, String>(3).expect("plan detail reads"));
+        }
+        details
+    };
+
+    // Guarded table aliases and bare table names that must never suffer a
+    // full table SCAN. Note `u` is `auth_users` inside `ANYONE_HOLDS_TRACK`
+    // (small user table) and `acquire_unheld_songs` in `DUE_UNHELD_*` /
+    // `PREVIEW_TRACK_STATS`; only `TAKEN_OUT_BY_ALL` may drive from its
+    // partial covering index on `library_user_track_marks`.
+    let table_scan_re = Regex::new(
+        r"^SCAN (?:local_tracks|t|library_user_track_marks|k|r|library_user_albums|m|compat_share_tracks|f|catalog_jam_songs|js|catalog_playlist_tracks|e|catalog_playlists|p|local_track_aliases|a|wanted_watches|ww|acquire_album_waits|w|acquire_unheld_songs)(?:$| )",
+    )
+    .unwrap();
+    let unheld_alias_scan_re = Regex::new(r"^SCAN u(?:$| )").unwrap();
+    let plain_table_scan = |stmt_name: &str, detail: &str| -> bool {
+        if stmt_name.ends_with("::TAKEN_OUT_BY_ALL")
+            && detail == "SCAN r USING COVERING INDEX idx_library_user_track_marks_removed"
+        {
+            return false;
+        }
+        if table_scan_re.is_match(detail) {
+            return true;
+        }
+        stmt_name.contains("acquire::flows::sql::") && unheld_alias_scan_re.is_match(detail)
+    };
+
+    let targets = [
+        "droppedneedle_library::holdings::sql::TAKEN_OUT_BY_ALL",
+        "droppedneedle_library::holdings::sql::UNHELD_AMONG",
+        "droppedneedle_library::holdings::sql::ANYONE_HOLDS_AMONG",
+        "droppedneedle_acquire::flows::sql::KEPT_SONGS",
+        "droppedneedle_acquire::flows::sql::DUE_UNHELD_TRACKS",
+        "droppedneedle_acquire::flows::sql::DUE_UNHELD_FOR_ALBUM",
+        "droppedneedle_acquire::flows::sql::ALBUM_INDEXED_TRACK_COUNT",
+        "droppedneedle_acquire::flows::sql::PREVIEW_TRACK_STATS",
+    ];
+
+    let check_all = |phase: &str| {
+        for name in targets {
+            let plan = plan_of(name);
+            for detail in &plan {
+                assert!(
+                    !plain_table_scan(name, detail),
+                    "[{phase}] {name} must not table-scan guarded tables: {plan:?}"
+                );
+                assert!(
+                    !detail.contains("AUTOMATIC"),
+                    "[{phase}] {name} must not build an automatic index: {plan:?}"
+                );
+            }
+        }
+
+        let taken = plan_of("droppedneedle_library::holdings::sql::TAKEN_OUT_BY_ALL");
+        assert!(
+            taken.iter().any(|d| {
+                d.contains("USING COVERING INDEX idx_library_user_track_marks_removed")
+            }),
+            "[{phase}] TAKEN_OUT_BY_ALL must drive from idx_library_user_track_marks_removed: {taken:?}"
+        );
+        assert!(
+            taken.iter().all(|d| !d.contains("TEMP B-TREE")),
+            "[{phase}] TAKEN_OUT_BY_ALL must have zero TEMP B-TREE: {taken:?}"
+        );
+
+        let unheld = plan_of("droppedneedle_library::holdings::sql::UNHELD_AMONG");
+        assert!(
+            unheld
+                .iter()
+                .any(|d| d.contains("idx_library_user_track_marks_removed")),
+            "[{phase}] UNHELD_AMONG must use idx_library_user_track_marks_removed: {unheld:?}"
+        );
+
+        let due = plan_of("droppedneedle_acquire::flows::sql::DUE_UNHELD_TRACKS");
+        assert!(
+            due.iter()
+                .any(|d| d.contains("INDEX idx_acquire_unheld_songs_since")),
+            "[{phase}] DUE_UNHELD_TRACKS must use idx_acquire_unheld_songs_since: {due:?}"
+        );
+        assert!(
+            due.iter().all(|d| !d.contains("TEMP B-TREE")),
+            "[{phase}] DUE_UNHELD_TRACKS must have zero TEMP B-TREE: {due:?}"
+        );
+
+        let kept = plan_of("droppedneedle_acquire::flows::sql::KEPT_SONGS");
+        for idx in [
+            "idx_catalog_playlist_tracks_library_file",
+            "idx_catalog_playlist_tracks_local_source",
+            "idx_compat_share_tracks_file",
+            "idx_catalog_jam_songs_track",
+            "idx_local_track_aliases_track",
+        ] {
+            assert!(
+                kept.iter().any(|d| d.contains(idx)),
+                "[{phase}] KEPT_SONGS must use {idx}: {kept:?}"
+            );
+        }
+    };
+
+    check_all("NO_STAT1");
+
+    app.execute_batch(
+        "ANALYZE; \
+         DELETE FROM sqlite_stat1; \
+         INSERT INTO sqlite_stat1 VALUES \
+           ('auth_users', 'sqlite_autoindex_auth_users_1', '10 1'), \
+           ('local_tracks', 'sqlite_autoindex_local_tracks_1', '100000 1'), \
+           ('local_tracks', 'idx_local_tracks_album_availability', '100000 10 10'), \
+           ('local_tracks', 'idx_local_tracks_availability', '100000 100000 1000 1'), \
+           ('library_user_track_marks', 'sqlite_autoindex_library_user_track_marks_1', '50000 5000 1'), \
+           ('library_user_track_marks', 'idx_library_user_track_marks_removed', '2000 2 1'), \
+           ('library_user_albums', 'sqlite_autoindex_library_user_albums_1', '30000 3000 1'), \
+           ('library_user_partial_albums', 'sqlite_autoindex_library_user_partial_albums_1', '5000 500 1'), \
+           ('compat_share_tracks', 'idx_compat_share_tracks_file', '10000 2 1'), \
+           ('compat_shares', 'sqlite_autoindex_compat_shares_1', '500 1'), \
+           ('catalog_jam_songs', 'idx_catalog_jam_songs_track', '10000 2 1'), \
+           ('catalog_jams', 'sqlite_autoindex_catalog_jams_1', '200 1'), \
+           ('catalog_playlist_tracks', 'idx_catalog_playlist_tracks_library_file', '50000 2'), \
+           ('catalog_playlist_tracks', 'idx_catalog_playlist_tracks_local_source', '5000 2 1'), \
+           ('local_track_aliases', 'idx_local_track_aliases_track', '20000 2'), \
+           ('wanted_watches', 'sqlite_autoindex_wanted_watches_1', '5000 1'), \
+           ('acquire_album_waits', 'sqlite_autoindex_acquire_album_waits_1', '2000 1 1'), \
+           ('acquire_unheld_songs', 'acquire_unheld_songs', '5000 1'), \
+           ('acquire_unheld_songs', 'idx_acquire_unheld_songs_since', '5000 10 1'); \
+         ANALYZE sqlite_schema;",
+    )
+    .expect("100k stat1 loads");
+
+    check_all("STAT1_100K");
+}

@@ -629,8 +629,14 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 	retention: {
 		label: 'Retention',
 		icon: History,
-		words: 'history clean up prune advanced',
-		settings: [['Request History (days)'], ['Ignored Albums (days)'], ['Clean-up Interval (hours)']]
+		words: 'history clean up prune advanced unheld recycle nobody songs',
+		settings: [
+			['Request History (days)'],
+			['Ignored Albums (days)'],
+			['Clean-up Interval (hours)'],
+			['Auto-recycle songs nobody has', 'unheld songs recycle bin'],
+			['Wait before recycling (days)', 'unheld grace period']
+		]
 	},
 	'public-address': {
 		label: 'Public address',

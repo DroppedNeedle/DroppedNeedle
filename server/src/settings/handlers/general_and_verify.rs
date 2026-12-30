@@ -10,22 +10,89 @@ use axum::{
 
 use super::super::models::{
     JellyfinVerifyResponse, LibraryScanScheduleResponse, PlexLibrarySectionInfo,
-    PlexVerifyResponse, SectionPrefsResponse, SectionPrefsUpdate, VerifyConnectionResponse,
+    PlexVerifyResponse, SectionPrefsResponse, SectionPrefsUpdate, UnheldSongsPreviewQuery,
+    UnheldSongsPreviewResponse, VerifyConnectionResponse,
 };
 use super::super::section_prefs;
 use super::super::wiring::SettingsSetup;
 use super::JsonResult;
 use droppedneedle_auth::{Admin, User};
 use droppedneedle_kernel::error::ApiError;
-use droppedneedle_kernel::extract::ValidJson;
+use droppedneedle_kernel::extract::{ValidJson, ValidQuery};
 use droppedneedle_kernel::runtime_config::Masked;
 use droppedneedle_kernel::runtime_config::secret_sections::{
-    EventSource, EventsSettings, JellyfinConnection, LastFmSettings, NavidromeConnection,
-    OidcConnection, PlexConnection, YouTubeConnection,
+    AdvancedSettings, EventSource, EventsSettings, JellyfinConnection, LastFmSettings,
+    NavidromeConnection, OidcConnection, PlexConnection, YouTubeConnection,
 };
 use droppedneedle_kernel::runtime_config::sections::{
-    LibraryScanSchedule, SecuritySettings, SoundAnalysisSettings, listenbrainz_reads_on,
+    LibraryManagement, LibraryScanSchedule, SecuritySettings, SoundAnalysisSettings, check_range,
+    listenbrainz_reads_on,
 };
+use droppedneedle_kernel::runtime_config::settings_error::SettingsError;
+
+// --- retention preview ------------------------------------------------------------
+
+/// Read-only dry-run preview of songs nobody holds anymore, for the Retention
+/// settings card and its confirmation dialog before enabling or shortening the
+/// grace period.
+#[utoipa::path(
+    get,
+    tag = "settings",
+    path = "/api/v3/settings/retention/unheld-preview",
+    params(UnheldSongsPreviewQuery),
+    responses(
+        (status = 200, description = "Dry-run counts of unheld and due songs", body = UnheldSongsPreviewResponse),
+        (status = 400, description = "Grace period days out of range (1..=3650)")
+    )
+)]
+pub async fn preview_unheld_songs(
+    State(settings): State<SettingsSetup>,
+    _caller: Admin,
+    ValidQuery(query): ValidQuery<UnheldSongsPreviewQuery>,
+) -> JsonResult<UnheldSongsPreviewResponse> {
+    let (tracking_active, default_days) = match settings.service().get_masked::<AdvancedSettings>()
+    {
+        Ok(stored) => (
+            stored.unheld_songs_auto_recycle_enabled,
+            stored.unheld_songs_retention_days,
+        ),
+        Err(_) => (false, 30),
+    };
+    let days = query.days.unwrap_or(default_days);
+    check_range(
+        "advanced_settings",
+        "unheld_songs_retention_days",
+        days,
+        1,
+        3650,
+    )
+    .map_err(|err| ApiError::from(SettingsError::from_config(err)))?;
+    let now_secs = settings.clock().now_unix();
+    let preview = droppedneedle_acquire::flows::unheld::preview_unheld(
+        settings.db(),
+        now_secs,
+        days,
+        tracking_active,
+    )
+    .await
+    .map_err(|error| ApiError::internal(format_args!("unheld songs preview failed: {error}")))?;
+    let recycle_bin_retention_days = settings
+        .service()
+        .get::<LibraryManagement>()
+        .ok()
+        .map(|management| management.recycle_retention_days);
+    Ok(Json(UnheldSongsPreviewResponse {
+        tracking_active,
+        days,
+        unheld_tracks: preview.unheld_tracks,
+        unheld_albums: preview.unheld_albums,
+        unheld_bytes: preview.unheld_bytes,
+        due_now_tracks: preview.due_now_tracks,
+        due_now_bytes: preview.due_now_bytes,
+        whole_library_users: preview.whole_library_users,
+        recycle_bin_retention_days,
+    }))
+}
 
 // --- schedule & security ----------------------------------------------------------
 

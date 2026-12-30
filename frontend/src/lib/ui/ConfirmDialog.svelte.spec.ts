@@ -86,4 +86,40 @@ describe('ConfirmDialog', () => {
 		expect(onconfirm).toHaveBeenCalledOnce();
 		await expect.element(dialog).not.toBeInTheDocument();
 	});
+
+	it('calls oncancel and onclose once on Cancel, and only onclose once on Confirm', async () => {
+		const onconfirm = vi.fn();
+		const oncancel = vi.fn();
+		const onclose = vi.fn();
+		await render(ConfirmDialog, {
+			open: true,
+			title: 'Proceed?',
+			confirmLabel: 'Yes',
+			onconfirm,
+			oncancel,
+			onclose
+		});
+
+		await page.getByRole('button', { name: 'Cancel' }).click();
+		expect(oncancel).toHaveBeenCalledOnce();
+		expect(onclose).toHaveBeenCalledOnce();
+		expect(onconfirm).not.toHaveBeenCalled();
+
+		const onconfirm2 = vi.fn();
+		const oncancel2 = vi.fn();
+		const onclose2 = vi.fn();
+		await render(ConfirmDialog, {
+			open: true,
+			title: 'Proceed again?',
+			confirmLabel: 'Yes again',
+			onconfirm: onconfirm2,
+			oncancel: oncancel2,
+			onclose: onclose2
+		});
+
+		await page.getByRole('button', { name: 'Yes again' }).click();
+		expect(onconfirm2).toHaveBeenCalledOnce();
+		expect(oncancel2).not.toHaveBeenCalled();
+		expect(onclose2).toHaveBeenCalledOnce();
+	});
 });

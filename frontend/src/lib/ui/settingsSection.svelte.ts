@@ -129,11 +129,18 @@ export interface SettingsSectionOptions<T> {
 	/** Called alongside `discard()` when the leave guard or caller discards unsaved edits. */
 	onDiscardExtra?: () => void;
 	/**
-	 * A check that runs before the page's Save, such as a preview the person
-	 * confirms. False stops the save with nothing saved; a throw stops it and
-	 * says why.
+	 * A check that runs before the save is sent, such as a preview the person
+	 * confirms. Runs in both standalone sections and joined pages; for split
+	 * sections, `split.read()` runs first so `effectiveDraft` and `freshSaved`
+	 * reflect the exact merged payload about to be written. False stops the
+	 * save with nothing saved; a throw stops it and says why.
 	 */
-	beforeSave?: () => Promise<boolean>;
+	beforeSave?: (effectiveDraft: T, freshSaved: T) => Promise<boolean>;
+	/**
+	 * True when the unsaved draft widens automatic file writes relative to the
+	 * saved copy: switches `SaveBar` to amber warning tone with "Review and save".
+	 */
+	widensWrites?: (draft: T, saved: T) => boolean;
 	/** What must be fixed before the draft can be saved, and in which field, or null. Holds Save. */
 	blocked?: (draft: T) => { field: keyof T & string; reason: string } | null;
 	/** On a page, the row that shows `field`, when the form spans several rows. */
@@ -148,6 +155,8 @@ export interface SettingsSectionOptions<T> {
 /** One section, as the page that saves its sections together sees it. */
 export interface JoinedSection {
 	readonly dirty: boolean;
+	/** True when this section's unsaved draft widens automatic file writes. */
+	readonly widensWrites: boolean;
 	/** The top-level fields with unsaved edits. */
 	readonly changed: string[];
 	readonly blocked: { field: string; reason: string } | null;
@@ -334,12 +343,23 @@ export function createSettingsSection<T extends object>(
 	const fieldLabels: Record<string, string> = {};
 	let testing = $state(false);
 	let testPassed = $state(false);
+	let checking = $state(false);
 	let clearTimer: ReturnType<typeof setTimeout> | undefined;
+	// Payload already merged with `split.read()` and approved by `beforeSave`
+	// during a joined page's pre-save check, so `save()` sends the exact body
+	// that was reviewed without re-reading.
+	let prepared: { snapshot: T; body: T } | null = null;
 
 	const dirty = $derived(
 		draft !== undefined &&
 			saved !== undefined &&
 			!same(tidy($state.snapshot(draft) as T), tidy(saved))
+	);
+	const widensWrites = $derived(
+		dirty &&
+			draft !== undefined &&
+			saved !== undefined &&
+			Boolean(options.widensWrites?.(tidy($state.snapshot(draft) as T), tidy(saved)))
 	);
 
 	function setStatus(next: SettingsStatus | null, clears = false) {
@@ -390,6 +410,9 @@ export function createSettingsSection<T extends object>(
 			get dirty() {
 				return entry.dirty;
 			},
+			get widensWrites() {
+				return widensWrites;
+			},
 			get changed() {
 				if (draft === undefined || saved === undefined) return [];
 				const now = tidy($state.snapshot(draft) as T) as Record<string, unknown>;
@@ -417,7 +440,25 @@ export function createSettingsSection<T extends object>(
 			get name() {
 				return options.name?.();
 			},
-			beforeSave: options.beforeSave,
+			beforeSave: options.beforeSave
+				? async () => {
+						prepared = null;
+						lastError = null;
+						setStatus(null);
+						const resolved = await resolveBody();
+						if (!resolved) {
+							throw new Error(
+								status?.tone === 'error'
+									? status.message
+									: "Couldn't read the latest settings, so nothing was saved. Try again."
+							);
+						}
+						const ok = await options.beforeSave!(resolved.body, resolved.base);
+						if (!ok) return false;
+						prepared = { snapshot: resolved.raw, body: resolved.body };
+						return true;
+					}
+				: undefined,
 			save,
 			discard: entry.discard
 		});
@@ -425,6 +466,7 @@ export function createSettingsSection<T extends object>(
 	}
 
 	function discard() {
+		prepared = null;
 		if (saved !== undefined) {
 			draft = structuredClone(saved);
 			origin = saved;
@@ -435,6 +477,7 @@ export function createSettingsSection<T extends object>(
 
 	/** Replace both `saved` and `draft` atomically after an out-of-band server write. */
 	function adoptSaved(next: T) {
+		prepared = null;
 		saved = next;
 		draft = structuredClone(next);
 		origin = next;
@@ -442,32 +485,66 @@ export function createSettingsSection<T extends object>(
 		setStatus(null);
 	}
 
+	async function resolveBody(): Promise<{ raw: T; local: T; body: T; base: T } | null> {
+		if (draft === undefined) return null;
+		const raw = $state.snapshot(draft) as T;
+		const local = tidy(raw);
+		const split = options.split;
+		if (!split) {
+			return { raw, local, body: local, base: saved ? tidy(saved) : local };
+		}
+		const from = origin ? tidy(origin) : undefined;
+		let fresh: T;
+		try {
+			fresh = await split.read();
+		} catch (error) {
+			lastError = error;
+			setStatus({
+				tone: 'error',
+				message: "Couldn't read the latest settings, so nothing was saved. Try again."
+			});
+			return null;
+		}
+		const merged = { ...fresh } as Record<string, unknown>;
+		const now = local as Record<string, unknown>;
+		const was = from as Record<string, unknown> | undefined;
+		for (const key of Object.keys(now)) {
+			if (split.owns(key) && (!was || !same(now[key], was[key]))) merged[key] = now[key];
+		}
+		return { raw, local, body: normalize(merged as T), base: normalize(fresh) };
+	}
+
 	async function save(): Promise<boolean> {
 		if (draft === undefined) return false;
+		const ready = prepared;
+		prepared = null;
 		lastError = null;
 		setStatus(null);
-		let body = tidy($state.snapshot(draft) as T);
-		const split = options.split;
-		if (split) {
-			const from = origin ? tidy(origin) : undefined;
-			let fresh: T;
+		const currentRaw = $state.snapshot(draft) as T;
+		let body: T;
+		if (ready && same(ready.snapshot, currentRaw)) {
+			body = ready.body;
+		} else {
+			if (!host && options.beforeSave) checking = true;
 			try {
-				fresh = await split.read();
+				const resolved = await resolveBody();
+				if (!resolved) return false;
+				if (!host && options.beforeSave) {
+					const ok = await options.beforeSave(resolved.body, resolved.base);
+					if (!ok) return false;
+				}
+				body = resolved.body;
 			} catch (error) {
 				lastError = error;
-				setStatus({
-					tone: 'error',
-					message: "Couldn't read the latest settings, so nothing was saved. Try again."
-				});
+				const message =
+					error instanceof Error && !(error instanceof ApiError) && error.message
+						? error.message
+						: failureMessage(error, 'Could not save. Try again.', options.explain);
+				setStatus({ tone: 'error', message });
 				return false;
+			} finally {
+				checking = false;
 			}
-			const merged = { ...fresh } as Record<string, unknown>;
-			const now = body as Record<string, unknown>;
-			const was = from as Record<string, unknown> | undefined;
-			for (const key of Object.keys(now)) {
-				if (split.owns(key) && (!was || !same(now[key], was[key]))) merged[key] = now[key];
-			}
-			body = normalize(merged as T);
 		}
 		try {
 			const stored = await mutation.mutateAsync(body);
@@ -522,8 +599,11 @@ export function createSettingsSection<T extends object>(
 		get dirty() {
 			return dirty;
 		},
+		get widensWrites() {
+			return widensWrites;
+		},
 		get saving() {
-			return mutation.isPending;
+			return mutation.isPending || checking;
 		},
 		get testing() {
 			return testing;
@@ -564,10 +644,12 @@ export function createSettingsSection<T extends object>(
 				onsave: save,
 				ondiscard: discard,
 				dirty,
-				saving: mutation.isPending,
+				saving: mutation.isPending || checking,
 				status,
 				disabled: draft !== undefined && Boolean(options.blocked?.(draft)),
 				joined: Boolean(host),
+				tone: (widensWrites ? 'warning' : 'primary') as 'primary' | 'warning',
+				...(widensWrites ? { saveLabel: 'Review and save' } : {}),
 				...(options.test ? { ontest: test, testing } : {})
 			};
 		},

@@ -192,6 +192,7 @@ export const sessionsChanged = fact('sessionsChanged');
 export const apiKeysChanged = fact('apiKeysChanged');
 export const backupsChanged = fact('backupsChanged');
 export const cacheStatsChanged = fact('cacheStatsChanged');
+export const unheldPreviewChanged = fact('unheldPreviewChanged');
 export const anyArtistChanged = fact('anyArtistChanged');
 export const lyricsChanged = fact('lyricsChanged');
 export const albumVideoChanged = fact('albumVideoChanged');

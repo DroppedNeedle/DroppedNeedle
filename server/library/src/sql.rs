@@ -5,7 +5,8 @@ use droppedneedle_kernel::db::time::Millis;
 droppedneedle_kernel::sql! {
     pub(super) RELEASE_GROUP_OF_ALBUM = "SELECT release_group_mbid FROM local_album_external_identities \
                  WHERE local_album_id = ?1 AND release_group_mbid IS NOT NULL LIMIT 1";
-    pub(super) INDEXED_TRACK = "SELECT id, local_album_id, root_id, relative_path FROM local_tracks \
+    pub(super) INDEXED_TRACK = "SELECT id, local_album_id, root_id, relative_path, row_revision \
+                     FROM local_tracks \
                      WHERE id = ?1 AND availability = 'indexed' \
                      AND (?2 IS NULL OR local_album_id = ?2)";
     pub(super) ALBUM_REVISIONS = "SELECT row_revision, listing_revision FROM local_albums \
@@ -15,6 +16,12 @@ droppedneedle_kernel::sql! {
         listing_revision: i64,
     }
     pub(super) TRACK_ROW_REVISION = "SELECT row_revision FROM local_tracks WHERE id = ?1";
+    pub(super) TRACK_ROW_REVISION_AND_ALBUM = "SELECT row_revision, local_album_id \
+                     FROM local_tracks WHERE id = ?1";
+    pub(super) row TrackRevisionAndAlbum for [TRACK_ROW_REVISION_AND_ALBUM] {
+        row_revision: i64,
+        local_album_id: String,
+    }
     pub(super) LIFT_EXCLUSION = "DELETE FROM library_management_exclusions \
                      WHERE local_album_id = ?1 AND row_revision = ?2 \
                      RETURNING reason, excluded_by_user_id, excluded_at, row_revision";
@@ -29,7 +36,8 @@ droppedneedle_kernel::sql! {
     pub(super) ALBUM_RETIRED_INTO = "SELECT retired_into_album_id FROM local_albums WHERE id = ?1";
     /// The album a release group (`?1`, any case) opens, as the pages do.
     pub(super) LIVE_ALBUM_OF_RELEASE_GROUP = (crate::copy_of_group!("= lower(?1)"));
-    pub(super) ALBUM_TRACKS = "SELECT id, local_album_id, root_id, relative_path FROM local_tracks \
+    pub(super) ALBUM_TRACKS = "SELECT id, local_album_id, root_id, relative_path, row_revision \
+                 FROM local_tracks \
                  WHERE local_album_id = ?1 AND availability = 'indexed' \
                  ORDER BY disc_number, track_number, id";
     /// One indexed track's file, as `INDEXED_TRACK` and `ALBUM_TRACKS` read it.
@@ -38,6 +46,7 @@ droppedneedle_kernel::sql! {
         local_album_id: String,
         root_id: String,
         relative_path: String,
+        row_revision: i64,
     }
     /// Whether any scan is active, queued, paused, or still owing end passes.
     pub(super) SCAN_ACTIVE_OR_FINISHING = "SELECT EXISTS(SELECT 1 FROM library_scan_runs \

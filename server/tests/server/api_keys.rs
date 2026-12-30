@@ -1163,3 +1163,256 @@ fn secret_debug_impls_redact_sensitive_fields() {
     };
     assert_redacted("UpgradeSignInBody::Password", format!("{upgrade_pw:?}"));
 }
+
+#[tokio::test]
+async fn unheld_preview_requires_admin_blocks_scoped_keys_and_save_advanced_clears_clocks() {
+    let (e2e, _clock) = E2e::with_manual_clock("unheld-preview").await;
+    let app = e2e.router_with_fresh_buckets();
+    let (_admin, admin_token) = setup_admin(app.clone(), "admin", ADMIN_PASS, "bearer").await;
+    let admin_token = admin_token.as_str().unwrap().to_owned();
+    let admin_auth = bearer_header(&admin_token);
+
+    let (s, _, _) = call(
+        app.clone(),
+        "POST",
+        "/api/v3/admin/users",
+        &[("authorization", admin_auth.as_str())],
+        Some(json!({ "username": "listener", "password": USER_PASS, "role": "user" })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED);
+    let (s, plain_login, _) = login(app.clone(), "listener", USER_PASS, "bearer").await;
+    assert_eq!(s, StatusCode::OK);
+    let plain_auth = bearer_header(plain_login["token"].as_str().unwrap());
+
+    let (s, stats_res) =
+        create_key(app.clone(), &admin_token, "Stats", "stats_health", "never").await;
+    assert_eq!(s, StatusCode::CREATED);
+    let stats_key = stats_res["token"].as_str().unwrap().to_owned();
+
+    let (s, ro_res) = create_key(app.clone(), &admin_token, "RO", "read_only", "never").await;
+    assert_eq!(s, StatusCode::CREATED);
+    let ro_key = ro_res["token"].as_str().unwrap().to_owned();
+
+    let preview_path = "/api/v3/settings/retention/unheld-preview?days=30";
+    // Non-admin user and scoped API keys are refused with 403.
+    let (status, _, _) = call(
+        app.clone(),
+        "GET",
+        preview_path,
+        &[("authorization", plain_auth.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "plain user blocked");
+    let (status, _, _) = call(
+        app.clone(),
+        "GET",
+        preview_path,
+        &[("x-api-key", stats_key.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "stats_health key blocked");
+    let (status, _, _) = call(
+        app.clone(),
+        "GET",
+        preview_path,
+        &[("x-api-key", ro_key.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "read_only key blocked");
+
+    // Admin gets 200 with valid bounds, 400 out of range.
+    let (status, body, _) = call(
+        app.clone(),
+        "GET",
+        preview_path,
+        &[("authorization", admin_auth.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "admin preview: {body}");
+    assert_eq!(body["tracking_active"], false);
+    assert_eq!(body["days"], 30);
+    assert_eq!(body["due_now_tracks"], 0);
+    assert_eq!(body["due_now_bytes"], 0);
+    assert_eq!(body["recycle_bin_retention_days"], 30);
+    assert!(body["whole_library_users"].as_u64().unwrap() >= 1);
+
+    for bad in [
+        "/api/v3/settings/retention/unheld-preview?days=0",
+        "/api/v3/settings/retention/unheld-preview?days=3651",
+    ] {
+        let (status, _, _) = call(
+            app.clone(),
+            "GET",
+            bad,
+            &[("authorization", admin_auth.as_str())],
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "out of range {bad}");
+    }
+
+    // Seed a removed unheld track and verify preview counts + custom `?days=7`.
+    e2e.db()
+        .write(
+            droppedneedle_kernel::db::Lane::Foreground,
+            "seed.unheld",
+            |tx| {
+                tx.execute_batch(
+                    "UPDATE auth_users SET library_mode = 'own';
+                     INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+                       album_artist_id, grouping_source, created_at, updated_at)
+                       VALUES ('a1', 'r1', 'a1', 'Al', 'al', '00000000-0000-4000-8000-000000000002', 'automatic', 1, 1);
+                     INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path,
+                       path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+                       album_title, album_title_folded, file_format, availability, ingest_source,
+                       imported_at, membership_source)
+                       VALUES ('t1', 'a1', 'r1', '/m/1.flac', '1.flac', 'h1', 4321, 1, '4321:1',
+                       'One', 'one', 'Al', 'al', 'flac', 'indexed', 'scan', 1, 'automatic');
+                     INSERT INTO library_user_track_marks (user_id, local_track_id, state, changed_at)
+                       SELECT id, 't1', 'removed', 1000 FROM auth_users LIMIT 1;
+                     INSERT INTO acquire_unheld_songs (local_track_id, unheld_since)
+                       VALUES ('t1', 100);",
+                )?;
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            },
+        )
+        .await
+        .expect("seed unheld row");
+
+    let (status, custom, _) = call(
+        app.clone(),
+        "GET",
+        "/api/v3/settings/retention/unheld-preview?days=7",
+        &[("authorization", admin_auth.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "custom days preview: {custom}");
+    assert_eq!(custom["days"], 7);
+    assert_eq!(custom["unheld_tracks"], 1);
+    assert_eq!(custom["unheld_albums"], 1);
+    assert_eq!(custom["unheld_bytes"], 4321);
+    assert_eq!(custom["due_now_tracks"], 0);
+    assert_eq!(custom["whole_library_users"], 0);
+
+    let (status, mut adv, _) = call(
+        app.clone(),
+        "GET",
+        "/api/v3/settings/advanced",
+        &[("authorization", admin_auth.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    adv["unheld_songs_auto_recycle_enabled"] = json!(true);
+    let (status, saved, _) = call(
+        app.clone(),
+        "PUT",
+        "/api/v3/settings/advanced",
+        &[("authorization", admin_auth.as_str())],
+        Some(adv.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "enable auto-recycle: {saved}");
+    assert_eq!(saved["unheld_songs_auto_recycle_enabled"], true);
+
+    let count_tracked = || async {
+        e2e.db()
+            .read("count.unheld", |conn| {
+                Ok::<_, droppedneedle_kernel::db::DbError>(conn.query_row(
+                    "SELECT COUNT(*) FROM acquire_unheld_songs",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )?)
+            })
+            .await
+            .unwrap()
+    };
+    assert_eq!(
+        count_tracked().await,
+        0,
+        "OFF -> ON transition clears clocks"
+    );
+
+    // Re-insert a tracked row, then make an unrelated AdvancedSettings save
+    // while still enabled: clocks must be preserved!
+    e2e.db()
+        .write(
+            droppedneedle_kernel::db::Lane::Foreground,
+            "reseed.unheld",
+            |tx| {
+                tx.execute(
+                    "INSERT INTO acquire_unheld_songs (local_track_id, unheld_since) VALUES ('t1', 200)",
+                    [],
+                )?;
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            },
+        )
+        .await
+        .unwrap();
+    adv["request_history_retention_days"] = json!(120);
+    let (status, _, _) = call(
+        app.clone(),
+        "PUT",
+        "/api/v3/settings/advanced",
+        &[("authorization", admin_auth.as_str())],
+        Some(adv.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        count_tracked().await,
+        1,
+        "unrelated AdvancedSettings save while enabled preserves clocks"
+    );
+
+    // Flipping ON -> OFF clears clocks.
+    adv["unheld_songs_auto_recycle_enabled"] = json!(false);
+    let (status, _, _) = call(
+        app.clone(),
+        "PUT",
+        "/api/v3/settings/advanced",
+        &[("authorization", admin_auth.as_str())],
+        Some(adv),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        count_tracked().await,
+        0,
+        "ON -> OFF transition clears clocks"
+    );
+
+    // Out-of-range stored `library_management` makes `recycle_bin_retention_days` fall back to null.
+    let bin_app = crate::common::TestApp::start("unheld-null-bin").await;
+    let (bin_app, ()) = bin_app
+        .while_stopped(|config| {
+            let db = rusqlite::Connection::open(&config.library_db_path).unwrap();
+            db.execute_batch(
+                "INSERT INTO config_sections (key, value_json, revision, updated_at) \
+                 VALUES ('library_management', '{\"recycle_retention_days\": 0}', 1, 1) \
+                 ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json, revision = revision + 1;",
+            )
+            .unwrap();
+        })
+        .await;
+    let bin_admin = bin_app.login_admin().await;
+    let (status, null_bin) = bin_app
+        .call(
+            "GET",
+            preview_path,
+            &[("authorization", bin_admin.as_str())],
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "null bin preview: {null_bin}");
+    assert!(
+        null_bin["recycle_bin_retention_days"].is_null(),
+        "unreadable library_management must yield null recycle_bin_retention_days: {null_bin}"
+    );
+}

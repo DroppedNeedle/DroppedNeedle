@@ -295,3 +295,128 @@ fn commit_bundle_1000_tracks_fits_budget_and_sorts_journal_ids() {
     })
     .unwrap();
 }
+
+#[test]
+fn legacy_refuse_if_others_have_deserializes_and_refuses_in_commit_bundle() {
+    use droppedneedle_kernel::clock::SystemClock;
+    use droppedneedle_kernel::db::{Db, DbError};
+
+    use crate::publish::planner::{HolderCheck, PlanBundle};
+
+    const UNKNOWN_ARTIST_ID: &str = "00000000-0000-4000-8000-000000000002";
+
+    // Deserializing all HolderCheck JSON forms, including legacy bare string
+    // under the aliased `refuse_if_others_have` key.
+    let legacy_json = serde_json::json!({
+        "id": "bundle-legacy-removal",
+        "items": [],
+        "profile_revision": 1,
+        "naming_revision": 1,
+        "policy_revision": 1,
+        "removal": {
+            "reason_code": "USER_REMOVED",
+            "actor": "alice",
+            "items": [{
+                "track_id": "t-legacy",
+                "seal": {
+                    "root_id": "music",
+                    "relative_path": "Band/LP/01.flac",
+                    "stat_revision": "100:1",
+                    "album_id": "alb-legacy",
+                    "album_revision": null,
+                    "album_release_group_mbid": null,
+                    "album_release_mbid": null,
+                    "mapping_revision": null,
+                    "recording_mbid": null,
+                    "release_track_mbid": null
+                },
+                "file": null
+            }],
+            "refuse_if_others_have": "alice"
+        }
+    });
+    let bundle: PlanBundle =
+        serde_json::from_value(legacy_json).expect("legacy PlanBundle deserializes");
+    let removal = bundle.removal.expect("removal present");
+    assert_eq!(
+        removal.holder_check,
+        HolderCheck::OthersExcept("alice".to_owned())
+    );
+    assert_eq!(
+        serde_json::from_str::<HolderCheck>("null").unwrap(),
+        HolderCheck::None
+    );
+    assert_eq!(
+        serde_json::from_str::<HolderCheck>("\"None\"").unwrap(),
+        HolderCheck::None
+    );
+    assert_eq!(
+        serde_json::from_str::<HolderCheck>("\"AnyHolder\"").unwrap(),
+        HolderCheck::AnyHolder
+    );
+    assert_eq!(
+        serde_json::from_str::<HolderCheck>("{\"OthersExcept\":\"bob\"}").unwrap(),
+        HolderCheck::OthersExcept("bob".to_owned())
+    );
+
+    // Proves commit_bundle honors the deserialized legacy guard and refuses when
+    // another user (`bob`) holds the track.
+    let db = Db::scratch("legacy-removal").expect("scratch db");
+    db.write_blocking(
+        droppedneedle_kernel::db::Lane::Foreground,
+        "test.seed_legacy_removal",
+        |tx| {
+            tx.execute_batch(&format!(
+                "INSERT INTO auth_users (id, display_name, role, library_mode, created_at) VALUES
+                   ('alice', 'Alice', 'admin', 'own', 1),
+                   ('bob', 'Bob', 'user', 'own', 1);
+                 INSERT INTO local_albums
+                   (id, root_id, grouping_key, title, title_folded, album_artist_id,
+                    grouping_source, created_at, updated_at)
+                   VALUES ('alb-legacy', 'music', 'band|lp', 'LP', 'lp',
+                           '{UNKNOWN_ARTIST_ID}', 'automatic', 1, 1);
+                 INSERT INTO local_tracks
+                   (id, local_album_id, root_id, file_path, relative_path, path_hash,
+                    file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+                    album_title, album_title_folded, file_format, availability,
+                    ingest_source, imported_at, membership_source)
+                   VALUES ('t-legacy', 'alb-legacy', 'music', '/m/Band/LP/01.flac',
+                           'Band/LP/01.flac', 'h-legacy', 100, 1, '100:1', 'One', 'one',
+                           'LP', 'lp', 'flac', 'indexed', 'scan', 1, 'automatic');
+                 INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at)
+                   VALUES ('bob', 'alb-legacy', 'added', 1);"
+            ))?;
+            Ok::<_, DbError>(())
+        },
+    )
+    .expect("seed legacy removal");
+
+    let commit = BundleCommit {
+        bundle_id: bundle.id,
+        tracks: Vec::new(),
+        removal: Some(removal),
+        put_back: None,
+        sidecars: Vec::new(),
+        from_match: false,
+        commit_as_undone: false,
+    };
+    let retargeter = crate::corrections::continuation::NoopTrackRetargeter;
+    let err = durable(&db, "test.commit_legacy_removal", |tx| {
+        commit_bundle(tx, &commit, &SystemClock, &retargeter)
+    })
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("someone else holds a track"),
+        "expected commit-time holder refusal, got: {err}"
+    );
+    let availability: String = db
+        .read_blocking("test.legacy_still_indexed", |conn| {
+            Ok::<_, DbError>(conn.query_row(
+                "SELECT availability FROM local_tracks WHERE id = 't-legacy'",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(availability, "indexed");
+}

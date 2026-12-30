@@ -827,4 +827,66 @@ droppedneedle_kernel::sql! {
         stamp: i64,
         marks: bool,
     }
+    /// Whether any account currently holds or asks for indexed track `t`
+    /// (`local_tracks` alias `t`). Covers untouched `whole`-mode accounts
+    /// (every track not explicitly removed) and `own`-mode accounts (`added`,
+    /// `asked`, partial `whole_asked`, or single-track `asked`).
+    fragment ANYONE_HOLDS_TRACK = "EXISTS ( \
+        SELECT 1 FROM auth_users u \
+        LEFT JOIN library_user_albums m \
+          ON m.user_id = u.id AND m.local_album_id = t.local_album_id \
+        LEFT JOIN library_user_partial_albums p \
+          ON p.user_id = u.id AND p.local_album_id = t.local_album_id \
+        LEFT JOIN library_user_track_marks k \
+          ON k.user_id = u.id AND k.local_track_id = t.id \
+        WHERE CASE u.library_mode \
+          WHEN 'whole' THEN \
+            COALESCE(m.state, '') <> 'removed' \
+            AND COALESCE(k.state, '') <> 'removed' \
+          ELSE \
+            k.state = 'asked' \
+            OR ( \
+              (m.state IN ('added', 'asked') \
+                OR (p.local_album_id IS NOT NULL AND COALESCE(m.state, 'added') <> 'removed')) \
+              AND (k.state IS NULL OR k.state = 'asked' \
+                OR (k.state = 'absent' AND COALESCE(p.whole_asked, 0) = 1)) \
+            ) \
+        END \
+    )";
+    /// Indexed tracks explicitly removed by at least one account that nobody
+    /// currently holds or asks for, with the newest removal timestamp (ms).
+    /// Drives from covering partial index `idx_library_user_track_marks_removed`
+    /// in `local_track_id` order with zero `TEMP B-TREE`. Run on `read_long`.
+    pub(super) TAKEN_OUT_BY_ALL = "SELECT r.local_track_id, MAX(r.changed_at) AS removed_at \
+        FROM library_user_track_marks r \
+        INDEXED BY idx_library_user_track_marks_removed \
+        CROSS JOIN local_tracks t ON t.id = r.local_track_id AND +t.availability = 'indexed' \
+        WHERE r.state = 'removed' \
+        GROUP BY r.local_track_id \
+        HAVING NOT (" + ANYONE_HOLDS_TRACK + ") \
+        ORDER BY r.local_track_id";
+    /// Subset of track ids `?1` (JSON array) that are still indexed, explicitly
+    /// removed by at least one account, and held or asked for by nobody, with
+    /// the newest removal timestamp (ms).
+    pub(super) UNHELD_AMONG = "SELECT t.id AS local_track_id, MAX(r.changed_at) AS removed_at \
+        FROM json_each(?1) j \
+        CROSS JOIN local_tracks t ON t.id = j.value AND +t.availability = 'indexed' \
+        JOIN library_user_track_marks r \
+          INDEXED BY idx_library_user_track_marks_removed \
+          ON r.local_track_id = t.id AND r.state = 'removed' \
+        GROUP BY t.id \
+        HAVING NOT (" + ANYONE_HOLDS_TRACK + ") \
+        ORDER BY t.id";
+    pub(super) row UnheldTrack for [TAKEN_OUT_BY_ALL, UNHELD_AMONG] {
+        local_track_id: String,
+        removed_at: i64,
+    }
+    /// Whether any account (including untouched `whole`-mode accounts) holds
+    /// or asks for any track in `?1` (JSON array). Atomic commit guard for
+    /// `HolderCheck::AnyHolder`.
+    pub(super) ANYONE_HOLDS_AMONG = "SELECT EXISTS ( \
+        SELECT 1 FROM json_each(?1) j \
+        CROSS JOIN local_tracks t ON t.id = j.value \
+        WHERE " + ANYONE_HOLDS_TRACK + " \
+    )";
 }

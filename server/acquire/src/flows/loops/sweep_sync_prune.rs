@@ -156,6 +156,9 @@ pub struct PruneSettings {
     pub retention_days: u64,
     /// Hours between prunes.
     pub interval_hours: u64,
+    /// Grace period in days before unheld songs move to the recycle bin, or
+    /// `None` when auto-recycling unheld songs is turned off.
+    pub unheld_days: Option<u64>,
 }
 
 impl PruneSettings {
@@ -164,6 +167,9 @@ impl PruneSettings {
         Self {
             retention_days: crate::settings::clamp_u64(section.request_history_retention_days),
             interval_hours: crate::settings::clamp_u64(section.store_prune_interval_hours),
+            unheld_days: section.unheld_songs_auto_recycle_enabled.then(|| {
+                crate::settings::clamp_u64(section.unheld_songs_retention_days).clamp(1, 3650)
+            }),
         }
     }
 }
@@ -180,6 +186,10 @@ pub struct PruneDeps {
     pub watches: WantedStore,
     /// Manual album searches.
     pub search_jobs: JobStore,
+    /// Library removal mutations for auto-recycling unheld songs.
+    pub albums: droppedneedle_library::removal::Mutations,
+    /// Fast-path flag: true once `acquire_unheld_songs` is confirmed empty while disabled.
+    pub unheld_clean_while_off: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// What one prune removed.
@@ -197,6 +207,8 @@ pub struct PruneSummary {
     pub new_release_feed: u64,
     /// Old terminal drop-import jobs deleted.
     pub drop_import_jobs: u64,
+    /// Unheld songs moved into the recycle bin.
+    pub unheld_songs: u64,
 }
 
 /// One prune at `now`: terminal requests and stopped or fulfilled watches
@@ -205,8 +217,23 @@ pub struct PruneSummary {
 /// keep their own, shorter window (see [`JobStore::prune`]). Closed
 /// operational tables (new-release feed, terminal drop-import jobs, and
 /// orphaned complete download attempts) are also pruned in 500-row
-/// background chunks.
+/// background chunks, and unheld songs past their grace period move to the
+/// recycle bin when enabled.
 pub async fn prune_tick(now: i64, deps: &PruneDeps) -> Result<PruneSummary, RequestsError> {
+    prune_tick_with_cancel(
+        now,
+        deps,
+        &droppedneedle_kernel::jobs::CancellationToken::new(),
+    )
+    .await
+}
+
+/// [`prune_tick`] with cooperative shutdown cancellation.
+pub async fn prune_tick_with_cancel(
+    now: i64,
+    deps: &PruneDeps,
+    cancel: &droppedneedle_kernel::jobs::CancellationToken,
+) -> Result<PruneSummary, RequestsError> {
     // Unreadable retention prunes nothing: a default window could delete
     // history the admin chose to keep.
     let Some(section) = deps.settings.read() else {
@@ -228,6 +255,7 @@ pub async fn prune_tick(now: i64, deps: &PruneDeps) -> Result<PruneSummary, Requ
     let retention = retention::prune_operational_history(&deps.db, now)
         .await
         .map_err(|cause| RequestsError::internal(&cause.to_string()))?;
+    let unheld_songs = super::super::unheld::recycle_unheld(now, deps, cancel).await?;
     Ok(PruneSummary {
         requests,
         watches,
@@ -235,6 +263,7 @@ pub async fn prune_tick(now: i64, deps: &PruneDeps) -> Result<PruneSummary, Requ
         orphaned_download_attempts: retention.orphaned_download_attempts,
         new_release_feed: retention.new_release_feed,
         drop_import_jobs: retention.drop_import_jobs,
+        unheld_songs,
     })
 }
 

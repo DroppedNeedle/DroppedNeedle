@@ -153,6 +153,33 @@ async fn save_secret<S: SecretSection + Send + 'static>(
         .map_err(ApiError::from)
 }
 
+/// Save the advanced settings section. When `unheld_songs_auto_recycle_enabled`
+/// flips in either direction (`true -> false` or `false -> true`), clear any
+/// tracked unheld-song clocks so turning off drops state immediately and
+/// turning on starts a fresh grace period. Unrelated saves while already off
+/// perform zero database reads.
+async fn save_advanced(
+    settings: &SettingsSetup,
+    body: Masked<AdvancedSettings>,
+) -> JsonResult<Masked<AdvancedSettings>> {
+    let was_enabled = settings
+        .service()
+        .get_masked::<AdvancedSettings>()
+        .map(|stored| stored.unheld_songs_auto_recycle_enabled)
+        .unwrap_or(false);
+    let saved = save_secret(settings, body).await?;
+    let now_enabled = saved.0.unheld_songs_auto_recycle_enabled;
+    if was_enabled != now_enabled {
+        let cancel = droppedneedle_kernel::jobs::CancellationToken::new();
+        if let Err(error) =
+            droppedneedle_acquire::flows::unheld::clear_tracked_if_any(settings.db(), &cancel).await
+        {
+            tracing::warn!(%error, "could not clear tracked unheld songs after settings change");
+        }
+    }
+    Ok(saved)
+}
+
 /// Expands each row into an annotated get and put handler at its path,
 /// [`routes`], which mounts each in the group the row names, and
 /// [`ROUTED_KEYS`]. An operation id is its handler's name; summaries and
@@ -218,14 +245,17 @@ macro_rules! section_routes {
     (@wire plain $ty:ident) => { $ty };
     (@wire checked $ty:ident) => { $ty };
     (@wire checked_import_folder $ty:ident) => { $ty };
+    (@wire checked_advanced $ty:ident) => { Masked<$ty> };
     (@wire secret $ty:ident) => { Masked<$ty> };
     (@read plain $settings:ident) => { read_plain(&$settings) };
     (@read checked $settings:ident) => { read_plain(&$settings) };
     (@read checked_import_folder $settings:ident) => { read_plain(&$settings) };
+    (@read checked_advanced $settings:ident) => { read_secret(&$settings) };
     (@read secret $settings:ident) => { read_secret(&$settings) };
     (@save plain $settings:ident $body:ident) => { save_plain(&$settings, $body).await };
     (@save checked $settings:ident $body:ident) => { save_backups(&$settings, $body).await };
     (@save checked_import_folder $settings:ident $body:ident) => { save_import_folder(&$settings, $body).await };
+    (@save checked_advanced $settings:ident $body:ident) => { save_advanced(&$settings, $body).await };
     (@save secret $settings:ident $body:ident) => { save_secret(&$settings, $body).await };
 }
 
@@ -344,7 +374,7 @@ section_routes! {
         put put_custom_cards_settings: "Save the custom cards policy and notify connected tabs."
             => "Saved custom cards policy";
     }
-    secret AdvancedSettings at "/api/v3/settings/advanced", read admin, write admin {
+    checked_advanced AdvancedSettings at "/api/v3/settings/advanced", read admin, write admin {
         get get_advanced: "Read the advanced tunables (AudioDB key masked unless unset)."
             => "Advanced tunables";
         put put_advanced: "Save the advanced tunables (a masked AudioDB key keeps the stored one,\na blank one stores the free default)."

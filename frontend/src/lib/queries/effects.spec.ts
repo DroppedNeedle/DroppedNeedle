@@ -412,6 +412,7 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	apiKeysChanged: [key('admin', 'api-keys', 'list')],
 	backupsChanged: [key('admin', 'system', 'backups'), key('admin', 'health', 'problems')],
 	cacheStatsChanged: [key(U, 'admin', 'cache', 'stats')],
+	unheldPreviewChanged: [key(U, 'settings', 'retention', 'unheld-preview')],
 	anyArtistChanged: [{ everyScope: ['artist'], dropSaved: true }],
 	lyricsChanged: [every('lyrics')],
 	albumVideoChanged: [key('shared', 'albums', 'youtube-link', 'u')],

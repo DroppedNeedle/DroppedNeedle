@@ -1,6 +1,7 @@
 //! The flows' statements: the upgrade worklist's reads of the library and
 //! the download tasks, and the admin directory.
 
+use droppedneedle_catalog::made_by_app;
 use droppedneedle_kernel::db::statement::ListLen;
 use droppedneedle_library::{all_owners, copy_of_group, match_flagged, recording_mbid};
 
@@ -127,6 +128,153 @@ droppedneedle_kernel::sql! {
         track_count: i64,
         worst_rank: i64,
     }
+    /// Subset of track ids `?1` (JSON array, <= 500) protected by something
+    /// outside per-person libraries at `?2` (unix milliseconds): user-authored
+    /// playlists (including direct and aliased v2 `source_type = 'local'`
+    /// entries without a `library_file_id`, excluding app-generated Weekly
+    /// Mix, rotation lists, and Discover app lists), non-expired share links
+    /// (direct or via track aliases), live Jams (direct or via track aliases),
+    /// open `acquire_album_waits` (album or single track), or active
+    /// `wanted_watches`.
+    pub(crate) KEPT_SONGS = "SELECT t.id FROM json_each(?1) j \
+        CROSS JOIN local_tracks t ON t.id = j.value \
+        LEFT JOIN local_track_external_identities ti \
+          ON ti.local_track_id = t.id AND ti.provider = 'musicbrainz' \
+        LEFT JOIN local_album_external_identities ai \
+          ON ai.local_album_id = t.local_album_id AND ai.provider = 'musicbrainz' \
+        WHERE EXISTS ( \
+            SELECT 1 FROM catalog_playlist_tracks e \
+            JOIN catalog_playlists p ON p.id = e.playlist_id \
+            WHERE e.library_file_id = t.id AND NOT (" + (made_by_app!("p")) + ") \
+        ) \
+        OR EXISTS ( \
+            SELECT 1 FROM catalog_playlist_tracks e \
+            INDEXED BY idx_catalog_playlist_tracks_local_source \
+            JOIN catalog_playlists p ON p.id = e.playlist_id \
+            WHERE e.source_type = 'local' AND e.library_file_id IS NULL \
+              AND e.track_source_id = t.id AND NOT (" + (made_by_app!("p")) + ") \
+        ) \
+        OR EXISTS ( \
+            SELECT 1 FROM local_track_aliases a \
+            INDEXED BY idx_local_track_aliases_track \
+            JOIN catalog_playlist_tracks e INDEXED BY idx_catalog_playlist_tracks_local_source \
+              ON e.track_source_id = a.alias \
+            JOIN catalog_playlists p ON p.id = e.playlist_id \
+            WHERE a.local_track_id = t.id \
+              AND e.source_type = 'local' AND e.library_file_id IS NULL \
+              AND NOT (" + (made_by_app!("p")) + ") \
+        ) \
+        OR EXISTS ( \
+            SELECT 1 FROM compat_share_tracks f \
+            INDEXED BY idx_compat_share_tracks_file \
+            JOIN compat_shares s ON s.id = f.share_id \
+            WHERE f.file_id = t.id AND s.expires_at > ?2 \
+        ) \
+        OR EXISTS ( \
+            SELECT 1 FROM local_track_aliases a \
+            INDEXED BY idx_local_track_aliases_track \
+            JOIN compat_share_tracks f INDEXED BY idx_compat_share_tracks_file \
+              ON f.file_id = a.alias \
+            JOIN compat_shares s ON s.id = f.share_id \
+            WHERE a.local_track_id = t.id AND s.expires_at > ?2 \
+        ) \
+        OR EXISTS ( \
+            SELECT 1 FROM catalog_jam_songs js \
+            INDEXED BY idx_catalog_jam_songs_track \
+            JOIN catalog_jams jm ON jm.id = js.jam_id \
+            WHERE js.track_id = t.id AND jm.expires_at > ?2 \
+        ) \
+        OR EXISTS ( \
+            SELECT 1 FROM local_track_aliases a \
+            INDEXED BY idx_local_track_aliases_track \
+            JOIN catalog_jam_songs js INDEXED BY idx_catalog_jam_songs_track \
+              ON js.track_id = a.alias \
+            JOIN catalog_jams jm ON jm.id = js.jam_id \
+            WHERE a.local_track_id = t.id AND jm.expires_at > ?2 \
+        ) \
+        OR (ai.release_group_mbid IS NOT NULL AND EXISTS ( \
+            SELECT 1 FROM acquire_album_waits w \
+            WHERE w.request_key = lower(ai.release_group_mbid) \
+        )) \
+        OR (ai.release_group_mbid IS NOT NULL AND EXISTS ( \
+            SELECT 1 FROM wanted_watches ww \
+            WHERE ww.release_group_mbid_lower = lower(ai.release_group_mbid) \
+              AND ww.state = 'watching' \
+        )) \
+        OR (" + (recording_mbid!("ti", "t")) + " IS NOT NULL AND EXISTS ( \
+            SELECT 1 FROM acquire_album_waits w \
+            WHERE w.request_key = 'track:' || lower(" + (recording_mbid!("ti", "t")) + ") \
+        ))";
+    /// Whether `acquire_unheld_songs` currently holds any tracked row.
+    pub(crate) UNHELD_ANY = "SELECT EXISTS (SELECT 1 FROM acquire_unheld_songs LIMIT 1)";
+    /// All currently tracked unheld songs and when their grace period started.
+    pub(crate) ALL_TRACKED_UNHELD = "SELECT local_track_id, unheld_since FROM acquire_unheld_songs";
+    pub(crate) row TrackedUnheld for [ALL_TRACKED_UNHELD] {
+        local_track_id: String,
+        unheld_since: i64,
+    }
+    /// Drain up to 500 rows from `acquire_unheld_songs` in one background chunk.
+    pub(crate) DELETE_UNHELD_CHUNK = "DELETE FROM acquire_unheld_songs \
+        WHERE local_track_id IN (SELECT local_track_id FROM acquire_unheld_songs LIMIT 500)";
+    /// Remove pre-read track ids (`?1`, JSON array) from `acquire_unheld_songs`.
+    pub(crate) FORGET_UNHELD_BY_IDS = "DELETE FROM acquire_unheld_songs \
+        WHERE local_track_id IN (SELECT value FROM json_each(?1))";
+    /// Record or reset `unheld_since` (`?2`, unix seconds) for indexed tracks in
+    /// `?1` (JSON array).
+    pub(crate) UPSERT_UNHELD_BY_IDS = "INSERT INTO acquire_unheld_songs (local_track_id, unheld_since) \
+        SELECT t.id, ?2 FROM json_each(?1) j \
+        CROSS JOIN local_tracks t ON t.id = j.value AND +t.availability = 'indexed' \
+        WHERE true \
+        ON CONFLICT (local_track_id) DO UPDATE SET unheld_since = excluded.unheld_since";
+    /// Keyset-paginated due unheld tracks (`unheld_since <= ?1`) after cursor
+    /// `(?2, ?3)`, capped at `?4`, ordered directly by `idx_acquire_unheld_songs_since`
+    /// with zero `TEMP B-TREE`.
+    pub(crate) DUE_UNHELD_TRACKS = "SELECT u.unheld_since, u.local_track_id, t.local_album_id \
+        FROM acquire_unheld_songs u \
+        INDEXED BY idx_acquire_unheld_songs_since \
+        CROSS JOIN local_tracks t ON t.id = u.local_track_id AND +t.availability = 'indexed' \
+        WHERE u.unheld_since <= ?1 \
+          AND (u.unheld_since, u.local_track_id) > (?2, ?3) \
+        ORDER BY u.unheld_since ASC, u.local_track_id ASC \
+        LIMIT ?4";
+    pub(crate) row DueUnheldTrack for [DUE_UNHELD_TRACKS] {
+        unheld_since: i64,
+        local_track_id: String,
+        local_album_id: String,
+    }
+    /// Due unheld indexed tracks belonging to album `?1` with `unheld_since <= ?2`.
+    pub(crate) DUE_UNHELD_FOR_ALBUM = "SELECT t.id AS local_track_id, u.unheld_since \
+        FROM local_tracks t \
+        INDEXED BY idx_local_tracks_album_availability \
+        JOIN acquire_unheld_songs u ON u.local_track_id = t.id \
+        WHERE t.local_album_id = ?1 \
+          AND t.availability = 'indexed' \
+          AND u.unheld_since <= ?2 \
+        ORDER BY t.id";
+    pub(crate) row DueUnheldForAlbum for [DUE_UNHELD_FOR_ALBUM] {
+        local_track_id: String,
+        unheld_since: i64,
+    }
+    /// Number of indexed tracks currently on album `?1`.
+    pub(crate) ALBUM_INDEXED_TRACK_COUNT = "SELECT COUNT(*) \
+        FROM local_tracks \
+        INDEXED BY idx_local_tracks_album_availability \
+        WHERE local_album_id = ?1 AND availability = 'indexed'";
+    /// Album id, file size, and whether each unheld track in `?1` (JSON array)
+    /// has a tracked clock at or before `?2` (unix seconds).
+    pub(crate) PREVIEW_TRACK_STATS = "SELECT t.local_album_id, \
+            t.file_size_bytes, \
+            (u.unheld_since IS NOT NULL AND u.unheld_since <= ?2) AS due_now \
+        FROM json_each(?1) j \
+        CROSS JOIN local_tracks t ON t.id = j.value AND +t.availability = 'indexed' \
+        LEFT JOIN acquire_unheld_songs u ON u.local_track_id = t.id";
+    pub(crate) row PreviewTrackStat for [PREVIEW_TRACK_STATS] {
+        local_album_id: String,
+        file_size_bytes: i64,
+        due_now: bool,
+    }
+    /// Count of accounts whose library mode is `whole`.
+    pub(crate) WHOLE_LIBRARY_USER_COUNT = "SELECT COUNT(*) FROM auth_users WHERE library_mode = 'whole'";
 }
 
 /// The quality facts of `tracks` tracks: `(id, format, bitrate, depth)`.

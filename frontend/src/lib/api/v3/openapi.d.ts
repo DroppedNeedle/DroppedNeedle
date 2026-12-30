@@ -12809,6 +12809,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/settings/retention/unheld-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read-only dry-run preview of songs nobody holds anymore, for the Retention
+         *     settings card and its confirmation dialog before enabling or shortening the
+         *     grace period.
+         */
+        get: operations["preview_unheld_songs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/settings/security": {
         parameters: {
             query?: never;
@@ -14201,6 +14222,18 @@ export interface components {
              * @default 6
              */
             store_prune_interval_hours: number;
+            /**
+             * @description Opt-in switch: move songs nobody holds anymore into the recycle bin after
+             *     `unheld_songs_retention_days` days. Off by default.
+             * @default false
+             */
+            unheld_songs_auto_recycle_enabled: boolean;
+            /**
+             * Format: int64
+             * @description Grace period in days before unheld songs move to the recycle bin (1..=3650).
+             * @default 30
+             */
+            unheld_songs_retention_days: number;
         };
         /**
          * @description Which roots a scan run covers.
@@ -37569,6 +37602,55 @@ export interface components {
          * @enum {string}
          */
         UndoMode: "direct" | "preview";
+        /**
+         * @description Read-only dry-run preview of songs currently held by nobody (and not
+         *     protected by playlists, active shares, live Jams, open waits, or active
+         *     wanted watches).
+         */
+        UnheldSongsPreviewResponse: {
+            /**
+             * Format: int64
+             * @description Grace period in days evaluated by this preview.
+             */
+            days: number;
+            /**
+             * Format: int64
+             * @description Combined file size of `due_now_tracks`, in bytes (always `0` when off).
+             */
+            due_now_bytes: number;
+            /**
+             * Format: int64
+             * @description Tracked songs already past `days` (always `0` when `tracking_active` is false).
+             */
+            due_now_tracks: number;
+            /**
+             * Format: int64
+             * @description Recycle bin retention window in days, or `None` if unreadable.
+             */
+            recycle_bin_retention_days?: number | null;
+            /** @description Whether auto-recycle is currently enabled in saved settings. */
+            tracking_active: boolean;
+            /**
+             * Format: int64
+             * @description Distinct albums holding those unheld songs.
+             */
+            unheld_albums: number;
+            /**
+             * Format: int64
+             * @description Combined file size of those unheld songs, in bytes.
+             */
+            unheld_bytes: number;
+            /**
+             * Format: int64
+             * @description Indexed unheld songs currently eligible.
+             */
+            unheld_tracks: number;
+            /**
+             * Format: int64
+             * @description Accounts using whole-library mode whose unremoved songs stay protected.
+             */
+            whole_library_users: number;
+        };
         /**
          * @description Unicode normalization for paths.
          * @enum {string}
@@ -73313,6 +73395,38 @@ export interface operations {
                 };
             };
             /** @description An entry is not an address, or there are more than eight */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    preview_unheld_songs: {
+        parameters: {
+            query?: {
+                /** @description Grace period in days (1..=3650); defaults to saved `unheld_songs_retention_days`. */
+                days?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Dry-run counts of unheld and due songs */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnheldSongsPreviewResponse"];
+                };
+            };
+            /** @description Grace period days out of range (1..=3650) */
             400: {
                 headers: {
                     [name: string]: unknown;

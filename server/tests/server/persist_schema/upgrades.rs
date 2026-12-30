@@ -322,6 +322,7 @@ fn forward_walk_upgrades() {
                 247 => upgrade_0246_to_0247_audio_forensics(step),
                 248 => upgrade_0247_to_0248_mastering_lab_v2(step),
                 249 => per_track_libraries_upgrade_keeps_everyones_songs(step),
+                250 => unheld_songs_upgrade_creates_table_indexes_and_trigger(step),
                 other => panic!(
                     "migration {other} ({}) has no upgrade verification in forward_walk_upgrades",
                     migration.name
@@ -2632,6 +2633,10 @@ const SHIPPED: &[(&str, &str)] = &[
     (
         "0249_per_track_libraries.sql",
         "5f3a349a05488183eba47f47209c75d4b46fc61087d2890f1640925ded412774",
+    ),
+    (
+        "0250_unheld_songs.sql",
+        "1ac81c0a51a0543d1eecdf3ea9d23ddc1d883801f91314f56ee660c9ca6bd245",
     ),
 ];
 
@@ -12445,4 +12450,92 @@ fn per_track_libraries_upgrade_keeps_everyones_songs(step: UpgradeStep<'_>) {
     assert_plans(&connection, "without sqlite_stat1");
     connection.execute_batch("ANALYZE;").unwrap();
     assert_plans(&connection, "with sqlite_stat1");
+}
+
+/// 0250 adds `acquire_unheld_songs`, five covering/partial indexes, and
+/// `trg_acquire_unheld_songs_availability` on `local_tracks`. Existing rows
+/// stay untouched, the trigger clears a track's unheld row only when its
+/// availability changes, and the CHECK and FK CASCADE constraints bite.
+fn unheld_songs_upgrade_creates_table_indexes_and_trigger(step: UpgradeStep<'_>) {
+    let connection = step.pre_clone();
+    connection
+        .execute_batch(
+            "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+                 album_artist_id, grouping_source, created_at, updated_at)
+               VALUES ('a1', 'r1', 'a1', 'Al', 'al', '00000000-0000-4000-8000-000000000002',
+                 'automatic', 1, 1);
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path,
+                 relative_path, path_hash, file_size_bytes, file_mtime_ns,
+                 stat_revision, title, title_folded, album_title, album_title_folded,
+                 file_format, availability, ingest_source, imported_at, membership_source)
+               VALUES ('t1', 'a1', 'r1', 'a/1.flac', 'a/1.flac', 'h1', 1000, 1, '1:1',
+                 'One', 'one', 'Al', 'al', 'flac', 'indexed', 'scan', 1, 'automatic'),
+                      ('t2', 'a1', 'r1', 'a/2.flac', 'a/2.flac', 'h2', 1000, 1, '1:1',
+                 'Two', 'two', 'Al', 'al', 'flac', 'indexed', 'scan', 1, 'automatic');",
+        )
+        .unwrap();
+    let before = table_rows(&connection, "local_tracks", "*");
+
+    let connection = step.apply_and_match_schema(connection);
+    assert_eq!(table_rows(&connection, "local_tracks", "*"), before);
+    assert_eq!(
+        scalar(&connection, "SELECT COUNT(*) FROM acquire_unheld_songs"),
+        0
+    );
+
+    // Negative timestamps are refused by CHECK (unheld_since >= 0).
+    let neg = connection.execute(
+        "INSERT INTO acquire_unheld_songs (local_track_id, unheld_since) VALUES ('t1', -1)",
+        [],
+    );
+    assert!(neg.is_err(), "negative unheld_since must fail CHECK");
+
+    connection
+        .execute(
+            "INSERT INTO acquire_unheld_songs (local_track_id, unheld_since) \
+             VALUES ('t1', 100), ('t2', 200)",
+            [],
+        )
+        .unwrap();
+
+    // Unrelated local_tracks UPDATE leaves acquire_unheld_songs untouched.
+    connection
+        .execute(
+            "UPDATE local_tracks SET title = 'One (Edit)' WHERE id = 't1'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT COUNT(*) FROM acquire_unheld_songs WHERE local_track_id = 't1'"
+        ),
+        1
+    );
+
+    // Availability change clears the unheld row atomically via trigger.
+    connection
+        .execute(
+            "UPDATE local_tracks SET availability = 'missing' WHERE id = 't1'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT COUNT(*) FROM acquire_unheld_songs WHERE local_track_id = 't1'"
+        ),
+        0,
+        "availability change must clear acquire_unheld_songs"
+    );
+
+    // Deleting the track cascades via FK.
+    connection
+        .execute("DELETE FROM local_tracks WHERE id = 't2'", [])
+        .unwrap();
+    assert_eq!(
+        scalar(&connection, "SELECT COUNT(*) FROM acquire_unheld_songs"),
+        0,
+        "track delete must cascade acquire_unheld_songs"
+    );
 }

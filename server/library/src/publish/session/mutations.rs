@@ -15,7 +15,7 @@ use crate::adapters::FsSpaceProbe;
 use crate::management::models::JobMode;
 use crate::publish::journal::JournalStore;
 use crate::publish::planner::{
-    CollisionGate, DiskPreflight, PlanBundle, PlanItem, SealRecheck, SealedPreview,
+    CollisionGate, DiskPreflight, HolderCheck, PlanBundle, PlanItem, SealRecheck, SealedPreview,
 };
 use crate::publish::snapshots::sha256_hex;
 use crate::publish::tags_seam::TagDocument;
@@ -101,7 +101,7 @@ impl Publishing {
         undo: Option<crate::publish::planner::UndoRecord>,
         album_removed: Option<crate::publish::planner::AlbumRemoved>,
         guard: Option<crate::publish::remove::Guard>,
-        refuse_if_others_have: Option<&str>,
+        holder_check: HolderCheck,
         entry: RemovalEntry,
         caller_bundle_id: Option<&str>,
     ) -> Result<RemovalDone, crate::publish::remove::Refusal> {
@@ -136,7 +136,7 @@ impl Publishing {
             )?;
             removal.album_removed = album_removed;
             removal.guard = guard;
-            removal.refuse_if_others_have = refuse_if_others_have.map(str::to_owned);
+            removal.holder_check = holder_check;
             let track_ids: Vec<String> = removal
                 .items
                 .iter()

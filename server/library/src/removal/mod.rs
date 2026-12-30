@@ -43,8 +43,8 @@ use crate::management::takeover;
 use crate::publish::PublishError;
 use crate::publish::bin::{fresh_entry, serving};
 use crate::publish::paths::Root;
-use crate::publish::planner::UndoRecord;
 pub use crate::publish::planner::{ALBUM_REMOVED, AlbumRemoved, AlbumRemovedJob};
+use crate::publish::planner::{HolderCheck, UndoRecord};
 use crate::publish::put_back::Refusal as PutBackRefusal;
 pub use crate::publish::put_back::{Listed as AlbumRemoval, RemovalKind};
 use crate::publish::remove::{self, Guard, Refusal, Target};
@@ -146,6 +146,7 @@ struct TrackFile {
     album_id: String,
     root_id: String,
     relative_path: String,
+    revision: i64,
 }
 
 /// Library mutations over the setup's store, roots and scan coordinator,
@@ -326,7 +327,7 @@ impl Mutations {
             undo_album: Some(&canonical),
             seen,
             guard: Some(guard),
-            check_others: !for_everyone,
+            holder_check: holder_check_for(actor, for_everyone),
             album_removed: release_group_mbid
                 .clone()
                 .map(|release_group_mbid| AlbumRemoved {
@@ -412,8 +413,9 @@ impl Mutations {
             guard: Some(Guard::Track {
                 track_id: track_id.to_owned(),
                 revision: expected_revision,
+                expected_album_id: None,
             }),
-            check_others: !for_everyone,
+            holder_check: holder_check_for(actor, for_everyone),
             bundle_id: None,
         };
         let done = self.remove_tracks(&[track], delete_file, &removal)?;
@@ -453,7 +455,7 @@ impl Mutations {
             album_removed: None,
             seen: None,
             guard: None,
-            check_others: false,
+            holder_check: HolderCheck::None,
             bundle_id: Some(bundle_id),
         };
         let done = self.remove_tracks(&[track], true, &removal)?;
@@ -561,7 +563,7 @@ impl Mutations {
             album_removed: None,
             seen: None,
             guard: None,
-            check_others: !for_everyone,
+            holder_check: holder_check_for(actor, for_everyone),
             bundle_id: None,
         };
         let done = self.remove_tracks(&tracks, true, &removal)?;
@@ -572,6 +574,101 @@ impl Mutations {
             recycled: done.recycled,
             removal_id: done.removal_id,
         })
+    }
+
+    /// True while a library scan is active or queued (or unreadable, failing
+    /// closed so background file moves wait out the walker). Blocking.
+    pub fn is_scanning(&self) -> bool {
+        !self.coordinator.current().is_empty()
+    }
+
+    /// Auto-recycle unheld songs of `album` into the recycle bin without
+    /// discarding held downloads or stopping wanted watches (`album_removed: None`),
+    /// enforcing `HolderCheck::AnyHolder` atomically inside the commit.
+    /// Reads the album's tracks in one snapshot so a newly scanned track or
+    /// concurrent merge cannot be recycled by accident. Blocking.
+    pub fn recycle_songs(
+        &self,
+        album: &str,
+        track_ids: &[String],
+        actor: &str,
+    ) -> Result<usize, MutationError> {
+        if track_ids.is_empty() {
+            return Ok(0);
+        }
+        let Some(canonical) = self.canonical_album(album)? else {
+            return Ok(0);
+        };
+        if canonical != album {
+            return Ok(0);
+        }
+        let (revisions, tracks) = self.album_with_tracks(&canonical)?;
+        let Some((revision, listing_revision)) = revisions else {
+            return Ok(0);
+        };
+        if tracks.is_empty() {
+            return Ok(0);
+        }
+        let wanted: std::collections::HashSet<&str> =
+            track_ids.iter().map(String::as_str).collect();
+        if tracks.iter().all(|t| wanted.contains(t.id.as_str())) {
+            let removal = Removal {
+                reason_code: "ALBUM_FILES_RECYCLED",
+                actor,
+                entry: RemovalEntry::Wait,
+                expect_sha256: None,
+                undo_album: Some(&canonical),
+                album_removed: None,
+                seen: None,
+                guard: Some(Guard::Album {
+                    album_id: canonical.clone(),
+                    revision,
+                    listing_revision,
+                }),
+                holder_check: HolderCheck::AnyHolder,
+                bundle_id: None,
+            };
+            let done = self.remove_tracks(&tracks, true, &removal)?;
+            return Ok(done.track_ids.len());
+        }
+        let mut gone = 0;
+        for track in tracks
+            .into_iter()
+            .filter(|t| wanted.contains(t.id.as_str()))
+        {
+            if track.album_id != canonical {
+                continue;
+            }
+            let removal = Removal {
+                reason_code: "FILE_RECYCLED",
+                actor,
+                entry: RemovalEntry::Wait,
+                expect_sha256: None,
+                undo_album: Some(&canonical),
+                album_removed: None,
+                seen: None,
+                guard: Some(Guard::Track {
+                    track_id: track.id.clone(),
+                    revision: track.revision,
+                    expected_album_id: Some(canonical.clone()),
+                }),
+                holder_check: HolderCheck::AnyHolder,
+                bundle_id: None,
+            };
+            match self.remove_tracks(&[track], true, &removal) {
+                Ok(done) => gone += done.track_ids.len(),
+                Err(MutationError::NotFound(_)) => continue,
+                Err(MutationError::Conflict(reason))
+                    if reason == OTHERS_HAVE_IT
+                        || reason == STALE_TRACK_REMOVAL
+                        || reason == REMOVAL_CHANGED =>
+                {
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(gone)
     }
 
     /// The indexed track `track_id`, on `album_id` when one is given.
@@ -857,7 +954,7 @@ impl Mutations {
                 }),
                 removal.album_removed.clone(),
                 removal.guard.clone(),
-                removal.check_others.then_some(removal.actor),
+                removal.holder_check.clone(),
                 removal.entry,
                 removal.bundle_id,
             )
@@ -1032,6 +1129,7 @@ fn track_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrackFile> {
         album_id: row.local_album_id,
         root_id: row.root_id,
         relative_path: row.relative_path,
+        revision: row.row_revision,
     })
 }
 
@@ -1119,6 +1217,14 @@ fn bin_dir(bins: &[Root], root_id: &str) -> Result<PathBuf, MutationError> {
         .ok_or(MutationError::Conflict(NO_RECYCLE_BIN))
 }
 
+fn holder_check_for(actor: &str, for_everyone: bool) -> HolderCheck {
+    if for_everyone {
+        HolderCheck::None
+    } else {
+        HolderCheck::OthersExcept(actor.to_owned())
+    }
+}
+
 /// What one removal is, besides its tracks.
 struct Removal<'a> {
     reason_code: &'a str,
@@ -1136,9 +1242,8 @@ struct Removal<'a> {
     /// The rows the removal was asked against, checked again in its
     /// commit.
     guard: Option<Guard>,
-    /// Refuse inside the commit when someone other than `actor` holds any of
-    /// the removed tracks in their library.
-    check_others: bool,
+    /// Library-holding guard enforced before publish and inside the commit.
+    holder_check: HolderCheck,
     /// Caller-provided publish bundle id (used by management apply work so
     /// the work row and publish journal share one bundle id).
     bundle_id: Option<&'a str>,
@@ -1147,7 +1252,7 @@ struct Removal<'a> {
 impl Removal<'_> {
     /// Refuse a removal whose rows moved on from what it was asked against:
     /// what the person saw, then the row's revision as read when it was
-    /// asked, then whether someone else holds any of the tracks.
+    /// asked, then whether holdings forbid it.
     fn still_asked(
         &self,
         conn: &rusqlite::Connection,
@@ -1166,10 +1271,21 @@ impl Removal<'_> {
             }
             _ => {}
         }
-        if self.check_others && !tracks.is_empty() {
-            let ids: Vec<String> = tracks.iter().map(|track| track.id.clone()).collect();
-            if holdings::others_have(conn, self.actor, &ids)? {
-                return Err(MutationError::Conflict(OTHERS_HAVE_IT));
+        if !tracks.is_empty() {
+            match &self.holder_check {
+                HolderCheck::None => {}
+                HolderCheck::OthersExcept(actor) => {
+                    let ids: Vec<String> = tracks.iter().map(|track| track.id.clone()).collect();
+                    if holdings::others_have(conn, actor, &ids)? {
+                        return Err(MutationError::Conflict(OTHERS_HAVE_IT));
+                    }
+                }
+                HolderCheck::AnyHolder => {
+                    let ids: Vec<String> = tracks.iter().map(|track| track.id.clone()).collect();
+                    if holdings::anyone_holds_tracks(conn, &ids)? {
+                        return Err(MutationError::Conflict(OTHERS_HAVE_IT));
+                    }
+                }
             }
         }
         Ok(())

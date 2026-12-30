@@ -493,6 +493,88 @@ pub enum CopyIn {
     Aside,
 }
 
+/// Atomic library-holding guard checked inside `publish::remove::commit`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub enum HolderCheck {
+    /// Do not check library holdings inside the removal commit.
+    #[default]
+    None,
+    /// Manual admin removal (`for_everyone = false`): refuse if any other user
+    /// holds explicit tracks/albums.
+    OthersExcept(String),
+    /// Background auto-recycle: refuse if any user (including untouched
+    /// `whole`-mode accounts) holds or asks for any target track.
+    AnyHolder,
+}
+
+impl<'de> serde::Deserialize<'de> for HolderCheck {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct HolderCheckVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for HolderCheckVisitor {
+            type Value = HolderCheck;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(
+                    "null, \"None\", \"AnyHolder\", {\"OthersExcept\": \"<actor>\"}, or a legacy actor string",
+                )
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(HolderCheck::None)
+            }
+
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(HolderCheck::None)
+            }
+
+            fn visit_some<D: serde::Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> Result<Self::Value, D::Error> {
+                <HolderCheck as serde::Deserialize>::deserialize(deserializer)
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                match value {
+                    "None" => Ok(HolderCheck::None),
+                    "AnyHolder" => Ok(HolderCheck::AnyHolder),
+                    actor => Ok(HolderCheck::OthersExcept(actor.to_owned())),
+                }
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let Some(key) = map.next_key::<String>()? else {
+                    return Err(serde::de::Error::invalid_length(0, &"1"));
+                };
+                if key != "OthersExcept" {
+                    return Err(serde::de::Error::unknown_variant(&key, &["OthersExcept"]));
+                }
+                let actor: String = map.next_value()?;
+                if let Some(extra) = map.next_key::<String>()? {
+                    return Err(serde::de::Error::unknown_field(&extra, &[]));
+                }
+                Ok(HolderCheck::OthersExcept(actor))
+            }
+        }
+
+        deserializer.deserialize_any(HolderCheckVisitor)
+    }
+}
+
+impl HolderCheck {
+    /// True when no holder check is requested (omits default field in JSON).
+    pub fn is_none(&self) -> bool {
+        matches!(self, Self::None)
+    }
+}
+
 /// Tracks a bundle takes out of the library, with their files.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Removal {
@@ -516,11 +598,14 @@ pub struct Removal {
     /// commit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guard: Option<super::remove::Guard>,
-    /// When set to the acting user's id, the commit refuses if someone else
-    /// holds any track of `items` in their library (closes TOCTOU on
-    /// `OTHERS_HAVE_IT`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub refuse_if_others_have: Option<String>,
+    /// Library-holding guard enforced atomically inside the commit (closes
+    /// TOCTOU on `OTHERS_HAVE_IT` for both manual and automatic removals).
+    #[serde(
+        default,
+        alias = "refuse_if_others_have",
+        skip_serializing_if = "HolderCheck::is_none"
+    )]
+    pub holder_check: HolderCheck,
 }
 
 impl Removal {
@@ -534,7 +619,7 @@ impl Removal {
             undo: None,
             album_removed: None,
             guard: None,
-            refuse_if_others_have: None,
+            holder_check: HolderCheck::None,
         }
     }
 }

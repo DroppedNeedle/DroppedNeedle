@@ -1181,12 +1181,21 @@ async fn prune_drops_only_settled_rows_past_retention() {
     seed_request(&ledger, "rg-done", "imported", None).await;
     seed_request(&ledger, "rg-failed", "failed", None).await;
     seed_request(&ledger, "rg-live", "pending", None).await;
+    let dir = db.path().parent().expect("scratch").to_path_buf();
+    let config = Arc::new(settings(&db));
+    let platform = crate::common::TestPlatform::on(db.db(), &dir)
+        .settings(config.clone())
+        .build()
+        .await;
+    let (library, _) = crate::common::library::library_at(&platform);
     let deps = PruneDeps {
         db: db.clone(),
-        settings: settings(&db).live(),
+        settings: config.live(),
         ledger: ledger.clone(),
         watches: WantedStore::new(db.clone()),
         search_jobs: JobStore::new(db.clone()),
+        albums: droppedneedle_library::removal::Mutations::new(&library),
+        unheld_clean_while_off: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     };
 
     let summary = prune_tick(NOW + 200 * 86_400, &deps).await.unwrap();

@@ -33,6 +33,11 @@ pub struct AdvancedSettings {
     pub ignored_releases_retention_days: i64,
     /// Store-prune cadence hours.
     pub store_prune_interval_hours: i64,
+    /// Opt-in switch: move songs nobody holds anymore into the recycle bin after
+    /// `unheld_songs_retention_days` days. Off by default.
+    pub unheld_songs_auto_recycle_enabled: bool,
+    /// Grace period in days before unheld songs move to the recycle bin (1..=3650).
+    pub unheld_songs_retention_days: i64,
 }
 
 impl Default for AdvancedSettings {
@@ -46,6 +51,8 @@ impl Default for AdvancedSettings {
             request_history_retention_days: 180,
             ignored_releases_retention_days: 365,
             store_prune_interval_hours: 6,
+            unheld_songs_auto_recycle_enabled: false,
+            unheld_songs_retention_days: 30,
         }
     }
 }
@@ -73,6 +80,12 @@ impl Section for AdvancedSettings {
                 self.store_prune_interval_hours,
                 1,
                 168,
+            ),
+            (
+                "unheld_songs_retention_days",
+                self.unheld_songs_retention_days,
+                1,
+                3650,
             ),
         ];
         for (field, value, min, max) in ints {

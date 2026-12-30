@@ -65,7 +65,7 @@ single DB open, `rusqlite`-only, `STRICT`, FK indexes, `spelled!` checks, no
   `library_custom_edition_active` must recreate `library_track_recordings`
   views/triggers (`trg_track_recordings_*`). Rebuilding `local_tracks` must
   also recreate `trg_library_track_arrives` and `trg_library_track_moves`
-  (0249). Rebuilding those or
+  (0249) and `trg_acquire_unheld_songs_availability` (0250). Rebuilding those or
   `catalog_user_ratings` also recreates rating-sharing views/triggers;
   rebuilding `library_user_albums` recreates `trg_library_user_stats_*` and
   re-backfills `library_user_stats`; rebuilding `library_user_track_marks`

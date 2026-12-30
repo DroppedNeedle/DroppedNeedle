@@ -1806,7 +1806,7 @@ mod tests {
             undo: None,
             album_removed: None,
             guard: None,
-            refuse_if_others_have: None,
+            holder_check: crate::publish::planner::HolderCheck::None,
         };
         let removal_bundle = sample_bundle(Vec::new(), Some(removal));
         let _g_rem = registry

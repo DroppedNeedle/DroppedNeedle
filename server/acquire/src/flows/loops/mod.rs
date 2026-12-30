@@ -21,7 +21,7 @@ pub use scheduled::{
 };
 pub use sweep_sync_prune::{
     PruneDeps, PruneSettings, PruneSummary, SweepDeps, SweepSummary, SyncDeps, SyncSummary,
-    prune_tick, sweep_tick, sync_tick,
+    prune_tick, prune_tick_with_cancel, sweep_tick, sync_tick,
 };
 pub use wanted::{
     QUIET_DOUBLING_STREAK, WantedDeps, WantedSettings, WantedSummary, WatchDate, interval_seconds,
@@ -139,7 +139,7 @@ impl<D> IntervalTick<D> {
 }
 
 impl Tick for IntervalTick<PruneDeps> {
-    async fn tick(&mut self, _ctx: &TickCtx) -> TickResult {
+    async fn tick(&mut self, ctx: &TickCtx) -> TickResult {
         let Some(section) = self.deps.settings.read() else {
             return Ok(Next::Continue);
         };
@@ -149,7 +149,7 @@ impl Tick for IntervalTick<PruneDeps> {
         let Some(now) = self.due(hours) else {
             return Ok(Next::Continue);
         };
-        let summary = prune_tick(now, &self.deps)
+        let summary = prune_tick_with_cancel(now, &self.deps, ctx.token())
             .await
             .map_err(|error| TickError::new("STORE_PRUNE_FAILED", format!("{error:?}")))?;
         self.last = Some(now);

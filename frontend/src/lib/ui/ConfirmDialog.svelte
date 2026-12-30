@@ -4,7 +4,8 @@
 	and shows the error when it fails. `phrase` makes the user type a word
 	first. `icon` sets a mark beside the title, tinted by `tone`, and
 	`focusTitle` puts focus on the title rather than the first control.
-	`onclose` runs on every close, confirmed or not, once focus is back.
+	`oncancel` runs when the dialog is cancelled or dismissed without
+	confirming; `onclose` runs once on every close, confirmed or not.
 	`paper` passes Modal's paper stock through.
 	Replaces `window.confirm`, the one-off confirm modals such as
 	DeleteAlbumModal, and the typed-phrase confirmations in library management.
@@ -63,6 +64,7 @@
 
 	let running = $state(false);
 	let confirmed = false;
+	let closed = false;
 	let error = $state<string | null>(null);
 	let typed = $state('');
 	const busy = $derived(pending || running);
@@ -73,10 +75,18 @@
 	$effect(() => {
 		if (open) {
 			confirmed = false;
+			closed = false;
 			error = null;
 			typed = '';
 		}
 	});
+
+	function finishClose() {
+		if (closed) return;
+		closed = true;
+		if (!confirmed) oncancel?.();
+		onclose?.();
+	}
 
 	async function confirm() {
 		running = true;
@@ -89,12 +99,15 @@
 		} finally {
 			running = false;
 		}
-		if (confirmed) open = false;
+		if (confirmed) {
+			open = false;
+			finishClose();
+		}
 	}
 
-	function handleClose() {
-		if (!confirmed) oncancel?.();
-		onclose?.();
+	function cancel() {
+		open = false;
+		finishClose();
 	}
 </script>
 
@@ -106,7 +119,7 @@
 	{focusTitle}
 	{paper}
 	dismissible={!busy}
-	onclose={handleClose}
+	onclose={finishClose}
 >
 	{#if message}
 		<p class="text-muted">{message}</p>
@@ -136,7 +149,7 @@
 	{/if}
 
 	{#snippet actions()}
-		<Button variant="ghost" onclick={() => (open = false)} disabled={busy}>
+		<Button variant="ghost" onclick={cancel} disabled={busy}>
 			{cancelLabel}
 		</Button>
 		{#if canConfirm}

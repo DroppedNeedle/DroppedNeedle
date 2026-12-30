@@ -169,6 +169,10 @@ export const SHELL_AND_ADMIN_EFFECTS = {
 	cacheStatsChanged: (userId: UserId): Sweep[] => [
 		{ key: SettingsQueryKeyFactory.cacheStats(userId) }
 	],
+	/** The unheld songs retention dry-run preview. */
+	unheldPreviewChanged: (userId: UserId): Sweep[] => [
+		{ key: SettingsQueryKeyFactory.unheldPreviewPrefix(userId) }
+	],
 	/** Which services are set up, as the setup dots read it. */
 	integrationStatusChanged: (userId: UserId): Sweep[] => [
 		{ key: HomeQueryKeyFactory.integrationStatus(userId) }

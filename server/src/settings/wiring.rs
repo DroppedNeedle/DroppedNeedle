@@ -30,6 +30,8 @@ use crate::settings::verify::{LiveProbes, VerifyProbes};
 use droppedneedle_acquire::import_folder::site::ImportFolderCheck;
 use droppedneedle_acquire::probes::DeemixChecks;
 use droppedneedle_catalog::metadata::library::LocalCatalog;
+use droppedneedle_kernel::clock::Clock;
+use droppedneedle_kernel::db::Db;
 use droppedneedle_kernel::mount::{Routes, routes};
 use droppedneedle_kernel::platform::Platform;
 use droppedneedle_kernel::runtime_config::secret_sections::TypedLibrary;
@@ -46,6 +48,8 @@ use droppedneedle_providers::Providers;
 /// Everything the settings routers need, built once at boot.
 #[derive(Clone)]
 pub struct SettingsSetup {
+    db: Db,
+    clock: Arc<dyn Clock>,
     service: Arc<SettingsService>,
     lifecycle: Arc<MusicBrainzLifecycle>,
     management: Arc<LibraryManagementService>,
@@ -106,6 +110,8 @@ impl SettingsSetup {
             platform.config.plugins_dir(),
         );
         Self {
+            db: platform.db.clone(),
+            clock: platform.clock.clone(),
             policy: Arc::new(LibraryPolicyService::new(
                 service.clone(),
                 Arc::new(SqliteLibraryPolicyCatalog::new(platform.db.clone())),
@@ -157,6 +163,16 @@ impl SettingsSetup {
     /// The wired section service.
     pub fn service(&self) -> &SettingsService {
         &self.service
+    }
+
+    /// The application database handle.
+    pub fn db(&self) -> &Db {
+        &self.db
+    }
+
+    /// The platform clock.
+    pub fn clock(&self) -> &Arc<dyn Clock> {
+        &self.clock
     }
 
     /// The second backups folder's checks.
@@ -316,6 +332,7 @@ impl SettingsSetup {
 pub fn routes() -> Routes<SettingsSetup> {
     use super::handlers as h;
     super::registry::routes()
+        .admin(routes!(h::preview_unheld_songs))
         .admin(routes!(h::get_schedule, h::put_schedule))
         .admin(routes!(h::get_library, h::put_library))
         .admin(routes!(h::get_library_policy_tree))

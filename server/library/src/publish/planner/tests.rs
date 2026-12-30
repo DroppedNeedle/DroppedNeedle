@@ -245,7 +245,7 @@ fn disk_preflight_same_device_removal_is_free_while_cross_device_charges_headroo
             actor: None,
             undo: None,
             guard: None,
-            refuse_if_others_have: None,
+            holder_check: HolderCheck::None,
         }),
         from_match: false,
         commit_as_undone: false,

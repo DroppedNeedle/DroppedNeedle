@@ -26,8 +26,8 @@ use super::journal::{FileJournal, JournalStore};
 use super::paths::{self, FileStat, Sandbox};
 use super::place::{self, Original, PlaceError, PlacementMode, Seams};
 use super::planner::{
-    FileFingerprint, Removal, RemoveFile, RemoveItem, RemoveSidecar, UndoRecord, removal_moved,
-    removal_seals,
+    FileFingerprint, HolderCheck, Removal, RemoveFile, RemoveItem, RemoveSidecar, UndoRecord,
+    removal_moved, removal_seals,
 };
 use super::{PublishError, sql};
 use crate::catalog_actions::ActionKind;
@@ -69,8 +69,13 @@ pub enum Guard {
         revision: i64,
         listing_revision: i64,
     },
-    /// One track's row revision.
-    Track { track_id: String, revision: i64 },
+    /// One track's row revision (and optionally the album it must still belong to).
+    Track {
+        track_id: String,
+        revision: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_album_id: Option<String>,
+    },
 }
 
 impl Guard {
@@ -82,13 +87,28 @@ impl Guard {
                 revision,
                 listing_revision,
             } => Ok(album_revisions(conn, album_id)? == Some((*revision, *listing_revision))),
-            Self::Track { track_id, revision } => {
-                let now: Option<i64> = conn
-                    .prepare_cached(crate::sql::TRACK_ROW_REVISION.text())?
-                    .query_row([track_id], |row| row.get(0))
-                    .optional()?;
-                Ok(now == Some(*revision))
-            }
+            Self::Track {
+                track_id,
+                revision,
+                expected_album_id,
+            } => match expected_album_id {
+                None => {
+                    let now: Option<i64> = conn
+                        .prepare_cached(crate::sql::TRACK_ROW_REVISION.text())?
+                        .query_row([track_id], |row| row.get(0))
+                        .optional()?;
+                    Ok(now == Some(*revision))
+                }
+                Some(album_id) => {
+                    let now = conn
+                        .prepare_cached(crate::sql::TRACK_ROW_REVISION_AND_ALBUM.text())?
+                        .query_row([track_id], crate::sql::TrackRevisionAndAlbum::read)
+                        .optional()?;
+                    Ok(now.is_some_and(|row| {
+                        row.row_revision == *revision && row.local_album_id == *album_id
+                    }))
+                }
+            },
         }
     }
 }
@@ -524,7 +544,7 @@ pub fn plan(
         undo,
         album_removed: None,
         guard: None,
-        refuse_if_others_have: None,
+        holder_check: HolderCheck::None,
     })
 }
 
@@ -778,16 +798,31 @@ pub(super) fn commit(
             format!("the rows bundle {bundle_id} was asked against changed").into(),
         ));
     }
-    if let Some(actor) = &removal.refuse_if_others_have {
-        let track_ids: Vec<String> = removal
-            .items
-            .iter()
-            .map(|item| item.track_id.clone())
-            .collect();
-        if crate::holdings::others_have(conn, actor, &track_ids)? {
-            return Err(PublishError::Catalog(
-                format!("someone else holds a track in bundle {bundle_id}").into(),
-            ));
+    match &removal.holder_check {
+        HolderCheck::None => {}
+        HolderCheck::OthersExcept(actor) => {
+            let track_ids: Vec<String> = removal
+                .items
+                .iter()
+                .map(|item| item.track_id.clone())
+                .collect();
+            if crate::holdings::others_have(conn, actor, &track_ids)? {
+                return Err(PublishError::Catalog(
+                    format!("someone else holds a track in bundle {bundle_id}").into(),
+                ));
+            }
+        }
+        HolderCheck::AnyHolder => {
+            let track_ids: Vec<String> = removal
+                .items
+                .iter()
+                .map(|item| item.track_id.clone())
+                .collect();
+            if crate::holdings::anyone_holds_tracks(conn, &track_ids)? {
+                return Err(PublishError::Catalog(
+                    format!("someone holds a track in bundle {bundle_id}").into(),
+                ));
+            }
         }
     }
     let mut touched_albums: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
@@ -962,4 +997,65 @@ pub(super) fn record_action(conn: &Connection, action: &Action<'_>) -> rusqlite:
             crate::clock::ms(action.at),
         ])?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use droppedneedle_kernel::db::{Db, DbError, Lane};
+
+    use super::Guard;
+
+    /// `expected_album_id` catches a track moved to another album even when
+    /// its row revision did not change; without it the guard only checks the
+    /// revision.
+    #[test]
+    fn track_guard_checks_expected_album_without_revision_bump() {
+        let db = Db::scratch("guard-track-album").expect("scratch db");
+        db.write_blocking(Lane::Foreground, "test.seed_guard_track", |tx| {
+            tx.execute_batch(
+                "INSERT INTO local_albums
+                   (id, root_id, grouping_key, title, title_folded, album_artist_id,
+                    grouping_source, created_at, updated_at)
+                   VALUES ('A', 'music', 'a', 'A', 'a',
+                           '00000000-0000-4000-8000-000000000002', 'automatic', 1, 1),
+                          ('B', 'music', 'b', 'B', 'b',
+                           '00000000-0000-4000-8000-000000000002', 'automatic', 1, 1);
+                 INSERT INTO local_tracks
+                   (id, local_album_id, root_id, file_path, relative_path, path_hash,
+                    file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+                    album_title, album_title_folded, file_format, availability,
+                    ingest_source, imported_at, membership_source, row_revision)
+                   VALUES ('t', 'A', 'music', '/m/A/01.flac', 'A/01.flac', 'h-t', 100, 1,
+                           '100:1', 'One', 'one', 'A', 'a', 'flac', 'indexed', 'scan', 1,
+                           'automatic', 1);",
+            )?;
+            Ok::<_, DbError>(())
+        })
+        .expect("seed albums and track");
+
+        let held = |expected_album_id: Option<&str>| {
+            let guard = Guard::Track {
+                track_id: "t".to_owned(),
+                revision: 1,
+                expected_album_id: expected_album_id.map(str::to_owned),
+            };
+            db.read_blocking("test.guard_holds", |conn| {
+                Ok::<_, DbError>(guard.holds(conn)?)
+            })
+            .expect("guard reads")
+        };
+        assert!(held(Some("A")), "track is still in album A at revision 1");
+
+        db.write_blocking(Lane::Foreground, "test.move_guard_track", |tx| {
+            tx.execute(
+                "UPDATE local_tracks SET local_album_id = 'B' WHERE id = 't'",
+                [],
+            )?;
+            Ok::<_, DbError>(())
+        })
+        .expect("move track without bumping revision");
+
+        assert!(!held(Some("A")), "expected album A refuses moved track");
+        assert!(held(None), "revision-only guard still holds");
+    }
 }

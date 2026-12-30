@@ -3795,3 +3795,278 @@ async fn a_library_folder_reached_through_a_symlink_takes_writes() {
     );
     assert!(second.exists(), "the file stays");
 }
+
+/// Auto-recycle via `Mutations::recycle_songs` moves single songs first then
+/// the remaining whole album without queuing `ALBUM_REMOVED`, enforces
+/// `HolderCheck::AnyHolder` against untouched `whole`-mode accounts, handles
+/// empty lists/albums cleanly, and guards against concurrent track additions
+/// or moved tracks.
+#[tokio::test]
+async fn upkeep_recycles_single_songs_then_the_album() {
+    use droppedneedle_library::removal::{ALBUM_REMOVED, MutationError, Mutations, OTHERS_HAVE_IT};
+
+    let (_scratch, library, music) = bare_library("lib-upkeep-recycle").await;
+    let f1 = plant(&music, "Band/LP/01.flac", "flac_full_01.flac");
+    let f2 = plant(&music, "Band/LP/02.flac", "flac_full_02.flac");
+    add_music_root(&library, &music).await;
+    let t1 = library
+        .scan_store
+        .track_at("music", "Band/LP/01.flac")
+        .unwrap()
+        .expect("t1 indexed");
+    let t2 = library
+        .scan_store
+        .track_at("music", "Band/LP/02.flac")
+        .unwrap()
+        .expect("t2 indexed");
+    let db = library.scan_store.db();
+    let album: String = db
+        .read_blocking("test.album", |conn| {
+            conn.query_row(
+                "SELECT local_album_id FROM local_tracks WHERE id = ?1",
+                [&t1],
+                |row| row.get(0),
+            )
+            .map_err(droppedneedle_kernel::db::DbError::from)
+        })
+        .expect("album id");
+    db.run_sql(&format!(
+        "INSERT INTO auth_users (id, display_name, role, library_mode, created_at) \
+           VALUES ('whole-u', 'W', 'user', 'whole', 0), ('own-u', 'O', 'user', 'own', 0); \
+         INSERT INTO local_album_external_identities \
+           (local_album_id, provider, release_group_mbid, decision_source, selected_at) \
+           VALUES ('{album}', 'musicbrainz', 'rg-upkeep', 'automatic', 1);"
+    ))
+    .expect("seed users + rg");
+
+    let mutations = Mutations::new(&library);
+
+    // Empty slice is a clean no-op.
+    assert_eq!(mutations.recycle_songs(&album, &[], "system").unwrap(), 0);
+    // Unknown album is a clean no-op.
+    assert_eq!(
+        mutations
+            .recycle_songs("no-such-album", std::slice::from_ref(&t1), "system")
+            .unwrap(),
+        0
+    );
+
+    // Untouched whole-mode user blocks both whole-album and partial auto-recycle.
+    assert!(matches!(
+        mutations.recycle_songs(&album, &[t1.clone(), t2.clone()], "system"),
+        Err(MutationError::Conflict(reason)) if reason == OTHERS_HAVE_IT
+    ));
+    // Partial loop skips conflicted single tracks cleanly without touching files.
+    assert_eq!(
+        mutations
+            .recycle_songs(&album, std::slice::from_ref(&t1), "system")
+            .unwrap(),
+        0
+    );
+    assert!(f1.exists() && f2.exists());
+
+    // Once the whole-mode user removes both songs, partial recycle moves t1 only.
+    db.run_sql(&format!(
+        "INSERT INTO library_user_track_marks (user_id, local_track_id, state, changed_at) VALUES \
+           ('whole-u', '{t1}', 'removed', 100), ('whole-u', '{t2}', 'removed', 100);"
+    ))
+    .expect("mark removed");
+    assert_eq!(
+        mutations
+            .recycle_songs(&album, std::slice::from_ref(&t1), "system")
+            .unwrap(),
+        1
+    );
+    assert!(!f1.exists(), "t1 moved to recycle bin");
+    assert!(f2.exists(), "t2 stayed untouched");
+
+    // Recycling the remaining song now takes the whole-album path without queuing ALBUM_REMOVED.
+    assert_eq!(
+        mutations
+            .recycle_songs(&album, std::slice::from_ref(&t2), "system")
+            .unwrap(),
+        1
+    );
+    assert!(!f2.exists(), "t2 moved to recycle bin");
+    let album_removed_jobs = db
+        .query_i64(&format!(
+            "SELECT COUNT(*) FROM durable_jobs WHERE kind = '{}'",
+            ALBUM_REMOVED.name()
+        ))
+        .expect("count jobs");
+    assert_eq!(
+        album_removed_jobs, 0,
+        "auto-recycle must never enqueue ALBUM_REMOVED"
+    );
+
+    // Empty album (no indexed tracks left) returns Ok(0).
+    assert_eq!(
+        mutations
+            .recycle_songs(&album, std::slice::from_ref(&t1), "system")
+            .unwrap(),
+        0
+    );
+
+    // Put Back restores both removals cleanly.
+    let removals = mutations.album_removals(&album).expect("removals");
+    assert_eq!(removals.len(), 2);
+    for removal in &removals {
+        mutations
+            .put_back(&album, &removal.id, "admin")
+            .expect("put back");
+    }
+    assert!(f1.exists() && f2.exists());
+}
+
+/// Proves the three commit-time race guards on `Mutations::recycle_songs` using
+/// `set_publish_hooks` between pre-check and commit:
+/// 1. A new `whole`-mode account added mid-flight triggers `HolderCheck::AnyHolder`.
+/// 2. A newly inserted indexed track on the album trips `Guard::Album` listing revision.
+/// 3. A concurrent album move of the target track trips `Guard::Track.expected_album_id`.
+#[tokio::test]
+async fn upkeep_recycle_songs_publish_hook_races_refuse_atomically() {
+    use droppedneedle_library::removal::{MutationError, Mutations, OTHERS_HAVE_IT};
+
+    let (scratch, library, music) = bare_library("lib-upkeep-races").await;
+    let f1 = plant(&music, "Band/LP/01.flac", "flac_full_01.flac");
+    let f2 = plant(&music, "Band/LP/02.flac", "flac_full_02.flac");
+    let f_other = plant(&music, "Other/EP/01.flac", "flac_cjk_01.flac");
+    add_music_root(&library, &music).await;
+    let t1 = library
+        .scan_store
+        .track_at("music", "Band/LP/01.flac")
+        .unwrap()
+        .expect("t1 indexed");
+    let t2 = library
+        .scan_store
+        .track_at("music", "Band/LP/02.flac")
+        .unwrap()
+        .expect("t2 indexed");
+    let t_other = library
+        .scan_store
+        .track_at("music", "Other/EP/01.flac")
+        .unwrap()
+        .expect("t_other indexed");
+    let conn = scratch_db(&scratch);
+    let album: String = conn
+        .query_row(
+            "SELECT local_album_id FROM local_tracks WHERE id = ?1",
+            [&t1],
+            |row| row.get(0),
+        )
+        .expect("album id");
+    let other_album: String = conn
+        .query_row(
+            "SELECT local_album_id FROM local_tracks WHERE id = ?1",
+            [&t_other],
+            |row| row.get(0),
+        )
+        .expect("other album id");
+    conn.execute_batch(&format!(
+        "INSERT INTO auth_users (id, display_name, role, library_mode, created_at)
+           VALUES ('own-u', 'O', 'user', 'own', 0);
+         INSERT INTO library_user_track_marks (user_id, local_track_id, state, changed_at) VALUES
+           ('own-u', '{t1}', 'removed', 100),
+           ('own-u', '{t2}', 'removed', 100);"
+    ))
+    .expect("seed user");
+
+    // 1. Concurrent new `whole`-mode holder injected after pre-check -> HolderCheck::AnyHolder refuses.
+    {
+        let writer = std::sync::Mutex::new(scratch_db(&scratch));
+        library.publishing.set_publish_hooks(
+            None,
+            Some(Box::new(move |_| {
+                writer
+                    .lock()
+                    .unwrap()
+                    .execute_batch(
+                        "INSERT OR IGNORE INTO auth_users (id, display_name, role, library_mode, created_at)
+                           VALUES ('late-whole', 'LW', 'user', 'whole', 1);",
+                    )
+                    .expect("insert late whole user");
+            })),
+        );
+        let err = Mutations::new(&library)
+            .recycle_songs(&album, &[t1.clone(), t2.clone()], "system")
+            .unwrap_err();
+        library.publishing.set_publish_hooks(None, None);
+        assert!(
+            matches!(&err, MutationError::Conflict(reason) if *reason == OTHERS_HAVE_IT),
+            "expected commit-time OTHERS_HAVE_IT, got: {err:?}"
+        );
+        assert!(f1.exists() && f2.exists(), "files stay on disk");
+        assert_eq!(availability_of(&conn, &t1), "indexed");
+        assert_eq!(availability_of(&conn, &t2), "indexed");
+        conn.execute("DELETE FROM auth_users WHERE id = 'late-whole'", [])
+            .expect("cleanup late whole user");
+    }
+
+    // 2. Newly inserted indexed track on `album` injected after pre-check -> Guard::Album refuses.
+    {
+        let writer = std::sync::Mutex::new(scratch_db(&scratch));
+        let album_id = album.clone();
+        library.publishing.set_publish_hooks(
+            None,
+            Some(Box::new(move |_| {
+                writer
+                    .lock()
+                    .unwrap()
+                    .execute_batch(&format!(
+                        "INSERT OR IGNORE INTO local_tracks
+                           (id, local_album_id, root_id, file_path, relative_path, path_hash,
+                            file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+                            album_title, album_title_folded, file_format, availability,
+                            ingest_source, imported_at, membership_source)
+                         VALUES ('t-late-arrival', '{album_id}', 'music', '/m/Band/LP/03.flac',
+                                 'Band/LP/03.flac', 'h-late', 100, 1, '100:1', 'Three', 'three',
+                                 'LP', 'lp', 'flac', 'indexed', 'scan', 1, 'automatic');"
+                    ))
+                    .expect("insert late track");
+            })),
+        );
+        let err = Mutations::new(&library)
+            .recycle_songs(&album, &[t1.clone(), t2.clone()], "system")
+            .unwrap_err();
+        library.publishing.set_publish_hooks(None, None);
+        assert!(
+            matches!(&err, MutationError::Conflict(reason) if reason.code == "REMOVAL_CHANGED"),
+            "expected commit-time REMOVAL_CHANGED on late track, got: {err:?}"
+        );
+        assert!(f1.exists() && f2.exists(), "files stay on disk");
+        assert_eq!(availability_of(&conn, &t1), "indexed");
+        assert_eq!(availability_of(&conn, &t2), "indexed");
+        conn.execute("DELETE FROM local_tracks WHERE id = 't-late-arrival'", [])
+            .expect("cleanup late track");
+    }
+
+    // 3. Concurrent album move of `t1` during partial-album recycle: verifies
+    // end-to-end moved-track refusal (seal + guard), not solely
+    // `Guard::Track.expected_album_id`.
+    {
+        let writer = std::sync::Mutex::new(scratch_db(&scratch));
+        let t1_id = t1.clone();
+        let target_album = other_album.clone();
+        library.publishing.set_publish_hooks(
+            None,
+            Some(Box::new(move |_| {
+                writer
+                    .lock()
+                    .unwrap()
+                    .execute(
+                        "UPDATE local_tracks SET local_album_id = ?1 WHERE id = ?2",
+                        rusqlite::params![target_album, t1_id],
+                    )
+                    .expect("move track to other album");
+            })),
+        );
+        // Partial recycle catches per-track REMOVAL_CHANGED and skips the track cleanly (Ok(0)).
+        let recycled = Mutations::new(&library)
+            .recycle_songs(&album, std::slice::from_ref(&t1), "system")
+            .expect("partial recycle skips moved track cleanly");
+        library.publishing.set_publish_hooks(None, None);
+        assert_eq!(recycled, 0, "moved track must not be recycled");
+        assert!(f1.exists() && f2.exists() && f_other.exists());
+        assert_eq!(availability_of(&conn, &t1), "indexed");
+    }
+}

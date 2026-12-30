@@ -1,7 +1,7 @@
 <!--
 	Settings > Storage and cache as two rows that open by themselves: what is
-	cached on disk, with refreshing and clearing, and how long history and
-	ignored albums are kept.
+	cached on disk, with refreshing and clearing, and how long history,
+	ignored albums and unheld songs are kept.
 -->
 <script lang="ts">
 	import { getCacheStatsQuery } from '$lib/features/settings/queries/AdminCacheQueries.svelte';
@@ -24,6 +24,10 @@
 		stats ? stats.sources.reduce((sum, source) => sum + source.bytes, 0) + stats.cover_bytes : 0
 	);
 	const advanced = $derived(advancedQuery.data);
+
+	function daysLabel(count: number): string {
+		return `${count} ${count === 1 ? 'day' : 'days'}`;
+	}
 </script>
 
 <div class="flex flex-col gap-4">
@@ -47,7 +51,7 @@
 					loading={!advanced && !advancedQuery.isError}
 					failed={!advanced && advancedQuery.isError}
 					text={advanced
-						? `History ${advanced.request_history_retention_days} days, ignored albums ${advanced.ignored_releases_retention_days} days`
+						? `History ${daysLabel(advanced.request_history_retention_days)}, ignored albums ${daysLabel(advanced.ignored_releases_retention_days)}, ${advanced.unheld_songs_auto_recycle_enabled ? `unheld songs after ${daysLabel(advanced.unheld_songs_retention_days)}` : 'unheld songs kept'}`
 						: ''}
 				/>
 			{/snippet}
