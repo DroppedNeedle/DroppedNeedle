@@ -316,13 +316,12 @@ impl<R: ReleaseSource, F: FingerprintSource> Recall<'_, R, F> {
 
         let hits = self.search(facts, local.tracks.len()).await?;
         let hits = pick_hits(&hits, local.tracks.len(), &releases, true);
-        let fetched = futures_util::future::join_all(
-            hits.iter()
-                .map(|hit| self.release(&hit.id, Some(&hit.release_group_id))),
-        )
-        .await;
-        for release in fetched {
-            if let Some(release) = release? {
+        let wanted: Vec<_> = hits
+            .iter()
+            .map(|hit| (hit.id.as_str(), hit.release_group_id.as_str()))
+            .collect();
+        for release in self.fetch_releases(&wanted).await? {
+            if let Some(release) = release {
                 push_new(&mut releases, release);
             }
         }
@@ -371,14 +370,12 @@ impl<R: ReleaseSource, F: FingerprintSource> Recall<'_, R, F> {
                     .await?;
                 let before = releases.len();
                 let id_hits = pick_hits(&id_hits, local.tracks.len(), &releases, false);
-                let fetched = futures_util::future::join_all(
-                    id_hits
-                        .iter()
-                        .map(|hit| self.release(&hit.id, Some(&hit.release_group_id))),
-                )
-                .await;
-                for release in fetched {
-                    if let Some(release) = release? {
+                let wanted: Vec<_> = id_hits
+                    .iter()
+                    .map(|hit| (hit.id.as_str(), hit.release_group_id.as_str()))
+                    .collect();
+                for release in self.fetch_releases(&wanted).await? {
+                    if let Some(release) = release {
                         push_new(&mut releases, release);
                     }
                 }
@@ -765,16 +762,15 @@ impl<R: ReleaseSource, F: FingerprintSource> Recall<'_, R, F> {
                 edition.release_mbid.clone(),
             )
         });
-        let wanted: Vec<_> = wanted.into_iter().take(GROUP_FETCH).collect();
-        let fetched = futures_util::future::join_all(
-            wanted
-                .iter()
-                .map(|edition| self.release(&edition.release_mbid, Some(&edition.release_group_mbid))),
-        )
-        .await;
+        let wanted: Vec<_> = wanted
+            .into_iter()
+            .take(GROUP_FETCH)
+            .map(|edition| (edition.release_mbid.as_str(), edition.release_group_mbid.as_str()))
+            .collect();
+        let fetched = self.fetch_releases(&wanted).await?;
         let mut groups = Vec::new();
         for release in fetched {
-            if let Some(release) = release? {
+            if let Some(release) = release {
                 groups.push(release.release_group_id.to_ascii_lowercase());
                 push_new(releases, release);
             }
@@ -846,6 +842,31 @@ impl<R: ReleaseSource, F: FingerprintSource> Recall<'_, R, F> {
     /// for again in this recall; `group` is the release group the caller
     /// knows it by, for the log. An error only when MusicBrainz gave no
     /// answer this time.
+    /// Fetch candidate releases for `wanted` (release id, group id) pairs,
+    /// in input order. Background recalls fetch in parallel (the first
+    /// error cancels the rest); user-facing recalls stay sequential so a
+    /// 1 req/s source is never asked for tokens it cannot grant inside
+    /// the caller's wait budget.
+    async fn fetch_releases(
+        &self,
+        wanted: &[(&str, &str)],
+    ) -> Result<Vec<Option<Release>>, SourceError> {
+        if self.priority.is_user_facing() {
+            let mut fetched = Vec::with_capacity(wanted.len());
+            for (mbid, group) in wanted {
+                fetched.push(self.release(mbid, Some(group)).await?);
+            }
+            Ok(fetched)
+        } else {
+            futures_util::future::try_join_all(
+                wanted
+                    .iter()
+                    .map(|(mbid, group)| self.release(mbid, Some(group))),
+            )
+            .await
+        }
+    }
+
     async fn release(
         &self,
         mbid: &str,

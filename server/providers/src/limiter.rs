@@ -641,7 +641,14 @@ impl RateLimiter {
         }
         state.refresh();
         state.policy.per_second = per_second;
-        state.tokens = state.tokens.min(f64::from(state.policy.burst));
+        // A burst is a floor of instant grants; never let it exceed what
+        // the operator's rate can sustain in the first second.
+        let cap = if per_second > 0.0 {
+            f64::from(state.policy.burst).min(per_second.ceil().max(1.0))
+        } else {
+            f64::from(state.policy.burst)
+        };
+        state.tokens = state.tokens.min(cap);
         state.grant_locked();
     }
 
