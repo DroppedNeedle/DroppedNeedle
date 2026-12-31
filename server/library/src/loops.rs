@@ -89,6 +89,12 @@ const IDENTIFY_POLL: Duration = Duration::from_secs(60);
 const IDENTIFY_BACKOFF_CAP: Duration = Duration::from_secs(60);
 const IDENTIFY_JITTER: Duration = Duration::from_secs(2);
 
+/// Identify jobs claimed and run at once per drain batch. Each attempt
+/// is lease-bound and lands through the single writer lane, so the
+/// batch only parallelizes provider waits (MusicBrainz lookups), never
+/// the stores.
+const IDENTIFY_CONCURRENCY: usize = 4;
+
 /// Row code of a drain that hit a store error.
 const IDENTIFY_STORE_FAILED: &str = "IDENTIFY_STORE_FAILED";
 /// Row code of a publish maintenance tick that failed.
@@ -382,34 +388,52 @@ impl Identification {
             if !self.settings.identification_readable() {
                 break;
             }
-            let claimed = self.identify_store.claim(
-                self.clock.now_ms_u64(),
-                super::identify::queue::LEASE_SECONDS * 1000,
-            );
-            let job = match claimed {
-                Ok(Some(job)) => job,
-                Ok(None) => {
-                    if self.after_outage(&mut outage) {
-                        continue;
+            // Claim a batch, then run the attempts concurrently: the
+            // waits are provider-bound, the landings still serialize on
+            // the writer lane inside each attempt.
+            let mut batch = Vec::new();
+            let mut claim_failed = false;
+            for _ in 0..IDENTIFY_CONCURRENCY {
+                match self.identify_store.claim(
+                    self.clock.now_ms_u64(),
+                    super::identify::queue::LEASE_SECONDS * 1000,
+                ) {
+                    Ok(Some(job)) => batch.push(job),
+                    Ok(None) => break,
+                    Err(error) => {
+                        tracing::warn!(%error, "no identify job claimed: the queue could not be read");
+                        claim_failed = true;
+                        break;
                     }
-                    self.resolve_merged_artist_ids(IDLE_ARTIST_LOOKUPS, stop)
-                        .await;
-                    self.fetch_waiting_documents(stop).await;
-                    break;
                 }
-                Err(error) => {
-                    tracing::warn!(%error, "no identify job claimed: the queue could not be read");
+            }
+            if batch.is_empty() {
+                if claim_failed {
                     drain.store_failed = true;
                     break;
                 }
-            };
-            let attempt = self
-                .identify
-                .run_claimed(job.clone(), self.clock.now_ms_u64());
-            tokio::select! {
+                if self.after_outage(&mut outage) {
+                    continue;
+                }
+                self.resolve_merged_artist_ids(IDLE_ARTIST_LOOKUPS, stop)
+                    .await;
+                self.fetch_waiting_documents(stop).await;
+                break;
+            }
+            let now = self.clock.now_ms_u64();
+            let attempts = futures_util::future::join_all(
+                batch
+                    .iter()
+                    .map(|job| self.identify.run_claimed(job.clone(), now)),
+            );
+            let results = tokio::select! {
                 biased;
                 () = stop.cancelled() => break,
-                report = attempt => match report {
+                results = attempts => results,
+            };
+            let mut store_error = None;
+            for (job, report) in batch.into_iter().zip(results) {
+                match report {
                     Ok(Some(report)) => {
                         drain.attempted += 1;
                         outage.heard(&report);
@@ -458,12 +482,21 @@ impl Identification {
                         tracing::warn!(job_id = job.id, "identify job vanished or went back to the queue mid-claim");
                     }
                     Err(error) => {
-                        // The loop backs off before it claims again.
-                        drain.store_failed = true;
-                        self.after_store_error(job, error);
-                        break;
+                        if store_error.is_none() {
+                            store_error = Some((job, error));
+                        }
                     }
-                },
+                }
+            }
+            if let Some((job, error)) = store_error {
+                // The loop backs off before it claims again.
+                drain.store_failed = true;
+                self.after_store_error(job, error);
+                break;
+            }
+            if claim_failed {
+                drain.store_failed = true;
+                break;
             }
         }
         drain
