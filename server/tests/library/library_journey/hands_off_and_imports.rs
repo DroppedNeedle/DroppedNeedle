@@ -5273,6 +5273,143 @@ async fn import_write_tags_false_keeps_original_tags_while_recording_musicbrainz
     assert_eq!(mbid, "rel-granular-1");
 }
 
+/// A standard import keeps the archive cover on disk but embeds a smaller
+/// front cover when the original exceeds FLAC's 24-bit picture block limit.
+#[tokio::test]
+async fn standard_import_publishes_oversized_cover_as_smaller_flac_art_and_original_sidecar() {
+    use droppedneedle_library::import::{DownloadImport, ImportOrigin, ImportSource};
+    use droppedneedle_library::management::enrich::Cover;
+    use droppedneedle_library::matching::{CreditedArtist, Release, ReleaseTrack};
+    use droppedneedle_library::tags::AudioFormat;
+    use droppedneedle_library::tags::save::{raw_header::core_audio_digest, read_document_bytes};
+    use droppedneedle_library::test_support::ScriptedEnrichment;
+
+    // Deterministic noisy pixels produce a valid, incompressible PNG larger
+    // than the FLAC picture block limit, without a downloaded fixture.
+    let mut state = 0x1234_5678_u32;
+    let image = image::RgbImage::from_fn(2500, 2500, |_, _| {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        image::Rgb([(state >> 16) as u8, (state >> 8) as u8, state as u8])
+    });
+    let mut cover_bytes = Vec::new();
+    image
+        .write_to(
+            &mut std::io::Cursor::new(&mut cover_bytes),
+            image::ImageFormat::Png,
+        )
+        .expect("encode archive cover");
+    assert!(cover_bytes.len() > 0xff_ffff && cover_bytes.len() < 20 * 1024 * 1024);
+
+    let scripted = Arc::new(ScriptedEnrichment {
+        cover: Some(Cover {
+            bytes: cover_bytes.clone(),
+            mime: "image/png".to_owned(),
+        }),
+        ..ScriptedEnrichment::default()
+    });
+    let managed = ManagedLibrary::scripted("lib-import-oversized-cover", |_| {}, scripted).await;
+    managed.set_automatic(false, false);
+    let mut settings = (**managed.library.settings.library.read().expect("lib")).clone();
+    settings.import_write_tags = false;
+    settings.import_embed_artwork = true;
+    settings.import_external_cover = true;
+    settings.import_move_sidecars = false;
+    managed
+        .library
+        .settings
+        .store()
+        .save_secret_blocking(
+            droppedneedle_library::policy::normalize(&settings).expect("normalize"),
+        )
+        .expect("save toggles");
+
+    let incoming = managed.scratch.join("incoming-cover");
+    std::fs::create_dir_all(&incoming).expect("mkdir");
+    let source = incoming.join("01.flac");
+    std::fs::copy(fixtures_dir().join("management_full.flac"), &source).expect("copy audio");
+    let original_bytes = std::fs::read(&source).expect("read original");
+    let before = read_document_bytes(&source, &original_bytes).expect("original tags");
+    let original_audio = core_audio_digest(AudioFormat::Flac, &original_bytes).expect("audio");
+
+    let release = Release {
+        id: "rel-oversized-cover".to_owned(),
+        release_group_id: "rg-oversized-cover".to_owned(),
+        title: "Oversized Cover Album".to_owned(),
+        artists: vec![CreditedArtist {
+            id: "art-oversized-cover".to_owned(),
+            name: "Example Artist".to_owned(),
+            sort_name: None,
+            join: String::new(),
+            disambiguation: None,
+        }],
+        tracks: vec![ReleaseTrack {
+            id: "rt-oversized-cover".to_owned(),
+            recording_id: "rec-oversized-cover".to_owned(),
+            title: "Different Title".to_owned(),
+            disc: 1,
+            position: 1,
+            ..ReleaseTrack::default()
+        }],
+        ..Release::default()
+    };
+    let imported = tokio::task::spawn_blocking({
+        let imports = managed.library.imports.clone();
+        move || {
+            imports.import_with_sidecars(
+                &DownloadImport {
+                    task_id: "task-oversized-cover".to_owned(),
+                    origin: ImportOrigin::Download,
+                    staging: None,
+                    release,
+                    files: vec![ImportSource {
+                        path: source,
+                        track: 0,
+                        replaces: Vec::new(),
+                        set_aside: false,
+                    }],
+                    extras: Vec::new(),
+                    actor: None,
+                    holders: Vec::new(),
+                    require_tag_write: false,
+                },
+                None,
+                &|path| std::fs::File::open(path),
+                &[],
+            )
+        }
+    })
+    .await
+    .expect("spawn_blocking import")
+    .expect("oversized archive cover must not abort the import");
+    assert_eq!(imported.paths.len(), 1);
+
+    let landed = &imported.paths[0];
+    let landed_bytes = std::fs::read(landed).expect("read imported FLAC");
+    let after = read_document_bytes(landed, &landed_bytes).expect("read imported tags");
+    assert_eq!(after.values, before.values);
+    assert_eq!(after.native, before.native);
+    assert_eq!(
+        core_audio_digest(AudioFormat::Flac, &landed_bytes).expect("audio"),
+        original_audio
+    );
+    let front = after
+        .pictures
+        .iter()
+        .find(|picture| picture.kind == 3)
+        .expect("embedded front cover");
+    assert_eq!(front.mime, "image/jpeg");
+    let resized = image::load_from_memory(&front.data).expect("decode embedded art");
+    assert_eq!((resized.width(), resized.height()), (1200, 1200));
+    assert!(front.data.len() + 32 + front.mime.len() <= 0xff_ffff);
+    assert_eq!(
+        std::fs::read(landed.parent().expect("album folder").join("cover.png"))
+            .expect("external cover"),
+        cover_bytes
+    );
+}
+
 /// Importing into a root with active, current automatic management applies
 /// that root's pinned profile in a single write/move, records the managed
 /// state, and causes the automatic queue to skip with `ALREADY_MANAGED` and
