@@ -308,6 +308,10 @@ async fn subsonic_read_wire_shapes() {
         crate::common::outbound_at(&outbound_origin),
     )
     .await;
+    // Identification, repairs, management and operations move the catalog
+    // revision as they work; stop them so the read-shape assertions see a
+    // stable catalog. The scan loop stays for the scans these phases run.
+    rig.hold_library_mutations().await;
     let client = Client::player(&rig);
     // Split read-only phases across two regular-user principals so both stay
     // well inside the per-principal 120-request browse burst without sleeping.

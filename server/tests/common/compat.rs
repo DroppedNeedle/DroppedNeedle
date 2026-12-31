@@ -370,6 +370,27 @@ impl CompatApp {
         assert_eq!(status, StatusCode::OK, "{body}");
     }
 
+    /// Stop the library loops that change catalog rows and can move the
+    /// catalog revision in the background: identification, repairs,
+    /// management, operations, the relook sweep and the filesystem
+    /// watcher. Each cancel awaits its clean exit; the scan loop stays for
+    /// scans the test asks for itself.
+    pub async fn hold_library_mutations(&self) {
+        let supervisor = self.app.state().jobs.supervisor();
+        for name in [
+            "library-identify",
+            "library-repairs",
+            "library-management",
+            "library-operations",
+            "library-identify-relook",
+            "library-watcher",
+        ] {
+            supervisor
+                .cancel(name, std::time::Duration::from_secs(10))
+                .await;
+        }
+    }
+
     /// Wait until the Jellyfin side marks the track `title` as having
     /// lyrics, which it does once the lyrics sweep after the scan is done.
     pub async fn wait_for_lyrics_mark(&self, title: &str) {
