@@ -19,6 +19,7 @@ import {
 	type EditionStatus
 } from '$lib/features/library/queries/EditionQueries.svelte';
 import { createPutBackRemovalMutation } from '$lib/features/library-management/queries/RemovalQueries.svelte';
+import { createEditionCopyChoice } from './editionCopyChoice.svelte';
 import type { TracksOutcome } from './EditionTracks.svelte';
 import {
 	USED_ANYWAY,
@@ -66,10 +67,6 @@ class EditionCopyActions {
 		error: null
 	});
 	tracks = $state<TracksOutcome | null>(null);
-	// "Make your copy this edition", for an edition that is not the current one.
-	// Without a download source the download is held until one is saved.
-	getMissing = $state(true);
-	replaceVersions = $state(true);
 	// The extras someone else has too, for an admin to remove for everyone.
 	everyonesExtras = $state<string[]>([]);
 	confirmEveryone = $state(false);
@@ -86,9 +83,26 @@ class EditionCopyActions {
 	#matchFile = createMatchEditionFileMutation();
 	#unmatchFile = createUnmatchEditionFileMutation();
 	#setGroupingLock = createSetAlbumGroupingLockMutation({ silent: true });
+	// "Make your copy this edition", for an edition that is not the current one.
+	// Without a download source the download is held until one is saved.
+	#copyChoice = createEditionCopyChoice();
 
 	constructor(deps: EditionCopyActionsDeps) {
 		this.#deps = deps;
+	}
+
+	get getMissing(): boolean {
+		return this.#copyChoice.value.getMissing;
+	}
+	set getMissing(next: boolean) {
+		this.#copyChoice.set({ ...this.#copyChoice.value, getMissing: next });
+	}
+
+	get replaceVersions(): boolean {
+		return this.#copyChoice.value.replaceVersions;
+	}
+	set replaceVersions(next: boolean) {
+		this.#copyChoice.set({ ...this.#copyChoice.value, replaceVersions: next });
 	}
 
 	get tracksGroup(): string {
@@ -133,10 +147,8 @@ class EditionCopyActions {
 		this.everyonesExtras = [];
 	}
 
-	resetForSelect(): void {
+	clearActionError(): void {
 		this.actionError = null;
-		this.getMissing = true;
-		this.replaceVersions = true;
 	}
 
 	// Who acts, and the edition revision the sheet shows: a change made

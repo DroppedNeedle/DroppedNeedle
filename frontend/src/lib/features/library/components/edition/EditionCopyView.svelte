@@ -193,7 +193,7 @@
 
 	function select(release: string): void {
 		selected = release;
-		copyActions.resetForSelect();
+		copyActions.clearActionError();
 		view = 'compare';
 		step = 'detail';
 		void focusDetail();

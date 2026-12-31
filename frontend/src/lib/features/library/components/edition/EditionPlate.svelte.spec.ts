@@ -255,14 +255,16 @@ function serveEdition(options: ServeOptions = {}) {
 const sheet = () => page.getByRole('dialog', { name: 'Edition of Night Shift' });
 const plate = () => page.getByRole('button', { name: /^Edition: / });
 
-async function openSheet(): Promise<void> {
-	await renderWithQuery(EditionPlate, { copies: [copy], groupMbid: 'group-1' });
+async function openSheet() {
+	const view = await renderWithQuery(EditionPlate, { copies: [copy], groupMbid: 'group-1' });
 	await plate().click();
 	await expect.element(sheet()).toBeVisible();
+	return view;
 }
 
 beforeEach(async () => {
 	await page.viewport(1280, 900);
+	localStorage.clear();
 	queryClient.clear();
 	signInAs('trusted', { id: 'user-1' });
 	await setDownloadSource(true);
@@ -583,6 +585,66 @@ describe('making your copy the chosen edition', () => {
 		expect(
 			api.calls('POST /api/v3/albums/{album_id}/edition/acquire')[0]?.query.get('replace_versions')
 		).toBe('false');
+	});
+
+	it('remembers both switches across editions, visits and people', async () => {
+		const api = serveEdition({
+			plans: { current: cdPlan(), 'release-remaster': gapPlan() },
+			routes: {
+				'PUT /api/v3/library/albums/{album_id}/edition': chosenRemaster,
+				'POST /api/v3/albums/{album_id}/edition/acquire': {
+					status: 'started',
+					message: 'Downloading.',
+					task_id: null
+				}
+			}
+		});
+		const first = await openSheet();
+		await sheet()
+			.getByRole('button', { name: /5th anniversary remaster/ })
+			.click();
+		const getMissing = () => sheet().getByRole('checkbox', { name: 'Get the 1 missing track' });
+		const replaceVersions = () =>
+			sheet().getByRole('checkbox', { name: 'Replace 1 track you have in another version' });
+		await expect.element(getMissing()).toBeChecked();
+		await expect.element(replaceVersions()).toBeChecked();
+
+		await replaceVersions().click();
+		await getMissing().click();
+		await expect.element(getMissing()).not.toBeChecked();
+		await expect.element(replaceVersions()).not.toBeChecked();
+		await expect.element(replaceVersions()).toBeDisabled();
+
+		await sheet()
+			.getByRole('button', { name: /^CD edition/ })
+			.click();
+		await sheet()
+			.getByRole('button', { name: /5th anniversary remaster/ })
+			.click();
+		await expect.element(getMissing()).not.toBeChecked();
+		await expect.element(replaceVersions()).not.toBeChecked();
+
+		first.unmount();
+		const second = await openSheet();
+		await sheet()
+			.getByRole('button', { name: /5th anniversary remaster/ })
+			.click();
+		await expect.element(getMissing()).not.toBeChecked();
+		await expect.element(replaceVersions()).not.toBeChecked();
+		await sheet().getByRole('button', { name: 'Use this edition' }).click();
+		await expect
+			.element(sheet().getByText('This is your edition now: 5th anniversary remaster'))
+			.toBeVisible();
+		expect(api.calls('POST /api/v3/albums/{album_id}/edition/acquire')).toHaveLength(0);
+
+		second.unmount();
+		signInAs('trusted', { id: 'user-2' });
+		await openSheet();
+		await sheet()
+			.getByRole('button', { name: /5th anniversary remaster/ })
+			.click();
+		await expect.element(getMissing()).toBeChecked();
+		await expect.element(replaceVersions()).toBeChecked();
 	});
 
 	it('with no download source still asks, and says the download waits for one', async () => {
