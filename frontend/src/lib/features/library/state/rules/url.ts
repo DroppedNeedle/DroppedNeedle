@@ -42,6 +42,7 @@ const ALLOWED_FIELDS: Record<RuleEntity, ReadonlySet<AnyRule['field']>> = {
 		'last_played',
 		'date_added',
 		'album_artist',
+		'artist_taste',
 		'duration',
 		'lossless',
 		'sound_tag',
@@ -163,6 +164,13 @@ function parseRule(raw: unknown, allowedFields: ReadonlySet<AnyRule['field']>): 
 			if (typeof raw.days !== 'number') return null;
 			const rule: AnyRule = { field: 'date_added', op: raw.op as WindowOperator, days: raw.days };
 			return validateRule(rule) === null ? normalizeRule(rule) : null;
+		}
+		case 'artist_taste': {
+			if (!hasOnlyKeys(raw, ['field', 'op'])) return null;
+			if (typeof raw.op !== 'string' || !MEMBERSHIP_OPS.has(raw.op as MembershipOperator)) {
+				return null;
+			}
+			return { field: 'artist_taste', op: raw.op as MembershipOperator };
 		}
 		case 'album_artist': {
 			if (!hasOnlyKeys(raw, ['field', 'op', 'artist_id'])) return null;

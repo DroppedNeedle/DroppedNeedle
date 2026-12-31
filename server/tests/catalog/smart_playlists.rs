@@ -3119,3 +3119,199 @@ async fn mastering_rules_dynamic_range_sort_sound_tag_summary_and_audio_specs() 
 
     app.stop().await;
 }
+
+/// "Artist: in my taste" follows whoever views the list: the artists
+/// Discover counts as theirs and their close artists the library holds,
+/// less one they marked "Not this artist". `is_not` takes the rest, and a
+/// viewer with no taste yet has none in it.
+#[tokio::test]
+async fn artist_taste_rule_follows_each_viewers_taste() {
+    use droppedneedle_kernel::db::Lane;
+
+    let rig = AuthRig::new("smart-artist-taste").await;
+    let ada = rig.seed_user("taste-ada", Role::User).await;
+    let bob = rig.seed_user("taste-bob", Role::User).await;
+    let db = &rig.platform.db;
+    let catalog = LocalCatalog::new(db.clone());
+    let files = LibraryFiles::new(
+        db.clone(),
+        rig.platform.clock.clone(),
+        SharedResolver::default(),
+    );
+    let releases = crate::common::bundles::offline_catalog(db, rig.deps.clone());
+    let covers = droppedneedle_catalog::wiring::artwork(
+        &rig.platform,
+        &crate::common::catalog_inputs(&rig.platform),
+        releases.clone(),
+    );
+    let deps = LibraryDeps {
+        lyrics: Arc::new(LyricsService::new(
+            catalog.clone(),
+            files,
+            Arc::new(NoOnlineLyrics),
+            Arc::clone(&rig.platform.clock),
+        )),
+        catalog,
+        upgrade_policy: rig.config.live(),
+        covers,
+        releases,
+        clock: Arc::clone(&rig.platform.clock),
+        events: rig.platform.events.clone(),
+        smart_summaries: Arc::new(SmartSummaryCache::new()),
+        sound_analysis: rig.config.live(),
+        sound: droppedneedle_library::sound::SoundSearch::new(db.clone(), rig.config.live()),
+    };
+
+    // Four artists, one song each. Ada's seed is `mine`; `near` and
+    // `shunned` are its neighbours, and she marked `shunned` "Not this
+    // artist"; `other` is unrelated.
+    let (ada_id, bob_id) = (ada.id.clone(), bob.id.clone());
+    db.write(
+        Lane::Foreground,
+        "seed artist taste smart rule test",
+        move |tx| -> Result<(), droppedneedle_kernel::db::DbError> {
+            let artists = [
+                ("mine", "aaaaaaaa-0000-4000-8000-000000000001"),
+                ("near", "aaaaaaaa-0000-4000-8000-000000000002"),
+                ("shunned", "aaaaaaaa-0000-4000-8000-000000000003"),
+                ("other", "aaaaaaaa-0000-4000-8000-000000000004"),
+            ];
+            for (artist, mbid) in artists {
+                tx.execute(
+                    "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, \
+                     updated_at, converged_mbid) VALUES (?1, ?1, ?1, 'person', 1, 1, ?2)",
+                    rusqlite::params![artist, mbid],
+                )?;
+            }
+            tx.execute_batch(
+                "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+                  album_artist_name, album_artist_name_folded, album_artist_id, year, \
+                  grouping_source, created_at, updated_at) \
+                  VALUES ('tal1', 'r1', 'tal1', 'Harbour Lights', 'harbour lights', \
+                  'other', 'other', 'other', 2022, 'automatic', 1000, 1000);",
+            )?;
+            for (n, (artist, _)) in artists.into_iter().enumerate() {
+                tx.execute(
+                    "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, \
+                     relative_path, path_hash, file_size_bytes, file_mtime_ns, stat_revision, \
+                     title, title_folded, artist_name, artist_name_folded, album_title, \
+                     album_title_folded, disc_number, track_number, year, duration_seconds, \
+                     file_format, availability, ingest_source, imported_at, membership_source) \
+                     VALUES (?1, 'tal1', 'r1', ?2, ?2, ?2, 1000, 1, 'rev', ?1, ?1, ?3, ?3, \
+                     'Harbour Lights', 'harbour lights', 1, ?4, 2022, 200.0, 'flac', 'indexed', \
+                     'scan', 1000, 'automatic')",
+                    rusqlite::params![
+                        format!("t-{artist}"),
+                        format!("/m/{artist}.flac"),
+                        artist,
+                        n + 1
+                    ],
+                )?;
+                tx.execute(
+                    "INSERT INTO local_track_artists (local_track_id, position, local_artist_id, \
+                     role) VALUES (?1, 0, ?2, 'primary')",
+                    rusqlite::params![format!("t-{artist}"), artist],
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO catalog_taste_artists (user_id, artist_mbid_lower, artist_mbid, name, \
+                 plays, imported_listens, months_active, weight, is_seed, group_no) \
+                 VALUES (?1, 'aaaaaaaa-0000-4000-8000-000000000001', \
+                 'aaaaaaaa-0000-4000-8000-000000000001', 'mine', 12, 0, 3, 1.0, 1, 0)",
+                [&ada_id],
+            )?;
+            tx.execute_batch(
+                "INSERT INTO catalog_artist_neighbours (artist_mbid, source, rank, neighbour_mbid, \
+                  neighbour_name, score) VALUES \
+                  ('aaaaaaaa-0000-4000-8000-000000000001', 'listenbrainz_labs', 0, \
+                   'aaaaaaaa-0000-4000-8000-000000000002', 'near', 0.9), \
+                  ('aaaaaaaa-0000-4000-8000-000000000001', 'listenbrainz_labs', 1, \
+                   'aaaaaaaa-0000-4000-8000-000000000003', 'shunned', 0.8);",
+            )?;
+            tx.execute(
+                "INSERT INTO catalog_discover_feedback (user_id, target, target_mbid_lower, kind, \
+                 created_at) VALUES (?1, 'artist', 'aaaaaaaa-0000-4000-8000-000000000003', \
+                 'not_artist', 1)",
+                [&ada_id],
+            )?;
+            let _ = bob_id;
+            Ok(())
+        },
+    )
+    .await
+    .expect("seed artist taste fixtures");
+
+    let encode = |raw: &str| -> String {
+        raw.bytes()
+            .map(|byte| {
+                if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+                    (byte as char).to_string()
+                } else {
+                    format!("%{byte:02X}")
+                }
+            })
+            .collect()
+    };
+    let listed = |user_id: String, rules: Value| {
+        let deps = deps.clone();
+        let query = encode(&json!({"match": "all", "rules": rules}).to_string());
+        async move {
+            let router = request_scope(with_test_principal(
+                droppedneedle_catalog::local::routes()
+                    .with_state(deps)
+                    .into_router(),
+                test_principal(&user_id, Role::User, "s-taste", SessionKind::Standard),
+            ));
+            let request = Request::builder()
+                .uri(format!(
+                    "/api/v3/library/tracks?rule_group={query}&sort=title"
+                ))
+                .body(Body::empty())
+                .unwrap();
+            let res = router.oneshot(request).await.unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(res.into_body(), 1024 * 1024)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            let mut ids: Vec<String> = body["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["id"].as_str().unwrap().to_owned())
+                .collect();
+            ids.sort();
+            ids
+        }
+    };
+
+    let taste = |op: &str| json!([{"field": "artist_taste", "op": op}]);
+    assert_eq!(
+        listed(ada.id.clone(), taste("is")).await,
+        ["t-mine", "t-near"],
+        "her artists and their close artists, not one she turned down"
+    );
+    assert_eq!(
+        listed(ada.id.clone(), taste("is_not")).await,
+        ["t-other", "t-shunned"]
+    );
+    assert!(
+        listed(bob.id.clone(), taste("is")).await.is_empty(),
+        "no taste yet, nobody in it"
+    );
+    assert_eq!(
+        listed(bob.id.clone(), taste("is_not")).await,
+        ["t-mine", "t-near", "t-other", "t-shunned"]
+    );
+    // Beside a rule with no seed of its own, the taste is a residual test
+    // on each song of the library.
+    let lossless_too = |op: &str| json!([{"field": "artist_taste", "op": op}, {"field": "lossless", "value": true}]);
+    assert_eq!(
+        listed(ada.id.clone(), lossless_too("is_not")).await,
+        ["t-other", "t-shunned"]
+    );
+    assert_eq!(
+        listed(bob.id.clone(), lossless_too("is")).await,
+        Vec::<String>::new()
+    );
+}

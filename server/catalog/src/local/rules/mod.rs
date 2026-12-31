@@ -363,6 +363,10 @@ pub enum TrackRule {
         op: MembershipOperator,
         artist_id: String,
     },
+    /// Filter by whether a credited track artist is in the viewer's taste:
+    /// the artists Discover counts as theirs and their close artists the
+    /// library holds, read for whoever views the list.
+    ArtistTaste { op: MembershipOperator },
     /// Filter by track genre tag (`local_track_genres.folded_name`).
     Genre {
         op: MembershipOperator,
@@ -725,6 +729,12 @@ impl TrackRuleGroup {
                 } | TrackRule::DateAdded { .. }
             )
         })
+    }
+
+    /// True when any rule reads the viewer's taste (`artist_taste`).
+    pub fn uses_taste(&self) -> bool {
+        self.leaves()
+            .any(|rule| matches!(rule, TrackRule::ArtistTaste { .. }))
     }
 
     /// True when any rule reads sound analysis tags (`sound_tag`).

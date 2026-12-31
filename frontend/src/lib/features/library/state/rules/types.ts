@@ -209,6 +209,8 @@ export function normalizeRule<R extends AnyRule>(rule: R): R {
 			return { field: 'favorite', value: Boolean(rule.value) } as R;
 		case 'artist':
 			return { field: 'artist', op: rule.op, artist_id: rule.artist_id.trim() } as R;
+		case 'artist_taste':
+			return { field: 'artist_taste', op: rule.op } as R;
 		case 'genre':
 			return { field: 'genre', op: rule.op, value: rule.value.trim() } as R;
 		case 'year':
@@ -306,6 +308,8 @@ export function validateRule(rule: AnyRule): string | null {
 			return null;
 		case 'favorite':
 			return typeof rule.value === 'boolean' ? null : 'Choose Yes or No.';
+		case 'artist_taste':
+			return rule.op === 'is' || rule.op === 'is_not' ? null : 'Choose Yes or No.';
 		case 'artist': {
 			const id = rule.artist_id.trim();
 			if (!id) return 'Choose an artist.';
@@ -456,6 +460,8 @@ export function defaultRuleForField(field: AnyRule['field']): AnyRule {
 			return { field: 'favorite', value: true };
 		case 'artist':
 			return { field: 'artist', op: 'is', artist_id: '' };
+		case 'artist_taste':
+			return { field: 'artist_taste', op: 'is' };
 		case 'genre':
 			return { field: 'genre', op: 'is', value: '' };
 		case 'year':
