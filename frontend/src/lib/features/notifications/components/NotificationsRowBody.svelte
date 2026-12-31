@@ -101,6 +101,12 @@
 			key: 'follow_release_queued',
 			label: 'Followed artist release queued',
 			description: 'When a new release from an artist you follow is queued.'
+		},
+		{
+			key: 'follow_release_out',
+			label: 'Followed artist released something',
+			description:
+				'On release day, once for each new release from an artist you follow, downloading or not.'
 		}
 	];
 

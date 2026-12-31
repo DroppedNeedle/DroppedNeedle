@@ -43,7 +43,7 @@ Every signed-in person can open **Profile > Linked accounts > Notifications** to
 - One **ntfy topic** on the server's configured ntfy host (when an admin has set one).
 - One **Discord webhook URL** (stored encrypted; only the masked webhook ID is shown after saving).
 
-Both destinations share five instant-save event switches:
+Both destinations share six instant-save event switches:
 
 | Event | When it fires |
 |---|---|
@@ -52,6 +52,7 @@ Both destinations share five instant-save event switches:
 | `request_decided` | An admin approved or declined your request. |
 | `wanted_arrived` | A wanted album was found and added to your library. |
 | `follow_release_queued` | A new release from a followed artist was queued automatically. |
+| `follow_release_out` | A followed artist's new release is out: once a release, on its day (or within the week, if the server was off), whether or not it downloads. A release your follow queued sends `follow_release_queued` instead. Off until you switch it on. |
 
 Use **Send test** to verify your configured destinations. Test sends are rate-limited to prevent abuse.
 

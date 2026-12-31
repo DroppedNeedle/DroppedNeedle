@@ -161,7 +161,7 @@ pub struct NotificationTestOutcome {
     pub message: String,
 }
 
-/// Per-user event subscriptions (5 user-scoped events).
+/// Per-user event subscriptions (6 user-scoped events).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct UserEventsView {
     pub request_ready: bool,
@@ -169,6 +169,11 @@ pub struct UserEventsView {
     pub request_decided: bool,
     pub wanted_arrived: bool,
     pub follow_release_queued: bool,
+    /// A followed artist's release is out today. Off when a body leaves it
+    /// out; always present in answers.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub follow_release_out: bool,
 }
 
 impl UserEventsView {
@@ -180,6 +185,7 @@ impl UserEventsView {
             request_decided: (mask & NotificationEventKind::RequestDecided.bit()) != 0,
             wanted_arrived: (mask & NotificationEventKind::WantedArrived.bit()) != 0,
             follow_release_queued: (mask & NotificationEventKind::FollowReleaseQueued.bit()) != 0,
+            follow_release_out: (mask & NotificationEventKind::FollowReleaseOut.bit()) != 0,
         }
     }
 
@@ -200,6 +206,9 @@ impl UserEventsView {
         }
         if self.follow_release_queued {
             mask |= NotificationEventKind::FollowReleaseQueued.bit();
+        }
+        if self.follow_release_out {
+            mask |= NotificationEventKind::FollowReleaseOut.bit();
         }
         mask
     }

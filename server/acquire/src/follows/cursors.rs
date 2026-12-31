@@ -11,6 +11,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{Follows, PLACEHOLDER_ARTIST, auto_download_live, sql};
 use crate::flows::stores::{StoreFailure, lane_failure, read};
+use crate::notifications_port::{
+    NotificationAudience, NotificationEvent, NotificationEventKind, NotificationPayload,
+};
 use crate::requests::ledger::ApprovalState;
 use droppedneedle_auth::{LibrarySetting, Role};
 
@@ -229,6 +232,69 @@ impl Follows {
             })
             .await
             .map_err(|error| lane_failure("follows.record_poll", error))
+    }
+
+    /// Announce once each feed release that came out in the week up to
+    /// `today` (`follow_release_out`), to every follower of its artist but
+    /// one whose follow asked for its download, who hears
+    /// `follow_release_queued` instead. A release is marked announced
+    /// whether or not anyone listens, so switching the event on later
+    /// sends no backlog. Answers how many releases it marked.
+    pub async fn announce_released(&self, today: &str) -> Result<usize, StoreFailure> {
+        let today = today.to_owned();
+        let notifications = self.db.notifications().clone();
+        let clock = self.db.clock().clone();
+        self.db
+            .write_background("follows.announce_released", move |tx| {
+                let due = tx
+                    .prepare_cached(sql::RELEASED_UNANNOUNCED.text())?
+                    .query_map(params![today], sql::ReleasedRelease::read)?
+                    .collect::<Result<Vec<_>, _>>()?;
+                let listening = notifications.accepts(NotificationEventKind::FollowReleaseOut);
+                let now = super::now_ms(clock.as_ref());
+                for release in &due {
+                    let users = if listening {
+                        tx.prepare_cached(sql::RELEASE_LISTENERS.text())?
+                            .query_map(
+                                params![
+                                    release.artist_mbid_lower,
+                                    release.release_group_mbid_lower
+                                ],
+                                |row| row.get::<_, String>(0),
+                            )?
+                            .collect::<Result<Vec<_>, _>>()?
+                    } else {
+                        Vec::new()
+                    };
+                    if !users.is_empty() {
+                        notifications.record(
+                            tx,
+                            NotificationEvent {
+                                kind: NotificationEventKind::FollowReleaseOut,
+                                audience: NotificationAudience::Users(users),
+                                dedupe_key: format!(
+                                    "follow_release_out:{}",
+                                    release.release_group_mbid_lower
+                                ),
+                                payload: NotificationPayload {
+                                    artist: Some(release.artist_name.clone()),
+                                    title: Some(release.title.clone()),
+                                    release_group_mbid: Some(release.release_group_mbid.clone()),
+                                    detail: release.primary_type.as_deref().map(str::to_lowercase),
+                                    ..Default::default()
+                                },
+                            },
+                        )?;
+                    }
+                    tx.execute(
+                        sql::MARK_ANNOUNCED.text(),
+                        params![release.release_group_mbid_lower, now],
+                    )?;
+                }
+                Ok(due.len())
+            })
+            .await
+            .map_err(|error| lane_failure("follows.announce_released", error))
     }
 
     /// One artist's cursor, if it has been polled.

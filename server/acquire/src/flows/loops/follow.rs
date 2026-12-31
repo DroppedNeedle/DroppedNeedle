@@ -66,6 +66,12 @@ pub struct FollowDeps {
 pub async fn follow_tick(now: i64, deps: &FollowDeps) -> FollowSummary {
     let mut summary = FollowSummary::default();
     let today = (deps.today)();
+    // Released today (or in the week the server was off): told once,
+    // whoever visits, so it runs before the activity check.
+    if let Err(error) = deps.follows.announce_released(&today).await {
+        tracing::warn!(?error, "follow releases not announced");
+        summary.errors += 1;
+    }
     // Unreadable release-type preferences skip the pass: cursors stay due,
     // no release is recorded or marked known, and waiting rows keep
     // waiting until the preferences read again.

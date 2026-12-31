@@ -21,7 +21,8 @@
 			ev.request_failed,
 			ev.request_decided,
 			ev.wanted_arrived,
-			ev.follow_release_queued
+			ev.follow_release_queued,
+			ev.follow_release_out
 		].filter(Boolean).length;
 	});
 

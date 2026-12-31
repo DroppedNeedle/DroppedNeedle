@@ -151,6 +151,28 @@ droppedneedle_kernel::sql! {
          (release_group_mbid_lower, release_group_mbid, artist_mbid_lower, artist_name, title, \
          primary_type, secondary_types, first_release_date, discovered_at) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)";
+    /// The feed's releases out in the week up to day `?1` and not yet
+    /// announced, oldest first.
+    pub(crate) RELEASED_UNANNOUNCED = "SELECT release_group_mbid_lower, release_group_mbid, \
+         artist_mbid_lower, artist_name, title, primary_type FROM acquire_new_release_feed \
+         WHERE announced_at IS NULL AND first_release_date BETWEEN date(?1, '-6 days') AND ?1 \
+         AND length(first_release_date) = 10 ORDER BY first_release_date LIMIT 200";
+    pub(crate) row ReleasedRelease for [RELEASED_UNANNOUNCED] {
+        release_group_mbid_lower: String,
+        release_group_mbid: String,
+        artist_mbid_lower: String,
+        artist_name: String,
+        title: String,
+        primary_type: Option<String>,
+    }
+    /// The followers of artist `?1` to tell release `?2` is out: all but
+    /// one whose follow asked for its download.
+    pub(crate) RELEASE_LISTENERS = "SELECT f.user_id FROM acquire_followed_artists f \
+         WHERE f.artist_mbid_lower = ?1 AND NOT EXISTS (SELECT 1 FROM request_history r \
+         WHERE r.musicbrainz_id_lower = ?2 AND r.origin = 'follow' AND r.user_id = f.user_id)";
+    /// Mark feed release `?1` announced at `?2`.
+    pub(crate) MARK_ANNOUNCED = "UPDATE acquire_new_release_feed SET announced_at = ?2 \
+         WHERE release_group_mbid_lower = ?1";
 }
 
 /// Which of `artists` artists one user (the first value) follows.
