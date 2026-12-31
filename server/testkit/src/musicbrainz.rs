@@ -461,6 +461,10 @@ pub const SYNC_ISRC_PREFIX: &str = "QZSYN26";
 
 /// The release group the MusicBrainz mock puts synced song `n` on: an
 /// album of its own, titled `Album n` as the Spotify mock's song is.
+/// Songs 600 to 699 share one various-artists compilation, `Compilation
+/// 600`, in `sync_group(600)`; 750 to 799 are on a soundtrack, `Soundtrack
+/// n`; 800 to 899 are on a various-artists compilation, `Compilation n`;
+/// 900 and up are ones MusicBrainz does not know.
 #[must_use]
 pub fn sync_group(n: u32) -> String {
     format!("5907a1b0-0000-4000-8000-0000000d{n:04}")
@@ -475,8 +479,11 @@ pub fn sync_recording(n: u32) -> String {
 /// A recording search by the ISRC of synced song `n`, written by hand in
 /// the shape of the recorded one (`search_recording_isrc_bohemian_rhapsody.json`):
 /// one recording, by Aurora Current, on one official release of its own
-/// album. Songs numbered 800 to 899 are on a various-artists compilation
-/// only, `Compilation n`; 900 and up are ones MusicBrainz does not know.
+/// album. Songs 600 to 699 share one various-artists compilation,
+/// `Compilation 600`, in `sync_group(600)`; 750 to 799 are on a
+/// soundtrack, `Soundtrack n`; 800 to 899 are on a various-artists
+/// compilation only, `Compilation n`; 900 and up are ones MusicBrainz does
+/// not know.
 fn sync_isrc_answer(query: &str) -> Option<String> {
     let n: u32 = query
         .strip_prefix("isrc:")?
@@ -490,20 +497,78 @@ fn sync_isrc_answer(query: &str) -> Option<String> {
         );
     }
     let artist = r#"{"name":"Aurora Current","artist":{"id":"5907a1b0-0000-4000-8000-000000000c01","name":"Aurora Current","sort-name":"Aurora Current"}}"#;
-    let (title, credit, secondary) = if n >= 800 {
+    let various_artists = r#"{"name":"Various Artists","artist":{"id":"89ad4ac3-39f7-470e-963a-56509c546377","name":"Various Artists","sort-name":"Various Artists"}}"#;
+    let (group, title, credit, secondary) = if n >= 800 {
         (
+            sync_group(n),
             format!("Compilation {n}"),
-            r#"{"name":"Various Artists","artist":{"id":"89ad4ac3-39f7-470e-963a-56509c546377","name":"Various Artists","sort-name":"Various Artists"}}"#,
+            various_artists,
+            r#"["Compilation"]"#,
+        )
+    } else if n >= 750 {
+        (
+            sync_group(n),
+            format!("Soundtrack {n}"),
+            artist,
+            r#"["Soundtrack"]"#,
+        )
+    } else if n >= 600 {
+        (
+            sync_group(600),
+            "Compilation 600".to_owned(),
+            various_artists,
             r#"["Compilation"]"#,
         )
     } else {
-        (format!("Album {n}"), artist, "[]")
+        (sync_group(n), format!("Album {n}"), artist, "[]")
     };
     Some(format!(
         r#"{{"created":"2026-11-24T00:00:00.000Z","count":1,"offset":0,"recordings":[{{"id":"{recording}","score":100,"title":"Song {n}","length":200000,"video":null,"artist-credit":[{artist}],"isrcs":["{prefix}{n:05}"],"releases":[{{"id":"5907a1b0-0000-4000-8000-0000000f{n:04}","title":"{title}","status":"Official","date":"2024-01-01","artist-credit":[{credit}],"release-group":{{"id":"{group}","title":"{title}","primary-type":"Album","secondary-types":{secondary}}},"track-count":10}}]}}]}}"#,
         recording = sync_recording(n),
-        group = sync_group(n),
         prefix = SYNC_ISRC_PREFIX,
+    ))
+}
+
+/// A release-group lookup of a synced song's group, written by hand in the
+/// shape MusicBrainz answers a canonical lookup with: plain studio albums
+/// for the other synced songs, the shared compilation for 600 to 699,
+/// soundtracks for 750 to 799, and compilations for 800 to 899.
+fn sync_release_group_answer(path: &str) -> Option<String> {
+    let n: u32 = path
+        .strip_prefix("/release-group/5907a1b0-0000-4000-8000-0000000d")?
+        .parse()
+        .ok()?;
+    if n >= 900 {
+        return None;
+    }
+    let artist = r#"{"name":"Aurora Current","artist":{"id":"5907a1b0-0000-4000-8000-000000000c01","name":"Aurora Current","sort-name":"Aurora Current"}}"#;
+    let various_artists = r#"{"name":"Various Artists","artist":{"id":"89ad4ac3-39f7-470e-963a-56509c546377","name":"Various Artists","sort-name":"Various Artists"}}"#;
+    let (group, title, credit, secondary) = if n >= 800 {
+        (
+            sync_group(n),
+            format!("Compilation {n}"),
+            various_artists,
+            r#"["Compilation"]"#,
+        )
+    } else if n >= 750 {
+        (
+            sync_group(n),
+            format!("Soundtrack {n}"),
+            artist,
+            r#"["Soundtrack"]"#,
+        )
+    } else if n >= 600 {
+        (
+            sync_group(600),
+            "Compilation 600".to_owned(),
+            various_artists,
+            r#"["Compilation"]"#,
+        )
+    } else {
+        (sync_group(n), format!("Album {n}"), artist, "[]")
+    };
+    Some(format!(
+        r#"{{"id":"{group}","title":"{title}","primary-type":"Album","secondary-types":{secondary},"artist-credit":[{credit}]}}"#
     ))
 }
 
@@ -596,7 +661,7 @@ async fn answer(
                     .and_then(|resource| spotify_artist_answer(resource))
             }
         }
-        _ => None,
+        _ => sync_release_group_answer(path),
     };
     if let Some(body) = synthetic {
         return (

@@ -2947,6 +2947,14 @@ async fn spotify_sync_compilation_move_and_keep() {
     keeping_spotifys_album_takes_back_what_was_filed(&rig, &admin).await;
     rig.reset_phase().await;
     whole_albums_ask_for_a_compilations_song_by_itself(&rig, &admin).await;
+    rig.reset_phase().await;
+    whole_albums_ask_for_each_compilation_song_by_itself(&rig, &admin).await;
+    rig.reset_phase().await;
+    whole_albums_keep_an_earlier_moved_song_whole(&rig, &admin).await;
+    rig.reset_phase().await;
+    whole_albums_classify_musicbrainz_compilations(&rig, &admin).await;
+    rig.reset_phase().await;
+    whole_albums_ask_for_listenbrainz_compilation_song_by_itself(&rig, &admin).await;
 
     rig.app.stop().await;
 }
@@ -2996,6 +3004,246 @@ async fn whole_albums_ask_for_a_compilations_song_by_itself(rig: &Rig, admin: &L
         )
         .unwrap();
     assert_eq!(on, Some(sync_group(801)), "asked for on the compilation");
+}
+
+/// Two distinct songs on one compilation in Whole albums mode are both
+/// asked for by themselves: the first track request covers only itself.
+async fn whole_albums_ask_for_each_compilation_song_by_itself(rig: &Rig, admin: &Login) {
+    let tess = rig.app.login_user("tess_two_compilation").await;
+    set_role(rig, admin, &tess, "trusted").await;
+    rig.link(&tess, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
+    let compilation = json!({
+        "id": "sp-compilation-600", "name": "Compilation 600", "images": [],
+        "artists": [{"name": "Various Artists"}],
+        "album_type": "compilation", "total_tracks": 24,
+    });
+    let tracks: Vec<Value> = [601, 602]
+        .into_iter()
+        .map(|n| {
+            let mut track = song(n);
+            track["album"] = compilation.clone();
+            track["track_number"] = json!(n - 600);
+            track
+        })
+        .collect();
+    rig.spotify.set_playlist("sp-two-compilation", "v1", tracks);
+    let playlist_id = rig.import(&tess, "sp-two-compilation", 2).await;
+    let (status, body) = rig
+        .call(
+            &tess,
+            "PUT",
+            &format!("/api/v3/playlists/{playlist_id}/sync"),
+            Some(json!({"enabled": true, "whole_albums": true})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    rig.app
+        .until("the first pass", || async {
+            rig.checked_at(&playlist_id).map(|_| ())
+        })
+        .await;
+    let mut asked: Vec<String> = [601, 602]
+        .into_iter()
+        .map(|n| format!("track:{}", sync_recording(n)))
+        .collect();
+    asked.sort();
+    assert_eq!(
+        requests_of(&rig.app, &tess),
+        (asked.clone(), 0),
+        "both songs on the compilation are asked for by themselves"
+    );
+    for n in [601, 602] {
+        let key = format!("track:{}", sync_recording(n));
+        let on: Option<String> = rig
+            .app
+            .db()
+            .query_row(
+                "SELECT track_release_group_mbid FROM request_history \
+                 WHERE musicbrainz_id_lower = ?1",
+                [&key],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            on,
+            Some(sync_group(600)),
+            "song {n} asked for on the compilation"
+        );
+    }
+}
+
+/// A song moved onto its artist's own album in an earlier pass still asks
+/// for that album whole in Whole albums mode.
+async fn whole_albums_keep_an_earlier_moved_song_whole(rig: &Rig, admin: &Login) {
+    let tess = rig.app.login_user("tess_moved_whole").await;
+    set_role(rig, admin, &tess, "trusted").await;
+    rig.link(&tess, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
+    rig.spotify
+        .set_playlist("sp-moved-whole", "v1", vec![on_a_compilation()]);
+    let playlist_id = rig.import(&tess, "sp-moved-whole", 1).await;
+    rig.app
+        .seed(format!(
+            "UPDATE catalog_playlist_tracks SET album_id = '{NIGHT_AT_THE_OPERA}', \
+             album_name = 'A Night at the Opera', recording_mbid = '{ON_THE_ALBUM}' \
+             WHERE playlist_id = '{playlist_id}'; \
+             UPDATE catalog_playlist_source_songs SET album_pick = 'own_album' \
+             WHERE playlist_id = '{playlist_id}'"
+        ))
+        .await;
+    let (status, body) = rig
+        .call(
+            &tess,
+            "PUT",
+            &format!("/api/v3/playlists/{playlist_id}/sync"),
+            Some(json!({"enabled": true, "whole_albums": true})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    rig.app
+        .until("the first pass", || async {
+            rig.checked_at(&playlist_id).map(|_| ())
+        })
+        .await;
+    assert_eq!(
+        requests_of(&rig.app, &tess),
+        (vec![NIGHT_AT_THE_OPERA.to_owned()], 0),
+        "a song moved before still asks for its own album whole"
+    );
+    assert_eq!(
+        requested_album(&rig.app, NIGHT_AT_THE_OPERA),
+        "A Night at the Opera"
+    );
+}
+
+/// MusicBrainz-typed compilations and soundtracks ask for their song by
+/// itself even when Spotify says it is a plain album by one artist, while a
+/// Spotify compilation MusicBrainz proves is a plain studio album is asked
+/// for whole. ISRC-resolved songs read no extra MusicBrainz pages.
+async fn whole_albums_classify_musicbrainz_compilations(rig: &Rig, admin: &Login) {
+    let tess = rig.app.login_user("tess_mb_compilation").await;
+    set_role(rig, admin, &tess, "trusted").await;
+    rig.link(&tess, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
+    let mut compilation = song(802);
+    compilation["album"]["name"] = json!("Compilation 802");
+    let mut soundtrack = song(751);
+    soundtrack["album"]["name"] = json!("Soundtrack 751");
+    let mut studio = song(5);
+    studio["album"]["artists"] = json!([{"name": "Various Artists"}]);
+    studio["album"]["album_type"] = json!("compilation");
+    rig.spotify.set_playlist(
+        "sp-mb-compilation",
+        "v1",
+        vec![compilation, soundtrack, studio],
+    );
+    let playlist_id = rig.import(&tess, "sp-mb-compilation", 3).await;
+    let before_sync = rig.musicbrainz.calls().len();
+    let (status, body) = rig
+        .call(
+            &tess,
+            "PUT",
+            &format!("/api/v3/playlists/{playlist_id}/sync"),
+            Some(json!({"enabled": true, "whole_albums": true})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    rig.app
+        .until("the first pass", || async {
+            rig.checked_at(&playlist_id).map(|_| ())
+        })
+        .await;
+    let mut asked = vec![
+        sync_group(5),
+        format!("track:{}", sync_recording(751)),
+        format!("track:{}", sync_recording(802)),
+    ];
+    asked.sort();
+    assert_eq!(
+        requests_of(&rig.app, &tess),
+        (asked, 0),
+        "MusicBrainz compilations by themselves, the mis-typed studio album whole"
+    );
+    assert_eq!(
+        rig.musicbrainz.calls().len(),
+        before_sync,
+        "classification cached by the import costs the walk no extra reads"
+    );
+    for (n, group) in [(751, sync_group(751)), (802, sync_group(802))] {
+        let key = format!("track:{}", sync_recording(n));
+        let on: Option<String> = rig
+            .app
+            .db()
+            .query_row(
+                "SELECT track_release_group_mbid FROM request_history \
+                 WHERE musicbrainz_id_lower = ?1",
+                [&key],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(on, Some(group), "song {n} asked for on its compilation");
+    }
+}
+
+/// A ListenBrainz playlist song on a compilation has no Spotify filing or
+/// ISRC, so MusicBrainz's release-group classification decides: it is asked
+/// for by itself, not as the whole compilation.
+async fn whole_albums_ask_for_listenbrainz_compilation_song_by_itself(rig: &Rig, admin: &Login) {
+    let tess = rig.app.login_user("tess_lb_compilation").await;
+    set_role(rig, admin, &tess, "trusted").await;
+    let (status, body) = rig
+        .call(
+            &tess,
+            "PUT",
+            "/api/v3/me/connections/listenbrainz",
+            Some(json!({"username": "ada-lb", "user_token": "ada-token", "import_history": false})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    const PLAYLIST: &str = "22222222-2222-4222-8222-222222222222";
+    rig.listenbrainz.set(&[803]);
+    let (status, body) = rig
+        .call(
+            &tess,
+            "POST",
+            &format!("/api/v3/acquire/listenbrainz/playlists/{PLAYLIST}/import"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let playlist_id = body["playlist_id"]
+        .as_str()
+        .expect("playlist id")
+        .to_owned();
+    let (status, body) = rig
+        .call(
+            &tess,
+            "PUT",
+            &format!("/api/v3/playlists/{playlist_id}/sync"),
+            Some(json!({"enabled": true, "whole_albums": true})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    rig.app
+        .until("the first pass", || async {
+            rig.checked_at(&playlist_id).map(|_| ())
+        })
+        .await;
+    let key = format!("track:{}", sync_recording(803));
+    assert_eq!(
+        requests_of(&rig.app, &tess),
+        (vec![key.clone()], 0),
+        "a ListenBrainz compilation song is asked for by itself"
+    );
+    let on: Option<String> = rig
+        .app
+        .db()
+        .query_row(
+            "SELECT track_release_group_mbid FROM request_history \
+             WHERE musicbrainz_id_lower = ?1",
+            [&key],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(on, Some(sync_group(803)), "asked for on the compilation");
 }
 
 /// A song Spotify files on a compilation is asked for on the artist's own

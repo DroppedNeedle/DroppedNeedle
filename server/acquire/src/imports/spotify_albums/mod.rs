@@ -59,11 +59,12 @@ mod matching;
 mod tests;
 
 pub use self::matching::{
-    OwnGroup, filed_as_compilation, filed_as_single, pick_own_group, pick_own_group_unproven,
+    GroupKind, OwnGroup, filed_as_compilation, filed_as_single, pick_own_group,
+    pick_own_group_unproven,
 };
 use self::matching::{
-    by_isrc, isrc_search, non_empty_forms, pick, pick_own_group_inner, pick_with_studio, prove,
-    title_forms,
+    by_isrc, cache_filing_kinds, credited_various_artists, isrc_search, kind_of, non_empty_forms,
+    pick, pick_own_group_inner, pick_with_kind, prove, title_forms,
 };
 pub(crate) use self::matching::{same_title, title_key};
 /// `raw` cleaned and uppercased when it is a well-formed ISRC.
@@ -241,6 +242,7 @@ struct ProofRelease {
     group_id: String,
     primary_type: Option<String>,
     secondary_types: Vec<String>,
+    various_artists: bool,
     tracks: Vec<ProofTrack>,
 }
 
@@ -251,6 +253,8 @@ impl ProofRelease {
         if !is_valid_mbid(&group_id) {
             return None;
         }
+        let various_artists = credited_various_artists(&group.artist_credit)
+            || credited_various_artists(&release.artist_credit);
         let tracks = release
             .media
             .iter()
@@ -275,8 +279,28 @@ impl ProofRelease {
             group_id,
             primary_type: group.primary_type,
             secondary_types: group.secondary_types,
+            various_artists,
             tracks,
         })
+    }
+}
+
+/// Cache how MusicBrainz files release group `group`, beside the existing
+/// `rg_studio` flag, under `namespace`.
+pub(super) fn cache_group_kind(
+    cache: &ProviderCacheStore,
+    namespace: &str,
+    group: &str,
+    kind: GroupKind,
+) {
+    for (name, value) in [
+        ("rg_studio", kind == GroupKind::Studio),
+        ("rg_compilation", kind == GroupKind::Compilation),
+    ] {
+        let key = CacheKey::new(Source::MusicBrainz, &[namespace, name, group]);
+        if let Ok(bytes) = serde_json::to_vec(&value) {
+            cache.set_bytes(&key, bytes, RESOLVE_POLICY.fresh);
+        }
     }
 }
 
@@ -456,13 +480,9 @@ impl AlbumResolver {
             return Ok(Some(group));
         }
         let proven = by_isrc(&reads, album).await?;
-        let picked = pick_with_studio(album, proven);
-        if let Some((ref group, is_studio)) = picked {
-            let studio_key = CacheKey::new(Source::MusicBrainz, &[&namespace, "rg_studio", group]);
-            if let Ok(bytes) = serde_json::to_vec(&is_studio) {
-                self.cache
-                    .set_bytes(&studio_key, bytes, RESOLVE_POLICY.fresh);
-            }
+        let picked = pick_with_kind(album, proven);
+        if let Some((ref group, kind)) = picked {
+            cache_group_kind(&reads.cache, &namespace, group, kind);
             if let Some(id) = clean_spotify_id {
                 let id_key =
                     CacheKey::new(Source::MusicBrainz, &[&namespace, "spotify_album_id", id]);
@@ -609,23 +629,80 @@ impl AlbumResolver {
     }
 
     /// Whether a previously resolved release group is cached as a plain studio
-    /// Album, EP, or Single with no secondary types (so the compilation rule
-    /// cannot move tracks off it). Never dials out.
+    /// Album, EP, or Single with no secondary types and no Various Artists
+    /// credit (so the compilation rule cannot move tracks off it). Never dials
+    /// out.
     pub async fn is_known_studio_group(&self, group_mbid: &str) -> bool {
-        let Some(settings) = self.settings.read() else {
-            return false;
-        };
+        self.cached_group_kind(group_mbid).await == Some(GroupKind::Studio)
+    }
+
+    /// How MusicBrainz files release group `group_mbid` when the cache already
+    /// holds it. Never dials out.
+    pub async fn cached_group_kind(&self, group_mbid: &str) -> Option<GroupKind> {
+        let settings = self.settings.read()?;
         let group = normalize_mb_id(group_mbid);
         if !is_valid_mbid(&group) {
-            return false;
+            return None;
         }
         let namespace = format!("{}:g{}", settings.source_id, settings.generation);
-        let key = CacheKey::new(Source::MusicBrainz, &[&namespace, "rg_studio", &group]);
-        self.cache
-            .get_bytes(&key)
+        self.cached_group_kind_in(&namespace, &group).await
+    }
+
+    /// How MusicBrainz files release group `group_mbid`, from the cache when
+    /// `prove` / `own_group` already classified it, else one cached
+    /// release-group lookup at background priority.
+    ///
+    /// # Errors
+    ///
+    /// A MusicBrainz failure, or settings that cannot be read.
+    pub async fn group_kind(&self, group_mbid: &str) -> Result<GroupKind, ProviderError> {
+        let reads = self.isrc_reads(RequestPriority::BackgroundSync)?;
+        let group = normalize_mb_id(group_mbid);
+        if !is_valid_mbid(&group) {
+            return Ok(GroupKind::Other);
+        }
+        if let Some(kind) = self.cached_group_kind_in(&reads.namespace, &group).await {
+            return Ok(kind);
+        }
+        let outcome = droppedneedle_providers::musicbrainz::cache::cached_release_group(
+            &reads.cache,
+            &reads.view,
+            &reads.namespace,
+            &group,
+        )
+        .await?;
+        let Some(lookup) = outcome.value.as_ref() else {
+            return Ok(GroupKind::Other);
+        };
+        let kind = kind_of(
+            lookup.entity.primary_type.as_deref(),
+            &lookup.entity.secondary_types,
+            credited_various_artists(&lookup.entity.artist_credit),
+        );
+        cache_group_kind(&reads.cache, &reads.namespace, &group, kind);
+        Ok(kind)
+    }
+
+    async fn cached_group_kind_in(&self, namespace: &str, group: &str) -> Option<GroupKind> {
+        let studio_key = CacheKey::new(Source::MusicBrainz, &[namespace, "rg_studio", group]);
+        let compilation_key =
+            CacheKey::new(Source::MusicBrainz, &[namespace, "rg_compilation", group]);
+        let studio = self
+            .cache
+            .get_bytes(&studio_key)
             .await
-            .and_then(|bytes| serde_json::from_slice::<bool>(&bytes).ok())
-            == Some(true)
+            .and_then(|bytes| serde_json::from_slice::<bool>(&bytes).ok());
+        let compilation = self
+            .cache
+            .get_bytes(&compilation_key)
+            .await
+            .and_then(|bytes| serde_json::from_slice::<bool>(&bytes).ok());
+        match (studio, compilation) {
+            (Some(_), Some(true)) => Some(GroupKind::Compilation),
+            (Some(true), Some(false)) => Some(GroupKind::Studio),
+            (Some(false), Some(false)) => Some(GroupKind::Other),
+            _ => None,
+        }
     }
 
     /// The cached ISRC reads over the MusicBrainz source the settings name
@@ -687,10 +764,9 @@ impl AlbumResolver {
         let Some(isrc) = clean_isrc(isrc) else {
             return Ok(None);
         };
-        let hits = self
-            .isrc_reads(RequestPriority::BackgroundSync)?
-            .hits(&isrc)
-            .await?;
+        let reads = self.isrc_reads(RequestPriority::BackgroundSync)?;
+        let hits = reads.hits(&isrc).await?;
+        cache_filing_kinds(&reads, album, &hits);
         Ok(pick_own_group_inner(album, &hits, allow_unlisted_single))
     }
 

@@ -8,7 +8,8 @@ use droppedneedle_providers::musicbrainz::models::ReleaseGroupRef;
 use droppedneedle_providers::test_support::ScriptedWire;
 
 use super::matching::{
-    AlbumTitleMatcher, Proven, TitleMatch, by_isrc, by_search_cached, isrc_search, pick, prove,
+    AlbumTitleMatcher, GroupKind, Proven, TitleMatch, by_isrc, by_search_cached, isrc_search,
+    kind_of, pick, prove,
 };
 use super::*;
 
@@ -390,6 +391,41 @@ async fn by_isrc_strips_musicbrainz_edition_suffix_and_validates_isrcs() {
     assert!(
         studio_proven.contains_key(GROUP_A),
         "non-compilation albums still prove studio albums via loose subtitle match"
+    );
+}
+
+#[test]
+fn release_group_kind_classifies_compilations_and_studio_albums() {
+    let secondary =
+        |items: &[&str]| -> Vec<String> { items.iter().map(|item| (*item).to_owned()).collect() };
+    assert_eq!(
+        kind_of(Some("Album"), &secondary(&[]), false),
+        GroupKind::Studio
+    );
+    assert_eq!(
+        kind_of(Some("EP"), &secondary(&[]), false),
+        GroupKind::Studio
+    );
+    assert_eq!(
+        kind_of(Some("Single"), &secondary(&[]), false),
+        GroupKind::Studio
+    );
+    assert_eq!(
+        kind_of(Some("Album"), &secondary(&["Compilation"]), false),
+        GroupKind::Compilation
+    );
+    assert_eq!(
+        kind_of(Some("Album"), &secondary(&["Soundtrack"]), false),
+        GroupKind::Compilation
+    );
+    assert_eq!(
+        kind_of(Some("Album"), &secondary(&[]), true),
+        GroupKind::Compilation,
+        "Various Artists credit makes a plain group a compilation"
+    );
+    assert_eq!(
+        kind_of(Some("Album"), &secondary(&["Live"]), false),
+        GroupKind::Other
     );
 }
 

@@ -4,21 +4,75 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use droppedneedle_kernel::db::fold_text;
-use droppedneedle_kernel::text::is_isrc;
+use droppedneedle_kernel::text::{VARIOUS_ARTISTS_MBID, is_isrc};
 use droppedneedle_library::identify::artist_links::placeholder;
 use droppedneedle_providers::ProviderError;
-use droppedneedle_providers::cache::{CacheKey, Source};
 use droppedneedle_providers::musicbrainz::models::{
     ArtistCreditName, RecordingSearchHit, ReleaseGroupRef, ReleaseSearchHit,
 };
 use droppedneedle_providers::musicbrainz::{Criticality, is_valid_mbid, normalize_mb_id};
 
-use super::{ISRC_SEARCHES, IsrcReads, ProofRelease, RESOLVE_POLICY, SEARCH_LIMIT, SpotifyAlbum};
+use super::{ISRC_SEARCHES, IsrcReads, ProofRelease, SEARCH_LIMIT, SpotifyAlbum, cache_group_kind};
+
+/// How MusicBrainz files a release group, as the compilation rule reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupKind {
+    /// A plain studio Album, EP, or Single with no secondary types.
+    Studio,
+    /// Typed Compilation or Soundtrack, or credited to Various Artists.
+    Compilation,
+    /// Any other release group.
+    Other,
+}
+
+/// Whether `credit` names MusicBrainz's Various Artists placeholder.
+pub(super) fn credited_various_artists(credit: &[ArtistCreditName]) -> bool {
+    credit.iter().any(|name| {
+        normalize_mb_id(&name.artist.id) == VARIOUS_ARTISTS_MBID
+            || title_key(&name.name) == "various artists"
+            || title_key(&name.artist.name) == "various artists"
+    })
+}
+
+/// Whether a release group's secondary types carry `want`.
+fn has_secondary(secondary_types: &[String], want: &str) -> bool {
+    secondary_types
+        .iter()
+        .any(|secondary| secondary.eq_ignore_ascii_case(want))
+}
+
+/// How MusicBrainz files a release group, as the compilation rule reads it.
+pub(super) fn kind_of(
+    primary_type: Option<&str>,
+    secondary_types: &[String],
+    various_artists: bool,
+) -> GroupKind {
+    if various_artists
+        || has_secondary(secondary_types, "Compilation")
+        || has_secondary(secondary_types, "Soundtrack")
+    {
+        GroupKind::Compilation
+    } else if secondary_types.is_empty() && matches!(primary_type, Some("Album" | "EP" | "Single"))
+    {
+        GroupKind::Studio
+    } else {
+        GroupKind::Other
+    }
+}
+
+fn merge_kind(left: GroupKind, right: GroupKind) -> GroupKind {
+    match (left, right) {
+        (GroupKind::Compilation, _) | (_, GroupKind::Compilation) => GroupKind::Compilation,
+        (GroupKind::Studio, _) | (_, GroupKind::Studio) => GroupKind::Studio,
+        _ => GroupKind::Other,
+    }
+}
 
 /// A release group a release proved, with what a tie is broken by.
 pub(super) struct Proven {
     primary_type: Option<String>,
     secondary_types: Vec<String>,
+    various_artists: bool,
     /// The track counts of its proving releases.
     track_counts: BTreeSet<u32>,
 }
@@ -28,21 +82,31 @@ impl Proven {
         Self {
             primary_type: group.primary_type.clone(),
             secondary_types: group.secondary_types.clone(),
+            various_artists: credited_various_artists(&group.artist_credit),
             track_counts: BTreeSet::new(),
         }
+    }
+
+    fn with_release_credit(mut self, credit: &[ArtistCreditName]) -> Self {
+        self.various_artists |= credited_various_artists(credit);
+        self
+    }
+
+    /// How MusicBrainz files this group for the compilation rule.
+    pub(super) fn kind(&self) -> GroupKind {
+        kind_of(
+            self.primary_type.as_deref(),
+            &self.secondary_types,
+            self.various_artists,
+        )
     }
 
     /// Whether the group is the known kind of release Spotify says the album
     /// is. Returns `None` when `kind` is absent or not one of Spotify's
     /// `album`, `single` or `compilation` types.
     pub(super) fn fits_known(&self, kind: Option<&str>) -> Option<bool> {
-        let has_secondary = |want: &str| {
-            self.secondary_types
-                .iter()
-                .any(|secondary| secondary.eq_ignore_ascii_case(want))
-        };
-        let compilation = has_secondary("Compilation");
-        let soundtrack = has_secondary("Soundtrack");
+        let compilation = has_secondary(&self.secondary_types, "Compilation");
+        let soundtrack = has_secondary(&self.secondary_types, "Soundtrack");
         match kind.map(str::to_ascii_lowercase).as_deref() {
             Some("compilation") => Some(compilation || soundtrack),
             Some("single") => Some(matches!(
@@ -59,21 +123,11 @@ impl Proven {
     pub(super) fn fits(&self, kind: Option<&str>) -> bool {
         self.fits_known(kind).unwrap_or(true)
     }
-
-    /// Whether the group is a plain Album, EP, or Single with no secondary
-    /// types (so it is not a compilation, soundtrack, remix, or DJ-mix).
-    pub(super) fn is_studio_own_album(&self) -> bool {
-        self.secondary_types.is_empty()
-            && matches!(
-                self.primary_type.as_deref(),
-                Some("Album" | "EP" | "Single")
-            )
-    }
 }
 
 /// The proven group, by the album's ISRCs first and its title and
-/// artist second. Also caches whether the proven group is a plain studio
-/// album/EP/single so `own_album` can skip redundant per-track ISRC lookups.
+/// artist second. Also caches how MusicBrainz files the proven group so
+/// `own_album` and the sync's whole-album check skip redundant reads.
 pub(super) async fn prove(
     reads: &IsrcReads,
     album: &SpotifyAlbum,
@@ -82,12 +136,9 @@ pub(super) async fn prove(
     if proven.is_empty() {
         proven = by_search_cached(reads, album).await?;
     }
-    let picked = pick_with_studio(album, proven);
-    if let Some((ref group, is_studio)) = picked {
-        let key = CacheKey::new(Source::MusicBrainz, &[&reads.namespace, "rg_studio", group]);
-        if let Ok(bytes) = serde_json::to_vec(&is_studio) {
-            reads.cache.set_bytes(&key, bytes, RESOLVE_POLICY.fresh);
-        }
+    let picked = pick_with_kind(album, proven);
+    if let Some((ref group, kind)) = picked {
+        cache_group_kind(&reads.cache, &reads.namespace, group, kind);
     }
     Ok(picked.map(|(group, _)| group))
 }
@@ -131,10 +182,11 @@ pub(super) async fn isrc_search(
             if !is_valid_mbid(&id) {
                 continue;
             }
+            let candidate = Proven::new(group).with_release_credit(&release.artist_credit);
             let target = match matcher.match_release(title) {
                 Some(TitleMatch::Exact) => &mut exact_proven,
                 Some(TitleMatch::Loose) => {
-                    if is_compilation && Proven::new(group).is_studio_own_album() {
+                    if is_compilation && candidate.kind() == GroupKind::Studio {
                         continue;
                     }
                     &mut loose_proven
@@ -143,7 +195,7 @@ pub(super) async fn isrc_search(
             };
             target
                 .entry(id)
-                .or_insert_with(|| Proven::new(group))
+                .or_insert(candidate)
                 .track_counts
                 .extend(release.track_count);
         }
@@ -203,6 +255,7 @@ pub(super) async fn by_search_cached(
             let candidate = Proven {
                 primary_type: release.primary_type.clone(),
                 secondary_types: release.secondary_types.clone(),
+                various_artists: release.various_artists,
                 track_counts: BTreeSet::new(),
             };
             let found = if carries {
@@ -236,13 +289,13 @@ pub(super) async fn by_search_cached(
 /// The one proven group, after a tie is narrowed by the album's type and
 /// then its track count; a rule that would rule out every group is skipped.
 pub(super) fn pick(album: &SpotifyAlbum, proven: BTreeMap<String, Proven>) -> Option<String> {
-    pick_with_studio(album, proven).map(|(group, _)| group)
+    pick_with_kind(album, proven).map(|(group, _)| group)
 }
 
-pub(super) fn pick_with_studio(
+pub(super) fn pick_with_kind(
     album: &SpotifyAlbum,
     proven: BTreeMap<String, Proven>,
-) -> Option<(String, bool)> {
+) -> Option<(String, GroupKind)> {
     let mut left: Vec<(&String, &Proven)> = proven.iter().collect();
     let rules: [&dyn Fn(&Proven) -> bool; 2] =
         [&|group| group.fits(album.kind.as_deref()), &|group| {
@@ -264,7 +317,7 @@ pub(super) fn pick_with_studio(
         }
     }
     match left.as_slice() {
-        [(group, info)] => Some(((*group).clone(), info.is_studio_own_album())),
+        [(group, info)] => Some(((*group).clone(), info.kind())),
         [] => None,
         _ => {
             tracing::debug!(
@@ -344,14 +397,6 @@ fn own_kind_rank(group: &ReleaseGroupRef) -> Option<u8> {
     }
 }
 
-/// Whether a group carries the secondary type `want`.
-fn has_secondary(group: &ReleaseGroupRef, want: &str) -> bool {
-    group
-        .secondary_types
-        .iter()
-        .any(|secondary| secondary.eq_ignore_ascii_case(want))
-}
-
 /// The first credited artist with a real MusicBrainz id, lowercased; a
 /// special-purpose artist (Various Artists, unknown) counts as none.
 fn first_real_artist(credit: &[ArtistCreditName]) -> Option<String> {
@@ -412,26 +457,67 @@ pub fn pick_own_group_unproven(
     pick_own_group_inner(album, hits, true)
 }
 
-pub(super) fn pick_own_group_inner(
+/// The release groups the song's ISRC hits list under `album`'s title, exact
+/// matches and loose matches separately, each with how MusicBrainz files it.
+fn filing_groups<'a>(
     album: &SpotifyAlbum,
-    hits: &[RecordingSearchHit],
-    allow_unlisted_single: bool,
-) -> Option<OwnGroup> {
+    hits: &'a [RecordingSearchHit],
+) -> (
+    BTreeMap<String, (&'a ReleaseGroupRef, GroupKind)>,
+    BTreeMap<String, (&'a ReleaseGroupRef, GroupKind)>,
+) {
     let matcher = AlbumTitleMatcher::new(album);
-    let mut exact_filing: BTreeMap<String, &ReleaseGroupRef> = BTreeMap::new();
-    let mut loose_filing: BTreeMap<String, &ReleaseGroupRef> = BTreeMap::new();
+    let mut exact: BTreeMap<String, (&'a ReleaseGroupRef, GroupKind)> = BTreeMap::new();
+    let mut loose: BTreeMap<String, (&'a ReleaseGroupRef, GroupKind)> = BTreeMap::new();
+    if matcher.is_empty() {
+        return (exact, loose);
+    }
     for release in hits.iter().flat_map(|hit| &hit.releases) {
         let (Some(title), Some(group)) = (release.title.as_deref(), release.release_group.as_ref())
         else {
             continue;
         };
         let target = match matcher.match_release(title) {
-            Some(TitleMatch::Exact) => &mut exact_filing,
-            Some(TitleMatch::Loose) => &mut loose_filing,
+            Some(TitleMatch::Exact) => &mut exact,
+            Some(TitleMatch::Loose) => &mut loose,
             None => continue,
         };
-        target.insert(normalize_mb_id(&group.id), group);
+        let kind = kind_of(
+            group.primary_type.as_deref(),
+            &group.secondary_types,
+            credited_various_artists(&group.artist_credit)
+                || credited_various_artists(&release.artist_credit),
+        );
+        target
+            .entry(normalize_mb_id(&group.id))
+            .and_modify(|(_, existing)| *existing = merge_kind(*existing, kind))
+            .or_insert((group, kind));
     }
+    (exact, loose)
+}
+
+/// Cache how MusicBrainz files the release groups `hits` list under the
+/// album's title, so the sync's compilation check reads no extra page.
+pub(super) fn cache_filing_kinds(
+    reads: &IsrcReads,
+    album: &SpotifyAlbum,
+    hits: &[RecordingSearchHit],
+) {
+    let (exact, loose) = filing_groups(album, hits);
+    let filing = if !exact.is_empty() { exact } else { loose };
+    for (group, (_, kind)) in filing {
+        if is_valid_mbid(&group) {
+            cache_group_kind(&reads.cache, &reads.namespace, &group, kind);
+        }
+    }
+}
+
+pub(super) fn pick_own_group_inner(
+    album: &SpotifyAlbum,
+    hits: &[RecordingSearchHit],
+    allow_unlisted_single: bool,
+) -> Option<OwnGroup> {
+    let (exact_filing, loose_filing) = filing_groups(album, hits);
     let filing = if !exact_filing.is_empty() {
         &exact_filing
     } else {
@@ -440,9 +526,9 @@ pub(super) fn pick_own_group_inner(
     let compilation = filed_as_compilation(album)
         || (allow_unlisted_single && filing.is_empty() && filed_as_single(album))
         || (!filing.is_empty()
-            && filing.values().all(|group| {
-                has_secondary(group, "Compilation") || has_secondary(group, "Soundtrack")
-            }));
+            && filing
+                .values()
+                .all(|(_, kind)| *kind == GroupKind::Compilation));
     if !compilation {
         return None;
     }

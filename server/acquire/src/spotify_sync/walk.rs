@@ -42,7 +42,9 @@ use droppedneedle_providers::{ProviderError, RequestPriority};
 
 use super::SpotifySync;
 use super::models::SyncHold;
-use crate::imports::spotify_albums::{SpotifyAlbum, filed_as_compilation, filed_as_single};
+use crate::imports::spotify_albums::{
+    GroupKind, SpotifyAlbum, filed_as_compilation, filed_as_single,
+};
 use crate::requests::error::RequestsError;
 use crate::requests::ledger::RequestStatus;
 use crate::requests::models::{AlbumIntake, RequestKind, TrackAsk, TrackIntake};
@@ -124,6 +126,18 @@ fn spotify_filing(song: &OpenSourceSong) -> SpotifyAlbum {
         songs: Default::default(),
         isrcs: Default::default(),
     }
+}
+
+/// Whether a song on `kind` is asked for as its whole album: moved songs
+/// and plain studio albums are, compilations are not, and any other group
+/// follows Spotify's filing.
+fn whole_album(kind: GroupKind, song: &OpenSourceSong, moved: bool) -> bool {
+    moved
+        || match kind {
+            GroupKind::Studio => true,
+            GroupKind::Compilation => false,
+            GroupKind::Other => !filed_as_compilation(&spotify_filing(song)),
+        }
 }
 
 /// Why a database read stopped the walk.
@@ -342,7 +356,47 @@ impl SpotifySync {
                 };
                 // A song left on a compilation is asked for by itself: no
                 // source holds a 40-track sampler whole, so it would wait.
-                let whole = whole_albums && (moved || !filed_as_compilation(&spotify_filing(song)));
+                // Moved songs and MusicBrainz-proven studio albums still
+                // ask for their album whole.
+                let whole = if !whole_albums {
+                    false
+                } else if moved {
+                    true
+                } else if musicbrainz_down {
+                    match self.resolver.cached_group_kind(&group).await {
+                        Some(kind) => whole_album(kind, song, false),
+                        None => continue,
+                    }
+                } else {
+                    match self.resolver.group_kind(&group).await {
+                        Ok(kind) => whole_album(kind, song, false),
+                        Err(error)
+                            if error.is_retriable()
+                                || matches!(error, ProviderError::NotConfigured { .. }) =>
+                        {
+                            tracing::warn!(
+                                %error,
+                                "spotify sync stopped checking compilations this pass"
+                            );
+                            musicbrainz_down = true;
+                            continue;
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                %error,
+                                "spotify sync could not check a compilation's song"
+                            );
+                            self.playlists
+                                .look_again(
+                                    playlist_id,
+                                    &song.song_id,
+                                    next_look(now, song.looks + 1),
+                                )
+                                .await?;
+                            continue;
+                        }
+                    }
+                };
                 let filed = if whole {
                     self.file_album(owner, &group, &album_name, song).await
                 } else {
@@ -614,10 +668,11 @@ impl SpotifySync {
         Ok(())
     }
 
-    /// Whether `song`, on Spotify's album `group`, was asked for before
-    /// under a key the compilation rule cannot change: its album was asked
-    /// for, or, with whole albums on and Spotify not filing it as a
-    /// compilation, the library owns its album. Reads only the database.
+    /// Whether `song`, on its album `group`, was asked for before under a
+    /// key the compilation rule cannot change: its album was asked for, or,
+    /// with whole albums on and the song kept on its album as a whole
+    /// album, the library owns that album. Reads only the database and the
+    /// cache.
     async fn covered_before(
         &self,
         song: &OpenSourceSong,
@@ -628,11 +683,24 @@ impl SpotifySync {
         if self.asked_before(RequestKind::Album, group, song).await? {
             return Ok(true);
         }
-        let fixed = moved_to_own
-            || song.pick.is_some()
-            || song.isrc.is_none()
-            || !filed_as_compilation(&spotify_filing(song));
-        if !(whole_albums && fixed) {
+        if !whole_albums {
+            return Ok(false);
+        }
+        let moved = moved_to_own || song.pick == Some(AlbumPick::OwnAlbum);
+        let whole = if moved {
+            true
+        } else {
+            let Some(kind) = self.resolver.cached_group_kind(group).await else {
+                return Ok(false);
+            };
+            whole_album(kind, song, false)
+        };
+        let fixed = whole
+            && (moved
+                || song.pick.is_some()
+                || song.isrc.is_none()
+                || !filed_as_compilation(&spotify_filing(song)));
+        if !fixed {
             return Ok(false);
         }
         let groups = vec![group.to_owned()];
