@@ -492,6 +492,13 @@ fn format_single(item: &DecodedOutboxItem) -> (String, String, NotificationEvent
             "Followed artist release queued".to_owned(),
             format!("New release {label} started downloading."),
         ),
+        NotificationEventKind::FollowReleaseOut => (
+            "New release from an artist you follow".to_owned(),
+            match p.detail.as_deref().filter(|kind| !kind.is_empty()) {
+                Some(kind) => format!("A new {kind}, {label}, is out today."),
+                None => format!("{label} is out today."),
+            },
+        ),
         NotificationEventKind::ApprovalWaiting => {
             let who = p.requester_name.as_deref().unwrap_or("Someone");
             if p.subject.as_deref() == Some("library_add") {
@@ -638,6 +645,9 @@ fn format_kind_group(
         NotificationEventKind::RequestDecided => format!("{total} request decisions"),
         NotificationEventKind::WantedArrived => format!("{total} wanted albums arrived"),
         NotificationEventKind::FollowReleaseQueued => format!("{total} followed releases queued"),
+        NotificationEventKind::FollowReleaseOut => {
+            format!("{total} new releases from artists you follow")
+        }
         NotificationEventKind::ApprovalWaiting => format!("{total} approvals waiting"),
         NotificationEventKind::ImportHeld => format!("{total} imports held for review"),
         NotificationEventKind::AlbumUpgraded => format!("{total} albums upgraded"),
@@ -652,7 +662,9 @@ fn ntfy_tags(kind: NotificationEventKind) -> &'static str {
         }
         NotificationEventKind::RequestFailed => "warning",
         NotificationEventKind::RequestDecided => "ballot_box_with_check",
-        NotificationEventKind::FollowReleaseQueued => "cd",
+        NotificationEventKind::FollowReleaseQueued | NotificationEventKind::FollowReleaseOut => {
+            "cd"
+        }
         NotificationEventKind::ApprovalWaiting => "inbox_tray",
         NotificationEventKind::ImportHeld => "package",
         NotificationEventKind::AlbumUpgraded => "arrow_up",

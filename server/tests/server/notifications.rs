@@ -1655,6 +1655,110 @@ async fn journey_acquire_transactional_event_hooks() {
         .unwrap();
     assert_eq!(count_outbox(&admin_target_id, "import_held"), 1);
 
+    // 8. follow_release_out: a followed artist's release is told once, on
+    // its day, to each follower who switched it on, but not to one whose
+    // follow asked for its download. A release dated later waits for its
+    // day, and one out more than a week before is never told.
+    for (hdr, on) in [(&alice_h, true), (&bob_h, false), (&carol_h, true)] {
+        let (st, _) = app
+            .call(
+                "PATCH",
+                "/api/v3/me/notifications/events",
+                hdr,
+                Some(json!({
+                    "request_ready": true,
+                    "request_failed": true,
+                    "request_decided": true,
+                    "wanted_arrived": true,
+                    "follow_release_queued": true,
+                    "follow_release_out": on,
+                })),
+            )
+            .await;
+        assert_eq!(st, StatusCode::OK);
+    }
+    for who in [&alice.user_id, &bob.user_id, &carol.user_id] {
+        app.seed_with(
+            "INSERT INTO acquire_followed_artists (user_id, artist_mbid, artist_mbid_lower, \
+             artist_name, auto_download, followed_at, updated_at) \
+             VALUES (?1, 'ar-out', 'ar-out', 'Willow Fen', 0, 1, 1)",
+            [who],
+        )
+        .await;
+    }
+    app.seed_with(
+        "INSERT INTO request_history (musicbrainz_id_lower, musicbrainz_id, request_kind, origin, \
+         artist_name, album_title, status, user_id, requested_at) \
+         VALUES ('rg-out-today', 'rg-out-today', 'album', 'follow', 'Willow Fen', \
+         'Harbour Lights', 'queued', ?1, 1)",
+        [&carol.user_id],
+    )
+    .await;
+    app.seed_with(
+        "INSERT INTO acquire_new_release_feed (release_group_mbid_lower, release_group_mbid, \
+         artist_mbid_lower, artist_name, title, primary_type, first_release_date, discovered_at) \
+         VALUES ('rg-out-today', 'rg-out-today', 'ar-out', 'Willow Fen', 'Harbour Lights', \
+                 'Album', '2026-07-01', 1), \
+                ('rg-out-later', 'rg-out-later', 'ar-out', 'Willow Fen', 'Salt Road', \
+                 'Single', '2026-07-02', 1), \
+                ('rg-out-old', 'rg-out-old', 'ar-out', 'Willow Fen', 'Copper Sky', \
+                 'Album', '2026-06-20', 1)",
+        [] as [&str; 0],
+    )
+    .await;
+    let follows = &app.state().acquire.requests.follows;
+    assert_eq!(follows.announce_released("2026-07-01").await.unwrap(), 1);
+    assert_eq!(
+        follows.announce_released("2026-07-01").await.unwrap(),
+        0,
+        "told once"
+    );
+    assert_eq!(count_outbox(&alice_target_id, "follow_release_out"), 1);
+    assert_eq!(
+        count_outbox(&bob_target_id, "follow_release_out"),
+        0,
+        "switched off"
+    );
+    assert_eq!(
+        count_outbox(&carol_target_id, "follow_release_out"),
+        0,
+        "the follow that asked for it hears follow_release_queued"
+    );
+    let payload: String = app
+        .db()
+        .query_row(
+            "SELECT payload_json FROM app_notification_outbox \
+             WHERE target_id = ?1 AND event_kind = 'follow_release_out'",
+            [&alice_target_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let payload: Value = serde_json::from_str(&payload).unwrap();
+    assert_eq!(
+        (&payload["artist"], &payload["title"], &payload["detail"]),
+        (
+            &json!("Willow Fen"),
+            &json!("Harbour Lights"),
+            &json!("album")
+        )
+    );
+    assert_eq!(follows.announce_released("2026-07-02").await.unwrap(), 1);
+    assert_eq!(count_outbox(&alice_target_id, "follow_release_out"), 2);
+    assert_eq!(count_outbox(&carol_target_id, "follow_release_out"), 1);
+    let unannounced: i64 = app
+        .db()
+        .query_row(
+            "SELECT COUNT(*) FROM acquire_new_release_feed \
+             WHERE release_group_mbid_lower LIKE 'rg-out-%' AND announced_at IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        unannounced, 1,
+        "a release out more than a week before is left"
+    );
+
     handle.abort();
     app.stop().await;
 }

@@ -109777,15 +109777,20 @@
       },
       "UserEventsView": {
         "type": "object",
-        "description": "Per-user event subscriptions (5 user-scoped events).",
+        "description": "Per-user event subscriptions (6 user-scoped events).",
         "required": [
           "request_ready",
           "request_failed",
           "request_decided",
           "wanted_arrived",
-          "follow_release_queued"
+          "follow_release_queued",
+          "follow_release_out"
         ],
         "properties": {
+          "follow_release_out": {
+            "type": "boolean",
+            "description": "A followed artist's release is out today. Off when a body leaves it\nout; always present in answers."
+          },
           "follow_release_queued": {
             "type": "boolean"
           },

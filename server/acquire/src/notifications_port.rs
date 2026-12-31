@@ -7,15 +7,15 @@ use droppedneedle_kernel::db::DbError;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-/// Bitmask covering all 5 user-scoped notification events (bits 0..=4).
-pub const USER_EVENTS_MASK: u32 = 0b0001_1111;
+/// Bitmask covering all 6 user-scoped notification events (bits 0..=4 and 8).
+pub const USER_EVENTS_MASK: u32 = 0b1_0001_1111;
 /// Default bitmask for a user's first notification target: bits 0..=3 on,
-/// `follow_release_queued` (bit 4) off by default.
+/// `follow_release_queued` (bit 4) and `follow_release_out` (bit 8) off.
 pub const USER_DEFAULT_EVENTS_MASK: u32 = 0b0000_1111;
 /// Bitmask covering all 3 admin-scoped notification events (bits 5..=7).
 pub const ADMIN_EVENTS_MASK: u32 = 0b1110_0000;
 
-/// Closed list of the 8 core outbound notification event kinds.
+/// Closed list of the 9 core outbound notification event kinds.
 /// The `app_notification_outbox.event_kind` CHECK lists these exact values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -30,6 +30,9 @@ pub enum NotificationEventKind {
     WantedArrived,
     /// A new release from a followed artist was queued for download.
     FollowReleaseQueued,
+    /// A followed artist's new release came out today; sent once a release,
+    /// whether or not it downloads, unless its download was queued.
+    FollowReleaseOut,
     /// A request, approval card, or restricted-library add is waiting for admin review.
     ApprovalWaiting,
     /// One or more files were placed in the held queue for review.
@@ -44,6 +47,7 @@ droppedneedle_kernel::spelled!(NotificationEventKind {
     RequestDecided => "request_decided",
     WantedArrived => "wanted_arrived",
     FollowReleaseQueued => "follow_release_queued",
+    FollowReleaseOut => "follow_release_out",
     ApprovalWaiting => "approval_waiting",
     ImportHeld => "import_held",
     AlbumUpgraded => "album_upgraded",
@@ -62,6 +66,7 @@ impl NotificationEventKind {
             Self::ApprovalWaiting => 1 << 5,
             Self::ImportHeld => 1 << 6,
             Self::AlbumUpgraded => 1 << 7,
+            Self::FollowReleaseOut => 1 << 8,
         }
     }
 

@@ -38704,8 +38704,13 @@ export interface components {
             /** @description Users. */
             users: components["schemas"]["UserDirectoryEntry"][];
         };
-        /** @description Per-user event subscriptions (5 user-scoped events). */
+        /** @description Per-user event subscriptions (6 user-scoped events). */
         UserEventsView: {
+            /**
+             * @description A followed artist's release is out today. Off when a body leaves it
+             *     out; always present in answers.
+             */
+            follow_release_out: boolean;
             follow_release_queued: boolean;
             request_decided: boolean;
             request_failed: boolean;

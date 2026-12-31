@@ -43,7 +43,8 @@ function view(overrides: Partial<UserNotificationsView> = {}): UserNotifications
 			request_failed: true,
 			request_decided: true,
 			wanted_arrived: true,
-			follow_release_queued: false
+			follow_release_queued: false,
+			follow_release_out: false
 		},
 		has_targets: false,
 		...overrides

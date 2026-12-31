@@ -323,6 +323,7 @@ fn forward_walk_upgrades() {
                 248 => upgrade_0247_to_0248_mastering_lab_v2(step),
                 249 => per_track_libraries_upgrade_keeps_everyones_songs(step),
                 250 => unheld_songs_upgrade_creates_table_indexes_and_trigger(step),
+                251 => follow_release_out_upgrade_widens_checks_and_keeps_rows(step),
                 other => panic!(
                     "migration {other} ({}) has no upgrade verification in forward_walk_upgrades",
                     migration.name
@@ -2637,6 +2638,10 @@ const SHIPPED: &[(&str, &str)] = &[
     (
         "0250_unheld_songs.sql",
         "1ac81c0a51a0543d1eecdf3ea9d23ddc1d883801f91314f56ee660c9ca6bd245",
+    ),
+    (
+        "0251_follow_release_out.sql",
+        "e38fccce032159c674a2008871af3e3b941c76cd2d964bec2a5e9a1149cda835",
     ),
 ];
 
@@ -12450,6 +12455,99 @@ fn per_track_libraries_upgrade_keeps_everyones_songs(step: UpgradeStep<'_>) {
     assert_plans(&connection, "without sqlite_stat1");
     connection.execute_batch("ANALYZE;").unwrap();
     assert_plans(&connection, "with sqlite_stat1");
+}
+
+/// 0251 lets user targets hold bit 8 (`follow_release_out`) and the outbox
+/// take that kind, rebuilding both tables with every row, rowid and index,
+/// and gives the new-release feed `announced_at`, empty on rows it had.
+fn follow_release_out_upgrade_widens_checks_and_keeps_rows(step: UpgradeStep<'_>) {
+    let connection = step.pre_clone();
+    connection
+        .execute_batch(
+            "PRAGMA foreign_keys = ON;
+             INSERT INTO auth_users (id, display_name, role, created_at) VALUES ('u1', 'Ada', 'user', 1);
+             INSERT INTO app_notification_targets
+                 (rowid, id, scope, user_id, kind, ntfy_topic, events_mask, created_at, updated_at)
+             VALUES
+                 (7, 't-user', 'user', 'u1', 'ntfy', 'ada-music', 31, 1, 1),
+                 (9, 't-admin', 'admin', NULL, 'ntfy', 'admin-music', 224, 1, 1);
+             INSERT INTO app_notification_outbox
+                 (id, target_id, event_kind, dedupe_key, payload_json, created_at)
+             VALUES (5, 't-user', 'request_ready', 'request_ready:a', '{}', 2);
+             INSERT INTO acquire_new_release_feed (release_group_mbid_lower, release_group_mbid,
+                 artist_mbid_lower, artist_name, title, first_release_date, discovered_at)
+             VALUES ('rg-1', 'rg-1', 'ar-1', 'Willow Fen', 'Harbour Lights', '2026-12-30', 3);",
+        )
+        .unwrap();
+    for refused in [
+        "UPDATE app_notification_targets SET events_mask = 287 WHERE id = 't-user'",
+        "INSERT INTO app_notification_outbox (target_id, event_kind, dedupe_key, payload_json, \
+         created_at) VALUES ('t-user', 'follow_release_out', 'follow_release_out:rg-1', '{}', 3)",
+    ] {
+        let error = connection.execute(refused, []).unwrap_err().to_string();
+        assert!(
+            error.contains("CHECK"),
+            "pre-0251 refuses {refused}: {error}"
+        );
+    }
+
+    let connection = step.apply_and_match_schema(connection);
+    connection
+        .execute_batch("PRAGMA foreign_keys = ON")
+        .unwrap();
+
+    assert_eq!(
+        texts(
+            &connection,
+            "SELECT rowid || ':' || id || ':' || events_mask FROM app_notification_targets \
+             ORDER BY rowid",
+            []
+        ),
+        ["7:t-user:31", "9:t-admin:224"],
+        "targets keep their rowids and masks"
+    );
+    assert_eq!(
+        texts(
+            &connection,
+            "SELECT id || ':' || target_id || ':' || event_kind FROM app_notification_outbox",
+            []
+        ),
+        ["5:t-user:request_ready"],
+        "queued messages survive the rebuild"
+    );
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT COUNT(*) FROM acquire_new_release_feed WHERE announced_at IS NULL"
+        ),
+        1,
+        "a release on file is not marked announced"
+    );
+    connection
+        .execute_batch(
+            "UPDATE app_notification_targets SET events_mask = 287 WHERE id = 't-user';
+             INSERT INTO app_notification_outbox (target_id, event_kind, dedupe_key, payload_json,
+                 created_at) VALUES ('t-user', 'follow_release_out', 'follow_release_out:rg-1', '{}', 3);",
+        )
+        .unwrap();
+    for refused in [
+        "UPDATE app_notification_targets SET events_mask = 512 WHERE id = 't-user'",
+        "UPDATE app_notification_targets SET events_mask = 480 WHERE id = 't-admin'",
+    ] {
+        let error = connection.execute(refused, []).unwrap_err().to_string();
+        assert!(
+            error.contains("CHECK"),
+            "0251 still refuses {refused}: {error}"
+        );
+    }
+    connection
+        .execute("DELETE FROM auth_users WHERE id = 'u1'", [])
+        .unwrap();
+    assert_eq!(
+        scalar(&connection, "SELECT COUNT(*) FROM app_notification_outbox"),
+        0,
+        "deleting the user still cascades to its target's outbox"
+    );
 }
 
 /// 0250 adds `acquire_unheld_songs`, five covering/partial indexes, and
