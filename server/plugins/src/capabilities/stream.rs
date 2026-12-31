@@ -962,6 +962,37 @@ pub fn proxy_chunks(
 mod tests {
     use super::*;
 
+    /// Read one complete HTTP request head from a mock connection. Reading to
+    /// `\r\n\r\n` keeps request bytes out of the socket when the mock closes
+    /// it, so Linux sends FIN instead of RST.
+    async fn read_http_request_head(sock: &mut tokio::net::TcpStream) -> String {
+        use tokio::io::AsyncReadExt as _;
+        let mut buf = Vec::with_capacity(1024);
+        let mut chunk = [0u8; 1024];
+        loop {
+            let n = sock.read(&mut chunk).await.unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if buf.windows(4).any(|window| window == b"\r\n\r\n") || buf.len() >= 64 * 1024 {
+                break;
+            }
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    }
+
+    /// Write a one-shot mock HTTP response. The mock closes each connection
+    /// after one request, so every reply declares `Connection: close`; without
+    /// it reqwest/hyper pools the socket and the next request races the close
+    /// with ECONNRESET.
+    async fn write_http_response(sock: &mut tokio::net::TcpStream, response: &str) {
+        use tokio::io::AsyncWriteExt as _;
+        let (head, body) = response.split_once("\r\n\r\n").unwrap_or((response, ""));
+        let reply = format!("{head}\r\nConnection: close\r\n\r\n{body}");
+        let _ = sock.write_all(reply.as_bytes()).await;
+    }
+
     #[test]
     fn only_public_addresses_pass() {
         for blocked in [
@@ -1279,11 +1310,8 @@ mod tests {
         let server = tokio::spawn(async move {
             while let Ok((mut sock, _)) = listener.accept().await {
                 hits_bg.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-                let mut buf = [0u8; 512];
-                let _ = sock.read(&mut buf).await;
-                let _ = sock
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi")
+                let _ = read_http_request_head(&mut sock).await;
+                write_http_response(&mut sock, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi")
                     .await;
             }
         });
@@ -1331,7 +1359,6 @@ mod tests {
     async fn open_url_enforces_remote_addr_redirects_305_head_range_and_redacts_tokens() {
         use std::net::SocketAddr;
         use std::sync::Arc;
-        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
         struct FixedAddr(SocketAddr);
         impl reqwest::dns::Resolve for FixedAddr {
@@ -1349,11 +1376,9 @@ mod tests {
             while let Ok((mut sock, _)) = listener.accept().await {
                 let seen_bg = Arc::clone(&seen_bg);
                 tokio::spawn(async move {
-                    let mut buf = [0u8; 2048];
-                    let n = sock.read(&mut buf).await.unwrap_or(0);
-                    let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    let req = read_http_request_head(&mut sock).await;
                     let first_line = req.lines().next().unwrap_or_default().to_owned();
-                    seen_bg.lock().unwrap().push(req.clone());
+                    seen_bg.lock().unwrap().push(req);
                     let path = first_line.split_whitespace().nth(1).unwrap_or("/");
                     let reply = match path {
                         "/305" => "HTTP/1.1 305 Use Proxy\r\nLocation: http://proxy.example.test/\r\nContent-Length: 0\r\n\r\n".to_owned(),
@@ -1371,7 +1396,7 @@ mod tests {
                         }
                         _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_owned(),
                     };
-                    let _ = sock.write_all(reply.as_bytes()).await;
+                    write_http_response(&mut sock, &reply).await;
                 });
             }
         });
@@ -1516,7 +1541,6 @@ mod tests {
     async fn open_url_shared_deadline_bounds_total_time_across_redirect_hops() {
         use std::net::SocketAddr;
         use std::sync::Arc;
-        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
         struct FixedAddr(SocketAddr);
         impl reqwest::dns::Resolve for FixedAddr {
@@ -1545,9 +1569,7 @@ mod tests {
                 let hold = Arc::clone(&hold_hang_srv);
                 let hang_reached_tx = Arc::clone(&hang_reached_tx);
                 tokio::spawn(async move {
-                    let mut buf = [0u8; 2048];
-                    let n = sock.read(&mut buf).await.unwrap_or(0);
-                    let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    let req = read_http_request_head(&mut sock).await;
                     let first_line = req.lines().next().unwrap_or_default().to_owned();
                     seen_bg.lock().unwrap().push(first_line.clone());
                     let path = first_line.split_whitespace().nth(1).unwrap_or("/");
@@ -1555,32 +1577,34 @@ mod tests {
                         "/slow-0" => {
                             // Hop 0 consumes 6s of the 10s shared budget and redirects to /slow-1.
                             *elapsed.lock().unwrap() += Duration::from_secs(6);
-                            let _ = sock
-                                .write_all(
-                                    b"HTTP/1.1 302 Found\r\nLocation: /slow-1\r\nContent-Length: 0\r\n\r\n",
-                                )
-                                .await;
+                            write_http_response(
+                                &mut sock,
+                                "HTTP/1.1 302 Found\r\nLocation: /slow-1\r\nContent-Length: 0\r\n\r\n",
+                            )
+                            .await;
                         }
                         "/slow-1" => {
                             // Hop 1 consumes another 6s (12s total > 10s budget) and redirects to /slow-2.
                             *elapsed.lock().unwrap() += Duration::from_secs(6);
-                            let _ = sock
-                                .write_all(
-                                    b"HTTP/1.1 302 Found\r\nLocation: /slow-2\r\nContent-Length: 0\r\n\r\n",
-                                )
-                                .await;
+                            write_http_response(
+                                &mut sock,
+                                "HTTP/1.1 302 Found\r\nLocation: /slow-2\r\nContent-Length: 0\r\n\r\n",
+                            )
+                            .await;
                         }
                         "/slow-2" => {
-                            let _ = sock
-                                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
-                                .await;
+                            write_http_response(
+                                &mut sock,
+                                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+                            )
+                            .await;
                         }
                         "/redir-hang" => {
-                            let _ = sock
-                                .write_all(
-                                    b"HTTP/1.1 302 Found\r\nLocation: /hang\r\nContent-Length: 0\r\n\r\n",
-                                )
-                                .await;
+                            write_http_response(
+                                &mut sock,
+                                "HTTP/1.1 302 Found\r\nLocation: /hang\r\nContent-Length: 0\r\n\r\n",
+                            )
+                            .await;
                         }
                         "/hang" => {
                             // Signal arrival and hold open without replying until cancelled.
@@ -1590,9 +1614,11 @@ mod tests {
                             hold.notified().await;
                         }
                         _ => {
-                            let _ = sock
-                                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
-                                .await;
+                            write_http_response(
+                                &mut sock,
+                                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+                            )
+                            .await;
                         }
                     }
                 });
