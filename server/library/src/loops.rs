@@ -951,21 +951,26 @@ pub(crate) fn start_loops(
             Ok(Next::Continue)
         },
     )?;
-    let mut loudness_asked = setup.wakeups.subscribe(super::loudness::WAKEUP);
-    loudness_asked.mark_changed();
-    supervisor.on_wakeup_blocking(
-        LOUDNESS_JOB,
-        loudness_asked,
-        Schedule::new(LOUDNESS_EVERY)
-            .with_initial_delay(LOUDNESS_FIRST)
-            .with_jitter(LOUDNESS_JITTER)
-            .with_backoff(STORE_BUSY_RETRY, LOUDNESS_BUSY_CAP),
-        loudness_tick(
-            services.loudness.clone(),
-            setup.wakeups.clone(),
-            handle.clone(),
-        ),
-    )?;
+    // DN4 patch: DN_DISABLE_LOUDNESS=1 turns the loudness pass off
+    // entirely (large-library hosts that would rather spend the IO and
+    // CPU on identification). Measurements already stored stay stored.
+    if std::env::var_os("DN_DISABLE_LOUDNESS").is_none() {
+        let mut loudness_asked = setup.wakeups.subscribe(super::loudness::WAKEUP);
+        loudness_asked.mark_changed();
+        supervisor.on_wakeup_blocking(
+            LOUDNESS_JOB,
+            loudness_asked,
+            Schedule::new(LOUDNESS_EVERY)
+                .with_initial_delay(LOUDNESS_FIRST)
+                .with_jitter(LOUDNESS_JITTER)
+                .with_backoff(STORE_BUSY_RETRY, LOUDNESS_BUSY_CAP),
+            loudness_tick(
+                services.loudness.clone(),
+                setup.wakeups.clone(),
+                handle.clone(),
+            ),
+        )?;
+    }
     let (db, blobs) = (setup.db.clone(), setup.core.blobs.clone());
     supervisor.one_shot(UNDO_MOVE_JOB, move |ctx| undo_move(db, blobs, ctx))?;
     let publish = services.publishing.clone();
