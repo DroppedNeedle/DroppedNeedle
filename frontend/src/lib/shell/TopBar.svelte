@@ -1,8 +1,9 @@
 <!--
 	The bar along the top: logo, search, the Jam while there is one, service
-	health, the theme toggle and the profile link. On phones the search field gives way to an icon that opens the
-	search dialog, so the logo keeps its full width, except on the search
-	pages, where the field stays with the query in it.
+	health, the theme toggle and the profile link. On phones the search field
+	gives way to an icon that opens the search dialog, so the logo keeps its
+	full width, except on search pages or below 360px while health is active
+	with no Jam; Jam alone collapses the wordmark below 440px.
 -->
 <script lang="ts">
 	import { goto } from '$app/navigation';
@@ -51,7 +52,6 @@
 
 	const hasJam = $derived(currentJam() !== null || currentInvites().length > 0);
 	let hasHealth = $state(false);
-	const compactWordmark = $derived(hasJam || hasHealth);
 
 	const saveTheme = createThemeSaver();
 	const shortcutKey =
@@ -104,12 +104,12 @@
 >
 	<div class="navbar-start w-auto sm:grow-0" class:grow={!onSearchPage}>
 		<Button variant="ghost" href={withBasePath('/')} class="px-2 sm:px-3" aria-label="Home">
-			{#if compactWordmark}
-				<!-- collapse wordmark below 440px when Jam or health pill is active -->
+			{#if hasJam}
+				<!-- collapse wordmark below 440px when Jam is active -->
 				<Logo label="" class="h-7 text-base-content max-[439px]:hidden" />
 				<Logo variant="icon" label="" class="h-7 text-base-content min-[440px]:hidden" />
-			{:else if onSearchPage}
-				<!-- a narrow phone keeps the search field's room: the mark alone -->
+			{:else if onSearchPage || hasHealth}
+				<!-- keep the search field's room on search, and the health mark beside the wide wordmark at 390px -->
 				<Logo label="" class="h-7 text-base-content max-[359px]:hidden" />
 				<Logo variant="icon" label="" class="h-7 text-base-content min-[360px]:hidden" />
 			{:else}

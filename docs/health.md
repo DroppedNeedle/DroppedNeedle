@@ -1,6 +1,6 @@
 # Health
 
-Settings > Health lists what is wrong right now, worst first. Admins also see one mark in the header: red ("2 need you") when something is broken, amber ("3 to look at") for warnings and outside services, and nothing when all is well. Other people see only the dot for outside services, as before.
+Settings > Health lists what is wrong right now, worst first. Admins also see one mark in the header. A new broken problem shows a red button ("1 needs you", "2 need you"), and a new warning shows an amber button ("1 to look at"). Opening the popover once, or visiting Settings > Health, marks the current problems seen for that admin in this browser. After that the button calms to a quiet bell with a small severity dot (red for broken, amber for warning, blue for information) while any problem remains open. The popover lists the worst three problems with a New badge for unseen rows, direct Fix links and a link to Settings > Health. Count changes on an already-seen problem stay quiet; a brand-new or resolved-then-returning problem brings the loud button back. Information-only problems start as the quiet bell, and the mark is hidden when all is well. Other people see only the dot for outside services, as before.
 
 The list is worked out from what the server already knows. It never calls an outside service. Folder checks that do not answer within two seconds are left out of that answer and tried again a minute later, so a dead network share never holds the page.
 

@@ -95,7 +95,12 @@
 		"components/GenreLinks.svelte",
 		"components/GenreTile.svelte"
 	],
-	"health": ["components/problemText.ts", "queries/problems.svelte.ts"],
+	"health": [
+		"components/AdminProblemsPopover.svelte",
+		"components/problemText.ts",
+		"queries/problems.svelte.ts",
+		"state/problemAttention.svelte.ts"
+	],
 	"home": ["queries/home.svelte.ts", "queries/layouts.svelte.ts", "queries/widgetData.svelte.ts"],
 	"jam": [
 		"components/JamButton.svelte",

@@ -17,10 +17,11 @@
 	import {
 		countBySeverity,
 		getAdminProblemsQuery,
-		type Problem,
+		problemKey,
 		type ProblemSeverity,
 		type ProblemsResponse
 	} from '$lib/features/health/queries/problems.svelte';
+	import { markProblemsSeen } from '$lib/features/health/state/problemAttention.svelte';
 	import { describeProblem, howLong } from '$lib/features/health/components/problemText';
 	import { withBasePath } from '$lib/utils/basePath';
 	import Button from '$lib/ui/Button.svelte';
@@ -60,16 +61,17 @@
 	const statusLine = $derived.by(() => {
 		if (!counts) return '';
 		const parts = [
-			counts.broken > 0 ? `${counts.broken} need you` : null,
+			counts.broken > 0 ? `${counts.broken} ${counts.broken === 1 ? 'needs' : 'need'} you` : null,
 			counts.warning > 0 ? `${counts.warning} worth a look` : null,
 			counts.info > 0 ? `${counts.info} for your information` : null
 		].filter(Boolean);
 		return parts.length > 0 ? parts.join(', ') : 'Nothing is wrong';
 	});
 
-	function rowKey(problem: Problem): string {
-		return `${problem.kind}:${problem.subject ?? ''}:${problem.disk?.path ?? ''}`;
-	}
+	$effect(() => {
+		if (!query.data) return;
+		markProblemsSeen(query.data.problems);
+	});
 </script>
 
 <div class="flex flex-col gap-4">
@@ -110,7 +112,7 @@
 								<section class="border-t border-line pt-4 first:border-t-0 first:pt-0">
 									<h4 class="dn-set-kicker mb-2">{section.title}</h4>
 									<ul class="divide-y divide-line">
-										{#each rows as problem (rowKey(problem))}
+										{#each rows as problem (problemKey(problem))}
 											{@const view = describeProblem(problem)}
 											{@const since = howLong(problem.since_at, data.checked_at)}
 											<li class="flex flex-wrap items-center gap-3 py-3">

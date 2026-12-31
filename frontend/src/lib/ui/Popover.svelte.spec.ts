@@ -1,5 +1,5 @@
 import { page, userEvent } from 'vitest/browser';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { cleanup, render } from 'vitest-browser-svelte';
 
 import '../../app.css';
@@ -69,5 +69,18 @@ describe('Popover', () => {
 			await expect.element(page.getByRole('button', { name: 'Next on the page' })).toHaveFocus();
 			await expect.element(panel()).not.toBeInTheDocument();
 		}
+	});
+
+	it('runs onclose on an outside click', async () => {
+		const onclose = vi.fn();
+		await render(PopoverTestHarness, { onclose });
+		await opener().click();
+		await expect.element(panel()).toBeVisible();
+		expect(onclose).not.toHaveBeenCalled();
+
+		await page.getByRole('button', { name: 'Outside the popover' }).click();
+
+		await expect.element(panel()).not.toBeInTheDocument();
+		await expect.poll(() => onclose.mock.calls.length).toBe(1);
 	});
 });

@@ -28,3 +28,13 @@ export function countBySeverity(problems: Problem[]): Record<ProblemSeverity, nu
 	for (const problem of problems) counts[problem.severity] += 1;
 	return counts;
 }
+
+/** Stable identity of one problem, ignoring counts that drift as more items appear. */
+export function problemKey(problem: Problem): string {
+	return JSON.stringify([
+		problem.severity,
+		problem.kind,
+		problem.subject ?? null,
+		problem.disk?.path ?? null
+	]);
+}

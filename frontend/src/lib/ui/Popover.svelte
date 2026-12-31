@@ -9,7 +9,8 @@
 	an optional short mono `tag` beside it; `on` fills it. `side="above"`
 	opens the panel over the button, for one along the bottom of the window.
 	`variant` overrides the trigger button style, `padding="none"` lets list
-	panels manage their own inset, and `onopen` runs when the panel opens.
+	panels manage their own inset, `onopen` runs when the panel opens, and
+	`onclose` runs whenever it closes, however it closes.
 -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
@@ -53,6 +54,8 @@
 		labelClass?: string;
 		/** Called when the panel opens (for lazy-loading panel data). */
 		onopen?: () => void;
+		/** Called whenever the panel closes, however it closes. */
+		onclose?: () => void;
 		/** Layout only: width, margin, flex. */
 		class?: string;
 		children: Snippet<[close: () => void]>;
@@ -78,6 +81,7 @@
 		buttonClass = '',
 		labelClass = '',
 		onopen = undefined,
+		onclose = undefined,
 		class: className = '',
 		children
 	}: Props = $props();
@@ -91,9 +95,15 @@
 	const panelId = $props.id();
 	const filled = $derived(on ?? count > 0);
 
+	function setOpen(next: boolean): void {
+		if (open === next) return;
+		open = next;
+		if (!next) onclose?.();
+	}
+
 	// Shut the panel with focus back on the button, as Escape does.
 	function close(): void {
-		open = false;
+		setOpen(false);
 		root?.querySelector<HTMLButtonElement>('button')?.focus();
 	}
 
@@ -125,7 +135,7 @@
 			place();
 			onopen?.();
 		}
-		open = !open;
+		setOpen(!open);
 	}
 
 	// The panel takes focus when it opens, on its first control.
@@ -141,7 +151,7 @@
 	// panel's text) keeps it open.
 	function leave(event: FocusEvent): void {
 		const next = event.relatedTarget;
-		if (next instanceof Node && root && !root.contains(next)) open = false;
+		if (next instanceof Node && root && !root.contains(next)) setOpen(false);
 	}
 
 	$effect(() => {
@@ -153,7 +163,7 @@
 		const clip = clipper();
 		if (clip) observer.observe(clip);
 		const away = (event: PointerEvent) => {
-			if (root && !root.contains(event.target as Node)) open = false;
+			if (root && !root.contains(event.target as Node)) setOpen(false);
 		};
 		const escape = (event: KeyboardEvent) => {
 			if (event.key !== 'Escape') return;

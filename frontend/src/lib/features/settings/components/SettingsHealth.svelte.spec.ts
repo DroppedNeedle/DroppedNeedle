@@ -2,6 +2,7 @@ import { page } from 'vitest/browser';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { toAuthUser } from '$lib/features/auth/queries/types';
+import { problemKey } from '$lib/features/health/queries/problems.svelte';
 import { fakeApi, type FakeRoutes } from '$lib/test/api';
 
 // The setup checklist's reads, which these tests are not about.
@@ -295,5 +296,41 @@ describe('the Health tab', () => {
 			.toBeInTheDocument();
 		await expect.element(page.getByText("A library disk couldn't be checked.")).toBeInTheDocument();
 		await expect.element(page.getByText('/data/music', { exact: true })).toBeInTheDocument();
+	});
+
+	it('marks current problems seen and uses singular grammar for one broken problem', async () => {
+		authStore.setUser(
+			toAuthUser({
+				id: 'admin-health-seen',
+				display_name: 'Ada',
+				role: 'admin',
+				email: null,
+				avatar_url: null,
+				username: 'ada',
+				username_display: 'Ada'
+			})
+		);
+		const problem = {
+			kind: 'download_client_not_signed_in' as const,
+			severity: 'broken' as const,
+			subject: 'deemix',
+			count: 1,
+			since_at: null,
+			accept_folder: null,
+			stale: false
+		};
+		fakeApi({
+			...CHECKLIST_WAITS,
+			'GET /api/v3/admin/problems': { checked_at: Date.now(), problems: [problem] }
+		});
+		await renderWithQuery(SettingsHealth, {});
+
+		await expect
+			.element(page.getByText("Deemix isn't signed in to Deezer. Sign in on Deemix's page."))
+			.toBeVisible();
+		await expect.element(page.getByText('1 needs you')).toBeVisible();
+		await expect
+			.poll(() => localStorage.getItem('droppedneedle_health_seen:admin-health-seen'))
+			.toBe(JSON.stringify([problemKey(problem)]));
 	});
 });
