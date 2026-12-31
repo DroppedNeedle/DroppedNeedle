@@ -12,7 +12,9 @@ use std::sync::Arc;
 
 use droppedneedle_kernel::test_support::ManualClock;
 use droppedneedle_providers::geocoding::DEFAULT_CITY_COUNT;
-use droppedneedle_providers::jambase::{JbEventStatus, JbEventType, JbOfferCategory};
+use droppedneedle_providers::jambase::{
+    JbDeletionStatus, JbEventStatus, JbEventType, JbOfferCategory,
+};
 use droppedneedle_providers::youtube::{SearchKind, YouTubeClient, YouTubeSettings, YoutubeError};
 use serde_json::json;
 
@@ -443,7 +445,11 @@ async fn recorded_event_answers_read_as_answered() {
     assert_eq!(artist.events.len(), 2, "jambase artist");
     let (concert, festival) = (&artist.events[0], &artist.events[1]);
     assert_eq!(concert.kind, JbEventType::Concert, "jambase concert");
-    assert_eq!(concert.start_date, "2027-03-14T20:00:00", "jambase concert");
+    assert_eq!(
+        concert.start_date.as_deref(),
+        Some("2027-03-14T20:00:00"),
+        "jambase concert"
+    );
     assert_eq!(
         concert.status,
         Some(JbEventStatus::Scheduled),
@@ -464,7 +470,11 @@ async fn recorded_event_answers_read_as_answered() {
         "jambase concert"
     );
     assert_eq!(festival.kind, JbEventType::Festival, "jambase festival");
-    assert_eq!(festival.start_date, "2027-07-02", "jambase festival");
+    assert_eq!(
+        festival.start_date.as_deref(),
+        Some("2027-07-02"),
+        "jambase festival"
+    );
     assert_eq!(
         festival.performer[1].performance_date.as_deref(),
         Some("2027-07-03"),
@@ -649,6 +659,183 @@ async fn recorded_event_answers_read_as_answered() {
         ["fd87acc7-e0a0-4a45-bc2a-d2ab5c10be68"],
         "link without an id"
     );
+}
+
+/// JamBase search and artist calls: billed once on 2xx (even when decoding
+/// fails), free on unknown-id 400 and refusals, never retried on 503, and
+/// tolerant of TBA dateless events and explicit null arrays.
+#[tokio::test]
+async fn jambase_search_is_billed_once_and_null_arrays_decode() {
+    // TBA dateless events and explicit null arrays decode.
+    let (wire, providers) = scripted();
+    let mut body: serde_json::Value =
+        serde_json::from_str(include_str!("../fixtures/jambase/artist_with_events.json")).unwrap();
+    body["artist"]["sameAs"] = json!(null);
+    body["artist"]["x-externalIdentifiers"] = json!(null);
+    body["artist"]["events"][0]["startDate"] = json!(null);
+    body["artist"]["events"][1]["offers"] = json!(null);
+    body["artist"]["events"][1]["performer"] = json!(null);
+    json_answer(&wire, JAMBASE_ARTIST, body);
+    let outcome = providers
+        .jambase
+        .artist_by_id_call("k", &format!("musicbrainz:{JAMBASE_MBID}"), USER)
+        .await;
+    assert!(outcome.billed, "2xx artist lookup is billed");
+    let artist = outcome.result.unwrap().expect("artist decodes");
+    assert!(artist.same_as.is_empty());
+    assert!(artist.external_identifiers.is_empty());
+    assert_eq!(artist.events[0].start_date, None);
+    assert!(artist.events[1].offers.is_empty());
+    assert!(artist.events[1].performer.is_empty());
+
+    // A 2xx body that does not decode still charges the call.
+    let (wire, providers) = scripted();
+    json_answer(
+        &wire,
+        JAMBASE_ARTIST,
+        json!({"success": true, "artist": {"name": "No Id"}}),
+    );
+    let broken = providers
+        .jambase
+        .artist_by_id_call("k", &format!("musicbrainz:{JAMBASE_MBID}"), USER)
+        .await;
+    assert!(broken.billed, "2xx decode failure still billed");
+    assert!(matches!(
+        broken.result,
+        Err(ProviderError::Payload {
+            kind: PayloadKind::Decode,
+            ..
+        })
+    ));
+
+    // Unknown-id 400 is free and reads as absence.
+    let (wire, providers) = scripted();
+    wire.answer(
+        &url(JAMBASE_ARTIST),
+        400,
+        &[],
+        include_str!("../fixtures/jambase/artist_unknown.json"),
+    );
+    let unknown = providers
+        .jambase
+        .artist_by_id_call("k", &format!("musicbrainz:{JAMBASE_MBID}"), USER)
+        .await;
+    assert!(!unknown.billed);
+    assert!(matches!(unknown.result, Ok(None)));
+
+    // A merged tombstone decodes its deletion status and target id.
+    let (wire, providers) = scripted();
+    let merged_body: serde_json::Value =
+        serde_json::from_str(include_str!("../fixtures/jambase/artist_merged.json")).unwrap();
+    json_answer(&wire, "jambase/artists/id/jambase:900001", merged_body);
+    let merged = providers
+        .jambase
+        .artist_by_id_call("k", "jambase:900001", USER)
+        .await;
+    assert!(merged.billed);
+    let merged = merged.result.unwrap().expect("merged artist decodes");
+    assert_eq!(merged.deletion_status, Some(JbDeletionStatus::Merged));
+    assert_eq!(merged.merged_into.as_deref(), Some("jambase:900002"));
+
+    // A successful name search is one billed call with the expected query.
+    let (wire, providers) = scripted();
+    wire.answer(
+        &url("jambase/artists"),
+        200,
+        &[],
+        include_str!("../fixtures/jambase/artists_search.json"),
+    );
+    let searched = providers
+        .jambase
+        .search_artists_call("k", "$NOT", USER)
+        .await;
+    assert!(searched.billed);
+    let artists = searched.result.unwrap();
+    assert_eq!(artists.len(), 2);
+    let calls = sent_to(&wire, "jambase/artists");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].query("artistName").as_deref(), Some("$NOT"));
+    assert_eq!(calls[0].query("perPage").as_deref(), Some("25"));
+    assert_eq!(bearer(&calls[0]), Some("Bearer k"));
+
+    // A billed name search is not auto-retried on 503.
+    let (wire, providers) = scripted();
+    wire.answer(
+        &url("jambase/artists"),
+        503,
+        &[],
+        json!({"success": false}).to_string(),
+    );
+    let failed = providers
+        .jambase
+        .search_artists_call("k", "$NOT", USER)
+        .await;
+    assert!(!failed.billed);
+    assert!(matches!(
+        failed.result,
+        Err(ProviderError::Unavailable { .. })
+    ));
+    assert_eq!(
+        sent_to(&wire, "jambase/artists").len(),
+        1,
+        "billed search must not retry on 503"
+    );
+
+    // A 400 refusal is a BadRequest and free, including identifier_invalid
+    // that the artist route reads as absence.
+    for body in [
+        json!({"success": false, "errors": [{"code": "parameter_invalid"}]}),
+        json!({"success": false, "errors": [{"code": "identifier_invalid"}]}),
+    ] {
+        let (wire, providers) = scripted();
+        wire.answer(&url("jambase/artists"), 400, &[], body.to_string());
+        let refused = providers
+            .jambase
+            .search_artists_call("k", "$NOT", USER)
+            .await;
+        assert!(!refused.billed, "400 search is free: {refused:?}");
+        assert!(matches!(
+            refused.result,
+            Err(ProviderError::BadRequest { status: 400, .. })
+        ));
+        assert_eq!(sent_to(&wire, "jambase/artists").len(), 1);
+    }
+
+    // An explicit null artists list is an empty search answer, billed once.
+    let (wire, providers) = scripted();
+    json_answer(
+        &wire,
+        "jambase/artists",
+        json!({"success": true, "artists": null}),
+    );
+    let empty = providers
+        .jambase
+        .search_artists_call("k", "$NOT", USER)
+        .await;
+    assert!(empty.billed);
+    assert!(empty.result.unwrap().is_empty());
+    assert_eq!(sent_to(&wire, "jambase/artists").len(), 1);
+
+    // A 2xx search body that does not decode still charges the call.
+    let (wire, providers) = scripted();
+    json_answer(
+        &wire,
+        "jambase/artists",
+        json!({"success": true, "artists": [{"name": "No Id"}]}),
+    );
+    let broken = providers
+        .jambase
+        .search_artists_call("k", "$NOT", USER)
+        .await;
+    assert!(broken.billed, "2xx decode failure still billed");
+    assert!(matches!(
+        broken.result,
+        Err(ProviderError::Payload {
+            kind: PayloadKind::Decode,
+            ..
+        })
+    ));
+    assert_eq!(sent_to(&wire, "jambase/artists").len(), 1);
 }
 
 /// A result set deeper than the cap stops after three pages: no silent

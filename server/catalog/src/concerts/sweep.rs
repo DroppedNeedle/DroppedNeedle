@@ -3,13 +3,13 @@
 //! Each enabled source in turn walks the distinct followed artists (plus
 //! every library artist in library scope) on its own cursor. Per artist:
 //! resolve the source's own artist entity (cached for seven days for
-//! search-based sources, negative results included; JamBase queries directly
-//! by MBID), fetch upcoming events, map them, drop anything more than a year
-//! out, then apply that source's diff in one transaction: upsert what is
-//! listed, delete what that source no longer lists. A source switched off
-//! keeps its stored rows (hidden on read until re-enabled). Followers of an
-//! artist with new gigs get a `concerts_new` event; a listing of a gig
-//! another active source already holds is not new.
+//! search-based sources, negative results included; JamBase probes the MBID
+//! first and falls back to a cached name search), fetch upcoming events, map
+//! them, drop anything more than a year out, then apply that source's diff in
+//! one transaction: upsert what is listed, delete what that source no longer
+//! lists. A source switched off keeps its stored rows (hidden on read until
+//! re-enabled). Followers of an artist with new gigs get a `concerts_new`
+//! event; a listing of a gig another active source already holds is not new.
 //!
 //! A failing artist is logged and marked on its cursor, then waits for the
 //! next sweep; the sweep itself never stops for one artist. Each source has
@@ -18,27 +18,31 @@
 //! neither a restart nor a settings save spends a day twice, and overlapping
 //! triggers are serialized by a run lock. Ticketmaster's free tier allows
 //! 5,000 calls a day and a steady-state artist costs about 1.14 calls, hence
-//! [`MAX_ARTISTS_PER_DAY`]; JamBase's comes from its monthly quota. Followed
-//! artists that have never been checked or are stale (>= 7 days) go first,
-//! then the least recently checked rotate into later runs. A source whose
-//! budget cannot be read sits the run out.
+//! [`MAX_ARTISTS_PER_DAY`]; JamBase's comes from its monthly quota and is
+//! paced by billed calls only, seeded from SQLite after a restart so an
+//! unbilled 400 miss never spends the day. Followed artists that have never
+//! been checked or are stale (>= 7 days) go first, then the least recently
+//! checked rotate into later runs. A source whose budget cannot be read sits
+//! the run out.
 
 use std::collections::{BTreeMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::events::{ConcertsEvents, ConcertsNew};
-use super::matching::{EventRow, SweepArtist, same_gig};
-use super::models::EventSource;
-use super::providers::Sources;
-use super::store::{ConcertsStore, StoreError};
-use super::{ActiveSources, today};
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::jobs::events_watcher::{EventsWatcher, SweepEnd};
 use droppedneedle_kernel::jobs::{BoxFuture, CancellationToken};
 use droppedneedle_kernel::runtime_config::Live;
 use droppedneedle_kernel::runtime_config::secret_sections::{EventsSettings, EventsSweepScope};
 use droppedneedle_providers::error::ProviderError;
+
+use super::events::{ConcertsEvents, ConcertsNew};
+pub(crate) use super::jambase_sweep::JamBaseCallLog;
+use super::matching::{EventRow, SweepArtist, same_gig, strict_name_key};
+use super::models::EventSource;
+use super::providers::Sources;
+use super::store::{ConcertsStore, StoreError};
+use super::{ActiveSources, today};
 
 /// Source resolutions older than this many milliseconds are looked up again.
 pub const RESOLUTION_TTL_MS: i64 = 7 * 86_400_000;
@@ -49,7 +53,7 @@ const DAY_MS: i64 = 86_400_000;
 /// Window counted toward today's spent budget (20h, matching
 /// `SKIP_RECENT_HOURS` so consecutive daily sweeps 24h apart never collide
 /// with yesterday's timestamps).
-const RECENT_CHECK_WINDOW_MS: i64 = 20 * 3_600_000;
+pub(super) const RECENT_CHECK_WINDOW_MS: i64 = 20 * 3_600_000;
 /// Followed artists not checked within this window jump ahead of unfollowed
 /// library artists in Library scope.
 const FOLLOWED_FRESH_MS: i64 = 7 * DAY_MS;
@@ -85,7 +89,7 @@ impl SweepSummary {
 }
 
 /// Why one artist failed.
-enum ArtistError {
+pub(super) enum ArtistError {
     /// A source failed or timed out; recorded on the artist's cursor.
     Source(String),
     /// The database failed.
@@ -107,25 +111,28 @@ impl From<ProviderError> for ArtistError {
 /// The sweep, as the events watcher loop and the settings kick run it.
 #[derive(Clone)]
 pub struct ConcertsSweep {
-    store: ConcertsStore,
+    pub(super) store: ConcertsStore,
     settings: Live<EventsSettings>,
-    sources: Arc<Sources>,
+    pub(super) sources: Arc<Sources>,
     events: Arc<dyn ConcertsEvents>,
-    clock: Arc<dyn Clock>,
+    pub(super) clock: Arc<dyn Clock>,
     run_lock: Arc<tokio::sync::Mutex<()>>,
+    pub(super) jambase_calls: Arc<Mutex<JamBaseCallLog>>,
     pub(crate) inter_artist_delay: Duration,
 }
 
 impl ConcertsSweep {
-    /// Sweep over the shared store, settings, sources, event sink, clock
-    /// and run lock.
-    pub fn new(
+    /// Sweep over the shared store, settings, sources, event sink, clock,
+    /// run lock and JamBase call log.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
         store: ConcertsStore,
         settings: Live<EventsSettings>,
         sources: Arc<Sources>,
         events: Arc<dyn ConcertsEvents>,
         clock: Arc<dyn Clock>,
         run_lock: Arc<tokio::sync::Mutex<()>>,
+        jambase_calls: Arc<Mutex<JamBaseCallLog>>,
     ) -> Self {
         Self {
             store,
@@ -134,6 +141,7 @@ impl ConcertsSweep {
             events,
             clock,
             run_lock,
+            jambase_calls,
             inter_artist_delay: INTER_ARTIST_DELAY,
         }
     }
@@ -240,21 +248,35 @@ impl ConcertsSweep {
             }
             Err(ArtistError::Store(error)) => return Err(error),
         };
+        if source == EventSource::Jambase {
+            return self
+                .sweep_jambase_source(
+                    key,
+                    active_sources,
+                    artists,
+                    budget,
+                    skip_recent_hours,
+                    horizon,
+                    stop,
+                )
+                .await;
+        }
         let artists = self
-            .sweep_set(source, artists, budget, skip_recent_hours)
+            .sweep_set(source, artists, budget.daily, skip_recent_hours)
             .await?;
-        let mut summary = SweepSummary {
-            artists_swept: artists.len(),
-            ..SweepSummary::default()
-        };
+        let mut summary = SweepSummary::default();
         for (index, artist) in artists.iter().enumerate() {
             let outcome = tokio::select! {
                 biased;
                 () = stop.cancelled() => return Ok((SweepEnd::Stopped, summary)),
                 outcome = self.process_artist(source, key, active_sources, artist, horizon) => outcome,
             };
-            match outcome {
-                Ok(new_events) => summary.events_new += new_events,
+            let network_calls = match outcome {
+                Ok(done) => {
+                    summary.artists_swept += 1;
+                    summary.events_new += done.new_events;
+                    done.network_calls
+                }
                 Err(ArtistError::Source(cause)) => {
                     tracing::warn!(source = source.as_str(), artist = %artist.mbid_lower, %cause, "events source unavailable");
                     if let Err(error) = self
@@ -264,18 +286,52 @@ impl ConcertsSweep {
                     {
                         tracing::error!(source = source.as_str(), artist = %artist.mbid_lower, %error, "events cursor write failed");
                     }
+                    summary.artists_swept += 1;
                     summary.errors += 1;
+                    1
                 }
                 Err(ArtistError::Store(error)) => {
                     tracing::error!(source = source.as_str(), artist = %artist.mbid_lower, %error, "events sweep store failure");
                     summary.errors += 1;
+                    1
                 }
-            }
-            if index + 1 < artists.len() && !pause(self.inter_artist_delay, stop).await {
+            };
+            if index + 1 < artists.len()
+                && network_calls > 0
+                && !pause(self.inter_artist_delay, stop).await
+            {
                 return Ok((SweepEnd::Stopped, summary));
             }
         }
         Ok((SweepEnd::Finished, summary))
+    }
+
+    /// Artists sorted by priority, with recent checks dropped when
+    /// `skip_recent_hours` is set. Returns how many were checked in the
+    /// recent budget window.
+    pub(super) async fn prioritized_artists(
+        &self,
+        source: EventSource,
+        artists: &[SweepArtist],
+        skip_recent_hours: Option<f64>,
+    ) -> Result<(Vec<SweepArtist>, usize), StoreError> {
+        let now_ms = self.clock.now_ms();
+        let ages = self.store.cursor_ages(source).await?;
+        let recent_cutoff = now_ms - RECENT_CHECK_WINDOW_MS;
+        let checked_today = ages.values().filter(|at| **at > recent_cutoff).count();
+        let age = |artist: &SweepArtist| ages.get(&artist.mbid_lower).copied().unwrap_or(0);
+        let mut artists = artists.to_vec();
+        artists.sort_by_key(|artist| {
+            let last = age(artist);
+            let priority_followed =
+                artist.followed && (last == 0 || now_ms.saturating_sub(last) >= FOLLOWED_FRESH_MS);
+            (!priority_followed, last, !artist.followed)
+        });
+        if let Some(hours) = skip_recent_hours {
+            let fresh_after = now_ms - (hours * 3_600_000.0) as i64;
+            artists.retain(|artist| age(artist) < fresh_after);
+        }
+        Ok((artists, checked_today))
     }
 
     /// The artists `source` checks this run: never-checked or stale (>= 7d)
@@ -289,23 +345,10 @@ impl ConcertsSweep {
         budget: usize,
         skip_recent_hours: Option<f64>,
     ) -> Result<Vec<SweepArtist>, StoreError> {
-        let now_ms = self.clock.now_ms();
-        let ages = self.store.cursor_ages(source).await?;
-        let recent_cutoff = now_ms - RECENT_CHECK_WINDOW_MS;
-        let checked_today = ages.values().filter(|at| **at > recent_cutoff).count();
+        let (mut artists, checked_today) = self
+            .prioritized_artists(source, artists, skip_recent_hours)
+            .await?;
         let left = budget.saturating_sub(checked_today);
-        let age = |artist: &SweepArtist| ages.get(&artist.mbid_lower).copied().unwrap_or(0);
-        let mut artists = artists.to_vec();
-        artists.sort_by_key(|artist| {
-            let last = age(artist);
-            let priority_followed =
-                artist.followed && (last == 0 || now_ms.saturating_sub(last) >= FOLLOWED_FRESH_MS);
-            (!priority_followed, last, !artist.followed)
-        });
-        if let Some(hours) = skip_recent_hours {
-            let fresh_after = now_ms - (hours * 3_600_000.0) as i64;
-            artists.retain(|artist| age(artist) < fresh_after);
-        }
         if artists.len() > left {
             tracing::info!(
                 source = source.as_str(),
@@ -319,7 +362,8 @@ impl ConcertsSweep {
         Ok(artists)
     }
 
-    /// Sweep one artist on one source. Returns how many gigs were new.
+    /// Sweep one artist on a search-based source. Returns the new-event
+    /// count and whether it made any network call.
     async fn process_artist(
         &self,
         source: EventSource,
@@ -327,34 +371,54 @@ impl ConcertsSweep {
         active_sources: &HashSet<EventSource>,
         artist: &SweepArtist,
         horizon: &str,
-    ) -> Result<usize, ArtistError> {
-        let resolution = if source == EventSource::Jambase {
-            // JamBase queries directly by MBID and needs no 7-day resolution cache.
-            self.sources.resolve(source, key, artist).await?
-        } else {
-            match self.store.resolution(source, &artist.mbid_lower).await? {
-                Some((resolution, resolved_at))
-                    if self.clock.now_ms() - resolved_at <= RESOLUTION_TTL_MS =>
-                {
-                    resolution
+    ) -> Result<ArtistDone, ArtistError> {
+        let mut network_calls = 0;
+        let resolution = match self.store.resolution(source, &artist.mbid_lower).await? {
+            Some((resolution, resolved_at))
+                if self.clock.now_ms() - resolved_at <= RESOLUTION_TTL_MS =>
+            {
+                resolution
+            }
+            _ => {
+                if !strict_name_key(&artist.name).is_empty() {
+                    network_calls += 1;
                 }
-                _ => {
-                    let resolution = timed(self.sources.resolve(source, key, artist)).await?;
-                    self.store
-                        .set_resolution(
-                            source,
-                            &artist.mbid_lower,
-                            resolution.clone(),
-                            self.clock.now_ms(),
-                        )
-                        .await?;
-                    resolution
-                }
+                let resolution = timed(self.sources.resolve(source, key, artist)).await?;
+                self.store
+                    .set_resolution(
+                        source,
+                        &artist.mbid_lower,
+                        resolution.clone(),
+                        self.clock.now_ms(),
+                    )
+                    .await?;
+                resolution
             }
         };
-        let mut rows = timed(self.sources.events(source, key, artist, &resolution)).await?;
-        rows.retain(|row| row.local_date.as_str() <= horizon);
+        if !resolution.ids.is_empty() {
+            network_calls += 1;
+        }
+        let rows = timed(self.sources.events(source, key, artist, &resolution)).await?;
+        let new_events = self
+            .apply_artist_rows(source, active_sources, artist, rows, horizon)
+            .await?;
+        Ok(ArtistDone {
+            new_events,
+            network_calls,
+        })
+    }
 
+    /// Apply one source's mapped rows for one artist and notify followers of
+    /// new listings.
+    pub(super) async fn apply_artist_rows(
+        &self,
+        source: EventSource,
+        active_sources: &HashSet<EventSource>,
+        artist: &SweepArtist,
+        mut rows: Vec<EventRow>,
+        horizon: &str,
+    ) -> Result<usize, ArtistError> {
+        rows.retain(|row| row.local_date.as_str() <= horizon);
         let (stored, others): (Vec<EventRow>, Vec<EventRow>) = self
             .store
             .artist_events(&artist.mbid_lower)
@@ -415,8 +479,13 @@ impl ConcertsSweep {
     }
 }
 
+struct ArtistDone {
+    new_events: usize,
+    network_calls: usize,
+}
+
 /// Wait between artists unless the sweep is stopped first. False once it is.
-async fn pause(delay: Duration, stop: &CancellationToken) -> bool {
+pub(super) async fn pause(delay: Duration, stop: &CancellationToken) -> bool {
     tokio::select! {
         biased;
         () = stop.cancelled() => false,
@@ -425,7 +494,9 @@ async fn pause(delay: Duration, stop: &CancellationToken) -> bool {
 }
 
 /// Bound one source call for one artist.
-async fn timed<T>(fetch: impl Future<Output = Result<T, ProviderError>>) -> Result<T, ArtistError> {
+pub(super) async fn timed<T>(
+    fetch: impl Future<Output = Result<T, ProviderError>>,
+) -> Result<T, ArtistError> {
     match tokio::time::timeout(FETCH_TIMEOUT, fetch).await {
         Ok(result) => result.map_err(ArtistError::from),
         Err(_) => Err(ArtistError::Source("timed out".to_owned())),

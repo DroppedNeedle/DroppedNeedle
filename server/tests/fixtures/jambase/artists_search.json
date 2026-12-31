@@ -1,0 +1,25 @@
+{
+  "success": true,
+  "artists": [
+    {
+      "@type": "MusicGroup",
+      "name": "The Example Quartet",
+      "identifier": "jambase:900001",
+      "url": "https://www.jambase.com/band/the-example-quartet",
+      "sameAs": [
+        {
+          "@type": "URL",
+          "identifier": "musicbrainz",
+          "url": "https://musicbrainz.org/artist/00000000-0000-4000-8000-000000000001"
+        }
+      ],
+      "x-numUpcomingEvents": 2
+    },
+    {
+      "@type": "MusicGroup",
+      "name": "The Example Quartet Tribute",
+      "identifier": "jambase:900009",
+      "x-numUpcomingEvents": 0
+    }
+  ]
+}

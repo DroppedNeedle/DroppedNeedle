@@ -8,7 +8,10 @@ use droppedneedle_providers::ticketmaster::{SOURCE, TicketmasterClient, TmAttrac
 use droppedneedle_providers::{RequestPriority, WebAddress};
 
 use super::{Resolution, rested};
-use crate::concerts::matching::{Confidence, EventRow, MatchBasis, SweepArtist, normalize_name};
+use crate::concerts::matching::{
+    Confidence, EventRow, MatchBasis, SweepArtist, match_exact_name_indices, parse_local_date,
+    sanitize_search_query, strict_name_key,
+};
 use crate::concerts::models::{ConcertStatus, EventSource};
 
 const PRIORITY: RequestPriority = RequestPriority::BackgroundSync;
@@ -19,15 +22,20 @@ pub(super) async fn resolve(
     key: &str,
     artist: &SweepArtist,
 ) -> Result<Resolution, ProviderError> {
+    if strict_name_key(&artist.name).is_empty() {
+        return Ok(Resolution {
+            basis: MatchBasis::None,
+            ids: Vec::new(),
+        });
+    }
     rested(
         SOURCE,
         client.cooling_for(),
         client.resting_after_failures(),
         PRIORITY,
     )?;
-    let attractions = client
-        .search_attractions(key, &artist.name, PRIORITY)
-        .await?;
+    let query = sanitize_search_query(&artist.name);
+    let attractions = client.search_attractions(key, &query, PRIORITY).await?;
     let (id, basis) = pick_attraction(&attractions, &artist.name, &artist.mbid_lower);
     Ok(Resolution {
         basis,
@@ -72,22 +80,39 @@ fn pick_attraction(
     artist_mbid_lower: &str,
 ) -> (Option<String>, MatchBasis) {
     if let Some(found) = attractions.iter().find(|attraction| {
-        attraction
-            .musicbrainz_ids()
-            .iter()
-            .any(|id| id == artist_mbid_lower)
+        !attraction.id.trim().is_empty()
+            && attraction
+                .musicbrainz_ids()
+                .iter()
+                .any(|id| id == artist_mbid_lower)
     }) {
-        return (Some(found.id.clone()), MatchBasis::Mbid);
+        return (Some(found.id.trim().to_owned()), MatchBasis::Mbid);
     }
-    let target = normalize_name(artist_name);
-    if !target.is_empty()
-        && let Some(found) = attractions.iter().find(|attraction| {
-            normalize_name(&attraction.name) == target && attraction.musicbrainz_ids().is_empty()
+    let eligible: Vec<&TmAttraction> = attractions
+        .iter()
+        .filter(|attraction| {
+            !attraction.id.trim().is_empty() && attraction.musicbrainz_ids().is_empty()
         })
-    {
-        return (Some(found.id.clone()), MatchBasis::ExactName);
+        .collect();
+    let matches = match_exact_name_indices(
+        artist_name,
+        eligible.iter().map(|attraction| attraction.name.as_str()),
+    );
+    match matches.as_slice() {
+        [index] => (
+            Some(eligible[*index].id.trim().to_owned()),
+            MatchBasis::ExactName,
+        ),
+        [] => (None, MatchBasis::None),
+        _ => {
+            tracing::debug!(
+                artist = %artist_name,
+                matches = matches.len(),
+                "ticketmaster name match is ambiguous"
+            );
+            (None, MatchBasis::None)
+        }
     }
-    (None, MatchBasis::None)
 }
 
 /// A coordinate string as a finite float.
@@ -101,8 +126,8 @@ fn map_event(event: &TmEvent, artist: &SweepArtist, confidence: Confidence) -> O
     let dates = event.dates.as_ref();
     let start = dates.and_then(|dates| dates.start.as_ref());
     let local_date = start
-        .and_then(|start| start.local_date.clone())
-        .filter(|date| !date.is_empty())?;
+        .and_then(|start| start.local_date.as_deref())
+        .and_then(parse_local_date)?;
     let status_code = dates
         .and_then(|dates| dates.status.as_ref())
         .and_then(|status| status.code.as_deref())
@@ -202,5 +227,56 @@ mod tests {
             ours,
         );
         assert_eq!(by_name, (Some("named".to_owned()), MatchBasis::ExactName));
+    }
+
+    #[test]
+    fn tm_resolution_rejects_homonyms_blank_ids_and_symbol_collisions() {
+        let ours = "aaaaaaaa-0000-0000-0000-000000000001";
+        let homonyms = [
+            attraction("one", "The Band", &[]),
+            attraction("two", "the band", &[]),
+        ];
+        assert_eq!(
+            pick_attraction(&homonyms, "The Band", ours),
+            (None, MatchBasis::None)
+        );
+
+        let blank_id = [
+            attraction("  ", "The Band", &[ours]),
+            attraction("real", "The Band", &[]),
+        ];
+        assert_eq!(
+            pick_attraction(&blank_id, "The Band", ours),
+            (Some("real".to_owned()), MatchBasis::ExactName)
+        );
+        let trimmed = [attraction("  real  ", "The Band", &[])];
+        assert_eq!(
+            pick_attraction(&trimmed, "The Band", ours),
+            (Some("real".to_owned()), MatchBasis::ExactName)
+        );
+
+        assert_eq!(
+            pick_attraction(&[attraction("not", "Not", &[])], "$NOT", ours),
+            (None, MatchBasis::None)
+        );
+        assert_eq!(
+            pick_attraction(&[attraction("symbol", "$NOT", &[])], "$NOT", ours),
+            (Some("symbol".to_owned()), MatchBasis::ExactName)
+        );
+        assert_eq!(
+            pick_attraction(&[attraction("bjork", "Bjork", &[])], "Björk", ours),
+            (Some("bjork".to_owned()), MatchBasis::ExactName)
+        );
+        assert_eq!(
+            pick_attraction(
+                &[
+                    attraction("plain", "44", &[]),
+                    attraction("plus", "+44", &[])
+                ],
+                "+44",
+                ours
+            ),
+            (Some("plus".to_owned()), MatchBasis::ExactName)
+        );
     }
 }

@@ -9,9 +9,11 @@
 //! One artist lookup with `expandUpcomingEvents=true` answers the artist and
 //! all its upcoming events in one billed call. A MusicBrainz id JamBase does
 //! not know comes back as HTTP 400 with the error code `identifier_invalid`,
-//! is not billed, and reads as absence. `/quota` is free and tells the
-//! caller how many calls the period has left; the monthly plan budget is the
-//! caller's to keep.
+//! is not billed, and reads as absence. A name search (`GET /artists`) is
+//! billed on success and answers the matching artists without their events;
+//! any 2xx is charged before its body is decoded. `/quota` is free and tells
+//! the caller how many calls the period has left; the monthly plan budget is
+//! the caller's to keep.
 //!
 //! The wire shapes are in `jambase/models.rs`.
 
@@ -24,10 +26,11 @@ use crate::executor::{Answer, Backoff, Executor, Reply, Request, Spec, Url, stan
 
 mod models;
 
-use models::{ArtistAnswer, ErrorAnswer};
+use models::{ArtistAnswer, ArtistsSearchAnswer, ErrorAnswer};
 pub use models::{
-    JbAddress, JbArtist, JbCountry, JbEvent, JbEventStatus, JbEventType, JbGeo, JbOffer,
-    JbOfferCategory, JbPerformer, JbQuota, JbRegion, JbSameAs, JbSeller, JbVenue,
+    JbAddress, JbArtist, JbCountry, JbDeletionStatus, JbEvent, JbEventStatus, JbEventType,
+    JbExternalIdentifier, JbGeo, JbOffer, JbOfferCategory, JbPerformer, JbQuota, JbRegion,
+    JbSameAs, JbSeller, JbVenue,
 };
 
 /// Provider key used in [ProviderError] and logs, and its rate row.
@@ -71,6 +74,17 @@ fn unknown_identifier(reply: &Reply) -> bool {
             .iter()
             .any(|error| error.code == IDENTIFIER_INVALID)
     })
+}
+
+/// One call's answer and whether JamBase billed it. Any 2xx is billed even
+/// when its body fails to decode; an unknown-id 400 and every other refusal
+/// are not billed.
+#[derive(Debug)]
+pub struct BilledOutcome<T> {
+    /// The decoded answer or typed failure.
+    pub result: Result<T, ProviderError>,
+    /// Whether the call counts against the plan's quota.
+    pub billed: bool,
 }
 
 /// The JamBase client, built once with the providers. The key is an
@@ -119,20 +133,110 @@ impl JamBaseClient {
         priority: RequestPriority,
     ) -> Result<Option<JbArtist>, ProviderError> {
         let id = format!("musicbrainz:{mbid}");
-        let request = self
+        self.artist_by_id_call(key, &id, priority).await.result
+    }
+
+    /// The artist with JamBase id `qualified_id` (such as `musicbrainz:<mbid>`
+    /// or `jambase:<id>`) and its upcoming events, with whether the call was
+    /// billed. `None` means JamBase knows no such id (HTTP 400
+    /// `identifier_invalid`, unbilled). Any 2xx is billed before decoding, so
+    /// a decode failure still charges the call.
+    ///
+    /// # Errors
+    ///
+    /// The typed failure of the call or of its answer, in `result`.
+    pub async fn artist_by_id_call(
+        &self,
+        key: &str,
+        qualified_id: &str,
+        priority: RequestPriority,
+    ) -> BilledOutcome<Option<JbArtist>> {
+        let request = match self
             .request(
                 key,
-                &["artists", "id", &id],
+                &["artists", "id", qualified_id],
                 &[("expandUpcomingEvents", "true")],
-            )?
-            .idempotent(false);
-        let reply = self.executor.send(request, priority).await?;
+            )
+            .map(|request| request.idempotent(false))
+        {
+            Ok(request) => request,
+            Err(error) => {
+                return BilledOutcome {
+                    result: Err(error),
+                    billed: false,
+                };
+            }
+        };
+        let reply = match self.executor.send(request, priority).await {
+            Ok(reply) => reply,
+            Err(error) => {
+                return BilledOutcome {
+                    result: Err(error),
+                    billed: false,
+                };
+            }
+        };
         // Only the unknown-identifier 400 gets past `classify`.
         if reply.status() == 400 {
-            return Ok(None);
+            return BilledOutcome {
+                result: Ok(None),
+                billed: false,
+            };
         }
-        let answer: ArtistAnswer = decode(&reply)?;
-        Ok(Some(answer.artist))
+        let billed = (200..=299).contains(&reply.status());
+        let result = decode::<ArtistAnswer>(&reply).map(|answer| Some(answer.artist));
+        BilledOutcome { result, billed }
+    }
+
+    /// Artists matching `name`, with whether the call was billed. A 400 is a
+    /// refusal, never absence; any 2xx is billed before decoding.
+    ///
+    /// # Errors
+    ///
+    /// The typed failure of the call or of its answer, in `result`.
+    pub async fn search_artists_call(
+        &self,
+        key: &str,
+        name: &str,
+        priority: RequestPriority,
+    ) -> BilledOutcome<Vec<JbArtist>> {
+        let request = match self
+            .request(
+                key,
+                &["artists"],
+                &[("artistName", name), ("perPage", "25")],
+            )
+            .map(|request| request.idempotent(false))
+        {
+            Ok(request) => request,
+            Err(error) => {
+                return BilledOutcome {
+                    result: Err(error),
+                    billed: false,
+                };
+            }
+        };
+        let reply = match self.executor.send(request, priority).await {
+            Ok(reply) => reply,
+            Err(error) => {
+                return BilledOutcome {
+                    result: Err(error),
+                    billed: false,
+                };
+            }
+        };
+        if reply.status() == 400 {
+            return BilledOutcome {
+                result: Err(ProviderError::BadRequest {
+                    provider: SOURCE,
+                    status: 400,
+                }),
+                billed: false,
+            };
+        }
+        let billed = (200..=299).contains(&reply.status());
+        let result = decode::<ArtistsSearchAnswer>(&reply).map(|answer| answer.artists);
+        BilledOutcome { result, billed }
     }
 
     /// The plan's call quota for the current period. Free: JamBase does
@@ -185,5 +289,62 @@ impl JamBaseClient {
         Ok(Request::get(base, segments, params)
             .map_err(|_| unusable_base(SOURCE))?
             .header("authorization", format!("Bearer {key}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn artist_models_extract_musicbrainz_ids_and_tolerate_null_arrays() {
+        let first = "5b11f4ce-a62d-471e-81fc-a69a8278c7da";
+        let second = "a74b1b7f-71a5-4011-9441-d0b5e4122711";
+        let artist: JbArtist = serde_json::from_value(json!({
+            "identifier": "jambase:1",
+            "name": "The Band",
+            "sameAs": [
+                {"identifier": "musicbrainz",
+                 "url": format!("https://musicbrainz.org/artist/{}", first.to_uppercase())},
+                {"identifier": "website", "url": "https://example.com"}
+            ],
+            "x-externalIdentifiers": [
+                {"source": "MusicBrainz", "identifier": format!("  {}  ", second.to_uppercase())},
+                {"source": "musicbrainz", "identifier": first}
+            ],
+            "events": [
+                {"@type": "Concert", "identifier": "jambase:e1",
+                 "startDate": null, "offers": null, "performer": null}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(
+            artist.musicbrainz_ids(),
+            vec![first.to_owned(), second.to_owned()]
+        );
+        assert_eq!(artist.events[0].start_date, None);
+        assert!(artist.events[0].offers.is_empty());
+        assert!(artist.events[0].performer.is_empty());
+
+        let null_artist: JbArtist = serde_json::from_value(json!({
+            "identifier": "jambase:2",
+            "sameAs": null,
+            "x-externalIdentifiers": null,
+            "events": null
+        }))
+        .unwrap();
+        assert!(null_artist.same_as.is_empty());
+        assert!(null_artist.external_identifiers.is_empty());
+        assert!(null_artist.events.is_empty());
+
+        let merged: JbArtist = serde_json::from_value(json!({
+            "identifier": "jambase:1",
+            "deletionStatus": "merged",
+            "mergedInto": "jambase:2"
+        }))
+        .unwrap();
+        assert_eq!(merged.deletion_status, Some(JbDeletionStatus::Merged));
+        assert_eq!(merged.merged_into.as_deref(), Some("jambase:2"));
     }
 }

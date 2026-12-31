@@ -7,7 +7,7 @@
 //! the provider executor's, on each service's rate row. API keys are not
 //! stored here: callers pass the key they read from settings for this run.
 
-mod jambase;
+pub(crate) mod jambase;
 mod skiddle;
 mod ticketmaster;
 
@@ -19,9 +19,13 @@ use droppedneedle_providers::Providers;
 use droppedneedle_providers::RequestPriority;
 use droppedneedle_providers::error::ProviderError;
 use droppedneedle_providers::geocoding::{DEFAULT_CITY_COUNT, GeoCity, GeocodingClient};
-use droppedneedle_providers::jambase::JamBaseClient;
+use droppedneedle_providers::jambase::{
+    BilledOutcome, JamBaseClient, JbArtist, SOURCE as JAMBASE_SOURCE,
+};
 use droppedneedle_providers::skiddle::SkiddleClient;
 use droppedneedle_providers::ticketmaster::TicketmasterClient;
+
+pub(crate) use jambase::DailyBudget;
 
 use super::matching::{EventRow, MatchBasis, SweepArtist};
 use super::models::EventSource;
@@ -64,20 +68,24 @@ impl Sources {
         }
     }
 
-    /// How many artists `source` may check in one day.
+    /// How many artists `source` may check in one day and how many billed
+    /// calls the period still allows past its reserve.
     pub async fn daily_budget(
         &self,
         source: EventSource,
         key: &str,
         now_ms: i64,
-    ) -> Result<usize, ProviderError> {
+    ) -> Result<DailyBudget, ProviderError> {
         match source {
-            EventSource::Ticketmaster | EventSource::Skiddle => Ok(MAX_ARTISTS_PER_DAY),
+            EventSource::Ticketmaster | EventSource::Skiddle => Ok(DailyBudget {
+                daily: MAX_ARTISTS_PER_DAY,
+                remaining_spendable: usize::MAX,
+            }),
             EventSource::Jambase => jambase::daily_budget(&self.jambase, key, now_ms).await,
         }
     }
 
-    /// Resolve an artist on `source`.
+    /// Resolve an artist on a search-based `source`.
     pub async fn resolve(
         &self,
         source: EventSource,
@@ -89,11 +97,14 @@ impl Sources {
                 ticketmaster::resolve(&self.ticketmaster, key, artist).await
             }
             EventSource::Skiddle => skiddle::resolve(&self.skiddle, key, artist).await,
-            EventSource::Jambase => Ok(jambase::resolve(artist)),
+            EventSource::Jambase => Err(ProviderError::Invalid {
+                provider: JAMBASE_SOURCE,
+                reason: "jambase resolves in its dedicated sweep path",
+            }),
         }
     }
 
-    /// Upcoming events on `source` for a resolved artist.
+    /// Upcoming events on a search-based `source` for a resolved artist.
     pub async fn events(
         &self,
         source: EventSource,
@@ -106,8 +117,29 @@ impl Sources {
                 ticketmaster::events(&self.ticketmaster, key, artist, resolution).await
             }
             EventSource::Skiddle => skiddle::events(&self.skiddle, key, artist, resolution).await,
-            EventSource::Jambase => jambase::events(&self.jambase, key, artist, resolution).await,
+            EventSource::Jambase => Err(ProviderError::Invalid {
+                provider: JAMBASE_SOURCE,
+                reason: "jambase fetches events in its dedicated sweep path",
+            }),
         }
+    }
+
+    /// One JamBase artist-by-id call, with whether it was billed.
+    pub async fn jambase_artist_by_id(
+        &self,
+        key: &str,
+        qualified_id: &str,
+    ) -> Result<BilledOutcome<Option<JbArtist>>, ProviderError> {
+        jambase::artist_by_id(&self.jambase, key, qualified_id).await
+    }
+
+    /// One JamBase artist name-search call, with whether it was billed.
+    pub async fn jambase_search_artists(
+        &self,
+        key: &str,
+        name: &str,
+    ) -> Result<BilledOutcome<Vec<JbArtist>>, ProviderError> {
+        jambase::search_artists(&self.jambase, key, name).await
     }
 
     /// Cities matching a search, best first, cached in memory for 7 days.

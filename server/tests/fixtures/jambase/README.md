@@ -15,5 +15,11 @@ names, nesting and value forms follow the live answers.
 - `artist_unknown.json`: the same route for a MusicBrainz id JamBase does not
   know. HTTP 400 with the error code `identifier_invalid`; JamBase does not
   bill it.
+- `artists_search.json`: `GET /artists?artistName=<name>&perPage=25`.
+  HTTP 200. Two name-search candidates: one with a `sameAs` MusicBrainz link
+  and upcoming events, one without a MusicBrainz link and no upcoming events.
+- `artist_merged.json`: the same artist route for a merged JamBase artist.
+  HTTP 200 with `deletionStatus` `merged` and `mergedInto` pointing at the
+  surviving JamBase artist id.
 - `quota.json`: `GET /quota`. HTTP 200. The Developer plan's calls for the
   current period. Free.

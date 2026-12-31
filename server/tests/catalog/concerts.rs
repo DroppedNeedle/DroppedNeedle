@@ -9,8 +9,11 @@
 //! day's share of the monthly quota, its MBID-grade row wins over Skiddle's
 //! copy of a gig, and an unreadable quota sits JamBase alone out.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+
+use rusqlite::OptionalExtension as _;
 
 use axum::Router;
 use axum::body::Body;
@@ -25,7 +28,7 @@ use droppedneedle_auth::Role;
 use droppedneedle_auth::session::store::SessionKind;
 use droppedneedle_catalog::concerts::{ConcertsEvents, ConcertsNew, ConcertsSetup};
 use droppedneedle_kernel::clock::Clock as _;
-use droppedneedle_kernel::db::Lane;
+use droppedneedle_kernel::db::{DbError, Lane};
 use droppedneedle_kernel::runtime_config::secret_sections::{EventsSettings, EventsSweepScope};
 use droppedneedle_kernel::runtime_config::{ConfigStore, Crypto, Secret};
 use droppedneedle_kernel::test_support::ManualClock;
@@ -960,4 +963,1783 @@ async fn library_scope_prioritizes_followed_artists_over_unfollowed() {
         ],
         "once followed artist is fresh, remaining budget must advance into unfollowed library artists"
     );
+}
+
+// ---------------------------------------------------------------------------
+// JamBase fallback, billed-call budgeting and tombstones
+// ---------------------------------------------------------------------------
+
+const NOT_MBID: &str = "aaaaaaaa-0000-4000-8000-000000000001";
+const QUIET_MBID: &str = "bbbbbbbb-0000-4000-8000-000000000002";
+const MERGED_MBID: &str = "cccccccc-0000-4000-8000-000000000003";
+const DELETED_MBID: &str = "dddddddd-0000-4000-8000-000000000004";
+const VETO_MBID: &str = "eeeeeeee-0000-4000-8000-000000000005";
+const UPGRADE_MBID: &str = "ffffffff-0000-4000-8000-000000000006";
+const STORED_MBID: &str = "12121212-0000-4000-8000-000000000007";
+const OTHER_MBID: &str = "99999999-0000-4000-8000-000000000009";
+const MERGED_ABSENT_MBID: &str = "34343434-0000-4000-8000-000000000008";
+const MBID_PICK_MBID: &str = "56565656-0000-4000-8000-000000000010";
+const DEAD_ID_MBID: &str = "78787878-0000-4000-8000-000000000011";
+
+fn fixed_jambase_clock() -> (Arc<ManualClock>, i64) {
+    let day = time::OffsetDateTime::parse(
+        "2026-12-10T06:00:00Z",
+        &time::format_description::well_known::Rfc3339,
+    )
+    .unwrap();
+    let ms = i64::try_from(day.unix_timestamp_nanos() / 1_000_000).unwrap();
+    (Arc::new(ManualClock::at(ms)), ms)
+}
+
+fn jambase_config(scratch: &ScratchDir, key_byte: u8) -> Arc<ConfigStore> {
+    let config = Arc::new(
+        ConfigStore::scratch(scratch, Crypto::from_key_bytes(&[key_byte; 32]).unwrap()).unwrap(),
+    );
+    config
+        .save_secret_blocking(EventsSettings {
+            enabled: true,
+            jambase_enabled: true,
+            jambase_api_key: Secret::new("jb-key"),
+            ..EventsSettings::default()
+        })
+        .unwrap();
+    config
+}
+
+async fn seed_jambase_follows(
+    runtime: &droppedneedle_kernel::db::DbRuntime,
+    artists: &[(&str, &str)],
+) {
+    let artists: Vec<(String, String)> = artists
+        .iter()
+        .map(|(mbid, name)| ((*mbid).to_owned(), (*name).to_owned()))
+        .collect();
+    runtime
+        .db()
+        .write(Lane::Foreground, "seed jambase follows", move |tx| {
+            tx.execute(
+                "INSERT INTO auth_users (id, display_name, created_at) VALUES ('u1', 'u1', 0)",
+                [],
+            )?;
+            for (mbid, name) in &artists {
+                tx.execute(
+                    "INSERT INTO acquire_followed_artists (user_id, artist_mbid, artist_mbid_lower, \
+                     artist_name, followed_at, updated_at) VALUES ('u1', ?1, ?2, ?3, 1, 1)",
+                    [mbid.as_str(), mbid.as_str(), name.as_str()],
+                )?;
+            }
+            Ok::<_, DbError>(())
+        })
+        .await
+        .unwrap();
+}
+
+fn jambase_quota_route(clock: Arc<ManualClock>, remaining: i64) -> Router {
+    Router::new().route(
+        "/jb/quota",
+        get(move || {
+            let clock = Arc::clone(&clock);
+            async move {
+                let now = time::OffsetDateTime::from_unix_timestamp(clock.now_unix()).unwrap();
+                let period_end = (now + time::Duration::hours(12))
+                    .format(&time::format_description::well_known::Rfc3339)
+                    .unwrap();
+                axum::Json(json!({
+                    "success": true,
+                    "remainingCalls": remaining,
+                    "periodEnd": period_end
+                }))
+            }
+        }),
+    )
+}
+
+async fn serve_fake(router: Router) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    base
+}
+
+fn jambase_providers(base: &str) -> Providers {
+    let http = droppedneedle_kernel::http_client::HttpClientFactory::new().unwrap();
+    Providers::unpaced_at(
+        Arc::new(ReqwestWire::new(&http)),
+        ProviderEndpoints {
+            jambase: format!("{base}/jb"),
+            ..ProviderEndpoints::closed()
+        },
+    )
+}
+
+async fn jambase_resolution(
+    runtime: &droppedneedle_kernel::db::DbRuntime,
+    artist_mbid_lower: &str,
+) -> Option<(String, Vec<String>)> {
+    let artist = artist_mbid_lower.to_owned();
+    runtime
+        .db()
+        .read("test jambase resolution", move |conn| {
+            let basis: Option<String> = conn
+                .query_row(
+                    "SELECT match_basis FROM catalog_artist_event_resolutions \
+                     WHERE source = 'jambase' AND artist_mbid_lower = ?1",
+                    [&artist],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(DbError::from)?;
+            let Some(basis) = basis else {
+                return Ok::<_, DbError>(None);
+            };
+            let ids = conn
+                .prepare(
+                    "SELECT source_artist_id FROM catalog_artist_event_source_ids \
+                     WHERE source = 'jambase' AND artist_mbid_lower = ?1 ORDER BY source_artist_id",
+                )
+                .map_err(DbError::from)?
+                .query_map([&artist], |row| row.get::<_, String>(0))
+                .map_err(DbError::from)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(DbError::from)?;
+            Ok::<_, DbError>(Some((basis, ids)))
+        })
+        .await
+        .unwrap()
+}
+
+async fn jambase_feed_rows(
+    runtime: &droppedneedle_kernel::db::DbRuntime,
+    artist_mbid_lower: &str,
+) -> Vec<(String, String)> {
+    let artist = artist_mbid_lower.to_owned();
+    runtime
+        .db()
+        .read("test jambase feed rows", move |conn| {
+            let rows = conn
+                .prepare(
+                    "SELECT source_event_id, match_confidence FROM catalog_live_event_feed \
+                     WHERE source = 'jambase' AND artist_mbid_lower = ?1 \
+                     ORDER BY source_event_id",
+                )
+                .map_err(DbError::from)?
+                .query_map([&artist], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(DbError::from)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(DbError::from)?;
+            Ok::<_, DbError>(rows)
+        })
+        .await
+        .unwrap()
+}
+
+async fn jambase_check_row(
+    runtime: &droppedneedle_kernel::db::DbRuntime,
+    artist_mbid_lower: &str,
+) -> Option<(i64, Option<String>)> {
+    let artist = artist_mbid_lower.to_owned();
+    runtime
+        .db()
+        .read("test jambase check row", move |conn| {
+            conn.query_row(
+                "SELECT last_checked_at, last_status FROM catalog_artist_event_checks \
+                 WHERE source = 'jambase' AND artist_mbid_lower = ?1",
+                [&artist],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?)),
+            )
+            .optional()
+            .map_err(DbError::from)
+        })
+        .await
+        .unwrap()
+}
+
+fn jambase_event(identifier: &str, name: &str) -> Value {
+    json!({
+        "@type": "Concert",
+        "identifier": identifier,
+        "name": name,
+        "startDate": "2027-01-05T20:00:00",
+        "eventStatus": "scheduled",
+        "location": {
+            "name": "The Venue",
+            "address": {
+                "addressLocality": "Denver",
+                "addressCountry": {"identifier": "US"}
+            }
+        }
+    })
+}
+
+#[tokio::test]
+async fn jambase_missing_mbid_falls_back_to_cached_name_search() {
+    let scratch = ScratchDir::new("concerts-jb-fallback");
+    let runtime = crate::common::scratch_runtime(&scratch.join("app.db")).await;
+    let config = jambase_config(&scratch, 14);
+    seed_jambase_follows(&runtime, &[(NOT_MBID, "$NOT"), (QUIET_MBID, "Quiet Act")]).await;
+    let (clock, day1_ms) = fixed_jambase_clock();
+    let lookups: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let searches: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let lookups_fake = Arc::clone(&lookups);
+    let searches_fake = Arc::clone(&searches);
+    let fake = jambase_quota_route(Arc::clone(&clock), 30)
+        .route(
+            "/jb/artists",
+            get(
+                move |axum::extract::Query(params): axum::extract::Query<
+                    HashMap<String, String>,
+                >| {
+                    let searches = Arc::clone(&searches_fake);
+                    async move {
+                        let name = params.get("artistName").cloned().unwrap_or_default();
+                        searches.lock().unwrap().push(name.clone());
+                        let artists = if name.contains("$NOT") {
+                            json!([
+                                {"identifier": "jambase:999", "name": "Not", "x-numUpcomingEvents": 5},
+                                {"identifier": "jambase:501", "name": "$NOT", "x-numUpcomingEvents": 1}
+                            ])
+                        } else if name == "Quiet Act" {
+                            json!([
+                                {"identifier": "jambase:502", "name": "Quiet Act",
+                                 "x-numUpcomingEvents": 0}
+                            ])
+                        } else {
+                            json!([])
+                        };
+                        axum::Json(json!({"success": true, "artists": artists}))
+                    }
+                },
+            ),
+        )
+        .route(
+            "/jb/artists/id/{id}",
+            get(move |AxumPath(id): AxumPath<String>| {
+                let lookups = Arc::clone(&lookups_fake);
+                async move {
+                    lookups.lock().unwrap().push(id.clone());
+                    if id.starts_with("musicbrainz:") {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            axum::Json(json!({
+                                "success": false,
+                                "errors": [{"code": "identifier_invalid"}]
+                            })),
+                        )
+                            .into_response();
+                    }
+                    let artist = match id.as_str() {
+                        "jambase:501" => json!({
+                            "identifier": "jambase:501",
+                            "name": "$NOT",
+                            "x-numUpcomingEvents": 1,
+                            "events": [jambase_event("jambase:not-1", "$NOT Live")]
+                        }),
+                        "jambase:502" => json!({
+                            "identifier": "jambase:502",
+                            "name": "Quiet Act",
+                            "x-numUpcomingEvents": 0,
+                            "events": []
+                        }),
+                        _ => {
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                axum::Json(json!({
+                                    "success": false,
+                                    "errors": [{"code": "identifier_invalid"}]
+                                })),
+                            )
+                                .into_response();
+                        }
+                    };
+                    axum::Json(json!({"success": true, "artist": artist})).into_response()
+                }
+            }),
+        );
+    let base = serve_fake(fake).await;
+    let providers = jambase_providers(&base);
+    let setup = ConcertsSetup::new(
+        runtime.db().clone(),
+        config.live(),
+        &providers,
+        Arc::new(Recorder::default()),
+        clock.clone(),
+    );
+    let sweep = setup.sweep().without_delay();
+    let stop = droppedneedle_kernel::jobs::CancellationToken::new();
+
+    // Cold resolve: both MBID probes miss (free), name search resolves each,
+    // and the upcoming-events-zero act skips the events call.
+    let (_, first) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!(
+        (first.artists_swept, first.events_new, first.errors),
+        (2, 1, 0)
+    );
+    assert_eq!(searches.lock().unwrap().len(), 2);
+    let mbid_not = format!("musicbrainz:{NOT_MBID}");
+    let mbid_quiet = format!("musicbrainz:{QUIET_MBID}");
+    {
+        let looked = lookups.lock().unwrap();
+        assert_eq!(
+            looked.iter().filter(|id| id.as_str() == mbid_not).count(),
+            1
+        );
+        assert_eq!(
+            looked.iter().filter(|id| id.as_str() == mbid_quiet).count(),
+            1
+        );
+        assert_eq!(
+            looked
+                .iter()
+                .filter(|id| id.as_str() == "jambase:501")
+                .count(),
+            1
+        );
+        assert!(
+            !looked.iter().any(|id| id == "jambase:502"),
+            "x-numUpcomingEvents == 0 must skip the events call: {looked:?}"
+        );
+    }
+    assert_eq!(
+        jambase_resolution(&runtime, NOT_MBID).await,
+        Some(("exact_name".to_owned(), vec!["jambase:501".to_owned()]))
+    );
+    assert_eq!(
+        jambase_resolution(&runtime, QUIET_MBID).await,
+        Some(("exact_name".to_owned(), vec!["jambase:502".to_owned()]))
+    );
+    assert_eq!(
+        jambase_feed_rows(&runtime, NOT_MBID).await,
+        vec![("jambase:not-1".to_owned(), "name".to_owned())]
+    );
+
+    // Steady state within the TTL: one cached-ID call per artist, no search.
+    let (_, second) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!(
+        (second.artists_swept, second.events_new, second.errors),
+        (2, 0, 0)
+    );
+    assert_eq!(
+        searches.lock().unwrap().len(),
+        2,
+        "steady state must not search again"
+    );
+    {
+        let looked = lookups.lock().unwrap();
+        assert_eq!(
+            looked.iter().filter(|id| id.as_str() == mbid_not).count(),
+            1
+        );
+        assert_eq!(
+            looked.iter().filter(|id| id.as_str() == mbid_quiet).count(),
+            1
+        );
+        assert_eq!(
+            looked
+                .iter()
+                .filter(|id| id.as_str() == "jambase:501")
+                .count(),
+            2
+        );
+        assert_eq!(
+            looked
+                .iter()
+                .filter(|id| id.as_str() == "jambase:502")
+                .count(),
+            1
+        );
+    }
+
+    // After the 7-day TTL, renewal re-probes the MBID (free 400) and reuses
+    // the cached JamBase id with no extra search call.
+    clock.set(day1_ms + 8 * 86_400_000);
+    let (_, renewed) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!(
+        (renewed.artists_swept, renewed.events_new, renewed.errors),
+        (2, 0, 0)
+    );
+    assert_eq!(
+        searches.lock().unwrap().len(),
+        2,
+        "expired ExactName renewal must not search again"
+    );
+    {
+        let looked = lookups.lock().unwrap();
+        assert_eq!(
+            looked.iter().filter(|id| id.as_str() == mbid_not).count(),
+            2
+        );
+        assert_eq!(
+            looked.iter().filter(|id| id.as_str() == mbid_quiet).count(),
+            2
+        );
+        assert_eq!(
+            looked
+                .iter()
+                .filter(|id| id.as_str() == "jambase:501")
+                .count(),
+            3
+        );
+        assert_eq!(
+            looked
+                .iter()
+                .filter(|id| id.as_str() == "jambase:502")
+                .count(),
+            2
+        );
+    }
+
+    // Follow-up sweep inside the renewed TTL: the cached ExactName id is
+    // called directly with zero extra musicbrainz lookups.
+    let (_, steady) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!(
+        (steady.artists_swept, steady.events_new, steady.errors),
+        (2, 0, 0)
+    );
+    assert_eq!(searches.lock().unwrap().len(), 2);
+    {
+        let looked = lookups.lock().unwrap();
+        assert_eq!(
+            looked.iter().filter(|id| id.as_str() == mbid_not).count(),
+            2,
+            "renewed TTL must not re-probe the MBID"
+        );
+        assert_eq!(
+            looked.iter().filter(|id| id.as_str() == mbid_quiet).count(),
+            2
+        );
+        assert_eq!(
+            looked
+                .iter()
+                .filter(|id| id.as_str() == "jambase:501")
+                .count(),
+            4
+        );
+        assert_eq!(
+            looked
+                .iter()
+                .filter(|id| id.as_str() == "jambase:502")
+                .count(),
+            3
+        );
+    }
+}
+
+#[tokio::test]
+async fn jambase_calls_left_one_caches_id_and_stops_before_events_call() {
+    let scratch = ScratchDir::new("concerts-jb-budget-one");
+    let runtime = crate::common::scratch_runtime(&scratch.join("app.db")).await;
+    let config = jambase_config(&scratch, 15);
+    seed_jambase_follows(&runtime, &[(NOT_MBID, "$NOT")]).await;
+    let (clock, _) = fixed_jambase_clock();
+    let lookups: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let searches: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let lookups_fake = Arc::clone(&lookups);
+    let searches_fake = Arc::clone(&searches);
+    let fake = jambase_quota_route(Arc::clone(&clock), 21)
+        .route(
+            "/jb/artists",
+            get(
+                move |axum::extract::Query(params): axum::extract::Query<
+                    HashMap<String, String>,
+                >| {
+                    let searches = Arc::clone(&searches_fake);
+                    async move {
+                        let name = params.get("artistName").cloned().unwrap_or_default();
+                        searches.lock().unwrap().push(name);
+                        axum::Json(json!({
+                            "success": true,
+                            "artists": [{
+                                "identifier": "jambase:501",
+                                "name": "$NOT",
+                                "x-numUpcomingEvents": 1
+                            }]
+                        }))
+                    }
+                },
+            ),
+        )
+        .route(
+            "/jb/artists/id/{id}",
+            get(move |AxumPath(id): AxumPath<String>| {
+                let lookups = Arc::clone(&lookups_fake);
+                async move {
+                    lookups.lock().unwrap().push(id.clone());
+                    if id.starts_with("musicbrainz:") {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            axum::Json(json!({
+                                "success": false,
+                                "errors": [{"code": "identifier_invalid"}]
+                            })),
+                        )
+                            .into_response();
+                    }
+                    axum::Json(json!({
+                        "success": true,
+                        "artist": {
+                            "identifier": "jambase:501",
+                            "name": "$NOT",
+                            "x-numUpcomingEvents": 1,
+                            "events": [jambase_event("jambase:not-1", "$NOT Live")]
+                        }
+                    }))
+                    .into_response()
+                }
+            }),
+        );
+    let base = serve_fake(fake).await;
+    let providers = jambase_providers(&base);
+    let setup = ConcertsSetup::new(
+        runtime.db().clone(),
+        config.live(),
+        &providers,
+        Arc::new(Recorder::default()),
+        clock.clone(),
+    );
+    let sweep = setup.sweep().without_delay();
+    let stop = droppedneedle_kernel::jobs::CancellationToken::new();
+
+    // One billed call left: the free MBID miss allows the search, which
+    // caches the JamBase id; the events call is not made and no cursor or
+    // feed row is stamped.
+    let (_, first) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!(
+        (first.artists_swept, first.events_new, first.errors),
+        (0, 0, 0)
+    );
+    assert_eq!(searches.lock().unwrap().len(), 1);
+    assert_eq!(
+        lookups.lock().unwrap().as_slice(),
+        &[format!("musicbrainz:{NOT_MBID}")]
+    );
+    assert_eq!(
+        jambase_resolution(&runtime, NOT_MBID).await,
+        Some(("exact_name".to_owned(), vec!["jambase:501".to_owned()]))
+    );
+    assert_eq!(jambase_feed_rows(&runtime, NOT_MBID).await, Vec::new());
+    assert_eq!(jambase_check_row(&runtime, NOT_MBID).await, None);
+
+    // A fresh setup on the same DB seeds the one billed call from SQLite and
+    // spends nothing more.
+    let restarted = ConcertsSetup::new(
+        runtime.db().clone(),
+        config.live(),
+        &providers,
+        Arc::new(Recorder::default()),
+        clock.clone(),
+    );
+    let restarted_sweep = restarted.sweep().without_delay();
+    let (_, second) = restarted_sweep.run(None, &stop).await.unwrap();
+    assert_eq!(second.artists_swept, 0);
+    assert_eq!(searches.lock().unwrap().len(), 1);
+    assert_eq!(
+        lookups.lock().unwrap().as_slice(),
+        &[format!("musicbrainz:{NOT_MBID}")]
+    );
+}
+
+#[tokio::test]
+async fn jambase_restart_seeds_billed_calls_without_extra_spend() {
+    let scratch = ScratchDir::new("concerts-jb-restart");
+    let runtime = crate::common::scratch_runtime(&scratch.join("app.db")).await;
+    let config = jambase_config(&scratch, 16);
+    seed_jambase_follows(&runtime, &[(NOT_MBID, "$NOT")]).await;
+    let (clock, _) = fixed_jambase_clock();
+    let lookups: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let searches: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let lookups_fake = Arc::clone(&lookups);
+    let searches_fake = Arc::clone(&searches);
+    let fake = jambase_quota_route(Arc::clone(&clock), 22)
+        .route(
+            "/jb/artists",
+            get(
+                move |axum::extract::Query(params): axum::extract::Query<
+                    HashMap<String, String>,
+                >| {
+                    let searches = Arc::clone(&searches_fake);
+                    async move {
+                        let name = params.get("artistName").cloned().unwrap_or_default();
+                        searches.lock().unwrap().push(name);
+                        axum::Json(json!({
+                            "success": true,
+                            "artists": [{
+                                "identifier": "jambase:501",
+                                "name": "$NOT",
+                                "x-numUpcomingEvents": 1
+                            }]
+                        }))
+                    }
+                },
+            ),
+        )
+        .route(
+            "/jb/artists/id/{id}",
+            get(move |AxumPath(id): AxumPath<String>| {
+                let lookups = Arc::clone(&lookups_fake);
+                async move {
+                    lookups.lock().unwrap().push(id.clone());
+                    if id.starts_with("musicbrainz:") {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            axum::Json(json!({
+                                "success": false,
+                                "errors": [{"code": "identifier_invalid"}]
+                            })),
+                        )
+                            .into_response();
+                    }
+                    axum::Json(json!({
+                        "success": true,
+                        "artist": {
+                            "identifier": "jambase:501",
+                            "name": "$NOT",
+                            "x-numUpcomingEvents": 1,
+                            "events": [jambase_event("jambase:not-1", "$NOT Live")]
+                        }
+                    }))
+                    .into_response()
+                }
+            }),
+        );
+    let base = serve_fake(fake).await;
+    let providers = jambase_providers(&base);
+    let setup = ConcertsSetup::new(
+        runtime.db().clone(),
+        config.live(),
+        &providers,
+        Arc::new(Recorder::default()),
+        clock.clone(),
+    );
+    let sweep = setup.sweep().without_delay();
+    let stop = droppedneedle_kernel::jobs::CancellationToken::new();
+
+    // Two billed calls (search plus events) consume the two-call day.
+    let (_, first) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!(
+        (first.artists_swept, first.events_new, first.errors),
+        (1, 1, 0)
+    );
+    assert_eq!(searches.lock().unwrap().len(), 1);
+    assert_eq!(lookups.lock().unwrap().len(), 2);
+
+    // A fresh setup seeds two billed calls from the ExactName resolution and
+    // ok check both stamped in the window, so it spends nothing more.
+    let restarted = ConcertsSetup::new(
+        runtime.db().clone(),
+        config.live(),
+        &providers,
+        Arc::new(Recorder::default()),
+        clock.clone(),
+    );
+    let restarted_sweep = restarted.sweep().without_delay();
+    let (_, second) = restarted_sweep.run(None, &stop).await.unwrap();
+    assert_eq!(second.artists_swept, 0);
+    assert_eq!(searches.lock().unwrap().len(), 1);
+    assert_eq!(lookups.lock().unwrap().len(), 2);
+    assert_eq!(
+        jambase_feed_rows(&runtime, NOT_MBID).await,
+        vec![("jambase:not-1".to_owned(), "name".to_owned())]
+    );
+}
+
+#[tokio::test]
+async fn jambase_decode_error_still_charges_a_billed_call() {
+    let scratch = ScratchDir::new("concerts-jb-decode-billed");
+    let runtime = crate::common::scratch_runtime(&scratch.join("app.db")).await;
+    let config = jambase_config(&scratch, 17);
+    let second_mbid = "bbbbbbbb-0000-4000-8000-000000000009";
+    seed_jambase_follows(&runtime, &[(NOT_MBID, "$NOT"), (second_mbid, "Second Act")]).await;
+    let (clock, _) = fixed_jambase_clock();
+    let lookups: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let lookups_fake = Arc::clone(&lookups);
+    let fake = jambase_quota_route(Arc::clone(&clock), 21).route(
+        "/jb/artists/id/{id}",
+        get(move |AxumPath(id): AxumPath<String>| {
+            let lookups = Arc::clone(&lookups_fake);
+            async move {
+                lookups.lock().unwrap().push(id.clone());
+                if id.starts_with("musicbrainz:") {
+                    return axum::Json(json!({
+                        "success": true,
+                        "artist": {"name": "Missing Identity"}
+                    }))
+                    .into_response();
+                }
+                axum::Json(json!({
+                    "success": true,
+                    "artist": {"identifier": "jambase:501", "name": "Second Act", "events": []}
+                }))
+                .into_response()
+            }
+        }),
+    );
+    let base = serve_fake(fake).await;
+    let providers = jambase_providers(&base);
+    let setup = ConcertsSetup::new(
+        runtime.db().clone(),
+        config.live(),
+        &providers,
+        Arc::new(Recorder::default()),
+        clock.clone(),
+    );
+    let sweep = setup.sweep().without_delay();
+    let stop = droppedneedle_kernel::jobs::CancellationToken::new();
+
+    // A 2xx answer that does not decode still charges the one-call day, so
+    // the next artist is not called.
+    let (_, first) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!(first.errors, 1);
+    assert_eq!(first.artists_swept, 1);
+    assert_eq!(
+        lookups.lock().unwrap().as_slice(),
+        &[format!("musicbrainz:{NOT_MBID}")]
+    );
+    assert_eq!(
+        jambase_check_row(&runtime, NOT_MBID).await.map(|row| row.1),
+        Some(Some("error".to_owned()))
+    );
+
+    let (_, second) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!(second.artists_swept, 0);
+    assert_eq!(
+        lookups.lock().unwrap().as_slice(),
+        &[format!("musicbrainz:{NOT_MBID}")]
+    );
+}
+
+#[tokio::test]
+async fn jambase_merged_artist_follows_one_hop_and_rejects_a_chain() {
+    let scratch = ScratchDir::new("concerts-jb-merged");
+    let runtime = crate::common::scratch_runtime(&scratch.join("app.db")).await;
+    let config = jambase_config(&scratch, 18);
+    seed_jambase_follows(&runtime, &[(MERGED_MBID, "Merged Act")]).await;
+    let (clock, _) = fixed_jambase_clock();
+    let mbid_calls = Arc::new(AtomicUsize::new(0));
+    let merged_into_chain = Arc::new(AtomicBool::new(false));
+    let target_calls = Arc::new(AtomicUsize::new(0));
+    let chain_target_calls = Arc::new(AtomicUsize::new(0));
+    let mbid_calls_fake = Arc::clone(&mbid_calls);
+    let chain_fake = Arc::clone(&merged_into_chain);
+    let target_calls_fake = Arc::clone(&target_calls);
+    let chain_target_calls_fake = Arc::clone(&chain_target_calls);
+    let fake = jambase_quota_route(Arc::clone(&clock), 25).route(
+        "/jb/artists/id/{id}",
+        get(move |AxumPath(id): AxumPath<String>| {
+            let mbid_calls = Arc::clone(&mbid_calls_fake);
+            let chain = Arc::clone(&chain_fake);
+            let target_calls = Arc::clone(&target_calls_fake);
+            let chain_target_calls = Arc::clone(&chain_target_calls_fake);
+            async move {
+                if id.starts_with("musicbrainz:") {
+                    let call = mbid_calls.fetch_add(1, Ordering::SeqCst);
+                    let artist = if call == 0 {
+                        json!({
+                            "identifier": "jambase:501",
+                            "name": "Merged Act",
+                            "x-numUpcomingEvents": 1,
+                            "events": [jambase_event("jambase:merged-1", "Merged Act Live")]
+                        })
+                    } else {
+                        json!({
+                            "identifier": "jambase:501",
+                            "name": "Merged Act",
+                            "deletionStatus": "merged",
+                            "mergedInto": "jambase:502",
+                            "events": []
+                        })
+                    };
+                    return axum::Json(json!({"success": true, "artist": artist})).into_response();
+                }
+                match id.as_str() {
+                    "jambase:502" => {
+                        target_calls.fetch_add(1, Ordering::SeqCst);
+                        let artist = if chain.load(Ordering::SeqCst) {
+                            json!({
+                                "identifier": "jambase:502",
+                                "name": "Merged Act",
+                                "deletionStatus": "merged",
+                                "mergedInto": "jambase:503",
+                                "events": []
+                            })
+                        } else {
+                            json!({
+                                "identifier": "jambase:502",
+                                "name": "Merged Act",
+                                "x-numUpcomingEvents": 1,
+                                "events": [jambase_event("jambase:merged-2", "Merged Act Live")]
+                            })
+                        };
+                        axum::Json(json!({"success": true, "artist": artist})).into_response()
+                    }
+                    "jambase:503" => {
+                        chain_target_calls.fetch_add(1, Ordering::SeqCst);
+                        axum::Json(json!({
+                            "success": true,
+                            "artist": {
+                                "identifier": "jambase:503",
+                                "name": "Merged Act",
+                                "deletionStatus": "merged",
+                                "mergedInto": "jambase:504",
+                                "events": []
+                            }
+                        }))
+                        .into_response()
+                    }
+                    _ => (
+                        StatusCode::BAD_REQUEST,
+                        axum::Json(json!({
+                            "success": false,
+                            "errors": [{"code": "identifier_invalid"}]
+                        })),
+                    )
+                        .into_response(),
+                }
+            }
+        }),
+    );
+    let base = serve_fake(fake).await;
+    let providers = jambase_providers(&base);
+    let setup = ConcertsSetup::new(
+        runtime.db().clone(),
+        config.live(),
+        &providers,
+        Arc::new(Recorder::default()),
+        clock.clone(),
+    );
+    let sweep = setup.sweep().without_delay();
+    let stop = droppedneedle_kernel::jobs::CancellationToken::new();
+
+    let (_, first) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!(
+        (first.artists_swept, first.events_new, first.errors),
+        (1, 1, 0)
+    );
+    assert_eq!(
+        jambase_feed_rows(&runtime, MERGED_MBID).await,
+        vec![("jambase:merged-1".to_owned(), "mbid".to_owned())]
+    );
+
+    // The MBID answer becomes a merged tombstone: persist the target id,
+    // follow one hop, and map the target's events by name.
+    let (_, second) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!(
+        (second.artists_swept, second.events_new, second.errors),
+        (1, 1, 0)
+    );
+    assert_eq!(
+        jambase_resolution(&runtime, MERGED_MBID).await,
+        Some(("exact_name".to_owned(), vec!["jambase:502".to_owned()]))
+    );
+    assert_eq!(
+        jambase_feed_rows(&runtime, MERGED_MBID).await,
+        vec![("jambase:merged-2".to_owned(), "name".to_owned())]
+    );
+    assert_eq!(target_calls.load(Ordering::SeqCst), 1);
+
+    // A second tombstone on the followed hop is an error that keeps the
+    // stored rows intact.
+    merged_into_chain.store(true, Ordering::SeqCst);
+    let (_, third) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!((third.events_new, third.errors), (0, 1));
+    assert_eq!(target_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(chain_target_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        jambase_feed_rows(&runtime, MERGED_MBID).await,
+        vec![("jambase:merged-2".to_owned(), "name".to_owned())]
+    );
+    assert_eq!(
+        jambase_check_row(&runtime, MERGED_MBID)
+            .await
+            .map(|row| row.1),
+        Some(Some("error".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn jambase_deleted_artist_invalidates_resolution_and_rows() {
+    let scratch = ScratchDir::new("concerts-jb-deleted");
+    let runtime = crate::common::scratch_runtime(&scratch.join("app.db")).await;
+    let config = jambase_config(&scratch, 19);
+    seed_jambase_follows(&runtime, &[(DELETED_MBID, "Deleted Act")]).await;
+    let (clock, _) = fixed_jambase_clock();
+    let lookups: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let searches = Arc::new(AtomicUsize::new(0));
+    let artist_calls = Arc::new(AtomicUsize::new(0));
+    let lookups_fake = Arc::clone(&lookups);
+    let searches_fake = Arc::clone(&searches);
+    let artist_calls_fake = Arc::clone(&artist_calls);
+    let fake = jambase_quota_route(Arc::clone(&clock), 25)
+        .route(
+            "/jb/artists",
+            get(
+                move |axum::extract::Query(params): axum::extract::Query<
+                    HashMap<String, String>,
+                >| {
+                    let searches = Arc::clone(&searches_fake);
+                    async move {
+                        let name = params.get("artistName").cloned().unwrap_or_default();
+                        let call = searches.fetch_add(1, Ordering::SeqCst);
+                        let artists = if call == 0 && name == "Deleted Act" {
+                            json!([{
+                                "identifier": "jambase:601",
+                                "name": "Deleted Act",
+                                "x-numUpcomingEvents": 1
+                            }])
+                        } else {
+                            json!([])
+                        };
+                        axum::Json(json!({"success": true, "artists": artists}))
+                    }
+                },
+            ),
+        )
+        .route(
+            "/jb/artists/id/{id}",
+            get(move |AxumPath(id): AxumPath<String>| {
+                let lookups = Arc::clone(&lookups_fake);
+                let artist_calls = Arc::clone(&artist_calls_fake);
+                async move {
+                    lookups.lock().unwrap().push(id.clone());
+                    if id.starts_with("musicbrainz:") {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            axum::Json(json!({
+                                "success": false,
+                                "errors": [{"code": "identifier_invalid"}]
+                            })),
+                        )
+                            .into_response();
+                    }
+                    if id == "jambase:601" {
+                        let call = artist_calls.fetch_add(1, Ordering::SeqCst);
+                        let artist = if call == 0 {
+                            json!({
+                                "identifier": "jambase:601",
+                                "name": "Deleted Act",
+                                "x-numUpcomingEvents": 1,
+                                "events": [jambase_event("jambase:deleted-1", "Deleted Act Live")]
+                            })
+                        } else {
+                            json!({
+                                "identifier": "jambase:601",
+                                "name": "Deleted Act",
+                                "deletionStatus": "deleted",
+                                "events": []
+                            })
+                        };
+                        return axum::Json(json!({"success": true, "artist": artist}))
+                            .into_response();
+                    }
+                    (
+                        StatusCode::BAD_REQUEST,
+                        axum::Json(json!({
+                            "success": false,
+                            "errors": [{"code": "identifier_invalid"}]
+                        })),
+                    )
+                        .into_response()
+                }
+            }),
+        );
+    let base = serve_fake(fake).await;
+    let providers = jambase_providers(&base);
+    let setup = ConcertsSetup::new(
+        runtime.db().clone(),
+        config.live(),
+        &providers,
+        Arc::new(Recorder::default()),
+        clock.clone(),
+    );
+    let sweep = setup.sweep().without_delay();
+    let stop = droppedneedle_kernel::jobs::CancellationToken::new();
+
+    let (_, first) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!(
+        (first.artists_swept, first.events_new, first.errors),
+        (1, 1, 0)
+    );
+    assert_eq!(
+        jambase_resolution(&runtime, DELETED_MBID).await,
+        Some(("exact_name".to_owned(), vec!["jambase:601".to_owned()]))
+    );
+
+    // The cached id answers deleted: delete the resolution, re-probe once
+    // (free MBID miss, then empty search -> None), and clear its rows.
+    let (_, second) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!(
+        (second.artists_swept, second.events_new, second.errors),
+        (1, 0, 0)
+    );
+    assert_eq!(
+        jambase_resolution(&runtime, DELETED_MBID).await,
+        Some(("none".to_owned(), Vec::new()))
+    );
+    assert_eq!(jambase_feed_rows(&runtime, DELETED_MBID).await, Vec::new());
+    assert_eq!(searches.load(Ordering::SeqCst), 2);
+    assert_eq!(artist_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        lookups
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|id| id.starts_with("musicbrainz:"))
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn jambase_exact_name_conflicting_mbid_vetoes_and_clears_rows() {
+    let scratch = ScratchDir::new("concerts-jb-veto");
+    let runtime = crate::common::scratch_runtime(&scratch.join("app.db")).await;
+    let config = jambase_config(&scratch, 20);
+    seed_jambase_follows(&runtime, &[(VETO_MBID, "Veto Act")]).await;
+    let (clock, _) = fixed_jambase_clock();
+    let lookups: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let searches = Arc::new(AtomicUsize::new(0));
+    let artist_calls = Arc::new(AtomicUsize::new(0));
+    let lookups_fake = Arc::clone(&lookups);
+    let searches_fake = Arc::clone(&searches);
+    let artist_calls_fake = Arc::clone(&artist_calls);
+    let fake = jambase_quota_route(Arc::clone(&clock), 30)
+        .route(
+            "/jb/artists",
+            get(
+                move |axum::extract::Query(params): axum::extract::Query<
+                    HashMap<String, String>,
+                >| {
+                    let searches = Arc::clone(&searches_fake);
+                    async move {
+                        let name = params.get("artistName").cloned().unwrap_or_default();
+                        assert_eq!(name, "Veto Act");
+                        searches.fetch_add(1, Ordering::SeqCst);
+                        axum::Json(json!({
+                            "success": true,
+                            "artists": [{
+                                "identifier": "jambase:701",
+                                "name": "Veto Act",
+                                "x-numUpcomingEvents": 1
+                            }]
+                        }))
+                    }
+                },
+            ),
+        )
+        .route(
+            "/jb/artists/id/{id}",
+            get(move |AxumPath(id): AxumPath<String>| {
+                let lookups = Arc::clone(&lookups_fake);
+                let artist_calls = Arc::clone(&artist_calls_fake);
+                async move {
+                    lookups.lock().unwrap().push(id.clone());
+                    if id.starts_with("musicbrainz:") {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            axum::Json(json!({
+                                "success": false,
+                                "errors": [{"code": "identifier_invalid"}]
+                            })),
+                        )
+                            .into_response();
+                    }
+                    if id == "jambase:701" {
+                        let call = artist_calls.fetch_add(1, Ordering::SeqCst);
+                        let artist = if call == 0 {
+                            json!({
+                                "identifier": "jambase:701",
+                                "name": "Veto Act",
+                                "x-numUpcomingEvents": 1,
+                                "events": [jambase_event("jambase:veto-1", "Veto Act Live")]
+                            })
+                        } else {
+                            json!({
+                                "identifier": "jambase:701",
+                                "name": "Veto Act",
+                                "sameAs": [{
+                                    "identifier": "musicbrainz",
+                                    "url": format!(
+                                        "https://musicbrainz.org/artist/{OTHER_MBID}"
+                                    )
+                                }],
+                                "x-numUpcomingEvents": 1,
+                                "events": [jambase_event("jambase:veto-1", "Veto Act Live")]
+                            })
+                        };
+                        return axum::Json(json!({"success": true, "artist": artist}))
+                            .into_response();
+                    }
+                    (
+                        StatusCode::BAD_REQUEST,
+                        axum::Json(json!({
+                            "success": false,
+                            "errors": [{"code": "identifier_invalid"}]
+                        })),
+                    )
+                        .into_response()
+                }
+            }),
+        );
+    let base = serve_fake(fake).await;
+    let providers = jambase_providers(&base);
+    let setup = ConcertsSetup::new(
+        runtime.db().clone(),
+        config.live(),
+        &providers,
+        Arc::new(Recorder::default()),
+        clock.clone(),
+    );
+    let sweep = setup.sweep().without_delay();
+    let stop = droppedneedle_kernel::jobs::CancellationToken::new();
+
+    let (_, first) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!(
+        (first.artists_swept, first.events_new, first.errors),
+        (1, 1, 0)
+    );
+    assert_eq!(
+        jambase_resolution(&runtime, VETO_MBID).await,
+        Some(("exact_name".to_owned(), vec!["jambase:701".to_owned()]))
+    );
+    assert_eq!(
+        jambase_feed_rows(&runtime, VETO_MBID).await,
+        vec![("jambase:veto-1".to_owned(), "name".to_owned())]
+    );
+
+    // The cached ExactName artist now carries a conflicting MBID: veto it,
+    // cache None, and clear its stored JamBase rows.
+    let (_, second) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!(
+        (second.artists_swept, second.events_new, second.errors),
+        (1, 0, 0)
+    );
+    assert_eq!(
+        jambase_resolution(&runtime, VETO_MBID).await,
+        Some(("none".to_owned(), Vec::new()))
+    );
+    assert_eq!(jambase_feed_rows(&runtime, VETO_MBID).await, Vec::new());
+
+    // The fresh None resolution costs zero HTTP calls on the next sweep.
+    let lookups_before = lookups.lock().unwrap().len();
+    let searches_before = searches.load(Ordering::SeqCst);
+    let (_, third) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!(
+        (third.artists_swept, third.events_new, third.errors),
+        (1, 0, 0)
+    );
+    assert_eq!(lookups.lock().unwrap().len(), lookups_before);
+    assert_eq!(searches.load(Ordering::SeqCst), searches_before);
+}
+
+#[tokio::test]
+async fn jambase_exact_name_matching_mbid_upgrades_to_mbid() {
+    let scratch = ScratchDir::new("concerts-jb-upgrade");
+    let runtime = crate::common::scratch_runtime(&scratch.join("app.db")).await;
+    let config = jambase_config(&scratch, 21);
+    seed_jambase_follows(&runtime, &[(UPGRADE_MBID, "Upgrade Act")]).await;
+    let (clock, _) = fixed_jambase_clock();
+    let artist_calls = Arc::new(AtomicUsize::new(0));
+    let artist_calls_fake = Arc::clone(&artist_calls);
+    let fake = jambase_quota_route(Arc::clone(&clock), 30)
+        .route(
+            "/jb/artists",
+            get(|| async {
+                axum::Json(json!({
+                    "success": true,
+                    "artists": [{
+                        "identifier": "jambase:702",
+                        "name": "Upgrade Act",
+                        "x-numUpcomingEvents": 1
+                    }]
+                }))
+            }),
+        )
+        .route(
+            "/jb/artists/id/{id}",
+            get(move |AxumPath(id): AxumPath<String>| {
+                let artist_calls = Arc::clone(&artist_calls_fake);
+                async move {
+                    if id.starts_with("musicbrainz:") {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            axum::Json(json!({
+                                "success": false,
+                                "errors": [{"code": "identifier_invalid"}]
+                            })),
+                        )
+                            .into_response();
+                    }
+                    if id == "jambase:702" {
+                        let call = artist_calls.fetch_add(1, Ordering::SeqCst);
+                        let artist = if call == 0 {
+                            json!({
+                                "identifier": "jambase:702",
+                                "name": "Upgrade Act",
+                                "x-numUpcomingEvents": 1,
+                                "events": [jambase_event("jambase:upgrade-1", "Upgrade Act Live")]
+                            })
+                        } else {
+                            json!({
+                                "identifier": "jambase:702",
+                                "name": "Upgrade Act",
+                                "sameAs": [{
+                                    "identifier": "musicbrainz",
+                                    "url": format!("https://musicbrainz.org/artist/{UPGRADE_MBID}")
+                                }],
+                                "x-numUpcomingEvents": 1,
+                                "events": [jambase_event("jambase:upgrade-1", "Upgrade Act Live")]
+                            })
+                        };
+                        return axum::Json(json!({"success": true, "artist": artist}))
+                            .into_response();
+                    }
+                    (
+                        StatusCode::BAD_REQUEST,
+                        axum::Json(json!({
+                            "success": false,
+                            "errors": [{"code": "identifier_invalid"}]
+                        })),
+                    )
+                        .into_response()
+                }
+            }),
+        );
+    let base = serve_fake(fake).await;
+    let providers = jambase_providers(&base);
+    let setup = ConcertsSetup::new(
+        runtime.db().clone(),
+        config.live(),
+        &providers,
+        Arc::new(Recorder::default()),
+        clock.clone(),
+    );
+    let sweep = setup.sweep().without_delay();
+    let stop = droppedneedle_kernel::jobs::CancellationToken::new();
+
+    let (_, first) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!(
+        (first.artists_swept, first.events_new, first.errors),
+        (1, 1, 0)
+    );
+    assert_eq!(
+        jambase_resolution(&runtime, UPGRADE_MBID).await,
+        Some(("exact_name".to_owned(), vec!["jambase:702".to_owned()]))
+    );
+    assert_eq!(
+        jambase_feed_rows(&runtime, UPGRADE_MBID).await,
+        vec![("jambase:upgrade-1".to_owned(), "name".to_owned())]
+    );
+
+    // The cached ExactName artist now carries our MBID: upgrade the
+    // resolution and re-map its rows with MBID confidence.
+    let (_, second) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!(
+        (second.artists_swept, second.events_new, second.errors),
+        (1, 0, 0)
+    );
+    assert_eq!(
+        jambase_resolution(&runtime, UPGRADE_MBID).await,
+        Some(("mbid".to_owned(), vec![UPGRADE_MBID.to_owned()]))
+    );
+    assert_eq!(
+        jambase_feed_rows(&runtime, UPGRADE_MBID).await,
+        vec![("jambase:upgrade-1".to_owned(), "mbid".to_owned())]
+    );
+}
+
+#[tokio::test]
+async fn jambase_upcoming_events_zero_with_stored_rows_confirms_with_events_call() {
+    let scratch = ScratchDir::new("concerts-jb-zero-stored");
+    let runtime = crate::common::scratch_runtime(&scratch.join("app.db")).await;
+    let config = jambase_config(&scratch, 22);
+    seed_jambase_follows(&runtime, &[(STORED_MBID, "Stored Act")]).await;
+    runtime
+        .db()
+        .write(Lane::Foreground, "seed stored jambase row", move |tx| {
+            tx.execute(
+                "INSERT INTO catalog_live_event_feed (source, source_event_id, artist_mbid_lower, \
+                 artist_name, event_name, local_date, status, match_confidence, discovered_at, \
+                 updated_at) VALUES ('jambase', 'jambase:old', ?1, 'Stored Act', 'Old Show', \
+                 '2027-01-05', 'scheduled', 'name', 1, 1)",
+                [STORED_MBID],
+            )?;
+            Ok::<_, DbError>(())
+        })
+        .await
+        .unwrap();
+    let (clock, _) = fixed_jambase_clock();
+    let lookups: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let lookups_fake = Arc::clone(&lookups);
+    let fake = jambase_quota_route(Arc::clone(&clock), 30)
+        .route(
+            "/jb/artists",
+            get(|| async {
+                axum::Json(json!({
+                    "success": true,
+                    "artists": [{
+                        "identifier": "jambase:703",
+                        "name": "Stored Act",
+                        "x-numUpcomingEvents": 0
+                    }]
+                }))
+            }),
+        )
+        .route(
+            "/jb/artists/id/{id}",
+            get(move |AxumPath(id): AxumPath<String>| {
+                let lookups = Arc::clone(&lookups_fake);
+                async move {
+                    lookups.lock().unwrap().push(id.clone());
+                    if id.starts_with("musicbrainz:") {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            axum::Json(json!({
+                                "success": false,
+                                "errors": [{"code": "identifier_invalid"}]
+                            })),
+                        )
+                            .into_response();
+                    }
+                    if id == "jambase:703" {
+                        return axum::Json(json!({
+                            "success": true,
+                            "artist": {
+                                "identifier": "jambase:703",
+                                "name": "Stored Act",
+                                "x-numUpcomingEvents": 0,
+                                "events": []
+                            }
+                        }))
+                        .into_response();
+                    }
+                    (
+                        StatusCode::BAD_REQUEST,
+                        axum::Json(json!({
+                            "success": false,
+                            "errors": [{"code": "identifier_invalid"}]
+                        })),
+                    )
+                        .into_response()
+                }
+            }),
+        );
+    let base = serve_fake(fake).await;
+    let providers = jambase_providers(&base);
+    let setup = ConcertsSetup::new(
+        runtime.db().clone(),
+        config.live(),
+        &providers,
+        Arc::new(Recorder::default()),
+        clock.clone(),
+    );
+    let sweep = setup.sweep().without_delay();
+    let stop = droppedneedle_kernel::jobs::CancellationToken::new();
+
+    let (_, first) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!(
+        (first.artists_swept, first.events_new, first.errors),
+        (1, 0, 0)
+    );
+    assert_eq!(
+        jambase_resolution(&runtime, STORED_MBID).await,
+        Some(("exact_name".to_owned(), vec!["jambase:703".to_owned()]))
+    );
+    assert!(
+        lookups.lock().unwrap().iter().any(|id| id == "jambase:703"),
+        "existing JamBase rows must still confirm upcoming-events-zero with the artist call"
+    );
+    assert_eq!(jambase_feed_rows(&runtime, STORED_MBID).await, Vec::new());
+}
+
+#[tokio::test]
+async fn jambase_merged_target_absent_leaves_resolution_retryable() {
+    let scratch = ScratchDir::new("concerts-jb-merged-absent");
+    let runtime = crate::common::scratch_runtime(&scratch.join("app.db")).await;
+    let config = jambase_config(&scratch, 23);
+    seed_jambase_follows(&runtime, &[(MERGED_ABSENT_MBID, "Retry Act")]).await;
+    let (clock, _) = fixed_jambase_clock();
+    let mbid_calls = Arc::new(AtomicUsize::new(0));
+    let search_calls = Arc::new(AtomicUsize::new(0));
+    let mbid_calls_fake = Arc::clone(&mbid_calls);
+    let search_calls_fake = Arc::clone(&search_calls);
+    let fake = jambase_quota_route(Arc::clone(&clock), 30)
+        .route(
+            "/jb/artists",
+            get(
+                move |axum::extract::Query(params): axum::extract::Query<
+                    HashMap<String, String>,
+                >| {
+                    let search_calls = Arc::clone(&search_calls_fake);
+                    async move {
+                        let name = params.get("artistName").cloned().unwrap_or_default();
+                        let call = search_calls.fetch_add(1, Ordering::SeqCst);
+                        if call == 0 {
+                            return (
+                                StatusCode::SERVICE_UNAVAILABLE,
+                                axum::Json(json!({"success": false})),
+                            )
+                                .into_response();
+                        }
+                        axum::Json(json!({
+                            "success": true,
+                            "artists": [{
+                                "identifier": "jambase:803",
+                                "name": name,
+                                "x-numUpcomingEvents": 1
+                            }]
+                        }))
+                        .into_response()
+                    }
+                },
+            ),
+        )
+        .route(
+            "/jb/artists/id/{id}",
+            get(move |AxumPath(id): AxumPath<String>| {
+                let mbid_calls = Arc::clone(&mbid_calls_fake);
+                async move {
+                    if id.starts_with("musicbrainz:") {
+                        let call = mbid_calls.fetch_add(1, Ordering::SeqCst);
+                        if call == 0 {
+                            return axum::Json(json!({
+                                "success": true,
+                                "artist": {
+                                    "identifier": "jambase:801",
+                                    "name": "Retry Act",
+                                    "x-numUpcomingEvents": 1,
+                                    "events": [jambase_event("jambase:retry-1", "Retry Act Live")]
+                                }
+                            }))
+                            .into_response();
+                        }
+                        if call == 1 {
+                            return axum::Json(json!({
+                                "success": true,
+                                "artist": {
+                                    "identifier": "jambase:801",
+                                    "name": "Retry Act",
+                                    "deletionStatus": "merged",
+                                    "mergedInto": "jambase:802",
+                                    "events": []
+                                }
+                            }))
+                            .into_response();
+                        }
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            axum::Json(json!({
+                                "success": false,
+                                "errors": [{"code": "identifier_invalid"}]
+                            })),
+                        )
+                            .into_response();
+                    }
+                    if id == "jambase:803" {
+                        return axum::Json(json!({
+                            "success": true,
+                            "artist": {
+                                "identifier": "jambase:803",
+                                "name": "Retry Act",
+                                "x-numUpcomingEvents": 1,
+                                "events": [jambase_event("jambase:retry-2", "Retry Act Live")]
+                            }
+                        }))
+                        .into_response();
+                    }
+                    (
+                        StatusCode::BAD_REQUEST,
+                        axum::Json(json!({
+                            "success": false,
+                            "errors": [{"code": "identifier_invalid"}]
+                        })),
+                    )
+                        .into_response()
+                }
+            }),
+        );
+    let base = serve_fake(fake).await;
+    let providers = jambase_providers(&base);
+    let setup = ConcertsSetup::new(
+        runtime.db().clone(),
+        config.live(),
+        &providers,
+        Arc::new(Recorder::default()),
+        clock.clone(),
+    );
+    let sweep = setup.sweep().without_delay();
+    let stop = droppedneedle_kernel::jobs::CancellationToken::new();
+
+    let (_, first) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!(
+        (first.artists_swept, first.events_new, first.errors),
+        (1, 1, 0)
+    );
+    assert_eq!(
+        jambase_feed_rows(&runtime, MERGED_ABSENT_MBID).await,
+        vec![("jambase:retry-1".to_owned(), "mbid".to_owned())]
+    );
+
+    // The merged target returns 400 and the fallback name search is
+    // transiently unavailable: the resolution is deleted, not poisoned as
+    // None, so the next sweep retries and succeeds.
+    let (_, second) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!((second.events_new, second.errors), (0, 1));
+    assert_eq!(jambase_resolution(&runtime, MERGED_ABSENT_MBID).await, None);
+    assert_eq!(
+        jambase_feed_rows(&runtime, MERGED_ABSENT_MBID).await,
+        vec![("jambase:retry-1".to_owned(), "mbid".to_owned())]
+    );
+
+    let (_, third) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!(
+        (third.artists_swept, third.events_new, third.errors),
+        (1, 1, 0)
+    );
+    assert_eq!(
+        jambase_resolution(&runtime, MERGED_ABSENT_MBID).await,
+        Some(("exact_name".to_owned(), vec!["jambase:803".to_owned()]))
+    );
+    assert_eq!(
+        jambase_feed_rows(&runtime, MERGED_ABSENT_MBID).await,
+        vec![("jambase:retry-2".to_owned(), "name".to_owned())]
+    );
+}
+
+#[tokio::test]
+async fn jambase_name_search_mbid_match_reuses_jambase_id() {
+    let scratch = ScratchDir::new("concerts-jb-mbid-pick");
+    let runtime = crate::common::scratch_runtime(&scratch.join("app.db")).await;
+    let config = jambase_config(&scratch, 24);
+    seed_jambase_follows(&runtime, &[(MBID_PICK_MBID, "Mbid Pick Act")]).await;
+    let (clock, _) = fixed_jambase_clock();
+    let lookups: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let searches = Arc::new(AtomicUsize::new(0));
+    let lookups_fake = Arc::clone(&lookups);
+    let searches_fake = Arc::clone(&searches);
+    let fake = jambase_quota_route(Arc::clone(&clock), 30)
+        .route(
+            "/jb/artists",
+            get(
+                move |axum::extract::Query(params): axum::extract::Query<
+                    HashMap<String, String>,
+                >| {
+                    let searches = Arc::clone(&searches_fake);
+                    async move {
+                        let name = params.get("artistName").cloned().unwrap_or_default();
+                        searches.fetch_add(1, Ordering::SeqCst);
+                        axum::Json(json!({
+                            "success": true,
+                            "artists": [{
+                                "identifier": "jambase:704",
+                                "name": name,
+                                "sameAs": [{
+                                    "identifier": "musicbrainz",
+                                    "url": format!(
+                                        "https://musicbrainz.org/artist/{MBID_PICK_MBID}"
+                                    )
+                                }],
+                                "x-numUpcomingEvents": 1
+                            }]
+                        }))
+                    }
+                },
+            ),
+        )
+        .route(
+            "/jb/artists/id/{id}",
+            get(move |AxumPath(id): AxumPath<String>| {
+                let lookups = Arc::clone(&lookups_fake);
+                async move {
+                    lookups.lock().unwrap().push(id.clone());
+                    if id.starts_with("musicbrainz:") {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            axum::Json(json!({
+                                "success": false,
+                                "errors": [{"code": "identifier_invalid"}]
+                            })),
+                        )
+                            .into_response();
+                    }
+                    if id == "jambase:704" {
+                        return axum::Json(json!({
+                            "success": true,
+                            "artist": {
+                                "identifier": "jambase:704",
+                                "name": "Mbid Pick Act",
+                                "x-numUpcomingEvents": 1,
+                                "events": [jambase_event("jambase:pick-1", "Mbid Pick Act Live")]
+                            }
+                        }))
+                        .into_response();
+                    }
+                    (
+                        StatusCode::BAD_REQUEST,
+                        axum::Json(json!({
+                            "success": false,
+                            "errors": [{"code": "identifier_invalid"}]
+                        })),
+                    )
+                        .into_response()
+                }
+            }),
+        );
+    let base = serve_fake(fake).await;
+    let providers = jambase_providers(&base);
+    let setup = ConcertsSetup::new(
+        runtime.db().clone(),
+        config.live(),
+        &providers,
+        Arc::new(Recorder::default()),
+        clock.clone(),
+    );
+    let sweep = setup.sweep().without_delay();
+    let stop = droppedneedle_kernel::jobs::CancellationToken::new();
+
+    let (_, first) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!(
+        (first.artists_swept, first.events_new, first.errors),
+        (1, 1, 0)
+    );
+    assert_eq!(
+        jambase_resolution(&runtime, MBID_PICK_MBID).await,
+        Some(("mbid".to_owned(), vec!["jambase:704".to_owned()]))
+    );
+    assert_eq!(
+        jambase_feed_rows(&runtime, MBID_PICK_MBID).await,
+        vec![("jambase:pick-1".to_owned(), "mbid".to_owned())]
+    );
+    let mbid_lookup = format!("musicbrainz:{MBID_PICK_MBID}");
+    assert_eq!(
+        lookups
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|id| id.as_str() == mbid_lookup)
+            .count(),
+        1
+    );
+    assert_eq!(
+        lookups
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|id| id.as_str() == "jambase:704")
+            .count(),
+        1
+    );
+
+    // Fresh Mbid now calls the cached jambase id directly, never the
+    // 400-ing musicbrainz endpoint or a new search.
+    let (_, second) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!(
+        (second.artists_swept, second.events_new, second.errors),
+        (1, 0, 0)
+    );
+    let looked = lookups.lock().unwrap();
+    assert_eq!(
+        looked
+            .iter()
+            .filter(|id| id.as_str() == mbid_lookup)
+            .count(),
+        1
+    );
+    assert_eq!(
+        looked
+            .iter()
+            .filter(|id| id.as_str() == "jambase:704")
+            .count(),
+        2
+    );
+    assert_eq!(searches.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn jambase_name_search_dead_id_caches_none() {
+    let scratch = ScratchDir::new("concerts-jb-dead-id");
+    let runtime = crate::common::scratch_runtime(&scratch.join("app.db")).await;
+    let config = jambase_config(&scratch, 25);
+    seed_jambase_follows(&runtime, &[(DEAD_ID_MBID, "Dead Id Act")]).await;
+    let (clock, _) = fixed_jambase_clock();
+    let lookups: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let searches = Arc::new(AtomicUsize::new(0));
+    let lookups_fake = Arc::clone(&lookups);
+    let searches_fake = Arc::clone(&searches);
+    let fake = jambase_quota_route(Arc::clone(&clock), 30)
+        .route(
+            "/jb/artists",
+            get(
+                move |axum::extract::Query(params): axum::extract::Query<
+                    HashMap<String, String>,
+                >| {
+                    let searches = Arc::clone(&searches_fake);
+                    async move {
+                        let name = params.get("artistName").cloned().unwrap_or_default();
+                        searches.fetch_add(1, Ordering::SeqCst);
+                        axum::Json(json!({
+                            "success": true,
+                            "artists": [{
+                                "identifier": "jambase:705",
+                                "name": name,
+                                "x-numUpcomingEvents": 1
+                            }]
+                        }))
+                    }
+                },
+            ),
+        )
+        .route(
+            "/jb/artists/id/{id}",
+            get(move |AxumPath(id): AxumPath<String>| {
+                let lookups = Arc::clone(&lookups_fake);
+                async move {
+                    lookups.lock().unwrap().push(id.clone());
+                    (
+                        StatusCode::BAD_REQUEST,
+                        axum::Json(json!({
+                            "success": false,
+                            "errors": [{"code": "identifier_invalid"}]
+                        })),
+                    )
+                        .into_response()
+                }
+            }),
+        );
+    let base = serve_fake(fake).await;
+    let providers = jambase_providers(&base);
+    let setup = ConcertsSetup::new(
+        runtime.db().clone(),
+        config.live(),
+        &providers,
+        Arc::new(Recorder::default()),
+        clock.clone(),
+    );
+    let sweep = setup.sweep().without_delay();
+    let stop = droppedneedle_kernel::jobs::CancellationToken::new();
+
+    // Name search picks a JamBase id that immediately returns 400: cache
+    // None so the next sweep does not search and bill again.
+    let (_, first) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!(
+        (first.artists_swept, first.events_new, first.errors),
+        (1, 0, 0)
+    );
+    assert_eq!(
+        jambase_resolution(&runtime, DEAD_ID_MBID).await,
+        Some(("none".to_owned(), Vec::new()))
+    );
+    assert!(
+        lookups.lock().unwrap().iter().any(|id| id == "jambase:705"),
+        "name search must try the matched jambase id before caching None"
+    );
+    let lookups_before = lookups.lock().unwrap().len();
+
+    let (_, second) = sweep.run(None, &stop).await.unwrap();
+    assert_eq!(
+        (second.artists_swept, second.events_new, second.errors),
+        (1, 0, 0)
+    );
+    assert_eq!(lookups.lock().unwrap().len(), lookups_before);
+    assert_eq!(searches.load(Ordering::SeqCst), 1);
 }

@@ -19,6 +19,7 @@
 
 pub mod events;
 pub mod handlers;
+mod jambase_sweep;
 pub mod matching;
 pub mod models;
 pub mod providers;
@@ -27,7 +28,7 @@ pub(crate) mod sql;
 pub mod store;
 pub mod sweep;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::Db;
@@ -52,6 +53,7 @@ pub struct ConcertsSetup {
     events: Arc<dyn ConcertsEvents>,
     clock: Arc<dyn Clock>,
     run_lock: Arc<tokio::sync::Mutex<()>>,
+    jambase_calls: Arc<Mutex<sweep::JamBaseCallLog>>,
 }
 
 impl ConcertsSetup {
@@ -83,6 +85,7 @@ impl ConcertsSetup {
             events,
             clock,
             run_lock: Arc::new(tokio::sync::Mutex::new(())),
+            jambase_calls: Arc::new(Mutex::new(sweep::JamBaseCallLog::new())),
         }
     }
 
@@ -95,6 +98,7 @@ impl ConcertsSetup {
             Arc::clone(&self.events),
             Arc::clone(&self.clock),
             Arc::clone(&self.run_lock),
+            Arc::clone(&self.jambase_calls),
         )
     }
 

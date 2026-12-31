@@ -118,13 +118,71 @@ pub struct MatchedConcert {
     pub distance_km: Option<f64>,
 }
 
-/// Exact-ish name key: lowercase ASCII letters and digits only, so
-/// "Fontaines D.C." equals "Fontaines DC" but not "Fontaines CD".
+/// Strict name key: typographic quotes and dashes become ASCII, Latin
+/// combining marks drop, case folds, and whitespace collapses. Symbols and
+/// non-Latin scripts stay distinct (`$NOT` != `Not`, `Й` != `И`).
+pub fn strict_name_key(name: &str) -> String {
+    droppedneedle_kernel::text::fold_artist_text(name)
+}
+
+/// Exact-ish name key: letters and digits plus the symbols `$`, `+` and `†`,
+/// so "Fontaines D.C." equals "Fontaines DC" and "Björk" equals "Bjork",
+/// while "$NOT" stays apart from "Not" and "+44" from "44".
 pub fn normalize_name(name: &str) -> String {
-    name.to_lowercase()
+    strict_name_key(name)
         .chars()
-        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        .filter(|c| c.is_alphanumeric() || matches!(c, '$' | '+' | '†'))
         .collect()
+}
+
+/// Replace MusicBrainz typographic quotes and hyphens with ASCII, trim and
+/// collapse whitespace, keeping the artist's own case for an upstream search.
+pub fn sanitize_search_query(name: &str) -> String {
+    droppedneedle_kernel::text::normalize_typography(name)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Indices of candidates whose names equal `target`. Tier 1 matches
+/// [`strict_name_key`] (symbols, symbols-only names and non-Latin scripts).
+/// Only when Tier 1 finds none and [`normalize_name`] is non-empty does
+/// Tier 2 fall back to [`normalize_name`] (punctuation and spacing variants).
+pub fn match_exact_name_indices<'a, I>(target: &str, candidates: I) -> Vec<usize>
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    let candidates: Vec<&str> = candidates.into_iter().collect();
+    let strict_target = strict_name_key(target);
+    if !strict_target.is_empty() {
+        let matches: Vec<usize> = candidates
+            .iter()
+            .enumerate()
+            .filter(|(_, name)| strict_name_key(name) == strict_target)
+            .map(|(index, _)| index)
+            .collect();
+        if !matches.is_empty() {
+            return matches;
+        }
+    }
+    let loose_target = normalize_name(target);
+    if loose_target.is_empty() {
+        return Vec::new();
+    }
+    candidates
+        .iter()
+        .enumerate()
+        .filter(|(_, name)| normalize_name(name) == loose_target)
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// Strict `YYYY-MM-DD` prefix from a source date or venue-local timestamp.
+pub(crate) fn parse_local_date(start_text: &str) -> Option<String> {
+    let prefix = start_text.get(..10)?;
+    let format = time::macros::format_description!("[year]-[month]-[day]");
+    time::Date::parse(prefix, format).ok()?;
+    Some(prefix.to_owned())
 }
 
 /// Great-circle distance in km.
@@ -210,8 +268,8 @@ fn match_city(event: &EventRow, city: &EventCity) -> Option<Option<f64>> {
         let distance = haversine_km(city.latitude, city.longitude, lat, lon);
         return (distance <= city.radius_km).then_some(Some(distance));
     }
-    let event_city = event.city.as_deref()?.trim().to_lowercase();
-    (event_city == city.city_name.trim().to_lowercase()).then_some(None)
+    let event_city = strict_name_key(event.city.as_deref()?);
+    (event_city == strict_name_key(&city.city_name)).then_some(None)
 }
 
 /// Keep the concerts inside any saved city, each tagged with its nearest
@@ -329,5 +387,110 @@ mod tests {
             winners(&dedupe(tied, &EventSource::ALL)),
             [(EventSource::Ticketmaster, "a", 1)]
         );
+    }
+
+    #[test]
+    fn strict_and_normalized_keys_keep_scripts_and_symbols() {
+        assert_eq!(strict_name_key("Björk"), "bjork");
+        assert_eq!(strict_name_key("JAY‐Z"), "jay-z");
+        assert_eq!(strict_name_key("宇多田ヒカル"), "宇多田ヒカル");
+        assert_ne!(strict_name_key("Йода"), strict_name_key("Иода"));
+        assert_ne!(strict_name_key("ガゼット"), strict_name_key("カセット"));
+        assert_eq!(strict_name_key("$NOT"), "$not");
+        assert_ne!(strict_name_key("$NOT"), strict_name_key("Not"));
+        assert_eq!(strict_name_key("!!!"), "!!!");
+        assert_eq!(strict_name_key("†††"), "†††");
+
+        assert_eq!(normalize_name("Fontaines D.C."), "fontainesdc");
+        assert_eq!(normalize_name("Fontaines DC"), "fontainesdc");
+        assert_eq!(normalize_name("Björk"), "bjork");
+        assert_eq!(normalize_name("宇多田ヒカル"), "宇多田ヒカル");
+        assert_eq!(normalize_name("$NOT"), "$not");
+        assert_ne!(normalize_name("$NOT"), normalize_name("Not"));
+        assert_eq!(normalize_name("+44"), "+44");
+        assert_ne!(normalize_name("+44"), normalize_name("44"));
+        assert_eq!(normalize_name("!!!"), "");
+    }
+
+    #[test]
+    fn search_query_sanitizes_musicbrainz_typography_and_spaces() {
+        assert_eq!(sanitize_search_query("  JAY‐Z  "), "JAY-Z");
+        assert_eq!(sanitize_search_query("Jay–Z"), "Jay-Z");
+        assert_eq!(sanitize_search_query("Rock ‘n’ Roll"), "Rock 'n' Roll");
+        assert_eq!(
+            sanitize_search_query("Beyoncé’s   Album"),
+            "Beyoncé's Album"
+        );
+        assert_eq!(sanitize_search_query("  \t \n "), "");
+    }
+
+    #[test]
+    fn match_exact_name_indices_uses_strict_then_normalized_tiers() {
+        assert_eq!(
+            match_exact_name_indices("$NOT", ["Not", "$NOT", "not"]),
+            [1]
+        );
+        assert_eq!(
+            match_exact_name_indices("$NOT", ["Not"]),
+            Vec::<usize>::new()
+        );
+        assert_eq!(match_exact_name_indices("+44", ["44"]), Vec::<usize>::new());
+        assert_eq!(match_exact_name_indices("!!!", ["Not", "!!!"]), [1]);
+        assert_eq!(match_exact_name_indices("†††", ["†††"]), [0]);
+        assert_eq!(
+            match_exact_name_indices("Björk", ["Bjork", "Björk"]),
+            [0, 1]
+        );
+        assert_eq!(
+            match_exact_name_indices("宇多田ヒカル", ["宇多田ヒカル"]),
+            [0]
+        );
+        assert_eq!(match_exact_name_indices("Кино", ["Кино"]), [0]);
+        assert_eq!(
+            match_exact_name_indices("Йода", ["Иода"]),
+            Vec::<usize>::new()
+        );
+        assert_eq!(
+            match_exact_name_indices("ガゼット", ["カセット"]),
+            Vec::<usize>::new()
+        );
+        assert_eq!(
+            match_exact_name_indices("Fontaines D.C.", ["Fontaines CD", "Fontaines DC"]),
+            [1]
+        );
+        assert_eq!(
+            match_exact_name_indices("Fontaines D.C.", ["Fontaines CD"]),
+            Vec::<usize>::new()
+        );
+        assert_eq!(match_exact_name_indices("JAY‐Z", ["Jay-Z"]), [0]);
+        assert_eq!(
+            match_exact_name_indices("The Band", ["The Band", "the band"]),
+            [0, 1]
+        );
+    }
+
+    #[test]
+    fn parse_local_date_requires_strict_ymd_prefix() {
+        assert_eq!(
+            parse_local_date("2027-03-14T20:00:00").as_deref(),
+            Some("2027-03-14")
+        );
+        assert_eq!(
+            parse_local_date("2027-07-02").as_deref(),
+            Some("2027-07-02")
+        );
+        for bad in ["TBA 2027-01-01", "2027-02-30", "not-a-date", "", "2027-3-1"] {
+            assert_eq!(parse_local_date(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn match_city_matches_diacritics_without_coordinates() {
+        let city = EventCity::new("Zurich".to_owned(), 47.37, 8.54, 30.0, None).unwrap();
+        let mut concert = gig(EventSource::Skiddle, "a", Confidence::Name, 1);
+        concert.concert.event.city = Some("Zürich".to_owned());
+        assert_eq!(match_city(&concert.concert.event, &city), Some(None));
+        concert.concert.event.city = Some("Zug".to_owned());
+        assert_eq!(match_city(&concert.concert.event, &city), None);
     }
 }

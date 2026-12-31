@@ -17,7 +17,7 @@ use std::collections::HashMap;
 
 use rusqlite::{Connection, OptionalExtension as _, params};
 
-use super::matching::{EventRow, StoredConcert, SweepArtist};
+use super::matching::{EventRow, MatchBasis, StoredConcert, SweepArtist};
 use super::models::{EventCity, EventSource};
 use super::providers::Resolution;
 use super::sql;
@@ -70,6 +70,28 @@ fn stored_concert(row: sql::FeedColumns) -> StoredConcert {
         artist_mbid: row.link_mbid,
         first_seen: row.discovered_at.0,
     }
+}
+
+/// One artist's last sweep check on a source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckState {
+    /// Lowercase artist MBID.
+    pub artist_mbid_lower: String,
+    /// When the check ran, unix milliseconds.
+    pub last_checked_at: i64,
+    /// Whether the source answered (`None` for a legacy cursor without one).
+    pub last_status: Option<CheckOutcome>,
+}
+
+/// One artist's cached resolution on a source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolutionState {
+    /// Lowercase artist MBID.
+    pub artist_mbid_lower: String,
+    /// How the artist resolved.
+    pub basis: MatchBasis,
+    /// When the resolution was cached, unix milliseconds.
+    pub resolved_at: i64,
 }
 
 /// The concerts tables in the application database.
@@ -152,6 +174,54 @@ impl ConcertsStore {
         .await
     }
 
+    /// Last check time and outcome for artists on `source` checked since
+    /// `since_ms` (unix milliseconds, exclusive).
+    pub async fn check_states(
+        &self,
+        source: EventSource,
+        since_ms: i64,
+    ) -> Result<Vec<CheckState>, StoreError> {
+        self.read("concerts check states", move |conn| {
+            let states = conn
+                .prepare_cached(sql::CHECK_STATES.text())?
+                .query_map(params![source, since_ms], sql::CheckStateRow::read)?
+                .map(|row| {
+                    row.map(|row| CheckState {
+                        artist_mbid_lower: row.artist_mbid_lower,
+                        last_checked_at: row.last_checked_at.0,
+                        last_status: row.last_status,
+                    })
+                })
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(states)
+        })
+        .await
+    }
+
+    /// Cached resolutions on `source` fresh since `since_ms` or with a check
+    /// since `since_ms` (unix milliseconds, exclusive).
+    pub async fn resolution_states(
+        &self,
+        source: EventSource,
+        since_ms: i64,
+    ) -> Result<Vec<ResolutionState>, StoreError> {
+        self.read("concerts resolution states", move |conn| {
+            let states = conn
+                .prepare_cached(sql::RESOLUTION_STATES.text())?
+                .query_map(params![source, since_ms], sql::ResolutionStateRow::read)?
+                .map(|row| {
+                    row.map(|row| ResolutionState {
+                        artist_mbid_lower: row.artist_mbid_lower,
+                        basis: row.match_basis,
+                        resolved_at: row.resolved_at.0,
+                    })
+                })
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(states)
+        })
+        .await
+    }
+
     /// Users following an artist, for the `concerts_new` fan-out.
     pub async fn followers(&self, artist_mbid_lower: &str) -> Result<Vec<String>, StoreError> {
         let artist = artist_mbid_lower.to_owned();
@@ -226,6 +296,22 @@ impl ConcertsStore {
                         params![source, artist, id],
                     )?;
                 }
+                Ok::<_, DbError>(())
+            })
+            .await
+            .map_err(StoreError::from)
+    }
+
+    /// Forget an artist's cached resolution on `source` (its ids cascade).
+    pub async fn delete_resolution(
+        &self,
+        source: EventSource,
+        artist_mbid_lower: &str,
+    ) -> Result<(), StoreError> {
+        let artist = artist_mbid_lower.to_owned();
+        self.db
+            .write(Lane::Background, "concerts delete resolution", move |tx| {
+                tx.execute(sql::DELETE_RESOLUTION.text(), params![source, artist])?;
                 Ok::<_, DbError>(())
             })
             .await

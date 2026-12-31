@@ -128,6 +128,31 @@ pub fn strip_latin_combining_marks(text: &str) -> String {
     kept.nfc().collect()
 }
 
+/// Replace MusicBrainz typographic quotes and hyphens/dashes with ASCII.
+#[must_use]
+pub fn normalize_typography(value: &str) -> String {
+    value
+        .chars()
+        .map(|ch| match ch {
+            '\u{2018}' | '\u{2019}' => '\'',
+            '\u{2010}' | '\u{2011}' | '\u{2013}' | '\u{2014}' => '-',
+            other => other,
+        })
+        .collect()
+}
+
+/// Fold an artist name for strict matching: typographic quotes and dashes
+/// become ASCII, Latin combining marks drop, case folds, and whitespace
+/// collapses. Non-Latin marks (`Й`, `ガ`) and symbols (`$`, `+`, `!`, `†`)
+/// stay distinct.
+#[must_use]
+pub fn fold_artist_text(value: &str) -> String {
+    let typographic = normalize_typography(value);
+    let stripped = strip_latin_combining_marks(&typographic);
+    let folded = caseless::default_case_fold_str(&stripped);
+    folded.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// First artist from a comma- or semicolon-delimited credit string, trimmed.
 #[must_use]
 pub fn first_artist(artist: &str) -> String {
@@ -196,6 +221,29 @@ mod tests {
         assert!(!is_placeholder_artist_mbid(
             "5b11f4ce-a62d-471e-81fc-a69a8278c7da"
         ));
+    }
+
+    #[test]
+    fn fold_artist_text_folds_latin_and_keeps_scripts_and_symbols() {
+        assert_eq!(fold_artist_text("Björk"), "bjork");
+        assert_eq!(fold_artist_text("  Sigur   Rós  "), "sigur ros");
+        assert_eq!(fold_artist_text("Straße"), "strasse");
+        assert_eq!(fold_artist_text("JAY‐Z"), "jay-z");
+        assert_eq!(fold_artist_text("Jay–Z"), "jay-z");
+        assert_eq!(fold_artist_text("Beyoncé’s"), "beyonce's");
+        assert_eq!(fold_artist_text("Rock ‘n’ Roll"), "rock 'n' roll");
+        // Non-Latin scripts keep their letters and combining marks distinct.
+        assert_eq!(fold_artist_text("宇多田ヒカル"), "宇多田ヒカル");
+        assert_eq!(fold_artist_text("Кино"), "кино");
+        assert_ne!(fold_artist_text("Йода"), fold_artist_text("Иода"));
+        assert_ne!(fold_artist_text("ガゼット"), fold_artist_text("カセット"));
+        // Symbols survive and keep names apart.
+        assert_eq!(fold_artist_text("!!!"), "!!!");
+        assert_eq!(fold_artist_text("†††"), "†††");
+        assert_eq!(fold_artist_text("$NOT"), "$not");
+        assert_ne!(fold_artist_text("$NOT"), fold_artist_text("Not"));
+        assert_eq!(fold_artist_text("+44"), "+44");
+        assert_ne!(fold_artist_text("+44"), fold_artist_text("44"));
     }
 
     #[test]

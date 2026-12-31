@@ -1,0 +1,13 @@
+{
+  "success": true,
+  "artist": {
+    "@type": "MusicGroup",
+    "name": "The Example Quartet",
+    "identifier": "jambase:900001",
+    "url": "https://www.jambase.com/band/the-example-quartet",
+    "deletionStatus": "merged",
+    "mergedInto": "jambase:900002",
+    "x-numUpcomingEvents": 0,
+    "events": []
+  }
+}

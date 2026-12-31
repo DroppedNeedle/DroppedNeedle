@@ -4,6 +4,7 @@ use droppedneedle_kernel::db::time::Millis;
 
 use super::matching::{Confidence, MatchBasis};
 use super::models::{ConcertStatus, EventSource};
+use super::store::CheckOutcome;
 use crate::local::view::sql::MineRule;
 
 droppedneedle_kernel::sql! {
@@ -41,6 +42,31 @@ droppedneedle_kernel::sql! {
         artist_mbid_lower: String,
         last_checked_at: Millis,
     }
+    /// Last check time and outcome per artist checked on one source since
+    /// `?2` (unix milliseconds).
+    pub(super) CHECK_STATES = "SELECT artist_mbid_lower, last_checked_at, last_status \
+             FROM catalog_artist_event_checks WHERE source = ?1 \
+             AND last_checked_at IS NOT NULL AND last_checked_at > ?2";
+    pub(super) row CheckStateRow for [CHECK_STATES] {
+        artist_mbid_lower: String,
+        last_checked_at: Millis,
+        last_status: Option<CheckOutcome>,
+    }
+    /// Cached resolutions on one source that are fresh since `?2` or have a
+    /// check since `?2`.
+    pub(super) RESOLUTION_STATES = "SELECT r.artist_mbid_lower, r.match_basis, r.resolved_at \
+             FROM catalog_artist_event_resolutions r WHERE r.source = ?1 \
+             AND (r.resolved_at > ?2 OR EXISTS (SELECT 1 FROM catalog_artist_event_checks c \
+             WHERE c.source = r.source AND c.artist_mbid_lower = r.artist_mbid_lower \
+             AND c.last_checked_at > ?2))";
+    pub(super) row ResolutionStateRow for [RESOLUTION_STATES] {
+        artist_mbid_lower: String,
+        match_basis: MatchBasis,
+        resolved_at: Millis,
+    }
+    /// Forget an artist's resolution on one source; its ids cascade.
+    pub(super) DELETE_RESOLUTION = "DELETE FROM catalog_artist_event_resolutions \
+             WHERE source = ?1 AND artist_mbid_lower = ?2";
     /// Users following an artist.
     pub(super) FOLLOWERS = "SELECT user_id FROM acquire_followed_artists WHERE artist_mbid_lower = ? \
              ORDER BY user_id";

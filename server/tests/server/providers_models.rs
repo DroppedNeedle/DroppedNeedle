@@ -49,6 +49,7 @@ enum Provider {
     SkiddleArtists,
     SkiddleEvents,
     JamBaseArtist,
+    JamBaseArtistSearch,
     JamBaseQuota,
     DiscogsRelease(&'static str),
     DiscogsSearch,
@@ -594,18 +595,18 @@ const ROWS: &[Row] = &[
         identity: "/artist/events/0/identifier",
     },
     Row {
-        name: "jambase /artists/id/, event start",
-        provider: Provider::JamBaseArtist,
-        body: include_str!("../fixtures/jambase/artist_with_events.json"),
-        kind: PayloadKind::Decode,
-        identity: "/artist/events/0/startDate",
-    },
-    Row {
         name: "jambase /artists/id/, event type",
         provider: Provider::JamBaseArtist,
         body: include_str!("../fixtures/jambase/artist_with_events.json"),
         kind: PayloadKind::Decode,
         identity: "/artist/events/0/@type",
+    },
+    Row {
+        name: "jambase /artists, artist id",
+        provider: Provider::JamBaseArtistSearch,
+        body: include_str!("../fixtures/jambase/artists_search.json"),
+        kind: PayloadKind::Decode,
+        identity: "/artists/0/identifier",
     },
     Row {
         name: "jambase /quota, remaining calls",
@@ -1207,6 +1208,14 @@ async fn read(provider: Provider, body: &str) -> Result<bool, ProviderError> {
                 .artist_with_events("k", JAMBASE_MBID, PRIORITY)
                 .await?;
             Ok(artist.is_some_and(|artist| !artist.events.is_empty()))
+        }
+        Provider::JamBaseArtistSearch => {
+            let artists = jambase("http://fake/jambase/artists", body)
+                .jambase
+                .search_artists_call("k", "Example", PRIORITY)
+                .await
+                .result?;
+            Ok(!artists.is_empty())
         }
         Provider::JamBaseQuota => {
             let quota = jambase("http://fake/jambase/quota", body)

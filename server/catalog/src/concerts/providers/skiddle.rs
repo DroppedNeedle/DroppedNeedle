@@ -9,10 +9,15 @@ use droppedneedle_providers::skiddle::{SOURCE, SkiddleArtist, SkiddleClient, Ski
 use droppedneedle_providers::{RequestPriority, WebAddress};
 
 use super::{Resolution, rested};
-use crate::concerts::matching::{Confidence, EventRow, MatchBasis, SweepArtist, normalize_name};
+use crate::concerts::matching::{
+    Confidence, EventRow, MatchBasis, SweepArtist, match_exact_name_indices, parse_local_date,
+    sanitize_search_query, strict_name_key,
+};
 use crate::concerts::models::{ConcertStatus, EventSource};
 
 const PRIORITY: RequestPriority = RequestPriority::BackgroundSync;
+/// Most Skiddle act ids kept for one artist.
+const MAX_IDS_PER_ARTIST: usize = 5;
 
 /// Every Skiddle act whose name matches the artist's.
 pub(super) async fn resolve(
@@ -20,13 +25,20 @@ pub(super) async fn resolve(
     key: &str,
     artist: &SweepArtist,
 ) -> Result<Resolution, ProviderError> {
+    if strict_name_key(&artist.name).is_empty() {
+        return Ok(Resolution {
+            basis: MatchBasis::None,
+            ids: Vec::new(),
+        });
+    }
     rested(
         SOURCE,
         client.cooling_for(),
         client.resting_after_failures(),
         PRIORITY,
     )?;
-    let candidates = client.search_artists(key, &artist.name, PRIORITY).await?;
+    let query = sanitize_search_query(&artist.name);
+    let candidates = client.search_artists(key, &query, PRIORITY).await?;
     let ids = pick_ids(&candidates, &artist.name);
     let basis = if ids.is_empty() {
         MatchBasis::None
@@ -62,22 +74,30 @@ pub(super) async fn events(
     Ok(by_listing.into_values().collect())
 }
 
-/// Every id whose name matches exact-ish.
+/// Every non-blank id whose name matches exact-ish, deduplicated in order
+/// and capped at [`MAX_IDS_PER_ARTIST`].
 fn pick_ids(artists: &[SkiddleArtist], artist_name: &str) -> Vec<String> {
-    let target = normalize_name(artist_name);
-    if target.is_empty() {
-        return Vec::new();
+    let matches = match_exact_name_indices(
+        artist_name,
+        artists.iter().map(|artist| artist.name.as_str()),
+    );
+    let mut ids = Vec::new();
+    for index in matches {
+        let id = artists[index].id.trim();
+        if id.is_empty() || ids.iter().any(|seen| seen == id) {
+            continue;
+        }
+        ids.push(id.to_owned());
+        if ids.len() >= MAX_IDS_PER_ARTIST {
+            break;
+        }
     }
-    artists
-        .iter()
-        .filter(|artist| normalize_name(&artist.name) == target)
-        .map(|artist| artist.id.clone())
-        .collect()
+    ids
 }
 
 /// Map one event.
 fn map_event(event: &SkiddleEvent, artist: &SweepArtist) -> Option<EventRow> {
-    let local_date = event.date.clone().filter(|date| !date.is_empty())?;
+    let local_date = event.date.as_deref().and_then(parse_local_date)?;
     let status = if event.is_cancelled() {
         ConcertStatus::Cancelled
     } else if event.is_rescheduled() {
@@ -114,4 +134,48 @@ fn map_event(event: &SkiddleEvent, artist: &SweepArtist) -> Option<EventRow> {
         start_text: event.startdate.clone(),
         ticket_url,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn act(id: &str, name: &str) -> SkiddleArtist {
+        SkiddleArtist {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            spotifyartisturl: None,
+        }
+    }
+
+    #[test]
+    fn pick_ids_drops_blanks_dedupes_and_caps() {
+        let artists = [
+            act("  ", "The Band"),
+            act(" 55 ", "The Band"),
+            act("56", "the band"),
+            act("55", "The Band"),
+            act("57", "The Band"),
+            act("58", "The Band"),
+            act("59", "The Band"),
+            act("60", "The Band"),
+            act("61", "The Band"),
+            act("bad", "The Bland"),
+        ];
+        assert_eq!(
+            pick_ids(&artists, "The Band"),
+            vec![
+                "55".to_owned(),
+                "56".to_owned(),
+                "57".to_owned(),
+                "58".to_owned(),
+                "59".to_owned()
+            ]
+        );
+        assert!(pick_ids(&[act("not", "Not")], "$NOT").is_empty());
+        assert_eq!(
+            pick_ids(&[act("sym", "$NOT")], "$NOT"),
+            vec!["sym".to_owned()]
+        );
+    }
 }
