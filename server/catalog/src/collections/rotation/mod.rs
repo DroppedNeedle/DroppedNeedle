@@ -123,6 +123,16 @@ impl RotationIdea {
         )
     }
 
+    /// True for the ideas drawn from the whole library view that put the
+    /// songs by the person's taste first while their lists follow it: the
+    /// rest read their own plays, ratings, hearts or follows already.
+    pub const fn follows_taste(self) -> bool {
+        matches!(
+            self,
+            Self::NeverPlayed | Self::Lossless | Self::LongOnes | Self::Decade
+        )
+    }
+
     /// The playlist's name. The decade idea names its decade, and Needle
     /// Drop the year of `now_ms`.
     pub fn name(self, decade: Option<i32>, now_ms: i64) -> String {

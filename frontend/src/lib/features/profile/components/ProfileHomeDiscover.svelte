@@ -224,4 +224,12 @@
 			<RotationSwitch />
 		{/snippet}
 	</SettingsRow>
+	<SettingsRow
+		block="rotation-taste"
+		note="Never played, Lossless, Long ones and the decade list start with your artists."
+	>
+		{#snippet control()}
+			<RotationSwitch taste />
+		{/snippet}
+	</SettingsRow>
 </div>

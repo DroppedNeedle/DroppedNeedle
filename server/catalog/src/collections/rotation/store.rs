@@ -10,6 +10,7 @@ use super::{DAY_MS, RotationIdea, next_year_start, week_hash, week_start, year_s
 use crate::collections::db::{CollectionsDb, StoreError};
 use crate::collections::sql as playlist_sql;
 use crate::collections::store::playlists::{NewEntry, insert_entries, insert_playlist};
+use crate::local::rules::sql::TASTE_ARTISTS;
 use crate::local::sql::track_shuffle_values;
 use crate::local::view::kept::kept_rows;
 use crate::local::view::sql::MineRule;
@@ -63,8 +64,9 @@ fn statement(idea: RotationIdea) -> fn(MineRule) -> String {
     }
 }
 
-/// The values one idea's statement binds, in its order.
-fn binds(idea: RotationIdea, user_id: &str, now_ms: i64, decade: i64) -> Vec<Value> {
+/// The values one idea's statement binds, in its order. `taste` is the
+/// JSON list of library artist ids the person's taste holds.
+fn binds(idea: RotationIdea, user_id: &str, now_ms: i64, decade: i64, taste: &str) -> Vec<Value> {
     let week = week_start(now_ms);
     let user = || Value::Text(user_id.to_owned());
     let size = Value::Integer(idea.size());
@@ -102,6 +104,9 @@ fn binds(idea: RotationIdea, user_id: &str, now_ms: i64, decade: i64) -> Vec<Val
             Value::Integer(next_year_start(now_ms)),
             size,
         ]),
+    }
+    if idea.follows_taste() {
+        values.push(Value::Text(taste.to_owned()));
     }
     values
 }
@@ -150,14 +155,15 @@ fn rows<T>(
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
-/// Whether person `user_id` has lists on rotation on.
-fn enabled_in(conn: &Connection, user_id: &str) -> Result<bool, DbError> {
+/// Whether person `user_id` has lists on rotation on, and whether their
+/// lists follow their taste.
+fn prefs_in(conn: &Connection, user_id: &str) -> Result<(bool, bool), DbError> {
     Ok(conn
-        .query_row(sql::ENABLED.text(), params![user_id], |row| {
-            row.get::<_, bool>(0)
+        .query_row(sql::PREFS.text(), params![user_id], |row| {
+            Ok((row.get(0)?, row.get(1)?))
         })
         .optional()?
-        .unwrap_or(true))
+        .unwrap_or((true, true)))
 }
 
 /// One look at `user_id`'s library at `now_ms`, on the long pool. Every
@@ -170,7 +176,8 @@ pub(crate) async fn look(
 ) -> Result<Look, StoreError> {
     let user_id = user_id.to_owned();
     db.read_long("rotation.look", move |conn| {
-        if !enabled_in(conn, &user_id)? {
+        let (enabled, follow_taste) = prefs_in(conn, &user_id)?;
+        if !enabled {
             return Ok(Look::default());
         }
         let lists = rows(
@@ -186,6 +193,17 @@ pub(crate) async fn look(
         };
         let seen = Seen::rule_in(conn, &view)?;
         let decades = kept_rows(conn, &seen, sql::decade_songs, &[], sql::DecadeSongs::read)?;
+        let taste: Vec<String> = if follow_taste {
+            rows(
+                conn,
+                TASTE_ARTISTS,
+                vec![Value::Text(user_id.clone())],
+                |row| row.get(0),
+            )?
+        } else {
+            Vec::new()
+        };
+        let taste = serde_json::Value::from(taste).to_string();
         let decade_row = lists.iter().find(|row| row.idea == RotationIdea::Decade);
         let (decade, decade_matches) = decade_to_show(decade_row, &decades);
         let mut found = Vec::with_capacity(RotationIdea::ALL.len());
@@ -202,7 +220,7 @@ pub(crate) async fn look(
                 conn,
                 &seen,
                 statement(idea),
-                &binds(idea, &user_id, now_ms, decade.unwrap_or(0)),
+                &binds(idea, &user_id, now_ms, decade.unwrap_or(0), &taste),
                 sql::Picked::read,
             )?;
             let matches = picked.first().map_or(0, |one| one.matches);
@@ -307,7 +325,7 @@ pub(crate) async fn write(
         // An account deleted since the job was queued has nothing to refresh.
         let account: bool =
             tx.query_row(sql::ACCOUNT.text(), params![user_id], |row| row.get(0))?;
-        if !account || !enabled_in(tx, &user_id)? {
+        if !account || !prefs_in(tx, &user_id)?.0 {
             done(tx)?;
             return Ok(written);
         }
@@ -385,14 +403,15 @@ fn live_playlist(
         .flatten())
 }
 
-/// Whether `user_id` has lists on rotation on, and their rows.
+/// Whether `user_id` has lists on rotation on, whether they follow their
+/// taste, and their rows.
 pub(crate) async fn standing(
     db: &CollectionsDb,
     user_id: &str,
-) -> Result<(bool, Vec<ListRow>), StoreError> {
+) -> Result<((bool, bool), Vec<ListRow>), StoreError> {
     let user = user_id.to_owned();
-    let enabled = db
-        .read("rotation.enabled", move |conn| enabled_in(conn, &user))
+    let prefs = db
+        .read("rotation.prefs", move |conn| prefs_in(conn, &user))
         .await?;
     let user = user_id.to_owned();
     let rows = db
@@ -400,7 +419,7 @@ pub(crate) async fn standing(
             rows(conn, sql::LISTS, vec![Value::Text(user)], ListRow::read)
         })
         .await?;
-    Ok((enabled, rows))
+    Ok((prefs, rows))
 }
 
 /// Turn `user_id`'s lists on rotation on or off at `now_ms`. Off deletes
@@ -424,6 +443,26 @@ pub(crate) async fn set_enabled(
             tx.execute(sql::RESET_ALL.text(), params![user_id])?;
         }
         Ok(())
+    })
+    .await
+}
+
+/// Make `user_id`'s lists follow their taste or not at `now_ms`, running
+/// `queue` in the same write so a refresh picks their songs again.
+pub(crate) async fn set_follow_taste(
+    db: &CollectionsDb,
+    user_id: &str,
+    follow: bool,
+    now_ms: i64,
+    queue: impl FnOnce(&Transaction) -> Result<(), StoreError> + Send + 'static,
+) -> Result<(), StoreError> {
+    let user_id = user_id.to_owned();
+    db.write_queueing("rotation.set_follow_taste", move |tx| {
+        tx.execute(
+            sql::SET_FOLLOW_TASTE.text(),
+            params![user_id, follow, now_ms],
+        )?;
+        queue(tx)
     })
     .await
 }

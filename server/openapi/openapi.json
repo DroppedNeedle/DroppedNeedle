@@ -35280,7 +35280,7 @@
         "tags": [
           "collections"
         ],
-        "summary": "Turn the caller's lists on rotation on or off. Off deletes them.",
+        "summary": "Turn the caller's lists on rotation on or off, or make them follow the\ncaller's taste or not. Off deletes them.",
         "operationId": "set_rotation_handler",
         "requestBody": {
           "content": {
@@ -97602,6 +97602,7 @@
         "description": "A person's lists on rotation, from their stored rows.",
         "required": [
           "enabled",
+          "follow_taste",
           "next_change_at",
           "waiting",
           "thin"
@@ -97610,6 +97611,10 @@
           "enabled": {
             "type": "boolean",
             "description": "False when they turned lists on rotation off."
+          },
+          "follow_taste": {
+            "type": "boolean",
+            "description": "True when the lists drawn from the whole library put the songs by\nthe artists of their taste first; on until they turn it off."
           },
           "next_change_at": {
             "type": "integer",
@@ -97635,14 +97640,21 @@
       },
       "RotationSwitchBody": {
         "type": "object",
-        "description": "Body that turns lists on rotation on or off.",
-        "required": [
-          "enabled"
-        ],
+        "description": "Body that turns lists on rotation on or off, or makes them follow the\nperson's taste or not. A switch it leaves out stays as it is.",
         "properties": {
           "enabled": {
-            "type": "boolean",
+            "type": [
+              "boolean",
+              "null"
+            ],
             "description": "True turns them on."
+          },
+          "follow_taste": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "True puts the songs by the artists of their taste first."
           }
         }
       },

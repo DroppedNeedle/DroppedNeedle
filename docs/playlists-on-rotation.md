@@ -32,6 +32,8 @@ Each list is made from one idea. Only your own rows count: your plays here (in t
 
 Forgotten favourites and Five stars take one copy of a song you have on several albums, when its recording is verified ([Other copies of a song](library.md#other-copies-of-a-song)). A list needs 20 songs to go on (the always-on lists need 10). On the Playlists page, the dashed Ideas tile after the lists names the ideas waiting their turn, with those skipped because they have too few songs under it.
 
+Never played, Lossless, Long ones and the decade list draw from the whole library you see, which on a shared server is often everyone's music. So they start with songs by your artists: the ones Discover counts as yours, and the artists close to them. Songs by other artists fill the rest of the 50. Turn off **Lists follow my taste** under Profile > Home and Discover to draw from the whole library alike.
+
 ## When they change
 
 Every Monday at 00:00 UTC the three rotating lists are picked again: ideas that were not on lately come first, and ideas with too few songs are skipped. Lists that draw their songs at random (all but Added recently, On repeat, A year ago and Needle Drop) draw a new 50 at the same time. Five stars, Lossless, Long ones and the decade keep those 50 all week; Never played, Deep cuts, Forgotten favourites and Artists you follow also drop a song once you play it. The others follow your library and your plays. Every list is brought up to date once a day.
@@ -55,7 +57,7 @@ The lists show in your Subsonic and Jellyfin apps like your other playlists, mar
 
 ## Turning them off
 
-Turn off **Lists on rotation** under Profile > Home and Discover. That deletes the lists. Turning it back on makes a fresh set within a minute or so.
+Turn off **Lists on rotation** under Profile > Home and Discover. That deletes the lists. Turning it back on makes a fresh set within a minute or so. Turning **Lists follow my taste** on or off redraws the lists' songs within a minute or so.
 
 ## Smart playlists
 

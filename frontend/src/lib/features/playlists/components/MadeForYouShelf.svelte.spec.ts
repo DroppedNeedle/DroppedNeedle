@@ -15,6 +15,7 @@ const NEXT = 1_795_996_800;
 
 const STATUS: Status = {
 	enabled: true,
+	follow_taste: true,
 	next_change_at: NEXT,
 	waiting: ['five_stars', 'lossless'],
 	thin: ['never_played']

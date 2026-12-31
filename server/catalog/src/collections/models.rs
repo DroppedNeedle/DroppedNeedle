@@ -159,6 +159,9 @@ pub struct RotationInfo {
 pub struct RotationStatus {
     /// False when they turned lists on rotation off.
     pub enabled: bool,
+    /// True when the lists drawn from the whole library put the songs by
+    /// the artists of their taste first; on until they turn it off.
+    pub follow_taste: bool,
     /// When the lists next change: Monday 00:00 UTC, epoch seconds.
     pub next_change_at: u64,
     /// Ideas with enough songs that are not live now, in idea order.
@@ -167,11 +170,16 @@ pub struct RotationStatus {
     pub thin: Vec<RotationIdea>,
 }
 
-/// Body that turns lists on rotation on or off.
+/// Body that turns lists on rotation on or off, or makes them follow the
+/// person's taste or not. A switch it leaves out stays as it is.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct RotationSwitchBody {
     /// True turns them on.
-    pub enabled: bool,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    /// True puts the songs by the artists of their taste first.
+    #[serde(default)]
+    pub follow_taste: Option<bool>,
 }
 
 /// Body that keeps a list on rotation past Monday, or lets it go.

@@ -8684,7 +8684,10 @@ export interface paths {
          *     the ideas waiting their turn.
          */
         get: operations["get_rotation_handler"];
-        /** Turn the caller's lists on rotation on or off. Off deletes them. */
+        /**
+         * Turn the caller's lists on rotation on or off, or make them follow the
+         *     caller's taste or not. Off deletes them.
+         */
         put: operations["set_rotation_handler"];
         post?: never;
         delete?: never;
@@ -33603,6 +33606,11 @@ export interface components {
             /** @description False when they turned lists on rotation off. */
             enabled: boolean;
             /**
+             * @description True when the lists drawn from the whole library put the songs by
+             *     the artists of their taste first; on until they turn it off.
+             */
+            follow_taste: boolean;
+            /**
              * Format: int64
              * @description When the lists next change: Monday 00:00 UTC, epoch seconds.
              */
@@ -33612,10 +33620,15 @@ export interface components {
             /** @description Ideas with enough songs that are not live now, in idea order. */
             waiting: components["schemas"]["RotationIdea"][];
         };
-        /** @description Body that turns lists on rotation on or off. */
+        /**
+         * @description Body that turns lists on rotation on or off, or makes them follow the
+         *     person's taste or not. A switch it leaves out stays as it is.
+         */
         RotationSwitchBody: {
             /** @description True turns them on. */
-            enabled: boolean;
+            enabled?: boolean | null;
+            /** @description True puts the songs by the artists of their taste first. */
+            follow_taste?: boolean | null;
         };
         /**
          * @description Who may call a plugin route.

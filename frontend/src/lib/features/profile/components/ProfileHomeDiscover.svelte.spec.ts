@@ -41,7 +41,13 @@ it('keeps both of two quick changes in two rows, and a depth chosen in another t
 			now_playing_visibility: 'full',
 			auto_request_personal_mix: false
 		},
-		'GET /api/v3/me/rotation': { enabled: true, next_change_at: 0, thin: [], waiting: [] }
+		'GET /api/v3/me/rotation': {
+			enabled: true,
+			follow_taste: true,
+			next_change_at: 0,
+			thin: [],
+			waiting: []
+		}
 	});
 	authStore.setUser({
 		id: 'user-discover',
@@ -137,7 +143,13 @@ it('keeps two quick scrobble changes from two sections, and one made in another 
 		},
 		'GET /api/v3/discover/prefs': { set_day: 'friday', depth: 'next_door', app_playlists: true },
 		'GET /api/v3/me/section-prefs': { pages: {} },
-		'GET /api/v3/me/rotation': { enabled: true, next_change_at: 0, thin: [], waiting: [] }
+		'GET /api/v3/me/rotation': {
+			enabled: true,
+			follow_taste: true,
+			next_change_at: 0,
+			thin: [],
+			waiting: []
+		}
 	});
 	authStore.setUser({
 		id: 'user-scrobble',

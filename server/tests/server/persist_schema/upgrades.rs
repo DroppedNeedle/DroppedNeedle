@@ -323,6 +323,7 @@ fn forward_walk_upgrades() {
                 248 => upgrade_0247_to_0248_mastering_lab_v2(step),
                 249 => per_track_libraries_upgrade_keeps_everyones_songs(step),
                 250 => unheld_songs_upgrade_creates_table_indexes_and_trigger(step),
+                251 => rotation_follow_taste_upgrade_turns_it_on_for_every_row(step),
                 other => panic!(
                     "migration {other} ({}) has no upgrade verification in forward_walk_upgrades",
                     migration.name
@@ -2637,6 +2638,10 @@ const SHIPPED: &[(&str, &str)] = &[
     (
         "0250_unheld_songs.sql",
         "1ac81c0a51a0543d1eecdf3ea9d23ddc1d883801f91314f56ee660c9ca6bd245",
+    ),
+    (
+        "0251_rotation_follow_taste.sql",
+        "5f6894d4080ed9dc4d6c8307095e38842b95a330e266d9f1e7584f6c4f60b0e0",
     ),
 ];
 
@@ -12538,4 +12543,37 @@ fn unheld_songs_upgrade_creates_table_indexes_and_trigger(step: UpgradeStep<'_>)
         0,
         "track delete must cascade acquire_unheld_songs"
     );
+}
+
+/// 0251 gives the rotation prefs `follow_taste`, on for the rows they had
+/// (lists on or off), and refuses anything but 0 or 1.
+fn rotation_follow_taste_upgrade_turns_it_on_for_every_row(step: UpgradeStep<'_>) {
+    let connection = step.pre_clone();
+    connection
+        .execute_batch(
+            "INSERT INTO auth_users (id, display_name, role, created_at) VALUES
+                 ('u1', 'Ada', 'user', 1), ('u2', 'Bo', 'user', 1);
+             INSERT INTO catalog_rotation_prefs (user_id, enabled, updated_at)
+             VALUES ('u1', 1, 5), ('u2', 0, 6);",
+        )
+        .unwrap();
+
+    let connection = step.apply_and_match_schema(connection);
+    assert_eq!(
+        texts(
+            &connection,
+            "SELECT user_id || ':' || enabled || follow_taste || ':' || updated_at \
+             FROM catalog_rotation_prefs ORDER BY user_id",
+            [],
+        ),
+        ["u1:11:5", "u2:01:6"]
+    );
+    let refused = connection
+        .execute(
+            "UPDATE catalog_rotation_prefs SET follow_taste = 2 WHERE user_id = 'u1'",
+            [],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("CHECK"), "{refused}");
 }

@@ -250,6 +250,7 @@ const profileBlocks = {
 	'weekly-mix': 'discover',
 	'app-playlists': 'discover',
 	rotation: 'discover',
+	'rotation-taste': 'discover',
 	'my-listenbrainz': 'scrobbling',
 	'my-lastfm': 'scrobbling',
 	'my-scrobble-servers': 'scrobbling',

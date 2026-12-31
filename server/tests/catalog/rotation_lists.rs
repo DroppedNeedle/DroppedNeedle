@@ -3,7 +3,8 @@
 //! always-on ones first; nobody edits them, on the web or in an app; a
 //! Monday picks the rotating ones again and keeps a pinned one; a re-run
 //! in the week writes nothing; turning them off deletes them; a saved
-//! copy is an ordinary playlist; and Needle Drop keeps the year's most
+//! copy is an ordinary playlist; the lists drawn from the whole library
+//! put each person's taste first; and Needle Drop keeps the year's most
 //! played songs beside the five, last year's staying with its owner.
 
 use axum::http::StatusCode;
@@ -147,6 +148,8 @@ async fn rotation_lists_lifecycle_pinning_and_turn_off() {
     phase_monday_rotates_and_keeps_pinned(&app).await;
     clear_rotation_tables(&app).await;
     phase_off_deletes_lists_and_copy_is_own(&app).await;
+    clear_rotation_tables(&app).await;
+    phase_lists_follow_each_persons_taste(&app).await;
 
     app.stop().await;
 }
@@ -521,6 +524,108 @@ async fn phase_off_deletes_lists_and_copy_is_own(app: &TestApp) {
     let quiet = refresh(app, &ada.user_id, WEDNESDAY + DAY_MS).await;
     assert_eq!(quiet, rotation::Written::default(), "off makes nothing");
     assert!(rotation_lists(app, auth).await.is_empty());
+}
+
+/// A library two people share: 30 songs by Willow Fen ("Fen 0" to "Fen
+/// 29") and 30 by Harbour Gale ("Gale 0" to "Gale 29"), all flac, seven
+/// minutes long, from the 1990s and never played. `fen` has Willow Fen in
+/// their taste and `gale` Harbour Gale.
+fn shared_library(fen: &str, gale: &str) -> String {
+    let mut seed = String::new();
+    for (n, (artist, name, user)) in [("fen", "Willow Fen", fen), ("gale", "Harbour Gale", gale)]
+        .into_iter()
+        .enumerate()
+    {
+        let mbid = format!("aaaaaaaa-0000-4000-8000-00000000000{n}");
+        seed += &format!(
+            "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, \
+             updated_at, converged_mbid) VALUES ('art-{artist}', '{name}', '{artist}', \
+             'person', 0, 0, '{mbid}'); \
+             INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+             album_artist_id, grouping_source, created_at, updated_at) VALUES ('alb-{artist}', \
+             'root-1', 'g-{artist}', '{name}', '{artist}', 'art-{artist}', 'manual', 0, 0); \
+             INSERT INTO catalog_taste_artists (user_id, artist_mbid_lower, artist_mbid, name, \
+             plays, imported_listens, months_active, weight, is_seed, group_no) VALUES \
+             ('{user}', '{mbid}', '{mbid}', '{name}', 12, 0, 3, 1.0, 1, 0);"
+        );
+        let title = if artist == "fen" { "Fen" } else { "Gale" };
+        for track in 0..30 {
+            seed += &format!(
+                "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+                 path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+                 album_title, album_title_folded, file_format, ingest_source, imported_at, \
+                 membership_source, availability, duration_seconds, year) VALUES \
+                 ('trk-{artist}-{track}', 'alb-{artist}', 'root-1', '/music/{artist}/{track}.flac', \
+                 '{artist}/{track}.flac', 'h-{artist}-{track}', 4096, 0, 's', '{title} {track}', \
+                 '{artist} {track}', '{name}', '{artist}', 'flac', 'scan', {track}, 'automatic', \
+                 'indexed', 480, 1995); \
+                 INSERT INTO local_track_artists (local_track_id, position, local_artist_id, role) \
+                 VALUES ('trk-{artist}-{track}', 0, 'art-{artist}', 'primary');"
+            );
+        }
+    }
+    seed
+}
+
+/// How many of the first 30 songs of each of the caller's lists that draw
+/// from the whole library start with `title`, by list name.
+async fn leading(app: &TestApp, auth: &str, title: &str) -> Vec<(String, usize)> {
+    let mut found = Vec::new();
+    for list in rotation_lists(app, auth).await {
+        let name = list["name"].as_str().unwrap_or_default().to_owned();
+        if ["Never played", "Lossless", "Long ones", "The 1990s"].contains(&name.as_str()) {
+            let songs = song_names(app, auth, &list["id"]).await;
+            assert_eq!(songs.len(), 50, "{name}: {songs:?}");
+            let mine = songs
+                .iter()
+                .take(30)
+                .filter(|song| song.starts_with(title))
+                .count();
+            found.push((name, mine));
+        }
+    }
+    found
+}
+
+/// On a library two people share, the lists drawn from all of it put each
+/// person's own artists first: Never played, Lossless, Long ones and the
+/// decade list fill with their 30 songs, then 20 of the other's. Turning
+/// "Lists follow my taste" off gives the plain shuffle again, for them
+/// alone.
+async fn phase_lists_follow_each_persons_taste(app: &TestApp) {
+    let fen = app.login_user("taste-fen").await;
+    let gale = app.login_user("taste-gale").await;
+    app.seed(shared_library(&fen.user_id, &gale.user_id)).await;
+    refresh(app, &fen.user_id, WEDNESDAY).await;
+    refresh(app, &gale.user_id, WEDNESDAY).await;
+
+    let all_first =
+        |lists: &[(String, usize)]| lists.len() == 4 && lists.iter().all(|(_, mine)| *mine == 30);
+    let fens = leading(app, &fen.authorization, "Fen").await;
+    assert!(all_first(&fens), "{fens:?}");
+    let gales = leading(app, &gale.authorization, "Gale").await;
+    assert!(all_first(&gales), "{gales:?}");
+
+    let (status, off) = call(
+        app,
+        &fen.authorization,
+        "PUT",
+        "/api/v3/me/rotation",
+        Some(json!({"follow_taste": false})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{off}");
+    assert_eq!(
+        (&off["enabled"], &off["follow_taste"]),
+        (&json!(true), &json!(false))
+    );
+    refresh(app, &fen.user_id, WEDNESDAY + 1).await;
+    let fens = leading(app, &fen.authorization, "Fen").await;
+    assert_eq!(fens.len(), 4, "{fens:?}");
+    assert!(fens.iter().all(|(_, mine)| *mine < 30), "{fens:?}");
+    let (_, theirs) = call(app, &gale.authorization, "GET", "/api/v3/me/rotation", None).await;
+    assert_eq!(theirs["follow_taste"], true, "{theirs}");
+    assert!(all_first(&leading(app, &gale.authorization, "Gale").await));
 }
 
 /// One play of `track` by `user` at `at`, as `id`.

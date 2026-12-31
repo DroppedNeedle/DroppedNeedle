@@ -126,6 +126,11 @@ const SEARCH: Record<ProfileBlockId, SearchBlock> = {
 		icon: ListRestart,
 		words: 'playlists monday rotation'
 	},
+	'rotation-taste': {
+		label: 'Lists follow my taste',
+		icon: ListRestart,
+		words: 'rotation playlists taste artists shared library'
+	},
 	'my-listenbrainz': {
 		label: 'ListenBrainz',
 		icon: ListenBrainzIcon,

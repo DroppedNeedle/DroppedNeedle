@@ -28,6 +28,15 @@ droppedneedle_kernel::sql! {
     fragment PICKED = "SELECT t.id AS id, COUNT(*) OVER () AS matches FROM local_tracks t ";
     /// The week's shuffle, then the track's own key.
     fragment SHUFFLED = " ORDER BY " + PLAYER_SHUFFLE_KEY + ", t.search_key";
+    /// Opens a [`SHUFFLED`] order that puts first the songs by the library
+    /// artists of a JSON list of ids (the person's taste, `[]` when they
+    /// turned it off); the idea names that list's bind, then
+    /// [`TASTE_SHUFFLED_END`]. Those songs are read once, from the artists,
+    /// so a long taste costs one index search per artist, not one per song.
+    fragment TASTE_SHUFFLED = " ORDER BY t.id IN (SELECT ta.local_track_id \
+         FROM local_track_artists ta WHERE ta.local_artist_id IN (SELECT value FROM json_each(";
+    /// Ends [`TASTE_SHUFFLED`].
+    fragment TASTE_SHUFFLED_END = "))) DESC, " + PLAYER_SHUFFLE_KEY + ", t.search_key";
     /// [`PICKED`] keeping one copy of each verified recording, the first in
     /// the week's shuffle (the bare columns come from the row `MIN`
     /// picks). Ends with [`ONCE_SHUFFLED`].
@@ -91,10 +100,10 @@ droppedneedle_kernel::sql! {
          FROM catalog_user_ratings r WHERE r.user_id = ?4 AND r.item_kind = 'track' \
          AND r.rating = 5) AND " + LIVE_TRACK + KEPT + ONCE_SHUFFLED + " LIMIT ?5";
     family FIVE_STARS = five_stars;
-    /// The songs person `?4` never played and never marked played. Binds:
-    /// the seed, the person, the limit.
+    /// The songs person `?4` never played and never marked played, their
+    /// taste first. Binds: the seed, the person, the limit, the taste.
     fragment NEVER_PLAYED_TEXT = PICKED + "WHERE " + LIVE_TRACK + KEPT + " AND NOT " + PLAYED
-        + SHUFFLED + " LIMIT ?5";
+        + TASTE_SHUFFLED + "?6" + TASTE_SHUFFLED_END + " LIMIT ?5";
     family NEVER_PLAYED = never_played;
     /// The songs by artists person `?4` follows that they have not played
     /// since `?5`. Binds: the seed, the person, the time, the limit.
@@ -105,20 +114,22 @@ droppedneedle_kernel::sql! {
          WHERE f.user_id = ?4) AND " + LIVE_TRACK + KEPT + " AND NOT " + PLAYED_SINCE
         + SHUFFLED + " LIMIT ?6";
     family FOLLOWED_ARTISTS = followed_artists;
-    /// FLAC, WAV and ALAC songs: an MP4 file is ALAC when the scan read a
-    /// bit depth. Binds: the seed, the limit.
+    /// FLAC, WAV and ALAC songs, the person's taste first: an MP4 file is
+    /// ALAC when the scan read a bit depth. Binds: the seed, the limit, the
+    /// taste.
     fragment LOSSLESS_TEXT = PICKED + "WHERE " + LIVE_TRACK + KEPT
         + " AND (t.file_format IN ('flac', 'wav') OR (t.file_format = 'm4a' \
-         AND t.bit_depth IS NOT NULL))" + SHUFFLED + " LIMIT ?4";
+         AND t.bit_depth IS NOT NULL))" + TASTE_SHUFFLED + "?5" + TASTE_SHUFFLED_END + " LIMIT ?4";
     family LOSSLESS = lossless;
-    /// The songs of seven minutes or more. Binds: the seed, the limit.
+    /// The songs of seven minutes or more, the person's taste first.
+    /// Binds: the seed, the limit, the taste.
     fragment LONG_ONES_TEXT = PICKED + "WHERE " + LIVE_TRACK + KEPT + " AND t.duration_seconds >= 420"
-        + SHUFFLED + " LIMIT ?4";
+        + TASTE_SHUFFLED + "?5" + TASTE_SHUFFLED_END + " LIMIT ?4";
     family LONG_ONES = long_ones;
-    /// The songs of the decade starting `?4`. Binds: the seed, the decade,
-    /// the limit.
+    /// The songs of the decade starting `?4`, the person's taste first.
+    /// Binds: the seed, the decade, the limit, the taste.
     fragment DECADE_TEXT = PICKED + "WHERE " + LIVE_TRACK + KEPT + " AND t.year >= ?4 AND t.year < ?4 + 10"
-        + SHUFFLED + " LIMIT ?5";
+        + TASTE_SHUFFLED + "?6" + TASTE_SHUFFLED_END + " LIMIT ?5";
     family DECADE = decade;
     /// A song an idea picked, and how many match in all.
     pub(crate) row Picked for family [added_recently, on_repeat, a_year_ago,
@@ -153,8 +164,9 @@ droppedneedle_kernel::sql! {
     }
     /// Whether person `?1` still has an account.
     pub(crate) ACCOUNT = "SELECT EXISTS (SELECT 1 FROM auth_users WHERE id = ?1)";
-    /// Whether person `?1` turned lists on rotation on; no row is on.
-    pub(crate) ENABLED = "SELECT enabled FROM catalog_rotation_prefs WHERE user_id = ?1";
+    /// Whether person `?1` turned lists on rotation on, and whether they
+    /// follow their taste; no row is both.
+    pub(crate) PREFS = "SELECT enabled, follow_taste FROM catalog_rotation_prefs WHERE user_id = ?1";
     /// The library files of playlist `?1`'s entries, in order.
     pub(crate) ENTRY_FILES = "SELECT library_file_id FROM catalog_playlist_tracks \
          WHERE playlist_id = ?1 ORDER BY position";
@@ -198,6 +210,11 @@ droppedneedle_kernel::sql! {
     pub(crate) SET_ENABLED = "INSERT INTO catalog_rotation_prefs (user_id, enabled, updated_at) \
          VALUES (?1, ?2, ?3) ON CONFLICT (user_id) DO UPDATE SET \
          enabled = excluded.enabled, updated_at = excluded.updated_at";
+    /// Person `?1`'s lists follow their taste (`?2`) or not, from `?3`.
+    pub(crate) SET_FOLLOW_TASTE = "INSERT INTO catalog_rotation_prefs \
+         (user_id, enabled, follow_taste, updated_at) VALUES (?1, 1, ?2, ?3) \
+         ON CONFLICT (user_id) DO UPDATE SET \
+         follow_taste = excluded.follow_taste, updated_at = excluded.updated_at";
     /// Delete every list on rotation of person `?1`.
     pub(crate) DROP_ALL = "DELETE FROM catalog_playlists WHERE user_id = ?1 \
          AND id IN (SELECT playlist_id FROM catalog_rotation_lists WHERE user_id = ?1)";

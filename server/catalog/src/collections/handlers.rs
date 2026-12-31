@@ -868,7 +868,8 @@ pub async fn get_rotation_handler(
     ))
 }
 
-/// Turn the caller's lists on rotation on or off. Off deletes them.
+/// Turn the caller's lists on rotation on or off, or make them follow the
+/// caller's taste or not. Off deletes them.
 #[utoipa::path(
     put,
     path = "/api/v3/me/rotation",
@@ -887,7 +888,7 @@ pub async fn set_rotation_handler(
 ) -> HttpResult<Json<RotationStatus>> {
     Ok(Json(
         CollectionsService::new(&state)
-            .set_rotation(caller.user_id(), body.enabled)
+            .set_rotation(caller.user_id(), body.enabled, body.follow_taste)
             .await?,
     ))
 }

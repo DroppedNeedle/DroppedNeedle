@@ -33,7 +33,7 @@ impl CollectionsService<'_> {
     /// and which ideas wait their turn or have too few songs, from their
     /// stored rows.
     pub async fn rotation_status(&self, user_id: &str) -> Result<RotationStatus, CollectionsError> {
-        let (enabled, rows) = store::standing(&self.state.db, user_id).await?;
+        let ((enabled, follow_taste), rows) = store::standing(&self.state.db, user_id).await?;
         let mut waiting = Vec::new();
         let mut thin = Vec::new();
         for idea in RotationIdea::ALL {
@@ -51,25 +51,38 @@ impl CollectionsService<'_> {
         }
         Ok(RotationStatus {
             enabled,
+            follow_taste,
             next_change_at: rotation::next_change_at(self.state.db.now_ms()),
             waiting,
             thin,
         })
     }
 
-    /// Turn the caller's lists on rotation on or off. Off deletes them; on
-    /// queues a refresh that picks them at once.
+    /// Turn the caller's lists on rotation on or off, and make them follow
+    /// the caller's taste or not; a switch left `None` stays. Off deletes
+    /// them; on, or a change of taste, queues a refresh that picks their
+    /// songs at once.
     pub async fn set_rotation(
         &self,
         user_id: &str,
-        enabled: bool,
+        enabled: Option<bool>,
+        follow_taste: Option<bool>,
     ) -> Result<RotationStatus, CollectionsError> {
         let now = self.state.db.now_ms();
-        let (queue, user) = (self.state.jobs.clone(), user_id.to_owned());
-        store::set_enabled(&self.state.db, user_id, enabled, now, move |tx| {
-            Ok(job::queue_refresh(&queue, tx, &user, now)?)
-        })
-        .await?;
+        if let Some(enabled) = enabled {
+            let (queue, user) = (self.state.jobs.clone(), user_id.to_owned());
+            store::set_enabled(&self.state.db, user_id, enabled, now, move |tx| {
+                Ok(job::queue_refresh(&queue, tx, &user, now)?)
+            })
+            .await?;
+        }
+        if let Some(follow) = follow_taste {
+            let (queue, user) = (self.state.jobs.clone(), user_id.to_owned());
+            store::set_follow_taste(&self.state.db, user_id, follow, now, move |tx| {
+                Ok(job::queue_refresh(&queue, tx, &user, now)?)
+            })
+            .await?;
+        }
         self.rotation_status(user_id).await
     }
 

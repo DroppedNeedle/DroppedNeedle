@@ -18,10 +18,14 @@ export const getRotationQuery = (getEnabled: Getter<boolean>) =>
 			api.v3.GET(v3('/api/v3/me/rotation'), { signal })
 	}));
 
-/** Turns the caller's lists on rotation on or off. Off deletes them. */
+/**
+ * Turns the caller's lists on rotation on or off, or makes them follow the
+ * caller's taste or not; a switch left out stays. Off deletes them.
+ */
 export const createSetRotationMutation = () =>
 	createAppMutation(() => ({
-		mutationFn: (enabled: boolean) => api.v3.PUT(v3('/api/v3/me/rotation'), { enabled }),
+		mutationFn: (body: { enabled?: boolean; follow_taste?: boolean }) =>
+			api.v3.PUT(v3('/api/v3/me/rotation'), body),
 		effects: () => [playlistRotationChanged(authStore.user?.id)]
 	}));
 

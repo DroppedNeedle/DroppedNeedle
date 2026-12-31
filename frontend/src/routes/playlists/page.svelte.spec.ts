@@ -103,7 +103,13 @@ function routes(
 		'GET /api/v3/me/connections': {
 			connections: spotifyLinked ? [{ service: 'spotify', enabled: true, username: 'me' }] : []
 		},
-		'GET /api/v3/me/rotation': { enabled: true, next_change_at: NEXT, waiting: [], thin: [] },
+		'GET /api/v3/me/rotation': {
+			enabled: true,
+			follow_taste: true,
+			next_change_at: NEXT,
+			waiting: [],
+			thin: []
+		},
 		'GET /api/v3/playlists/{playlist_id}/sync': (request) =>
 			request.params.playlist_id === 'indie' ? { ...SYNC_OK, failure: 'playlist_gone' } : SYNC_OK
 	});
@@ -236,7 +242,13 @@ describe('the Playlists page', () => {
 			'GET /api/v3/playlist-folders': NO_FOLDERS,
 			'GET /api/v3/smart-playlists': () => smart,
 			'GET /api/v3/me/connections': { connections: [] },
-			'GET /api/v3/me/rotation': { enabled: true, next_change_at: NEXT, waiting: [], thin: [] },
+			'GET /api/v3/me/rotation': {
+				enabled: true,
+				follow_taste: true,
+				next_change_at: NEXT,
+				waiting: [],
+				thin: []
+			},
 			'GET /api/v3/playlists/{playlist_id}/sync': SYNC_OK,
 			'GET /api/v3/library/tracks': { items: [], total: 142, next: null },
 			'POST /api/v3/smart-playlists/import': ({
