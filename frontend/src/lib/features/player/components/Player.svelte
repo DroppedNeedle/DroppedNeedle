@@ -10,10 +10,8 @@
 	import { onDestroy, onMount, type Component } from 'svelte';
 	import {
 		AudioWaveform,
-		Check,
 		ChevronUp,
 		CircleAlert,
-		CircleX,
 		FileText,
 		ListMusic,
 		LoaderCircle,
@@ -37,6 +35,7 @@
 	import { playbackTelemetry } from '$lib/features/player/state/playbackTelemetry.svelte';
 	import { playerStore, REPEAT_LABELS } from '$lib/features/player/state/player.svelte';
 	import {
+		fitMetaRow,
 		formatPlayerTime,
 		unplayableCopy,
 		verticalSwipe
@@ -47,14 +46,11 @@
 		type PlayerDrawerTab
 	} from '$lib/features/player/state/playerDrawer.svelte';
 	import { queueDjLabel, queueDjModeChoice } from '$lib/features/player/state/queueDjMode.svelte';
-	import { scrobbleManager } from '$lib/features/player/state/scrobble.svelte';
 	import { skipByRating } from '$lib/features/player/state/skipByRating.svelte';
-	import SignalPathBadge from '$lib/features/player/components/SignalPathBadge.svelte';
-	import PlayerGenre from '$lib/features/player/components/PlayerGenre.svelte';
+	import PlayerMetaMarks from '$lib/features/player/components/PlayerMetaMarks.svelte';
 	import PlayerSourcePill from '$lib/features/player/components/PlayerSourcePill.svelte';
 	import PlayerSpeakerControl from '$lib/features/player/components/PlayerSpeakerControl.svelte';
 	import PlayerStationBar from '$lib/features/player/components/PlayerStationBar.svelte';
-	import PlayerTrackMarks from '$lib/features/player/components/PlayerTrackMarks.svelte';
 	import SkipByRatingPopover from '$lib/features/player/components/SkipByRatingPopover.svelte';
 	import YouTubePlayer from '$lib/features/player/components/YouTubePlayer.svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
@@ -537,7 +533,7 @@
 					{:else}
 						{@render cover()}
 					{/if}
-					<div class="min-w-0">
+					<div class="min-w-0 flex-1">
 						<p class="truncate text-base leading-tight font-bold">
 							{#if np.trackName && roomHref}
 								<a
@@ -555,7 +551,7 @@
 								</span>{/if}{@render artistName()}
 						</p>
 						<PlayerStationBar layout="bar" />
-						<div class:dn-player__meta--inline={!isError && !serverNote}>
+						<div class:dn-player__meta--inline={!isError && !serverNote} use:fitMetaRow>
 							{#if floorStopped}
 								<p
 									class="dn-player__mono dn-player__queue truncate"
@@ -568,13 +564,23 @@
 									<span class="sr-only">No more tracks rated {floor.minStars} stars and up.</span>
 								</p>
 							{:else if shared}
-								<p class="dn-player__mono dn-player__queue truncate">
+								<p
+									class="dn-player__mono dn-player__queue truncate"
+									title={`${shared.line}${
+										!locked
+											? ` · ${playerStore.currentTrackNumber} of ${playerStore.queue.length}`
+											: ''
+									}`}
+								>
 									{shared.line}{#if !locked}<span>
 											&nbsp;· {playerStore.currentTrackNumber} of {playerStore.queue.length}
 										</span>{/if}
 								</p>
 							{:else if playerStore.hasQueue}
-								<p class="dn-player__mono dn-player__queue truncate">
+								<p
+									class="dn-player__mono dn-player__queue truncate"
+									title={`Track ${playerStore.currentTrackNumber} of ${playerStore.queue.length}`}
+								>
 									Track {playerStore.currentTrackNumber} of {playerStore.queue.length}
 								</p>
 							{/if}
@@ -596,37 +602,7 @@
 									{serverNote}
 								</p>
 							{:else}
-								<div class="dn-player__marks flex items-center gap-1.5">
-									<PlayerTrackMarks class="-ml-1.5 shrink-0" />
-									<span class="inline-flex shrink-0">
-										<SignalPathBadge
-											codec={np.format}
-											bitDepth={np.bitDepth}
-											bitrate={np.bitRate}
-											sampleRate={np.sampleRate}
-											audioChannels={np.audioChannels}
-											converted={playerStore.converting}
-											sourceType={np.sourceType}
-											{isPreview}
-											compact
-											side="above"
-										/>
-									</span>
-									<span class="hidden min-w-0 empty:hidden lg:inline-flex"><PlayerGenre /></span>
-									{#if scrobbleManager.enabled && scrobbleManager.status !== 'idle'}
-										<span class="inline-flex shrink-0" title={scrobbleManager.tooltip}>
-											{#if scrobbleManager.status === 'scrobbled'}
-												<StatusChip size="xs" tone="success" icon={Check}>Scrobbled</StatusChip>
-											{:else if scrobbleManager.status === 'error'}
-												<StatusChip size="xs" tone="error" icon={CircleX}>
-													Scrobble failed
-												</StatusChip>
-											{:else}
-												<StatusChip size="xs" icon={Check}>Tracking</StatusChip>
-											{/if}
-										</span>
-									{/if}
-								</div>
+								<PlayerMetaMarks {np} {isPreview} />
 							{/if}
 						</div>
 					</div>
@@ -1010,6 +986,7 @@
 
 	.dn-player__meta--inline {
 		display: flex;
+		container: player-meta / inline-size;
 		min-width: 0;
 		align-items: center;
 		gap: 0.375rem;
@@ -1018,16 +995,9 @@
 		overflow-x: clip;
 	}
 	.dn-player__meta--inline .dn-player__queue {
-		flex-shrink: 0;
-		margin-top: 0;
-	}
-	.dn-player__meta--inline .dn-player__marks {
-		order: -1;
-		min-width: 0;
 		flex-shrink: 1;
-	}
-	.dn-player__meta--inline .dn-player__marks:not(:has(> :not(:empty))) {
-		display: none;
+		min-width: 0;
+		margin-top: 0;
 	}
 
 	.dn-player__transport {

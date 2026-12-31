@@ -10,6 +10,7 @@
 		ChevronDown,
 		CircleAlert,
 		CircleX,
+		Clock,
 		LoaderCircle,
 		Pause,
 		Play,
@@ -390,7 +391,7 @@
 								{:else if scrobbleManager.status === 'error'}
 									<StatusChip size="xs" tone="error" icon={CircleX}>Scrobble failed</StatusChip>
 								{:else}
-									<StatusChip size="xs" icon={Check}>Tracking</StatusChip>
+									<StatusChip size="xs" icon={Clock}>Tracking</StatusChip>
 								{/if}
 							</span>
 						{/if}

@@ -13,6 +13,7 @@ import { launchRadio } from '$lib/features/player/playback/launchRadio';
 import type { QueueItem } from '$lib/features/player/playback/types';
 import { deckFocus } from '$lib/features/player/state/deckFocus.svelte';
 import { playerStore } from '$lib/features/player/state/player.svelte';
+import { scrobbleManager } from '$lib/features/player/state/scrobble.svelte';
 import { toAuthUser } from '$lib/features/auth/queries/types';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { HomeQueryKeyFactory } from '$lib/queries/featureKeys';
@@ -655,56 +656,66 @@ describe('the player bar opens the Listening Room', () => {
 	});
 });
 
-describe("the desktop player bar's genre chip", () => {
-	const longGenre = 'Experimental Post-Industrial Ambient Shoegaze';
+const LONG_GENRE = 'Experimental Post-Industrial Ambient Shoegaze';
 
+async function serveLongGenreTrack() {
+	authStore.setUser(
+		toAuthUser({
+			id: 'user-1',
+			display_name: 'Ada',
+			role: 'user',
+			email: null,
+			avatar_url: null,
+			username: 'ada',
+			username_display: 'Ada'
+		})
+	);
+	await playSeekableTrack();
+	fakeApi({
+		'GET /api/v3/library/tracks/{id}/loudness': {},
+		'GET /api/v3/library/tracks/{id}/lyrics': { is_synced: false, lines: [], text: '' },
+		'GET /api/v3/me/section-prefs': { pages: {} },
+		'GET /api/v3/me/scrobble-preferences': {
+			scrobble_to_lastfm: true,
+			scrobble_to_listenbrainz: false,
+			scrobble_to_servers: false
+		},
+		'GET /api/v3/library/tracks': { total: 0, next: null, items: [] },
+		'GET /api/v3/library/tracks/{id}': {
+			id: 't1',
+			title: 'Concrete',
+			album_id: 'album-1',
+			album_title: 'I Disagree (more)',
+			artist_id: 'artist-1',
+			artist_name: 'Poppy',
+			album_artist_id: 'artist-1',
+			album_artist_name: 'Poppy',
+			row_revision: 1,
+			disc_number: 1,
+			track_number: 1,
+			year: 2020,
+			genre: LONG_GENRE,
+			duration_seconds: 200,
+			format: 'flac',
+			bit_rate: null,
+			sample_rate: 44100,
+			bit_depth: 16,
+			channels: 2,
+			file_size_bytes: 1024,
+			date_added: 1,
+			cover_available: true,
+			art_missing: false,
+			favorite: false,
+			place: 'yours'
+		},
+		'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: {} },
+		'PUT /api/v3/me/play-queue': { changed_at: 1 }
+	});
+}
+
+describe("the desktop player bar's genre chip", () => {
 	beforeEach(async () => {
-		authStore.setUser(
-			toAuthUser({
-				id: 'user-1',
-				display_name: 'Ada',
-				role: 'user',
-				email: null,
-				avatar_url: null,
-				username: 'ada',
-				username_display: 'Ada'
-			})
-		);
-		await playSeekableTrack();
-		fakeApi({
-			'GET /api/v3/library/tracks/{id}/loudness': {},
-			'GET /api/v3/library/tracks/{id}/lyrics': { is_synced: false, lines: [], text: '' },
-			'GET /api/v3/me/section-prefs': { pages: {} },
-			'GET /api/v3/library/tracks': { total: 0, next: null, items: [] },
-			'GET /api/v3/library/tracks/{id}': {
-				id: 't1',
-				title: 'Track',
-				album_id: 'album-1',
-				album_title: 'Album',
-				artist_id: 'artist-1',
-				artist_name: 'Artist',
-				album_artist_id: 'artist-1',
-				album_artist_name: 'Artist',
-				row_revision: 1,
-				disc_number: 1,
-				track_number: 1,
-				year: 2024,
-				genre: longGenre,
-				duration_seconds: 200,
-				format: 'flac',
-				bit_rate: null,
-				sample_rate: 44100,
-				bit_depth: 16,
-				channels: 2,
-				file_size_bytes: 1024,
-				date_added: 1,
-				cover_available: true,
-				art_missing: false,
-				favorite: false,
-				place: 'yours'
-			},
-			'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: {} }
-		});
+		await serveLongGenreTrack();
 	});
 
 	afterEach(() => {
@@ -719,13 +730,13 @@ describe("the desktop player bar's genre chip", () => {
 		try {
 			await page.viewport(768, 800);
 			await renderWithQuery(Player, {});
-			const hiddenLink = page.getByRole('link', { name: longGenre, includeHidden: true });
+			const hiddenLink = page.getByRole('link', { name: LONG_GENRE, includeHidden: true });
 			await expect.element(hiddenLink).toBeInTheDocument();
 			await expect.element(hiddenLink).not.toBeVisible();
 
 			for (const width of [1024, 1280]) {
 				await page.viewport(width, 800);
-				const link = page.getByRole('link', { name: longGenre });
+				const link = page.getByRole('link', { name: LONG_GENRE });
 				const queue = page.getByText('Track 1 of 1', { exact: true });
 				await expect.element(link).toBeVisible();
 				await expect.element(queue).toBeVisible();
@@ -740,6 +751,266 @@ describe("the desktop player bar's genre chip", () => {
 					})
 					.toBe(true);
 			}
+		} finally {
+			await page.viewport(prevWidth, prevHeight);
+		}
+	});
+});
+
+describe("the desktop player bar's metadata row with a tracking scrobble", () => {
+	function queueItems(count: number) {
+		return Array.from({ length: count }, (_, index) => ({
+			trackSourceId: `t${index + 1}`,
+			trackName: index === 0 ? 'Concrete' : `Track ${index + 1}`,
+			artistName: 'Poppy',
+			trackNumber: index + 1,
+			albumId: 'album-1',
+			albumName: 'I Disagree (more)',
+			coverUrl: null,
+			sourceType: 'local' as const,
+			format: 'flac',
+			duration: 200,
+			availableSources: ['local' as const],
+			sourceIds: { local: `t${index + 1}` }
+		}));
+	}
+
+	function metaRowParts(queueEl: Element): { meta: HTMLElement; marks: HTMLElement } | null {
+		const meta = queueEl.parentElement;
+		const marks = queueEl.nextElementSibling;
+		if (!(meta instanceof HTMLElement) || !(marks instanceof HTMLElement)) return null;
+		return { meta, marks };
+	}
+
+	function metaRowClear(
+		queueEl: Element,
+		options: { truncated?: boolean; genre?: Element | null } = {}
+	): boolean {
+		const parts = metaRowParts(queueEl);
+		if (!parts) return false;
+		const { meta, marks } = parts;
+		const queueRect = queueEl.getBoundingClientRect();
+		const metaRect = meta.getBoundingClientRect();
+		if (queueRect.width <= 0) return false;
+		if (queueRect.right > metaRect.right + 1 || queueRect.left < metaRect.left - 1) return false;
+		if (options.truncated === true && queueEl.scrollWidth <= queueEl.clientWidth + 1) return false;
+		if (options.truncated === false && queueEl.scrollWidth > queueEl.clientWidth + 1) return false;
+		if (marks.scrollWidth > marks.clientWidth + 1) return false;
+		const children = Array.from(marks.children).filter(
+			(el): el is HTMLElement =>
+				el instanceof HTMLElement &&
+				el.getBoundingClientRect().width > 0 &&
+				getComputedStyle(el).display !== 'none'
+		);
+		if (!children.every((el) => el.getBoundingClientRect().right <= queueRect.left + 1)) {
+			return false;
+		}
+		if (options.genre) {
+			const link = options.genre;
+			const wrapper = link.parentElement;
+			const visible =
+				!!wrapper &&
+				getComputedStyle(wrapper).display !== 'none' &&
+				link.getBoundingClientRect().width > 0;
+			if (visible) {
+				const linkRect = link.getBoundingClientRect();
+				if (linkRect.width < 48) return false;
+				if (wrapper && linkRect.right > wrapper.getBoundingClientRect().right + 1) return false;
+			}
+		}
+		return true;
+	}
+
+	function iconClass(root: Element): string {
+		return root.getElementsByTagName('svg')[0]?.getAttribute('class') ?? '';
+	}
+
+	beforeEach(async () => {
+		await serveLongGenreTrack();
+		await scrobbleManager.refreshSettings();
+		playerStore.playQueue(queueItems(14));
+		await expect.poll(() => playerStore.playbackState).toBe('playing');
+		await expect.poll(() => scrobbleManager.status).toBe('tracking');
+	});
+
+	afterEach(() => {
+		playerStore.stop();
+		scrobbleManager.reset();
+		authStore.clear();
+		queryClient.clear();
+		vi.restoreAllMocks();
+	});
+
+	it('keeps the tracking chip, genre and track count clear at every width', async () => {
+		const prevWidth = window.innerWidth;
+		const prevHeight = window.innerHeight;
+		try {
+			await page.viewport(1280, 800);
+			await renderWithQuery(Player, {});
+			const tracking = page.getByTitle('Tracking');
+			const queue = page.getByText('Track 1 of 14', { exact: true });
+			const genre = page.getByRole('link', { name: LONG_GENRE, includeHidden: true });
+			const label = tracking.getByText('Tracking', { exact: true });
+			await expect.element(tracking).toBeVisible();
+			await expect.element(queue).toBeVisible();
+			expect(iconClass(tracking.element())).toContain('lucide-clock');
+
+			for (const width of [
+				768, 800, 900, 1024, 1100, 1200, 1280, 1366, 1440, 1536, 1600, 1720, 1920
+			]) {
+				await page.viewport(width, 800);
+				await expect.element(tracking).toBeVisible();
+				await expect.element(queue).toBeVisible();
+				await expect
+					.poll(() => metaRowClear(queue.element(), { genre: genre.element() }))
+					.toBe(true);
+			}
+
+			await page.viewport(1024, 800);
+			await expect.element(genre).not.toBeVisible();
+			await page.viewport(1600, 800);
+			await expect.element(genre).toBeVisible();
+			await expect
+				.poll(() => genre.element().getBoundingClientRect().width)
+				.toBeGreaterThanOrEqual(48);
+
+			// The scrobble chip keeps its icon at every width and shows its word
+			// only when the row has room for it; the word stays in the DOM as
+			// visually hidden text when tight.
+			await expect.poll(() => tracking.element().getBoundingClientRect().width).toBeLessThan(40);
+			await expect.element(label).toBeInTheDocument();
+			expect(getComputedStyle(label.element()).display).not.toBe('none');
+			expect(getComputedStyle(label.element()).position).toBe('absolute');
+			await expect.poll(() => label.element().getBoundingClientRect().width).toBeLessThanOrEqual(1);
+			await page.viewport(1920, 800);
+			await expect.poll(() => tracking.element().getBoundingClientRect().width).toBeGreaterThan(60);
+			await expect.poll(() => label.element().getBoundingClientRect().width).toBeGreaterThan(1);
+		} finally {
+			await page.viewport(prevWidth, prevHeight);
+		}
+	});
+
+	it.each(['scrobbled', 'error'] as const)(
+		'keeps the longer %s label clear and hides its word only when tight',
+		async (status) => {
+			const labelText = status === 'scrobbled' ? 'Scrobbled' : 'Scrobble failed';
+			const icon = status === 'scrobbled' ? 'lucide-check' : 'lucide-circle-x';
+			vi.spyOn(scrobbleManager, 'status', 'get').mockReturnValue(status);
+			vi.spyOn(scrobbleManager, 'tooltip', 'get').mockReturnValue(labelText);
+			const prevWidth = window.innerWidth;
+			const prevHeight = window.innerHeight;
+			try {
+				await page.viewport(1280, 800);
+				await renderWithQuery(Player, {});
+				const queue = page.getByText('Track 1 of 14', { exact: true });
+				const chip = page.getByText(labelText, { exact: true });
+				const wrapper = page.getByTitle(labelText);
+				await expect.element(queue).toBeVisible();
+				await expect.element(wrapper).toBeVisible();
+				expect(iconClass(wrapper.element())).toContain(icon);
+				for (const width of [1280, 1720, 1920]) {
+					await page.viewport(width, 800);
+					await expect.element(queue).toBeVisible();
+					await expect.poll(() => metaRowClear(queue.element(), { truncated: false })).toBe(true);
+				}
+				await page.viewport(1280, 800);
+				await expect.element(chip).toBeInTheDocument();
+				expect(getComputedStyle(chip.element()).display).not.toBe('none');
+				expect(getComputedStyle(chip.element()).position).toBe('absolute');
+				await expect
+					.poll(() => chip.element().getBoundingClientRect().width)
+					.toBeLessThanOrEqual(1);
+				await page.viewport(1920, 800);
+				await expect.element(chip).toBeVisible();
+				await expect.poll(() => chip.element().getBoundingClientRect().width).toBeGreaterThan(1);
+			} finally {
+				await page.viewport(prevWidth, prevHeight);
+			}
+		}
+	);
+
+	it('keeps a long queue count clear by truncating the queue and hiding the genre', async () => {
+		const prevWidth = window.innerWidth;
+		const prevHeight = window.innerHeight;
+		try {
+			await page.viewport(1280, 800);
+			await renderWithQuery(Player, {});
+			playerStore.playQueue(queueItems(10000));
+			playerStore.jumpToTrack(9999);
+			const queue = page.getByText('Track 10000 of 10000', { exact: true });
+			const tracking = page.getByTitle('Tracking');
+			const genre = page.getByRole('link', { name: LONG_GENRE, includeHidden: true });
+			await expect.element(queue).toBeVisible();
+			await expect.element(tracking).toBeVisible();
+			await expect.element(genre).not.toBeVisible();
+			expect(queue.element().getAttribute('title')).toBe('Track 10000 of 10000');
+			await expect.poll(() => metaRowClear(queue.element(), { truncated: true })).toBe(true);
+		} finally {
+			await page.viewport(prevWidth, prevHeight);
+		}
+	});
+
+	it('hides a crushed genre without the scrobble chip', async () => {
+		scrobbleManager.reset();
+		const prevWidth = window.innerWidth;
+		const prevHeight = window.innerHeight;
+		try {
+			await page.viewport(1024, 800);
+			await renderWithQuery(Player, {});
+			playerStore.playQueue(queueItems(100));
+			playerStore.jumpToTrack(99);
+			const queue = page.getByText('Track 100 of 100', { exact: true });
+			const genre = page.getByRole('link', { name: LONG_GENRE, includeHidden: true });
+			await expect.element(queue).toBeVisible();
+			await expect.element(genre).not.toBeVisible();
+			await expect.poll(() => metaRowClear(queue.element(), { truncated: false })).toBe(true);
+		} finally {
+			await page.viewport(prevWidth, prevHeight);
+		}
+	});
+
+	it('keeps a shared Sonos line and remote badge clear', async () => {
+		const prevWidth = window.innerWidth;
+		const prevHeight = window.innerHeight;
+		try {
+			await page.viewport(1280, 800);
+			await renderWithQuery(Player, {});
+			const keeper = {
+				name: 'Sonos',
+				Panel: () => ({}),
+				line: 'Sonos · Living Room · 1 of 5',
+				count: 3,
+				upcoming: null,
+				locked: null,
+				playLocked: null,
+				takesNext: true,
+				passes: () => 0,
+				elsewhere: true,
+				remoteOutput: {
+					transport: 'sonos_lan' as const,
+					roomName: 'Living Room',
+					playing: true,
+					maxBitDepth: 24,
+					volume: 45,
+					muted: false,
+					converted: false,
+					targetRate: 48000,
+					targetBits: 24
+				},
+				play: () => true,
+				add: () => {},
+				resume: () => true,
+				close: () => false
+			};
+			const shared = playerStore.share(keeper);
+			onTestFinished(() => shared.letGo('left'));
+			shared.show([playerStore.currentQueueItem!], 0, 5);
+			const queue = page.getByText('Sonos · Living Room', { exact: false });
+			const badge = page.getByText('Sonos Direct', { exact: true });
+			await expect.element(queue).toBeVisible();
+			await expect.element(badge).toBeVisible();
+			expect(queue.element().getAttribute('title')).toContain('Sonos · Living Room');
+			await expect.poll(() => metaRowClear(queue.element(), { truncated: true })).toBe(true);
 		} finally {
 			await page.viewport(prevWidth, prevHeight);
 		}

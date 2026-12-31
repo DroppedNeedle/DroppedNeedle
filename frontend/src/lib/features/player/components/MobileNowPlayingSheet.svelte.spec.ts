@@ -14,6 +14,7 @@ import type { QueueItem } from '$lib/features/player/playback/types';
 import { jamDrawer } from '$lib/features/jam/state/jamDrawer.svelte';
 import { playerStore } from '$lib/features/player/state/player.svelte';
 import { playerDrawer } from '$lib/features/player/state/playerDrawer.svelte';
+import { scrobbleManager } from '$lib/features/player/state/scrobble.svelte';
 import { skipByRating } from '$lib/features/player/state/skipByRating.svelte';
 import { toAuthUser } from '$lib/features/auth/queries/types';
 import { authStore } from '$lib/stores/authStore.svelte';
@@ -89,6 +90,21 @@ describe('MobileNowPlayingSheet and calm mobile mini-bar', () => {
 		vi.unstubAllGlobals();
 		vi.restoreAllMocks();
 		await page.viewport(prevWidth, prevHeight);
+	});
+
+	it('shows the clock icon for a tracking scrobble in the Now Playing sheet', async () => {
+		vi.spyOn(scrobbleManager, 'enabled', 'get').mockReturnValue(true);
+		vi.spyOn(scrobbleManager, 'status', 'get').mockReturnValue('tracking');
+		vi.spyOn(scrobbleManager, 'tooltip', 'get').mockReturnValue('Tracking');
+		await renderWithQuery(Player, {});
+		await page.getByRole('button', { name: 'Open Now Playing' }).click();
+		const sheet = page.getByRole('dialog');
+		await expect.element(sheet).toBeVisible();
+		const chip = sheet.getByText('Tracking', { exact: true });
+		await expect.element(chip).toBeVisible();
+		expect(chip.element().getElementsByTagName('svg')[0]?.getAttribute('class')).toContain(
+			'lucide-clock'
+		);
 	});
 
 	it('renders the calm mini-bar, opens via tap or upward swipe, ignores action swipes, and collapses via header swipe or Escape', async () => {
