@@ -2305,6 +2305,16 @@ async fn worker_timeout_does_not_strand_verifying() {
     use droppedneedle_kernel::jobs::queue::{Handlers, start_runners};
     use droppedneedle_kernel::jobs::{CancellationToken, Supervisor};
 
+    // Shutdown waits for the runner to settle its job back through the
+    // writer thread. Paused time auto-advances to the shutdown deadline while
+    // the runtime waits on that cross-thread reply, aborting the runner with
+    // the job still running; let real time pass during the grace.
+    async fn shutdown(supervisor: &Supervisor) {
+        tokio::time::resume();
+        supervisor.shutdown(Duration::from_secs(5)).await;
+        tokio::time::pause();
+    }
+
     struct DelayedMusicBrainz {
         delay: Duration,
         answer: Option<MusicBrainzVerifiedRelease>,
@@ -2397,7 +2407,7 @@ async fn worker_timeout_does_not_strand_verifying() {
         }
         tokio::task::yield_now().await;
     }
-    supervisor.shutdown(Duration::from_secs(5)).await;
+    shutdown(&supervisor).await;
     let slow_done = slow_rig.service.get(&slow_verifying.id).await.unwrap();
     assert_eq!(
         slow_done.state,
@@ -2433,7 +2443,7 @@ async fn worker_timeout_does_not_strand_verifying() {
     )
     .expect("runner starts");
     shutdown_started.notified().await;
-    supervisor.shutdown(Duration::from_secs(5)).await;
+    shutdown(&supervisor).await;
     let shutdown_after = shutdown_rig
         .service
         .get(&shutdown_verifying.id)
@@ -2508,7 +2518,7 @@ async fn worker_timeout_does_not_strand_verifying() {
         tokio::time::advance(Duration::from_secs(1)).await;
         tokio::task::yield_now().await;
     }
-    supervisor.shutdown(Duration::from_secs(5)).await;
+    shutdown(&supervisor).await;
     let retry_after = retry_rig.service.get(&retry_verifying.id).await.unwrap();
     assert_eq!(
         retry_after.state,
@@ -2586,7 +2596,7 @@ async fn worker_timeout_does_not_strand_verifying() {
         }
         tokio::task::yield_now().await;
     }
-    supervisor.shutdown(Duration::from_secs(5)).await;
+    shutdown(&supervisor).await;
     let hung_done = hung_rig.service.get(&hung_verifying.id).await.unwrap();
     assert_eq!(
         hung_done.state,

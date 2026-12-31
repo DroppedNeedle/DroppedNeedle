@@ -110,6 +110,17 @@ impl Rig {
             .await;
     }
 
+    /// Hold scans still: its loop stops, so a publish's dirty mark and scan
+    /// wakeup wait until a restart.
+    pub(super) async fn hold_scan(&self) {
+        self.app
+            .state()
+            .jobs
+            .supervisor()
+            .cancel("library-scan", std::time::Duration::from_secs(10))
+            .await;
+    }
+
     /// Start identification's loop again as the library starts it; it
     /// takes the jobs that waited at once.
     pub(super) fn release_identification(&self) {

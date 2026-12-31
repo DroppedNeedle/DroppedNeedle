@@ -503,6 +503,10 @@ async fn a_managed_change_is_undone_only_by_its_writer_or_an_admin() {
     rig.identified(&album, 1).await;
     rig.choose_first_edition(&album).await;
     rig.edition_settled(&album).await;
+    // Each publish marks the root dirty and wakes the scan loop to refresh
+    // the row; a scan landing between the next undo's seal and commit is an
+    // intentional changed-under-bundle conflict, not what this test checks.
+    rig.hold_scan().await;
     let before = read_fields(track_file(&file)).expect("fields read");
 
     // A retag of the file, applied as the first trusted user.
