@@ -10,6 +10,7 @@
 	import DropImportJobList from '$lib/features/downloads/components/DropImportJobList.svelte';
 	import DropImportZone from '$lib/features/downloads/components/DropImportZone.svelte';
 	import HeldSection from '$lib/features/downloads/components/HeldSection.svelte';
+	import { parseHeldEntryId } from '$lib/features/downloads/queries/heldFilters';
 	import { getHeldEntriesInfiniteQuery } from '$lib/features/downloads/queries/HeldQueries.svelte';
 	import { dedupeById } from '$lib/utils/dedupe';
 	import ImportFolderLine from '$lib/features/settings/components/ImportFolderLine.svelte';
@@ -29,14 +30,16 @@
 	const loaded = $derived(!integrationStatus.isLoading);
 	const configured = $derived(integrationStatus.data?.download_client ?? false);
 	// Files kept for a decision stay reachable while no download source is on;
-	// with one on, the queue lists them.
+	// with one on, the queue lists them. A ?held=<id> deep link narrows to it.
+	const heldEntryId = $derived(parseHeldEntryId(page.url.searchParams.get('held')));
 	const heldQuery = getHeldEntriesInfiniteQuery(
-		() => ({ all: isAdmin }),
+		() => ({ all: isAdmin, entryId: heldEntryId }),
 		() => loaded && !configured
 	);
 	const heldPages = $derived(heldQuery.data?.pages ?? []);
 	const held = $derived(dedupeById(heldPages.flatMap((page) => page.items)));
 	const heldTotal = $derived(heldPages[0]?.total ?? held.length);
+	const heldLoading = $derived(heldQuery.isPending);
 
 	const activeTab = $derived<Tab>(
 		page.url.searchParams.get('tab') === 'import' ? 'import' : 'queue'
@@ -52,6 +55,14 @@
 		const url = new URL(page.url);
 		if (id === 'import') url.searchParams.set('tab', 'import');
 		else url.searchParams.delete('tab');
+		if (url.href !== page.url.href) {
+			void goto(url, { replaceState: true, noScroll: true, keepFocus: true });
+		}
+	}
+
+	function clearHeldFilter() {
+		const url = new URL(page.url);
+		url.searchParams.delete('held');
 		if (url.href !== page.url.href) {
 			void goto(url, { replaceState: true, noScroll: true, keepFocus: true });
 		}
@@ -97,14 +108,20 @@
 					description="Contact your admin to configure the download client."
 				/>
 			{/if}
-			{#if held.length > 0}
+			{#if held.length > 0 || heldEntryId != null || heldLoading || heldQuery.isError}
 				<HeldSection
+					id="queue-to-decide"
 					entries={held}
 					total={heldTotal}
 					hasMore={heldQuery.hasNextPage}
 					loadingMore={heldQuery.isFetchingNextPage}
 					loadMoreError={heldQuery.isFetchNextPageError}
 					onloadmore={() => void heldQuery.fetchNextPage()}
+					{heldEntryId}
+					loading={heldLoading}
+					error={heldQuery.isError}
+					onretry={() => void heldQuery.refetch()}
+					onshowall={clearHeldFilter}
 				/>
 			{/if}
 		</div>

@@ -462,12 +462,14 @@ impl HeldService {
     }
 
     /// One page of open entries with their held files, newest first, plus the
-    /// total matching open entry count.
+    /// total matching open entry count. `entry_id` narrows to one open entry
+    /// without loosening the owner/admin visibility guard.
     pub async fn list_page(
         &self,
         viewer: &Viewer,
         release_group_mbid: Option<String>,
         task_id: Option<String>,
+        entry_id: Option<i64>,
         all: bool,
         after: Option<(i64, i64)>,
         limit: usize,
@@ -481,6 +483,7 @@ impl HeldService {
                 admin,
                 release_group_mbid.as_deref(),
                 task_id.as_deref(),
+                entry_id,
                 after,
                 limit,
             )

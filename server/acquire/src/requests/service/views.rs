@@ -362,7 +362,9 @@ impl RequestsService {
             }
         }
         // The retry pass skips an ask with a held copy (`ask_holds`); the
-        // rows say so instead of showing a time that won't come.
+        // rows say so instead of showing a time that won't come. Only the
+        // entry's owner and admins may open it; a co-requester just sees
+        // that the owner's held copy waits.
         let ids: Vec<String> = due.iter().map(|(_, task_id, _)| task_id.clone()).collect();
         let tasks = self
             .dispatch
@@ -375,7 +377,13 @@ impl RequestsService {
         let mut out: Vec<WantedRetryingItem> = due
             .into_iter()
             .map(|(record, task_id, schedule)| {
-                let waiting_on_held = tasks.get(&task_id).is_some_and(|task| task.held_for_review);
+                let held = tasks.get(&task_id).and_then(|task| task.held.as_ref());
+                let waiting_on_held = held.is_some();
+                let held_entry_id = held
+                    .filter(|entry| {
+                        is_admin || entry.owner_user_id.as_deref() == Some(principal.user_id())
+                    })
+                    .map(|entry| entry.entry_id);
                 WantedRetryingItem {
                     musicbrainz_id: record.key.clone(),
                     artist_name: record.artist_name.clone(),
@@ -384,6 +392,7 @@ impl RequestsService {
                     max_attempts: schedule.max_attempts,
                     next_retry_at: (!waiting_on_held).then_some(schedule.next_retry_at),
                     waiting_on_held,
+                    held_entry_id,
                     artist_mbid: record.artist_mbid.clone(),
                     year: record.year,
                     cover_url: None,

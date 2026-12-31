@@ -81,7 +81,31 @@ describe('requests restores', () => {
 		await expect.element(page.getByText('requested by Alice')).toBeInTheDocument();
 	});
 
-	it('says a retry waits for a held copy, not when it runs', async () => {
+	it('sends the owner to the held copy from a waiting retry, not a next try', async () => {
+		signInAs('user');
+		fakeApi({
+			'GET /api/v3/requests/wanted': {
+				count: 0,
+				items: [],
+				retrying: [
+					{ ...retrying, next_retry_at: undefined, waiting_on_held: true, held_entry_id: 42 }
+				]
+			}
+		});
+		await renderWithQuery(WantedTab, { active: true });
+
+		await expect.element(page.getByText('Held copy waiting')).toBeVisible();
+		const review = page.getByRole('link', { name: 'Review held copy' });
+		await expect.element(review).toHaveAttribute('href', '/downloads?held=42#queue-to-decide');
+		await expect.element(page.getByText('retry 3 of 5')).toBeVisible();
+		await expect.element(page.getByText('paused until held copy is reviewed')).toBeVisible();
+		await expect.element(page.getByText(/next try/)).not.toBeInTheDocument();
+		await expect
+			.element(page.getByRole('link', { name: 'Manage in Downloads' }))
+			.not.toBeInTheDocument();
+	});
+
+	it("tells a co-requester the owner's held copy waits without a link", async () => {
 		signInAs('user');
 		fakeApi({
 			'GET /api/v3/requests/wanted': {
@@ -92,10 +116,34 @@ describe('requests restores', () => {
 		});
 		await renderWithQuery(WantedTab, { active: true });
 
-		await expect
-			.element(page.getByRole('link', { name: 'waiting for you to review a held copy' }))
-			.toHaveAttribute('href', '/downloads#queue-to-decide');
+		await expect.element(page.getByText('Held copy waiting')).toBeVisible();
+		await expect.element(page.getByText("waiting on requester's held copy")).toBeVisible();
+		await expect.element(page.getByText('retry 3 of 5')).toBeVisible();
 		await expect.element(page.getByText(/next try/)).not.toBeInTheDocument();
+		await expect
+			.element(page.getByRole('link', { name: 'Review held copy' }))
+			.not.toBeInTheDocument();
+		await expect
+			.element(page.getByRole('link', { name: 'Manage in Downloads' }))
+			.toHaveAttribute('href', '/downloads');
+	});
+
+	it('keeps a scheduled retry showing Still hunting and its next try', async () => {
+		signInAs('user');
+		fakeApi({
+			'GET /api/v3/requests/wanted': { count: 0, items: [], retrying: [retrying] }
+		});
+		await renderWithQuery(WantedTab, { active: true });
+
+		await expect.element(page.getByText('Still hunting')).toBeVisible();
+		await expect.element(page.getByText(/next try/)).toBeVisible();
+		await expect
+			.element(page.getByRole('link', { name: 'Manage in Downloads' }))
+			.toHaveAttribute('href', '/downloads');
+		await expect.element(page.getByText('Held copy waiting')).not.toBeInTheDocument();
+		await expect
+			.element(page.getByRole('link', { name: 'Review held copy' }))
+			.not.toBeInTheDocument();
 	});
 
 	it('lets a user stop their own watch', async () => {

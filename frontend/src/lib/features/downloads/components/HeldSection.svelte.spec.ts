@@ -465,6 +465,87 @@ describe('the held list in bulk', () => {
 		await expect.element(page.getByRole('button', { name: 'Import', exact: true })).toBeDisabled();
 	});
 
+	it('shows a held-copy filter banner, clears it, and keeps the anchor for a resolved copy', async () => {
+		let cleared = 0;
+		const first = await renderWithQuery(HeldSection, {
+			id: 'queue-to-decide',
+			entries: [entry(1, 'no_better_than_yours')],
+			heldEntryId: 1,
+			onshowall: () => {
+				cleared += 1;
+			}
+		});
+
+		await expect.element(page.getByText('Showing one held copy')).toBeVisible();
+		expect(document.getElementById('queue-to-decide')).not.toBeNull();
+		await page.getByRole('button', { name: 'Show all held files' }).click();
+		expect(cleared).toBe(1);
+		first.unmount();
+
+		const second = await renderWithQuery(HeldSection, {
+			id: 'queue-to-decide',
+			entries: [],
+			heldEntryId: 42,
+			onshowall: () => {
+				cleared += 1;
+			}
+		});
+		await expect
+			.element(page.getByText(/That held copy is no longer waiting for review/))
+			.toBeVisible();
+		await expect.element(page.getByText('Showing one held copy')).not.toBeInTheDocument();
+		expect(document.getElementById('queue-to-decide')).not.toBeNull();
+		await page.getByRole('button', { name: 'Show all held files' }).click();
+		expect(cleared).toBe(2);
+		second.unmount();
+	});
+
+	it('shows an inline error and retries instead of saying the held copy is gone', async () => {
+		let retried = 0;
+		let cleared = 0;
+		await renderWithQuery(HeldSection, {
+			id: 'queue-to-decide',
+			entries: [],
+			heldEntryId: 42,
+			error: true,
+			onretry: () => {
+				retried += 1;
+			},
+			onshowall: () => {
+				cleared += 1;
+			}
+		});
+
+		await expect
+			.element(page.getByRole('alert'))
+			.toHaveTextContent("Couldn't load the held files.");
+		await expect
+			.element(page.getByText(/That held copy is no longer waiting for review/))
+			.not.toBeInTheDocument();
+		await page.getByRole('button', { name: 'Retry' }).click();
+		expect(retried).toBe(1);
+		await page.getByRole('button', { name: 'Show all held files' }).click();
+		expect(cleared).toBe(1);
+	});
+
+	it('scrolls to its hash anchor once the held list renders', async () => {
+		const scroll = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {});
+		const before = `${location.pathname}${location.search}`;
+		history.replaceState(history.state, '', `${before}#queue-to-decide`);
+		try {
+			await renderWithQuery(HeldSection, {
+				id: 'queue-to-decide',
+				entries: [entry(1, 'no_better_than_yours')],
+				heldEntryId: 1
+			});
+			await expect.poll(() => scroll.mock.calls.length).toBeGreaterThan(0);
+			expect(scroll.mock.contexts).toContain(document.getElementById('queue-to-decide'));
+		} finally {
+			scroll.mockRestore();
+			history.replaceState(history.state, '', before);
+		}
+	});
+
 	it('never bulk-imports files AcoustID could not confirm, even beside a replaceable copy', async () => {
 		const api = fakeApi({ 'POST /api/v3/held/bulk': { results: [] } });
 		const pure: HeldEntry = {

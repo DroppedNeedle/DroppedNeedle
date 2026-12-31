@@ -753,19 +753,15 @@ fn held_asks_reach_tasks_and_files_by_key() {
             false,
         ),
     ];
-    let holding_combos = families
-        .get("droppedneedle_acquire::held::sql::ASKS_HOLDING")
-        .expect("ASKS_HOLDING family registered");
-    assert!(
-        !holding_combos.is_empty(),
-        "ASKS_HOLDING has ListLen combinations"
-    );
-    for (label, text) in holding_combos {
-        cases.push((
-            format!("droppedneedle_acquire::held::sql::ASKS_HOLDING [{label}]"),
-            text.clone(),
-            true,
-        ));
+    for family in ["ASKS_HOLDING", "ASKS_HOLDING_ENTRIES"] {
+        let name = format!("droppedneedle_acquire::held::sql::{family}");
+        let combos = families
+            .get(name.as_str())
+            .expect("held ask family registered");
+        assert!(!combos.is_empty(), "{family} has ListLen combinations");
+        for (label, text) in combos {
+            cases.push((format!("{name} [{label}]"), text.clone(), true));
+        }
     }
 
     let check_all = |phase: &str| {
@@ -781,7 +777,10 @@ fn held_asks_reach_tasks_and_files_by_key() {
             while let Some(row) = rows.next().expect("plan row reads") {
                 let detail: String = row.get(3).expect("plan detail reads");
                 details.push(detail.clone());
-                if detail.contains("AUTOMATIC") || detail.contains("BLOOM FILTER") {
+                if detail.contains("AUTOMATIC")
+                    || detail.contains("BLOOM FILTER")
+                    || detail.contains("TEMP B-TREE")
+                {
                     wrong.push(format!("{phase} {name}: {detail}"));
                     continue;
                 }

@@ -12968,6 +12968,16 @@
             }
           },
           {
+            "name": "entry_id",
+            "in": "query",
+            "description": "Only this held entry, when the viewer may see it.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
             "name": "all",
             "in": "query",
             "description": "Admins: every user's entries.",
@@ -110859,6 +110869,14 @@
               "null"
             ],
             "description": "Custom artwork URL override. None: artwork resolves client-side\nfrom the MBID."
+          },
+          "held_entry_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The open held entry waiting for review, when the viewer may review\nit (its owner or an admin). Absent for a co-requester who cannot."
           },
           "max_attempts": {
             "type": "integer",

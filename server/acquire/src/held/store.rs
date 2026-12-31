@@ -2,7 +2,7 @@
 //! a connection the caller holds, so a file's resolution and its entry's
 //! commit in one transaction.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use droppedneedle_kernel::db::DbError;
 use droppedneedle_kernel::db::statement::ListLen;
@@ -90,6 +90,14 @@ pub struct AlreadyHeld {
     pub flags: Vec<bool>,
     /// True when the open entry is currently claimed (`state = 'placing'`).
     pub placing: bool,
+}
+
+/// An open held entry that blocks a download task, and the account that
+/// owns it (`None` for import-folder work).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldEntryRef {
+    pub entry_id: i64,
+    pub owner_user_id: Option<String>,
 }
 
 /// A held file a removed-album clean-up claimed: file id, entry id and path.
@@ -426,41 +434,72 @@ impl<'c> HeldRows<'c> {
     }
 
     /// One page of open entries with their held files, newest first, plus the
-    /// total number of matching open entries. Reads up to `limit` rows strictly
-    /// after `after` (`(created_at, id)`).
+    /// total number of matching open entries. `entry_id` narrows to one open
+    /// entry by primary key (still subject to the owner/admin filters). Reads
+    /// up to `limit` rows strictly after `after` (`(created_at, id)`).
     pub fn list_page(
         &self,
         owner: Option<&str>,
         admin: bool,
         release_group_mbid: Option<&str>,
         task_id: Option<&str>,
+        entry_id: Option<i64>,
         after: Option<(i64, i64)>,
         limit: usize,
     ) -> rusqlite::Result<(Vec<Entry>, u64)> {
-        let total: i64 = self.conn.query_row(
-            sql::COUNT_LIST_ENTRIES.text(),
-            params![owner, release_group_mbid, task_id, admin],
-            |row| row.get(0),
-        )?;
         let (after_created_at, after_id) = match after {
             Some((created_at, id)) => (Some(created_at), Some(id)),
             None => (None, None),
         };
-        let mut statement = self.conn.prepare_cached(sql::LIST_ENTRIES_PAGE.text())?;
-        let entries = statement
-            .query_map(
-                params![
-                    owner,
-                    release_group_mbid,
-                    task_id,
-                    admin,
-                    after_created_at,
-                    after_id,
-                    i64::try_from(limit).unwrap_or(i64::MAX),
-                ],
-                Entry::from_row,
-            )?
-            .collect::<Result<Vec<_>, _>>()?;
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let (total, entries) = if let Some(entry_id) = entry_id {
+            let total: i64 = self.conn.query_row(
+                sql::COUNT_ENTRY_BY_ID.text(),
+                params![entry_id, owner, admin, release_group_mbid, task_id],
+                |row| row.get(0),
+            )?;
+            let mut statement = self
+                .conn
+                .prepare_cached(sql::LIST_ENTRY_PAGE_BY_ID.text())?;
+            let entries = statement
+                .query_map(
+                    params![
+                        entry_id,
+                        owner,
+                        admin,
+                        release_group_mbid,
+                        task_id,
+                        after_created_at,
+                        after_id,
+                        limit,
+                    ],
+                    Entry::from_row,
+                )?
+                .collect::<Result<Vec<_>, _>>()?;
+            (total, entries)
+        } else {
+            let total: i64 = self.conn.query_row(
+                sql::COUNT_LIST_ENTRIES.text(),
+                params![owner, release_group_mbid, task_id, admin],
+                |row| row.get(0),
+            )?;
+            let mut statement = self.conn.prepare_cached(sql::LIST_ENTRIES_PAGE.text())?;
+            let entries = statement
+                .query_map(
+                    params![
+                        owner,
+                        release_group_mbid,
+                        task_id,
+                        admin,
+                        after_created_at,
+                        after_id,
+                        limit,
+                    ],
+                    Entry::from_row,
+                )?
+                .collect::<Result<Vec<_>, _>>()?;
+            (total, entries)
+        };
         let entries = entries
             .into_iter()
             .map(|entry| self.with_files(entry))
@@ -786,6 +825,36 @@ impl<'c> HeldRows<'c> {
             }
         }
         Ok(holding)
+    }
+
+    /// The open held entry each of `task_ids` waits on, its own file's or
+    /// another task's for the same ask, with the entry's owner (`None` for
+    /// no user's). A task's own entry wins over a twin's; among several the
+    /// highest entry id is picked deterministically.
+    pub fn asks_holding_entries(
+        &self,
+        task_ids: &[String],
+    ) -> rusqlite::Result<HashMap<String, HeldEntryRef>> {
+        let mut held = HashMap::new();
+        for chunk in task_ids.chunks(ASKS_CHUNK) {
+            let mut statement = self
+                .conn
+                .prepare_cached(&sql::asks_holding_entries(ListLen::new(chunk.len())))?;
+            let mut rows = statement.query(rusqlite::params_from_iter(chunk))?;
+            while let Some(row) = rows.next()? {
+                let task_id: String = row.get(0)?;
+                let entry_id: i64 = row.get(1)?;
+                let owner_user_id: Option<String> = row.get(2)?;
+                held.insert(
+                    task_id,
+                    HeldEntryRef {
+                        entry_id,
+                        owner_user_id,
+                    },
+                );
+            }
+        }
+        Ok(held)
     }
 
     /// The owner (`None` for no user) and lowercased release group of

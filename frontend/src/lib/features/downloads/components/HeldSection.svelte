@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { browser } from '$app/environment';
+	import { tick } from 'svelte';
 	import { Check, CircleAlert, RotateCcw, Trash2, X } from 'lucide-svelte';
 	import { SvelteSet } from 'svelte/reactivity';
 	import { readonlyMap } from '$lib/utils/collections';
@@ -100,6 +101,16 @@
 		retryTaskOf?: (entry: HeldEntry) => string | null;
 		/** Optional section anchor id for jump links. */
 		id?: string;
+		/** The `?held=<id>` deep-link filter, when one is active. */
+		heldEntryId?: number | null;
+		/** True while the first page of held entries is loading. */
+		loading?: boolean;
+		/** True when the held list read failed. */
+		error?: boolean;
+		/** Retries the failed held list read. */
+		onretry?: () => void;
+		/** Clears the `?held=<id>` filter and shows every held entry. */
+		onshowall?: () => void;
 	}
 
 	let {
@@ -110,8 +121,31 @@
 		loadMoreError = false,
 		onloadmore,
 		retryTaskOf = () => null,
-		id
+		id,
+		heldEntryId = null,
+		loading = false,
+		error = false,
+		onretry,
+		onshowall
 	}: Props = $props();
+
+	const filtered = $derived(heldEntryId != null);
+	const failed = $derived(error && !loading);
+	const missing = $derived(filtered && !loading && !error && entries.length === 0);
+
+	let hashChecked = false;
+	$effect(() => {
+		if (hashChecked || loading || id !== 'queue-to-decide') return;
+		if (typeof window === 'undefined') return;
+		hashChecked = true;
+		if (window.location.hash !== `#${id}`) return;
+		void tick().then(() => {
+			const target = document.getElementById(id);
+			if (!target) return;
+			const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+			target.scrollIntoView({ behavior: still ? 'auto' : 'smooth', block: 'start' });
+		});
+	});
 
 	const recheckAll = createRecheckAllHeldMutation();
 	const recheckEntryIds = $derived(
@@ -410,163 +444,239 @@
 	}
 </script>
 
-<section {id} class="scroll-mt-24">
-	<QueueSectionHead title="To decide" aside="files kept" count={total ?? entries.length}>
-		{#snippet actions()}
-			{#if recheckEntryIds.length > 0}
-				<Button
-					variant="outline"
-					size="sm"
-					icon={RotateCcw}
-					loading={recheckAll.isPending}
-					onclick={() => recheckAll.mutate(recheckEntryIds)}
-					title="Ask AcoustID again. Files it now confirms are imported"
-				>
-					{recheckAll.isPending ? 'Checking...' : 'Re-check all'}
+{#snippet loadError()}
+	<div class="alert alert-error flex flex-wrap items-center justify-between gap-3" role="alert">
+		<span>Couldn't load the held files.</span>
+		<div class="flex flex-wrap items-center gap-2">
+			{#if onretry}
+				<Button variant="outline" size="xs" class="max-sm:min-h-11" onclick={onretry}>Retry</Button>
+			{/if}
+			{#if filtered && onshowall}
+				<Button variant="ghost" size="xs" class="max-sm:min-h-11" onclick={onshowall}>
+					Show all held files
 				</Button>
 			{/if}
-		{/snippet}
-	</QueueSectionHead>
-
-	{#if entries.length > 1}
-		<div class="mb-3 flex flex-wrap items-center gap-2">
-			<SelectField
-				label="Show"
-				bare
-				size="sm"
-				class="max-w-full"
-				bind:value={reason}
-				options={[
-					{ value: ALL, label: `Every reason (${entries.length})` },
-					...reasons.map(([code, row]) => ({ value: code, label: `${row.text} (${row.count})` }))
-				]}
-			/>
-			<Button
-				variant="ghost"
-				size="sm"
-				disabled={allShownPicked || shown.length === 0}
-				onclick={selectAllShown}
-			>
-				Select all shown ({shown.length})
-			</Button>
 		</div>
-	{/if}
+	</div>
+{/snippet}
 
-	{#if entries.length > 1 || working}
-		<SelectionBar
-			count={picked.length}
-			label="Selected held entries"
-			{working}
-			workingLabel={workingAction === 'import' ? 'Importing' : 'Discarding'}
-			progress={workingProgress}
-			onclear={() => selected.clear()}
-		>
-			{#snippet actions()}
-				<Button
-					variant="warning"
-					size="sm"
-					icon={Check}
-					loading={workingAction === 'import'}
-					disabled={importing.length === 0 || working}
-					title={picked.length > 0 && importing.length === 0
-						? 'Selected entries need individual review before importing'
-						: undefined}
-					onclick={() => (confirming = 'import')}
-				>
-					Import
-				</Button>
-				<Button
-					variant="danger-outline"
-					size="sm"
-					icon={Trash2}
-					loading={workingAction === 'discard'}
-					disabled={picked.length === 0 || working}
-					onclick={() => (confirming = 'discard')}
-				>
-					Discard
-				</Button>
-			{/snippet}
-		</SelectionBar>
-	{/if}
-
-	{#if queuedNote}
-		<div class="mb-3 rounded-box border border-edge bg-base-200 p-3">
-			<div class="flex items-center justify-between gap-2 text-sm text-base-content" role="status">
-				<span>{queuedNote}</span>
-				<IconButton icon={X} label="Dismiss note" size="sm" onclick={() => (queuedNote = null)} />
-			</div>
-		</div>
-	{/if}
-
-	{#if failures.length > 0 || stopped}
-		<Card variant="bordered" padding="sm" class="mb-3">
-			<div class="flex items-start gap-2">
-				<CircleAlert class="mt-0.5 size-4 shrink-0 text-error" aria-hidden="true" />
-				<div class="min-w-0 flex-1 text-sm" role="status">
-					<p class="font-semibold">
-						{failures.length > 0
-							? `Couldn't handle ${entriesText(failures.length)}`
-							: 'Stopped early'}
+<section {id} class="scroll-mt-24">
+	{#if failed && entries.length === 0}
+		{@render loadError()}
+	{:else}
+		{#if failed}
+			<div class="mb-4">{@render loadError()}</div>
+		{/if}
+		{#if missing}
+			<div class="rounded-box border border-edge bg-base-200 p-4">
+				<div class="flex flex-wrap items-center justify-between gap-3" role="status">
+					<p class="min-w-0 text-sm text-muted">
+						That held copy is no longer waiting for review. It may have been imported, discarded, or
+						expired.
 					</p>
-					{#if failures.length > 0}
-						<ul class="mt-1 space-y-0.5">
-							{#each failures as failure, i (i)}
-								<li><span class="font-medium">{failure.name}</span>: {failure.error}</li>
-							{/each}
-						</ul>
-					{/if}
-					{#if stopped}
-						<p class="mt-1">
-							Stopped: {sentence(stopped.error)}
-							{entriesText(stopped.unsure)} may not have been handled.
-						</p>
+					{#if onshowall}
+						<Button variant="outline" size="sm" class="max-sm:min-h-11" onclick={onshowall}>
+							Show all held files
+						</Button>
 					{/if}
 				</div>
-				<IconButton
-					icon={X}
-					label="Dismiss"
-					size="sm"
-					onclick={() => {
-						failures = [];
-						stopped = null;
-					}}
-				/>
 			</div>
-		</Card>
-	{/if}
-
-	<div class="space-y-3">
-		{#each shown as entry (entry.id)}
-			<HeldEntryCard
-				{entry}
-				retryTaskId={retryTaskOf(entry)}
-				selected={entries.length > 1 ? selected.has(entry.id) : undefined}
-				onselect={(on) => (on ? selected.add(entry.id) : selected.delete(entry.id))}
-			/>
-		{/each}
-	</div>
-
-	{#if (hasMore || loadMoreError) && onloadmore}
-		<div class="mt-4 flex flex-col items-center gap-2">
-			{#if total != null && total > entries.length}
-				<p class="font-mono text-xs text-muted">
-					{entries.length} of {total} loaded
-				</p>
+		{:else}
+			{#if filtered}
+				<div class="mb-4 rounded-box border border-edge bg-base-200 p-3">
+					<div class="flex flex-wrap items-center justify-between gap-3" role="status">
+						<p class="font-mono text-xs font-semibold tracking-[0.12em] text-muted uppercase">
+							Showing one held copy
+						</p>
+						{#if onshowall}
+							<Button variant="outline" size="sm" class="max-sm:min-h-11" onclick={onshowall}>
+								Show all held files
+							</Button>
+						{/if}
+					</div>
+				</div>
 			{/if}
-			{#if loadMoreError}
-				<p role="alert" class="text-sm text-error">Couldn't load more held files - try again.</p>
+
+			{#if loading}
+				<div
+					class="skeleton h-32 w-full rounded-box"
+					role="status"
+					aria-busy="true"
+					aria-label="Loading held copy"
+				></div>
+			{:else}
+				<QueueSectionHead title="To decide" aside="files kept" count={total ?? entries.length}>
+					{#snippet actions()}
+						{#if recheckEntryIds.length > 0}
+							<Button
+								variant="outline"
+								size="sm"
+								icon={RotateCcw}
+								loading={recheckAll.isPending}
+								onclick={() => recheckAll.mutate(recheckEntryIds)}
+								title="Ask AcoustID again. Files it now confirms are imported"
+							>
+								{recheckAll.isPending ? 'Checking...' : 'Re-check all'}
+							</Button>
+						{/if}
+					{/snippet}
+				</QueueSectionHead>
+
+				{#if entries.length > 1}
+					<div class="mb-3 flex flex-wrap items-center gap-2">
+						<SelectField
+							label="Show"
+							bare
+							size="sm"
+							class="max-w-full"
+							bind:value={reason}
+							options={[
+								{ value: ALL, label: `Every reason (${entries.length})` },
+								...reasons.map(([code, row]) => ({
+									value: code,
+									label: `${row.text} (${row.count})`
+								}))
+							]}
+						/>
+						<Button
+							variant="ghost"
+							size="sm"
+							disabled={allShownPicked || shown.length === 0}
+							onclick={selectAllShown}
+						>
+							Select all shown ({shown.length})
+						</Button>
+					</div>
+				{/if}
+
+				{#if entries.length > 1 || working}
+					<SelectionBar
+						count={picked.length}
+						label="Selected held entries"
+						{working}
+						workingLabel={workingAction === 'import' ? 'Importing' : 'Discarding'}
+						progress={workingProgress}
+						onclear={() => selected.clear()}
+					>
+						{#snippet actions()}
+							<Button
+								variant="warning"
+								size="sm"
+								icon={Check}
+								loading={workingAction === 'import'}
+								disabled={importing.length === 0 || working}
+								title={picked.length > 0 && importing.length === 0
+									? 'Selected entries need individual review before importing'
+									: undefined}
+								onclick={() => (confirming = 'import')}
+							>
+								Import
+							</Button>
+							<Button
+								variant="danger-outline"
+								size="sm"
+								icon={Trash2}
+								loading={workingAction === 'discard'}
+								disabled={picked.length === 0 || working}
+								onclick={() => (confirming = 'discard')}
+							>
+								Discard
+							</Button>
+						{/snippet}
+					</SelectionBar>
+				{/if}
+
+				{#if queuedNote}
+					<div class="mb-3 rounded-box border border-edge bg-base-200 p-3">
+						<div
+							class="flex items-center justify-between gap-2 text-sm text-base-content"
+							role="status"
+						>
+							<span>{queuedNote}</span>
+							<IconButton
+								icon={X}
+								label="Dismiss note"
+								size="sm"
+								onclick={() => (queuedNote = null)}
+							/>
+						</div>
+					</div>
+				{/if}
+
+				{#if failures.length > 0 || stopped}
+					<Card variant="bordered" padding="sm" class="mb-3">
+						<div class="flex items-start gap-2">
+							<CircleAlert class="mt-0.5 size-4 shrink-0 text-error" aria-hidden="true" />
+							<div class="min-w-0 flex-1 text-sm" role="status">
+								<p class="font-semibold">
+									{failures.length > 0
+										? `Couldn't handle ${entriesText(failures.length)}`
+										: 'Stopped early'}
+								</p>
+								{#if failures.length > 0}
+									<ul class="mt-1 space-y-0.5">
+										{#each failures as failure, i (i)}
+											<li><span class="font-medium">{failure.name}</span>: {failure.error}</li>
+										{/each}
+									</ul>
+								{/if}
+								{#if stopped}
+									<p class="mt-1">
+										Stopped: {sentence(stopped.error)}
+										{entriesText(stopped.unsure)} may not have been handled.
+									</p>
+								{/if}
+							</div>
+							<IconButton
+								icon={X}
+								label="Dismiss"
+								size="sm"
+								onclick={() => {
+									failures = [];
+									stopped = null;
+								}}
+							/>
+						</div>
+					</Card>
+				{/if}
+
+				<div class="space-y-3">
+					{#each shown as entry (entry.id)}
+						<HeldEntryCard
+							{entry}
+							retryTaskId={retryTaskOf(entry)}
+							selected={entries.length > 1 ? selected.has(entry.id) : undefined}
+							onselect={(on) => (on ? selected.add(entry.id) : selected.delete(entry.id))}
+						/>
+					{/each}
+				</div>
+
+				{#if (hasMore || loadMoreError) && onloadmore}
+					<div class="mt-4 flex flex-col items-center gap-2">
+						{#if total != null && total > entries.length}
+							<p class="font-mono text-xs text-muted">
+								{entries.length} of {total} loaded
+							</p>
+						{/if}
+						{#if loadMoreError}
+							<p role="alert" class="text-sm text-error">
+								Couldn't load more held files - try again.
+							</p>
+						{/if}
+						<Button
+							variant="outline"
+							size="sm"
+							class="max-sm:min-h-11"
+							loading={loadingMore}
+							loadingLabel="Loading..."
+							onclick={onloadmore}
+						>
+							Load more held files
+						</Button>
+					</div>
+				{/if}
 			{/if}
-			<Button
-				variant="outline"
-				size="sm"
-				class="max-sm:min-h-11"
-				loading={loadingMore}
-				loadingLabel="Loading..."
-				onclick={onloadmore}
-			>
-				Load more held files
-			</Button>
-		</div>
+		{/if}
 	{/if}
 </section>
 

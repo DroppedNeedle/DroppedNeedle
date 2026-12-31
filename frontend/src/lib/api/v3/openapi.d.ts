@@ -39155,6 +39155,12 @@ export interface components {
              */
             cover_url?: string | null;
             /**
+             * Format: int64
+             * @description The open held entry waiting for review, when the viewer may review
+             *     it (its owner or an admin). Absent for a co-requester who cannot.
+             */
+            held_entry_id?: number | null;
+            /**
              * Format: int32
              * @description Attempts allowed.
              */
@@ -49352,6 +49358,8 @@ export interface operations {
                 release_group_mbid?: string;
                 /** @description Only entries holding files of this download. */
                 task_id?: string;
+                /** @description Only this held entry, when the viewer may see it. */
+                entry_id?: number;
                 /** @description Admins: every user's entries. */
                 all?: boolean;
                 /** @description The previous page's `next_cursor`. */

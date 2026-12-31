@@ -23,7 +23,7 @@ use super::watchdog::RetryPolicy;
 use crate::db::{ms_from_secs_f64 as ms, secs_f64_from_ms};
 use crate::dispatch::DispatchOrigin;
 use crate::edition::EditionMode;
-use crate::held::store::{FileState, HeldRows};
+use crate::held::store::{FileState, HeldEntryRef, HeldRows};
 use crate::reason::Reason;
 use crate::requests::settle::{
     clear_request_release, copy_is_short, land_library_copy, push_asked_events, relink,
@@ -188,16 +188,22 @@ impl DownloadStore<'_> {
         })
     }
 
-    /// Whether task `task_id` waits on a file in the held list, its own or
-    /// another task's for the same ask ([`HeldRows::ask_holds`]).
-    pub fn task_held(&self, task_id: &str) -> Result<bool, StoreError> {
-        Ok(HeldRows::new(self.conn).ask_holds(task_id)?)
+    /// The open held entry task `task_id` waits on, its own file's or
+    /// another task's for the same ask
+    /// ([`HeldRows::asks_holding_entries`]).
+    pub fn task_held_entry(&self, task_id: &str) -> Result<Option<HeldEntryRef>, StoreError> {
+        Ok(HeldRows::new(self.conn)
+            .asks_holding_entries(&[task_id.to_owned()])?
+            .remove(task_id))
     }
 
-    /// Which of `task_ids` wait on a file in the held list (their own or
-    /// another task's for the same ask), in one query.
-    pub fn tasks_held(&self, task_ids: &[String]) -> Result<HashSet<String>, StoreError> {
-        Ok(HeldRows::new(self.conn).asks_holding(task_ids)?)
+    /// The open held entry each of `task_ids` waits on, their own or
+    /// another task's for the same ask, in one query.
+    pub fn tasks_held_entries(
+        &self,
+        task_ids: &[String],
+    ) -> Result<std::collections::HashMap<String, HeldEntryRef>, StoreError> {
+        Ok(HeldRows::new(self.conn).asks_holding_entries(task_ids)?)
     }
 
     /// Store one poll's progress on a live task and stamp the poll.

@@ -549,31 +549,35 @@ fn a_held_track_pauses_later_tasks_for_its_album() {
             .unwrap();
     }
     let held = HeldRows::new(&conn);
+    let mut held_entries = Vec::new();
     for (group, task) in [("rg-held", "first"), ("rg-up", "up")] {
-        held.hold(
-            &NewEntry {
-                user_id: Some("u1".to_owned()),
-                origin: EntryOrigin::Download,
-                key: GroupKey::Album(group.to_owned()),
-                release_group_mbid: Some(group.to_owned()),
-                recording_mbid: None,
-                drop_item_id: None,
-                artist_name: None,
-                album_title: None,
-            },
-            &[NewFile {
-                source_task_id: Some(task.to_owned()),
-                ..NewFile::new(
-                    HeldRoot::Held,
-                    "01.flac",
-                    Reason::TargetOccupied,
-                    "soulseek",
-                )
-            }],
-            1,
-        )
-        .unwrap();
+        let (entry, _) = held
+            .hold(
+                &NewEntry {
+                    user_id: Some("u1".to_owned()),
+                    origin: EntryOrigin::Download,
+                    key: GroupKey::Album(group.to_owned()),
+                    release_group_mbid: Some(group.to_owned()),
+                    recording_mbid: None,
+                    drop_item_id: None,
+                    artist_name: None,
+                    album_title: None,
+                },
+                &[NewFile {
+                    source_task_id: Some(task.to_owned()),
+                    ..NewFile::new(
+                        HeldRoot::Held,
+                        "01.flac",
+                        Reason::TargetOccupied,
+                        "soulseek",
+                    )
+                }],
+                1,
+            )
+            .unwrap();
+        held_entries.push(entry);
     }
+    let (held_entry, up_entry) = (held_entries[0], held_entries[1]);
 
     let mut live = new_task("live");
     live.release_group_mbid = "rg-held".to_owned();
@@ -609,29 +613,30 @@ fn a_held_track_pauses_later_tasks_for_its_album() {
             .transition_task(id, TaskStatus::Failed, now, None)
             .unwrap();
     }
-    held.hold(
-        &NewEntry {
-            user_id: Some("u1".to_owned()),
-            origin: EntryOrigin::Download,
-            key: GroupKey::Album("rg-single".to_owned()),
-            release_group_mbid: Some("rg-single".to_owned()),
-            recording_mbid: Some("rec-1".to_owned()),
-            drop_item_id: None,
-            artist_name: None,
-            album_title: None,
-        },
-        &[NewFile {
-            source_task_id: Some("song".to_owned()),
-            ..NewFile::new(
-                HeldRoot::Held,
-                "song.flac",
-                Reason::AlbumVersionOnly,
-                "soulseek",
-            )
-        }],
-        1,
-    )
-    .unwrap();
+    let (song_entry, _) = held
+        .hold(
+            &NewEntry {
+                user_id: Some("u1".to_owned()),
+                origin: EntryOrigin::Download,
+                key: GroupKey::Album("rg-single".to_owned()),
+                release_group_mbid: Some("rg-single".to_owned()),
+                recording_mbid: Some("rec-1".to_owned()),
+                drop_item_id: None,
+                artist_name: None,
+                album_title: None,
+            },
+            &[NewFile {
+                source_task_id: Some("song".to_owned()),
+                ..NewFile::new(
+                    HeldRoot::Held,
+                    "song.flac",
+                    Reason::AlbumVersionOnly,
+                    "soulseek",
+                )
+            }],
+            1,
+        )
+        .unwrap();
     assert_eq!(
         held.album_version_files("u1", "rec-1", "").unwrap().len(),
         1
@@ -656,12 +661,67 @@ fn a_held_track_pauses_later_tasks_for_its_album() {
         ]
         .map(str::to_owned),
     );
+    let holding = held.asks_holding(&ids).unwrap();
     assert_eq!(
-        held.asks_holding(&ids).unwrap(),
+        holding,
         ["again", "up", "song", "song-again"]
             .map(str::to_owned)
             .into_iter()
             .collect()
+    );
+    let entries = held.asks_holding_entries(&ids).unwrap();
+    let mut entry_keys: Vec<String> = entries.keys().cloned().collect();
+    entry_keys.sort();
+    let mut expected_keys: Vec<String> = holding.into_iter().collect();
+    expected_keys.sort();
+    assert_eq!(entry_keys, expected_keys);
+    let expect = |task: &str, entry_id: i64| {
+        assert_eq!(
+            entries.get(task),
+            Some(&droppedneedle_acquire::held::store::HeldEntryRef {
+                entry_id,
+                owner_user_id: Some("u1".to_owned()),
+            }),
+            "{task}"
+        );
+    };
+    expect("again", held_entry);
+    expect("up", up_entry);
+    expect("song", song_entry);
+    expect("song-again", song_entry);
+
+    // A newer open entry blocking the same task wins.
+    let (newer_entry, _) = held
+        .hold(
+            &NewEntry {
+                user_id: Some("u1".to_owned()),
+                origin: EntryOrigin::Download,
+                key: GroupKey::Task("newer".to_owned()),
+                release_group_mbid: None,
+                recording_mbid: None,
+                drop_item_id: None,
+                artist_name: None,
+                album_title: None,
+            },
+            &[NewFile {
+                source_task_id: Some("again".to_owned()),
+                ..NewFile::new(
+                    HeldRoot::Held,
+                    "newer.flac",
+                    Reason::TargetOccupied,
+                    "soulseek",
+                )
+            }],
+            5,
+        )
+        .unwrap();
+    let entries = held.asks_holding_entries(&ids).unwrap();
+    assert_eq!(
+        entries.get("again"),
+        Some(&droppedneedle_acquire::held::store::HeldEntryRef {
+            entry_id: newer_entry,
+            owner_user_id: Some("u1".to_owned()),
+        })
     );
 }
 

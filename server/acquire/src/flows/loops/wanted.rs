@@ -495,7 +495,7 @@ async fn enrol_watches(now: i64, settings: &WantedSettings, deps: &WantedDeps) -
                     continue;
                 };
                 if let Some(task) = tasks.get(task_id)
-                    && (!task.status.is_terminal() || task.held_for_review)
+                    && (!task.status.is_terminal() || task.held.is_some())
                 {
                     continue;
                 }

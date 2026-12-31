@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
 	import { tick } from 'svelte';
 	import { Download, RotateCcw, Square, Trash2 } from 'lucide-svelte';
 
@@ -21,6 +23,7 @@
 		isSettled,
 		liveTwinFromIndex
 	} from '$lib/features/downloads/queries/downloadStatus';
+	import { parseHeldEntryId } from '$lib/features/downloads/queries/heldFilters';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
@@ -44,11 +47,14 @@
 	const totalTasks = $derived(latestPage?.total ?? allItems.length);
 	const isAdmin = $derived(authStore.isAdmin);
 	const quarantineQuery = getQuarantineQuery(() => isAdmin);
-	// Every download and upload whose files wait for a decision, one entry each.
-	const heldQuery = getHeldEntriesInfiniteQuery(() => ({ all: isAdmin }));
+	// Every download and upload whose files wait for a decision, one entry each;
+	// a ?held=<id> deep link narrows the list to that entry.
+	const heldEntryId = $derived(parseHeldEntryId(page.url.searchParams.get('held')));
+	const heldQuery = getHeldEntriesInfiniteQuery(() => ({ all: isAdmin, entryId: heldEntryId }));
 	const heldPages = $derived(heldQuery.data?.pages ?? []);
 	const held = $derived(dedupeById(heldPages.flatMap((page) => page.items)));
 	const heldTotal = $derived(heldPages[0]?.total ?? held.length);
+	const heldLoading = $derived(heldQuery.isPending);
 	const heldTaskIds = $derived(
 		new Set(
 			held.flatMap((entry) =>
@@ -75,7 +81,11 @@
 
 	// collapse auto-retry chains so each album is one row (latest attempt), then group into
 	// the dashboard's stacked sections
-	const tasks = $derived(collapseRetryChains(allItems).filter((task) => !heldTaskIds.has(task.id)));
+	const tasks = $derived(
+		collapseRetryChains(allItems).filter(
+			(task) => !heldTaskIds.has(task.id) && !(heldEntryId != null && task.held_for_review)
+		)
+	);
 	const sections = $derived(bucketSections(tasks));
 	const liveTwins = $derived(indexLiveTwins(tasks));
 
@@ -89,7 +99,22 @@
 			: 0
 	);
 	// "nothing at all" - no downloads, nothing held for review, and (for admins) nothing quarantined
-	const isEmpty = $derived(tasks.length === 0 && heldTotal === 0 && quarantineCount === 0);
+	const isEmpty = $derived(
+		tasks.length === 0 &&
+			heldTotal === 0 &&
+			quarantineCount === 0 &&
+			heldEntryId == null &&
+			!heldLoading &&
+			!heldQuery.isError
+	);
+
+	function clearHeldFilter() {
+		const url = new URL(page.url);
+		url.searchParams.delete('held');
+		if (url.href !== page.url.href) {
+			void goto(url, { replaceState: true, noScroll: true, keepFocus: true });
+		}
+	}
 
 	// History = everything terminal. Split the counts so the header is honest about how it went:
 	// a download the app stopped because nothing was left to do is neither.
@@ -255,7 +280,7 @@
 			{/if}
 
 			<!-- HELD: files waiting for a decision -->
-			{#if held.length > 0}
+			{#if held.length > 0 || heldEntryId != null || heldLoading || heldQuery.isError}
 				<HeldSection
 					id="queue-to-decide"
 					entries={held}
@@ -265,6 +290,11 @@
 					loadMoreError={heldQuery.isFetchNextPageError}
 					onloadmore={() => void heldQuery.fetchNextPage()}
 					retryTaskOf={verdictTaskOf}
+					{heldEntryId}
+					loading={heldLoading}
+					error={heldQuery.isError}
+					onretry={() => void heldQuery.refetch()}
+					onshowall={clearHeldFilter}
 				/>
 			{/if}
 

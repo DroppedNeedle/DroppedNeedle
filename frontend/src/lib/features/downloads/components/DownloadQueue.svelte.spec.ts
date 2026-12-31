@@ -1,12 +1,18 @@
 import { get } from 'svelte/store';
 import { page } from 'vitest/browser';
-import { beforeEach, describe, expect, it, onTestFinished } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+
+vi.mock('$app/state', async () => ({ page: (await import('$lib/test/page.svelte')).testPage }));
+vi.mock('$app/navigation', async () => ({
+	goto: (await import('$lib/test/page.svelte')).testGoto
+}));
 
 import { queryClient } from '$lib/queries/QueryClient';
 import { toastStore } from '$lib/stores/toast';
 import { apiError, fakeApi, type FakeRoutes, type RouteData } from '$lib/test/api';
 import { signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
+import { testGoto, testPage } from '$lib/test/page.svelte';
 import type { DownloadTask, HeldEntry, HeldFile } from '$lib/features/downloads/queries/types';
 
 import DownloadQueue from './DownloadQueue.svelte';
@@ -171,7 +177,15 @@ function serve(overrides: FakeRoutes = {}) {
 beforeEach(() => {
 	localStorage.clear();
 	signInAs('trusted', { id: 'curator-1', display_name: 'Curator', username: 'curator' });
+	testPage.url = new URL('http://localhost/downloads');
+	testGoto.mockClear();
 });
+
+function deferred<T>() {
+	let resolve!: (value: T) => void;
+	const promise = new Promise<T>((done) => (resolve = done));
+	return { promise, resolve };
+}
 
 describe('the held list on the Downloads queue', () => {
 	it('shows a held download and a held upload as two entries with the same actions', async () => {
@@ -202,6 +216,83 @@ describe('the held list on the Downloads queue', () => {
 
 		await expect.poll(() => api.calls('GET /api/v3/held').length).toBe(1);
 		expect(api.calls('GET /api/v3/held')[0]?.query.get('all')).toBeNull();
+	});
+
+	it('narrows to ?held=<id>, preserves other params on clear, and keeps the section mounted while loading', async () => {
+		testPage.url = new URL('http://localhost/downloads?held=2&from=wanted');
+		const pending = deferred<RouteData<'GET /api/v3/held'>>();
+		let unfilteredCalls = 0;
+		const api = serve({
+			'GET /api/v3/held': ({ query }) => {
+				if (query.get('entry_id') === '2') return heldPage([upload]);
+				unfilteredCalls += 1;
+				return pending.promise;
+			}
+		});
+		await renderWithQuery(DownloadQueue, {});
+
+		await expect.element(page.getByText('Showing one held copy')).toBeVisible();
+		await expect.element(page.getByText('Tidewater')).toBeVisible();
+		await expect.element(page.getByText('Drift')).not.toBeInTheDocument();
+		await expect.poll(() => api.calls('GET /api/v3/held').at(-1)?.query.get('entry_id')).toBe('2');
+
+		await page.getByRole('button', { name: 'Show all held files' }).click();
+		await expect.poll(() => testGoto.mock.calls.length).toBe(1);
+		const target = testGoto.mock.calls[0]?.[0] as URL;
+		expect(target.searchParams.get('held')).toBeNull();
+		expect(target.searchParams.get('from')).toBe('wanted');
+		expect(testGoto.mock.calls[0]?.[1]).toEqual(
+			expect.objectContaining({ replaceState: true, noScroll: true, keepFocus: true })
+		);
+
+		await expect.poll(() => unfilteredCalls).toBe(1);
+		await expect.element(page.getByText('Showing one held copy')).not.toBeInTheDocument();
+		expect(document.getElementById('queue-to-decide')).not.toBeNull();
+		await expect.element(page.getByText('Nothing on the turntable')).not.toBeInTheDocument();
+
+		pending.resolve(heldPage([download, upload]));
+		await expect.element(page.getByText('Drift')).toBeVisible();
+		await expect.element(page.getByText('Tidewater')).toBeVisible();
+		await expect.element(page.getByText('Nothing on the turntable')).not.toBeInTheDocument();
+	});
+
+	it('keeps other held tasks out of Needs you while ?held is active', async () => {
+		testPage.url = new URL('http://localhost/downloads?held=2');
+		serve({
+			'GET /api/v3/downloads/tasks': tasksPage([
+				task('other-held', { held_for_review: true, status: 'failed' })
+			]),
+			'GET /api/v3/held': heldPage([upload])
+		});
+		await renderWithQuery(DownloadQueue, {});
+
+		await expect.element(page.getByText('Tidewater')).toBeVisible();
+		await expect.element(page.getByText('Needs you')).not.toBeInTheDocument();
+		await expect.element(page.getByText('Album other-held')).not.toBeInTheDocument();
+	});
+
+	it('shows an inline error for a failed ?held read and retries it', async () => {
+		testPage.url = new URL('http://localhost/downloads?held=2');
+		let attempts = 0;
+		fakeApi({
+			'GET /api/v3/downloads/tasks': tasksPage(),
+			'GET /api/v3/held': ({ query }) => {
+				attempts += 1;
+				if (attempts === 1) return apiError(500, 'INTERNAL', 'boom');
+				return query.get('entry_id') === '2' ? heldPage([upload]) : heldPage([download, upload]);
+			}
+		});
+		await renderWithQuery(DownloadQueue, {});
+
+		const alert = page.getByRole('alert');
+		await expect.element(alert).toHaveTextContent("Couldn't load the held files.");
+		await expect
+			.element(page.getByText(/That held copy is no longer waiting/))
+			.not.toBeInTheDocument();
+		await page.getByRole('button', { name: 'Retry' }).click();
+		await expect.poll(() => attempts).toBe(2);
+		await expect.element(page.getByText('Tidewater')).toBeVisible();
+		await expect.element(page.getByRole('alert')).not.toBeInTheDocument();
 	});
 });
 

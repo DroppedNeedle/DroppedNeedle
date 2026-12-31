@@ -103,6 +103,26 @@ droppedneedle_kernel::sql! {
              AND (?2 IS NULL OR e.release_group_mbid = lower(?2)) \
              AND (?3 IS NULL OR EXISTS (SELECT 1 FROM acquire_held_files f \
                  WHERE f.entry_id = e.id AND f.state = 'held' AND f.source_task_id = ?3))";
+    /// One open entry by primary key `?1`, with the [`LIST_ENTRIES`]
+    /// visibility and album/download filters (`?2` owner, `?3` admin, `?4`
+    /// album, `?5` download), after keyset cursor `(?6, ?7)`, capped at `?8`.
+    /// A PK seek, so a deep link stays O(1) with no sort.
+    pub(super) LIST_ENTRY_PAGE_BY_ID = ENTRY_ROW + " WHERE e.id = ?1 AND e.state IN " + OPEN + " \
+             AND (?2 IS NULL OR e.user_id = ?2 OR (e.user_id IS NULL AND ?3)) \
+             AND (?4 IS NULL OR e.release_group_mbid = lower(?4)) \
+             AND (?5 IS NULL OR EXISTS (SELECT 1 FROM acquire_held_files f \
+                 WHERE f.entry_id = e.id AND f.state = 'held' AND f.source_task_id = ?5)) \
+             AND (?6 IS NULL OR e.created_at < ?6 OR (e.created_at = ?6 AND e.id < ?7)) \
+             LIMIT ?8";
+    /// Whether open entry `?1` matches the [`LIST_ENTRIES`] visibility and
+    /// album/download filters (`?2` owner, `?3` admin, `?4` album, `?5`
+    /// download): 1 or 0, by primary key.
+    pub(super) COUNT_ENTRY_BY_ID = "SELECT COUNT(*) FROM acquire_held_entries e \
+             WHERE e.id = ?1 AND e.state IN " + OPEN + " \
+             AND (?2 IS NULL OR e.user_id = ?2 OR (e.user_id IS NULL AND ?3)) \
+             AND (?4 IS NULL OR e.release_group_mbid = lower(?4)) \
+             AND (?5 IS NULL OR EXISTS (SELECT 1 FROM acquire_held_files f \
+                 WHERE f.entry_id = e.id AND f.state = 'held' AND f.source_task_id = ?5))";
     /// One entry, whatever its state.
     pub(super) ENTRY_BY_ID = ENTRY_ROW + " WHERE e.id = ?1";
     /// The held files of entry `?1`, in album order.
@@ -148,44 +168,67 @@ droppedneedle_kernel::sql! {
              INDEXED BY idx_acquire_held_files_task \
              JOIN acquire_held_entries e ON e.id = f.entry_id \
              WHERE f.source_task_id = ?1 AND f.state = 'held' AND e.state IN " + OPEN + ")";
-    /// Download tasks `t` that wait on a file held in an open entry: their
-    /// own, or, once `t` settled failed or partial, another task's for the
-    /// same ask (owner and track, or owner and album, grouped as the retry
-    /// pass groups them). A copy of a track already held is not held twice,
-    /// so a later task for it owns no held file and waits on the earlier one.
-    /// Upgrades take no part across tasks, either way. Each `t` is found by
-    /// its id and the tasks of its ask by `idx_download_tasks_ask`, so the
-    /// cost follows neither the held list nor a user's task history; the
-    /// caller adds the `t.id` condition. Index hints and primary-key scalar
-    /// lookups prevent scans and Bloom filters under skewed `sqlite_stat1`.
-    pub(super) fragment ASK_HELD = "SELECT t.id FROM download_tasks t \
-             WHERE (EXISTS (SELECT 1 FROM acquire_held_files f \
+    /// What makes a task `o` a twin for the ask of `t`: same owner, type
+    /// and recording, and `o` is not an upgrade (callers check `t` too).
+    fragment ASK_TWIN_MATCH = "o.user_id = t.user_id AND o.download_type = t.download_type \
+                 AND COALESCE(o.recording_mbid, '') = COALESCE(t.recording_mbid, '') \
+                 AND o.origin != 'upgrade'";
+    /// The highest-id open held entry holding one of task `t`'s own files.
+    fragment ASK_OWN_HELD_ENTRY = "(SELECT MAX(f.entry_id) FROM acquire_held_files f \
                  INDEXED BY idx_acquire_held_files_task \
                  WHERE f.source_task_id = t.id AND f.state = 'held' \
                    AND (SELECT e.state FROM acquire_held_entries e \
-                     WHERE e.id = f.entry_id) IN " + OPEN + ") \
-               OR (t.status IN ('failed', 'partial') AND t.origin != 'upgrade' \
-                 AND ((t.download_type = 'track' AND " + ASK_TWIN_HELD + ")) \
-                   OR (t.download_type != 'track' AND " + ASK_TWIN_HELD + " \
-                     AND o.release_group_mbid = t.release_group_mbid)))))";
-    /// A task `o` for the ask of `t`, album aside, with a file held in an
-    /// open entry. Left open: an album ask adds its release group, which
-    /// the index reads after the recording.
-    fragment ASK_TWIN_HELD = "EXISTS (SELECT 1 FROM download_tasks o \
+                     WHERE e.id = f.entry_id) IN " + OPEN + ")";
+    /// The highest-id open held entry holding a twin task's file for a track
+    /// ask of `t`, once `t` settled failed or partial.
+    fragment ASK_TWIN_TRACK_ENTRY = "(SELECT MAX(f.entry_id) FROM download_tasks o \
                  INDEXED BY idx_download_tasks_ask \
                  CROSS JOIN acquire_held_files f INDEXED BY idx_acquire_held_files_task \
                    ON f.source_task_id = o.id \
-                 WHERE o.user_id = t.user_id AND o.download_type = t.download_type \
-                   AND COALESCE(o.recording_mbid, '') = COALESCE(t.recording_mbid, '') \
-                   AND o.origin != 'upgrade' AND f.state = 'held' \
+                 WHERE t.status IN ('failed', 'partial') AND t.origin != 'upgrade' \
+                   AND t.download_type = 'track' AND " + ASK_TWIN_MATCH + " \
+                   AND f.state = 'held' \
                    AND (SELECT e.state FROM acquire_held_entries e \
-                     WHERE e.id = f.entry_id) IN " + OPEN;
+                     WHERE e.id = f.entry_id) IN " + OPEN + ")";
+    /// The same for an album ask of `t`: the twin must name the same release
+    /// group, which `idx_download_tasks_ask` reads after the recording.
+    fragment ASK_TWIN_ALBUM_ENTRY = "(SELECT MAX(f.entry_id) FROM download_tasks o \
+                 INDEXED BY idx_download_tasks_ask \
+                 CROSS JOIN acquire_held_files f INDEXED BY idx_acquire_held_files_task \
+                   ON f.source_task_id = o.id \
+                 WHERE t.status IN ('failed', 'partial') AND t.origin != 'upgrade' \
+                   AND t.download_type != 'track' AND " + ASK_TWIN_MATCH + " \
+                   AND f.state = 'held' \
+                   AND (SELECT e.state FROM acquire_held_entries e \
+                     WHERE e.id = f.entry_id) IN " + OPEN + " \
+                   AND o.release_group_mbid = t.release_group_mbid)";
+    /// The open held entry task `t` waits on: its own file's first, else a
+    /// twin task's for the same ask once `t` settled failed or partial. The
+    /// one source for [`ASK_HELD`] and [`asks_holding_entries`]. A copy of a
+    /// track already held is not held twice, so a later task for it owns no
+    /// held file and waits on the earlier one. Upgrades take no part across
+    /// tasks, either way.
+    fragment ASK_HELD_ENTRY = "COALESCE(" + ASK_OWN_HELD_ENTRY + ", \
+                 " + ASK_TWIN_TRACK_ENTRY + ", " + ASK_TWIN_ALBUM_ENTRY + ")";
+    /// Download tasks `t` that wait on a file held in an open entry: their
+    /// own, or, once `t` settled failed or partial, another task's for the
+    /// same ask (owner and track, or owner and album, grouped as the retry
+    /// pass groups them). Each `t` is found by its id and the tasks of its
+    /// ask by `idx_download_tasks_ask`, so the cost follows neither the held
+    /// list nor a user's task history; the caller adds the `t.id` condition.
+    /// Index hints and primary-key scalar lookups prevent scans and Bloom
+    /// filters under skewed `sqlite_stat1`.
+    pub(super) fragment ASK_HELD = "SELECT t.id FROM download_tasks t \
+             WHERE (" + ASK_HELD_ENTRY + ") IS NOT NULL";
     /// Whether download task `?1` waits on a file held in an open entry,
     /// its own or another task's for the same ask.
     pub(super) ASK_HOLDS = "SELECT EXISTS (" + ASK_HELD + " AND t.id = ?1)";
     /// Tasks among a list that wait on a file held in an open entry, their
     /// own or another task's for the same ask.
     family ASKS_HOLDING = asks_holding;
+    /// The open held entries blocking the tasks in a list, with their
+    /// owners.
+    family ASKS_HOLDING_ENTRIES = asks_holding_entries;
     /// The owner (NULL for no user) and release group of every open entry
     /// that names a group: the albums whose held files wait for a person.
     pub(super) OPEN_ALBUMS = "SELECT DISTINCT user_id, \
@@ -372,4 +415,21 @@ droppedneedle_kernel::sql! {
 /// own or another task's for the same ask.
 pub(super) fn asks_holding(tasks: ListLen) -> String {
     format!("{ASK_HELD} AND t.id IN ({})", tasks.marks())
+}
+
+/// The open held entry each task in `tasks` waits on, with its owner (`NULL`
+/// for no user's), using [`ASK_HELD_ENTRY`] so the rule matches [`ASK_HELD`]
+/// exactly. Each task id is found by its primary key, its own files and the
+/// ask's twins by `idx_acquire_held_files_task` and
+/// `idx_download_tasks_ask`; the entry is a primary-key lookup, so the cost
+/// follows neither the held list nor a user's task history.
+pub(super) fn asks_holding_entries(tasks: ListLen) -> String {
+    format!(
+        "SELECT t.id, e.id, e.user_id \
+         FROM download_tasks t \
+         JOIN acquire_held_entries e ON e.id = ({entry}) \
+         WHERE t.id IN ({marks})",
+        entry = ASK_HELD_ENTRY,
+        marks = tasks.marks(),
+    )
 }

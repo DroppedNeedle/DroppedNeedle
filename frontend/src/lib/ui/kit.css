@@ -126,6 +126,11 @@
 		--btn-fg: var(--color-error);
 		--btn-border: var(--color-error);
 	}
+	.dn-btn-warning-outline {
+		--btn-color: var(--color-base-200);
+		--btn-fg: var(--color-warning);
+		--btn-border: var(--color-warning);
+	}
 	.dn-btn-ghost {
 		--btn-bg: transparent;
 		--btn-border: transparent;
@@ -218,6 +223,9 @@
 		}
 		.dn-btn-danger-outline:hover {
 			--btn-bg: color-mix(in oklab, var(--color-error) 12%, var(--color-base-200));
+		}
+		.dn-btn-warning-outline:hover {
+			--btn-bg: color-mix(in oklab, var(--color-warning) 12%, var(--color-base-200));
 		}
 		.dn-btn-ghost:hover {
 			--btn-bg: color-mix(in oklab, var(--color-base-content) 9%, transparent);

@@ -1624,6 +1624,12 @@ async fn wanted_watches_stop_resume_remove_and_clear() {
 
     let case = "retrying";
     ask(&state, TRUSTED, MBID_B).await;
+    // Bob joins Tris's live row as a co-requester before it fails.
+    assert_eq!(
+        ask(&state, BOB, MBID_B).await.0,
+        StatusCode::ACCEPTED,
+        "{case}: co-requester joins the live row"
+    );
     dispatch.fail(&dispatch.task(1)).await;
     let (_, wanted) = call(
         &state,
@@ -1638,10 +1644,15 @@ async fn wanted_watches_stop_resume_remove_and_clear() {
     assert_eq!(wanted["retrying"][0]["retry_count"], 0, "{case}");
     assert_eq!(wanted["retrying"][0]["max_attempts"], 6, "{case}");
     assert_eq!(wanted["retrying"][0]["waiting_on_held"], false, "{case}");
+    assert!(
+        wanted["retrying"][0].get("held_entry_id").is_none(),
+        "{case}"
+    );
     assert!(wanted["retrying"][0]["next_retry_at"].is_u64(), "{case}");
 
     // A copy of the album held from that download waits for a person: the
-    // retry pass skips the ask, so its row says so and shows no time.
+    // retry pass skips the ask, so its row says so and shows no time. Its
+    // owner and admins may open the entry; a co-requester cannot.
     let case = "waiting on a held copy";
     let failed = dispatch.task(1);
     db.write("test.held_copy", move |tx| {
@@ -1671,7 +1682,68 @@ async fn wanted_watches_stop_resume_remove_and_clear() {
     .await;
     assert_eq!(wanted["retrying"][0]["musicbrainz_id"], MBID_B, "{case}");
     assert_eq!(wanted["retrying"][0]["waiting_on_held"], true, "{case}");
-    assert!(wanted["retrying"][0]["next_retry_at"].is_null(), "{case}");
+    assert!(
+        wanted["retrying"][0].get("next_retry_at").is_none(),
+        "{case}: absent, never null"
+    );
+    assert_eq!(wanted["retrying"][0]["held_entry_id"], 1, "{case}");
+    let (_, wanted) = call(
+        &state,
+        Method::GET,
+        "/api/v3/requests/wanted",
+        Some(ADMIN),
+        None,
+    )
+    .await;
+    assert_eq!(wanted["retrying"][0]["waiting_on_held"], true, "{case}");
+    assert_eq!(wanted["retrying"][0]["held_entry_id"], 1, "{case}");
+    let (_, wanted) = call(
+        &state,
+        Method::GET,
+        "/api/v3/requests/wanted",
+        Some(BOB),
+        None,
+    )
+    .await;
+    assert_eq!(wanted["retrying"][0]["musicbrainz_id"], MBID_B, "{case}");
+    assert_eq!(wanted["retrying"][0]["waiting_on_held"], true, "{case}");
+    assert!(
+        wanted["retrying"][0].get("next_retry_at").is_none(),
+        "{case}"
+    );
+    assert!(
+        wanted["retrying"][0].get("held_entry_id").is_none(),
+        "{case}: a co-requester cannot open the owner's entry"
+    );
+
+    // A later failed download of the same ask owns no held file: it waits on
+    // the earlier task's held copy all the same.
+    let case = "twin task waits on the earlier held copy";
+    let (status, _) = call(
+        &state,
+        Method::POST,
+        &format!("/api/v3/requests/retry/{MBID_B}"),
+        Some(TRUSTED),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{case}");
+    dispatch.fail(&dispatch.task(2)).await;
+    let (_, wanted) = call(
+        &state,
+        Method::GET,
+        "/api/v3/requests/wanted",
+        Some(TRUSTED),
+        None,
+    )
+    .await;
+    assert_eq!(wanted["retrying"][0]["musicbrainz_id"], MBID_B, "{case}");
+    assert_eq!(wanted["retrying"][0]["waiting_on_held"], true, "{case}");
+    assert!(
+        wanted["retrying"][0].get("next_retry_at").is_none(),
+        "{case}"
+    );
+    assert_eq!(wanted["retrying"][0]["held_entry_id"], 1, "{case}");
 
     // Removing a watch takes its seen candidates with it, and an active one
     // goes in one step. Clearing takes only the finished watches the caller

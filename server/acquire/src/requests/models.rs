@@ -406,7 +406,7 @@ impl RequestTaskState {
     /// settled with nothing held.
     pub fn of(task: &crate::dispatch::TaskView) -> Option<Self> {
         use crate::downloads::state::TaskStatus;
-        if task.held_for_review {
+        if task.held.is_some() {
             return Some(Self::AwaitingReview);
         }
         match task.status {
@@ -577,6 +577,10 @@ pub struct WantedRetryingItem {
     /// A held copy of the album waits for a person: no try runs until it
     /// is imported or discarded, so `next_retry_at` is absent.
     pub waiting_on_held: bool,
+    /// The open held entry waiting for review, when the viewer may review
+    /// it (its owner or an admin). Absent for a co-requester who cannot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held_entry_id: Option<i64>,
     /// Artist MBID.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub artist_mbid: Option<String>,

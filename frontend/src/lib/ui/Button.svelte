@@ -28,6 +28,7 @@
 		| 'danger-ghost'
 		| 'danger-outline'
 		| 'warning'
+		| 'warning-outline'
 		| 'info'
 		| 'lastfm'
 		| 'listenbrainz'
@@ -41,8 +42,9 @@
 	// neutral and outline a solid surface with an edge, paper an outline in
 	// a paper card's ink (filled in that ink while `active`, a pressed
 	// toggle), danger-outline a red outline (a destructive
-	// action that sits beside outline buttons), caps a quiet mono
-	// uppercase link-like button (Back to top), caps-link the same
+	// action that sits beside outline buttons), warning-outline an amber
+	// outline (a warning-state action that sits beside outline buttons), caps
+	// a quiet mono uppercase link-like button (Back to top), caps-link the same
 	// underlined (a card's "Why this?"), disc a round paper face with an ink
 	// edge that sits over a cover (a sample's play button), key a hardware key
 	// on a metal panel that stays down while `active` (the listening post's
@@ -62,6 +64,7 @@
 		'danger-ghost': 'btn btn-ghost dn-btn-ghost text-error',
 		'danger-outline': 'btn dn-btn-danger-outline',
 		warning: 'btn btn-warning',
+		'warning-outline': 'btn dn-btn-warning-outline',
 		info: 'btn btn-info',
 		lastfm: 'btn btn-lastfm',
 		listenbrainz: 'btn btn-listenbrainz',

@@ -18,6 +18,7 @@ use super::downloads::state::TaskStatus;
 use super::downloads::store::{NewTask, StoreError, TaskDetails, TaskRow};
 use super::downloads::watchdog::RetryPolicy;
 use super::edition::chosen_edition;
+use super::held::store::HeldEntryRef;
 use droppedneedle_kernel::db::DbError;
 use droppedneedle_kernel::ids::IdGenerator;
 use droppedneedle_kernel::runtime_config::Live;
@@ -184,10 +185,9 @@ pub struct TaskView {
     pub search_job_id: Option<String>,
     /// The candidate picked from that search, once one was.
     pub candidate_index: Option<i64>,
-    /// The task waits on a file in the held list, its own or another
-    /// task's for the same ask. Read only by [`DownloadDispatch::task`];
-    /// false elsewhere.
-    pub held_for_review: bool,
+    /// The open held entry the task waits on, its own file's or another
+    /// task's for the same ask. None when it waits on no held file.
+    pub held: Option<HeldEntryRef>,
 }
 
 impl From<TaskRow> for TaskView {
@@ -203,7 +203,7 @@ impl From<TaskRow> for TaskView {
             protocol: row.source,
             search_job_id: row.search_job_id,
             candidate_index: row.candidate_index,
-            held_for_review: false,
+            held: None,
         }
     }
 }
@@ -433,8 +433,8 @@ impl DownloadDispatch {
             .map_err(DispatchError::from)
     }
 
-    /// One task with whether it waits on a file in the held list, or
-    /// `None` for an unknown id. Read on the read pool.
+    /// One task with the held entry it waits on, or `None` for an unknown
+    /// id. Read on the read pool.
     pub async fn task(&self, task_id: &str) -> Result<Option<TaskView>, DispatchError> {
         let task_id = task_id.to_owned();
         let read = self
@@ -443,18 +443,18 @@ impl DownloadDispatch {
                 let Some(row) = store.get_task(&task_id)? else {
                     return Ok(None);
                 };
-                let held = store.task_held(&task_id)?;
+                let held = store.task_held_entry(&task_id)?;
                 Ok(Some((row, held)))
             })
             .await?;
         Ok(read.map(|(row, held)| TaskView {
-            held_for_review: held,
+            held,
             ..TaskView::from(row)
         }))
     }
 
-    /// Tasks with whether each waits on a file in the held list, in one read
-    /// snapshot. Unknown ids are omitted from the map.
+    /// Tasks with the held entry each waits on, in one read snapshot.
+    /// Unknown ids are omitted from the map.
     pub async fn tasks_by_ids(
         &self,
         task_ids: &[String],
@@ -472,10 +472,10 @@ impl DownloadDispatch {
                 let mut found = Vec::with_capacity(unique.len());
                 for chunk in unique.chunks(CHUNK) {
                     let tasks = store.get_tasks_by_ids(chunk)?;
-                    let held = store.tasks_held(chunk)?;
+                    let held = store.tasks_held_entries(chunk)?;
                     for row in tasks {
-                        let is_held = held.contains(&row.id);
-                        found.push((row, is_held));
+                        let held = held.get(&row.id).cloned();
+                        found.push((row, held));
                     }
                 }
                 Ok(found)
@@ -485,7 +485,7 @@ impl DownloadDispatch {
             .into_iter()
             .map(|(row, held)| {
                 let view = TaskView {
-                    held_for_review: held,
+                    held,
                     ..TaskView::from(row)
                 };
                 (view.id.clone(), view)

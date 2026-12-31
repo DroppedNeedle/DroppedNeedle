@@ -22,6 +22,7 @@
 		item.next_retry_at == null ? null : formatEta(item.next_retry_at - nowSeconds())
 	);
 	const attempt = $derived(Math.min(item.retry_count + 1, item.max_attempts));
+	const canReviewHeld = $derived(item.waiting_on_held && item.held_entry_id != null);
 </script>
 
 {#snippet cover()}
@@ -36,15 +37,32 @@
 {/snippet}
 
 {#snippet aside()}
-	<Button variant="outline" size="display-sm" href={withBasePath('/downloads')}>
-		Manage in Downloads
-	</Button>
+	{#if canReviewHeld}
+		<Button
+			variant="warning-outline"
+			size="display-sm"
+			class="max-sm:min-h-11"
+			href={withBasePath(`/downloads?held=${item.held_entry_id}#queue-to-decide`)}
+		>
+			Review held copy
+		</Button>
+	{:else}
+		<Button
+			variant="outline"
+			size="display-sm"
+			class="max-sm:min-h-11"
+			href={withBasePath('/downloads')}
+		>
+			Manage in Downloads
+		</Button>
+	{/if}
 {/snippet}
 
 <!-- Read-only: this album is still the retry ladder's job (managed from the
      downloads queue); the watcher takes over here once the ladder exhausts.
-     While a copy of it is held, the ladder waits for that copy's review. -->
-<RequestRow {cover} {aside}>
+     While a copy of it is held, the ladder waits for that copy's review:
+     its owner or an admin can open the entry, a co-requester sees why. -->
+<RequestRow {cover} {aside} tone={canReviewHeld ? 'warning' : null}>
 	<div class="rq-head">
 		<a
 			href={withBasePath(`/album/${item.musicbrainz_id}`)}
@@ -53,10 +71,18 @@
 		>
 			{item.album_title}
 		</a>
-		<span class="rq-pill rq-pill--warning">
-			<RotateCcw aria-hidden="true" />
-			Still hunting
-		</span>
+		{#if item.waiting_on_held}
+			<span
+				class="rq-pill {canReviewHeld ? 'rq-pill--warning' : 'rq-pill--outline rq-pill--warning'}"
+			>
+				Held copy waiting
+			</span>
+		{:else}
+			<span class="rq-pill rq-pill--warning">
+				<RotateCcw aria-hidden="true" />
+				Still hunting
+			</span>
+		{/if}
 	</div>
 	<p class="rq-artist">
 		{item.artist_name}{item.year ? ` • ${item.year}` : ''}
@@ -64,9 +90,9 @@
 	<p class="rq-meta mt-2">
 		<span>retry {attempt} of {item.max_attempts}</span>
 		{#if item.waiting_on_held}
-			<a href={withBasePath('/downloads#queue-to-decide')} class="link link-hover">
-				waiting for you to review a held copy
-			</a>
+			<span>
+				{canReviewHeld ? 'paused until held copy is reviewed' : "waiting on requester's held copy"}
+			</span>
 		{:else if nextTryLabel}
 			<span>next try {nextTryLabel}</span>
 		{/if}

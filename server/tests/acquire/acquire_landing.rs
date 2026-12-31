@@ -16319,6 +16319,127 @@ async fn held_list_paginates_by_cursor_with_total_and_rejects_bad_cursor() {
     assert_eq!(bad_status, StatusCode::BAD_REQUEST, "{bad_body}");
 }
 
+#[tokio::test]
+async fn held_list_entry_id_filter_keeps_owner_and_admin_scope() {
+    use axum::http::StatusCode;
+
+    let rig = LandingRig::new().await;
+    let acquire = rig.acquire_over(Arc::new(Releases(vec![])));
+    let ada = &test_principal("u-ada", Role::User, "sess-ada", SessionKind::Standard);
+    let bob = &test_principal("u-bob", Role::User, "sess-bob", SessionKind::Standard);
+    let admin = &test_principal("u-root", Role::Admin, "sess-root", SessionKind::Standard);
+
+    acquire
+        .db
+        .write("test.seed_held_entry_id", |tx| {
+            for (id, name) in [("u-ada", "Ada"), ("u-bob", "Bob"), ("u-root", "Root")] {
+                tx.execute(
+                    "INSERT OR IGNORE INTO auth_users (id, display_name, role, created_at) \
+                     VALUES (?1, ?2, 'user', 0)",
+                    rusqlite::params![id, name],
+                )?;
+            }
+            for (id, owner, origin, expires) in [
+                (1_i64, Some("u-ada"), "download", Some(2_i64)),
+                (2, Some("u-bob"), "download", Some(2)),
+                (3, None, "import_folder", None),
+            ] {
+                tx.execute(
+                    "INSERT INTO acquire_held_entries (id, user_id, origin, group_key, \
+                     artist_name, album_title, state, created_at, expires_at) \
+                     VALUES (?1, ?2, ?3, ?4, 'Artist', ?5, 'held', 1, ?6)",
+                    rusqlite::params![
+                        id,
+                        owner,
+                        origin,
+                        format!("task:t-{id}"),
+                        format!("Album {id}"),
+                        expires,
+                    ],
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .expect("seed held entries");
+
+    let ids = |body: &serde_json::Value| -> Vec<i64> {
+        body["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .map(|entry| entry["id"].as_i64().expect("id"))
+            .collect()
+    };
+
+    let (status, body) = held_call(&acquire, "GET", "/api/v3/held?entry_id=1", None, ada).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total"], 1, "{body}");
+    assert_eq!(ids(&body), vec![1], "{body}");
+
+    let (status, body) = held_call(&acquire, "GET", "/api/v3/held?entry_id=2", None, ada).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["total"], 0,
+        "another user's entry is not listed: {body}"
+    );
+    assert!(ids(&body).is_empty(), "{body}");
+
+    let (status, body) = held_call(&acquire, "GET", "/api/v3/held?entry_id=3", None, ada).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total"], 0, "ownerless entry is admin-only: {body}");
+    assert!(ids(&body).is_empty(), "{body}");
+
+    let (status, body) = held_call(&acquire, "GET", "/api/v3/held?entry_id=1", None, bob).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total"], 0, "non-admin asking for Ada's entry: {body}");
+    assert!(ids(&body).is_empty(), "{body}");
+
+    let (status, body) = held_call(
+        &acquire,
+        "GET",
+        "/api/v3/held?all=true&entry_id=1",
+        None,
+        admin,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total"], 1, "{body}");
+    assert_eq!(ids(&body), vec![1], "{body}");
+
+    let (status, body) = held_call(
+        &acquire,
+        "GET",
+        "/api/v3/held?all=true&entry_id=3",
+        None,
+        admin,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total"], 1, "{body}");
+    assert_eq!(ids(&body), vec![3], "{body}");
+
+    let (status, body) = held_call(&acquire, "GET", "/api/v3/held?entry_id=1", None, admin).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["total"], 0,
+        "admin without all=true stays on own entries: {body}"
+    );
+    assert!(ids(&body).is_empty(), "{body}");
+
+    let (status, body) = held_call(
+        &acquire,
+        "GET",
+        "/api/v3/held?all=true&entry_id=999",
+        None,
+        admin,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total"], 0, "missing entry is an empty page: {body}");
+    assert!(ids(&body).is_empty(), "{body}");
+}
+
 struct HearsDetailed {
     recording_id: &'static str,
     title: Option<&'static str>,

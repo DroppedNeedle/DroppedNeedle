@@ -314,6 +314,8 @@ pub struct HeldListQuery {
     pub release_group_mbid: Option<String>,
     /// Only entries holding files of this download.
     pub task_id: Option<String>,
+    /// Only this held entry, when the viewer may see it.
+    pub entry_id: Option<i64>,
     /// Admins: every user's entries.
     #[serde(default)]
     pub all: bool,
@@ -672,6 +674,7 @@ pub async fn list_handler(
             &viewer(&principal),
             query.release_group_mbid.filter(|mbid| !mbid.is_empty()),
             query.task_id.filter(|id| !id.is_empty()),
+            query.entry_id,
             query.all,
             paging.after,
             paging.limit.saturating_add(1),

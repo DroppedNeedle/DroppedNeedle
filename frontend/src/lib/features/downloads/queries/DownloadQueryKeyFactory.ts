@@ -28,18 +28,28 @@ export const DownloadQueryKeyFactory = {
 	editionFetch: (userId: UserId, group: string) =>
 		[...DownloadQueryKeyFactory.tasks(userId), 'edition', group] as const,
 	heldPrefix: (userId: UserId) => [...DownloadQueryKeyFactory.tasks(userId), 'held'] as const,
-	held: (userId: UserId, filters: { releaseGroupMbid?: string; taskId?: string; all?: boolean }) =>
+	held: (
+		userId: UserId,
+		filters: { releaseGroupMbid?: string; taskId?: string; entryId?: number; all?: boolean }
+	) =>
 		[
 			...DownloadQueryKeyFactory.heldPrefix(userId),
 			{
 				release_group_mbid: filters.releaseGroupMbid ?? null,
 				task_id: filters.taskId ?? null,
+				entry_id: filters.entryId ?? null,
 				all: filters.all ?? false
 			}
 		] as const,
 	heldPages: (
 		userId: UserId,
-		filters: { releaseGroupMbid?: string; taskId?: string; all?: boolean; limit?: number }
+		filters: {
+			releaseGroupMbid?: string;
+			taskId?: string;
+			entryId?: number;
+			all?: boolean;
+			limit?: number;
+		}
 	) => [...DownloadQueryKeyFactory.held(userId, filters), 'pages', filters.limit ?? null] as const,
 	quarantine: () => key(ADMIN, 'downloads', 'quarantine'),
 	quarantinePages: () => [...DownloadQueryKeyFactory.quarantine(), 'pages'] as const,
