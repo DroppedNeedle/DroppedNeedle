@@ -366,7 +366,7 @@ impl SpotifySync {
         Ok(read.map(|(tracks, snapshot)| Songs {
             songs: tracks
                 .iter()
-                .map(|track| source_entry(&ImportedTrack::from_spotify(track, None)))
+                .map(|track| source_entry(&ImportedTrack::from_spotify(track, None, None)))
                 .collect(),
             snapshot,
             place: if liked {

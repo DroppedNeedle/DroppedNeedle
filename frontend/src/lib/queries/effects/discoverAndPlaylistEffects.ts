@@ -167,6 +167,10 @@ export const DISCOVER_AND_PLAYLIST_EFFECTS = {
 		{ key: PlaylistQueryKeyFactory.detail(userId, playlistId) },
 		{ key: PlaylistQueryKeyFactory.members(userId, playlistId) }
 	],
+	/** Every playlist detail for the caller, when one change spans several playlists. */
+	playlistDetailsChanged: (userId: UserId): Sweep[] => [
+		{ key: PlaylistQueryKeyFactory.details(userId) }
+	],
 	/** Discover, in every scope. */
 	anyDiscoverChanged: (): Sweep[] => [{ everyScope: [DiscoverQueryKeyFactory.feature] }],
 	/** What playlists' missing songs wait for, in every scope. */

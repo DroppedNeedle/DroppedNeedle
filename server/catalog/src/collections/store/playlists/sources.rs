@@ -3,12 +3,13 @@
 use rusqlite::{OptionalExtension, params};
 
 use super::super::super::db::{CollectionsDb, StoreError};
-use super::super::super::models::FiledKind;
+use super::super::super::models::{AlbumPick, FiledKind};
 use super::super::super::sql;
-use super::helpers::source_songs;
+use super::helpers::{owns, source_songs};
 use super::models::{
-    EditablePlaylists, EntrySourceAlbum, KeptEntry, MovedSong, OpenSourceSong, OwnedPlaylists,
-    PlaylistStore, SourceAlbum, StrayPlaylists, VisiblePlaylists,
+    EditablePlaylists, EntrySourceAlbum, KeptEntry, ManualAlbumOutcome, ManualAlbumWritten,
+    MatchEntry, MatchScope, MovedSong, OpenSourceSong, OwnedPlaylists, PlaylistStore, SourceAlbum,
+    StrayPlaylists, VisiblePlaylists,
 };
 use droppedneedle_auth::users::roles::Admin;
 use droppedneedle_kernel::entry_cover::entry_cover;
@@ -97,6 +98,53 @@ impl PlaylistStore {
                     changed += tx.execute(
                         sql::SET_ENTRY_ALBUM.text(),
                         params![playlist_id, entry_id, group, cover, recording],
+                    )?;
+                }
+                if changed > 0 {
+                    tx.execute(sql::STAMP.text(), params![now, playlist_id])?;
+                }
+                Ok(changed)
+            })
+            .await
+    }
+
+    /// Give `entries` of `playlist_id` the release group `group`, titled
+    /// `album_title`, and mark source songs `song_ids` manually matched, in
+    /// one write. Used by the sync walk when a person's per-account override
+    /// places a new song's album.
+    pub async fn set_entries_manual_album(
+        &self,
+        playlist_id: &str,
+        group: &str,
+        album_title: &str,
+        entries: Vec<String>,
+        song_ids: Vec<String>,
+    ) -> Result<usize, StoreError> {
+        let group = group.to_ascii_lowercase();
+        let album_title = album_title.to_owned();
+        let cover = entry_cover(&format!("/api/v3/covers/release-group/{group}?size=250"));
+        let playlist_id = playlist_id.to_owned();
+        let now = self.db.now_ms();
+        self.db
+            .write("playlists.set_entries_manual_album", move |tx| {
+                let mut changed = 0;
+                for entry_id in &entries {
+                    changed += tx.execute(
+                        sql::SET_ENTRY_MANUAL_ALBUM.text(),
+                        params![
+                            playlist_id,
+                            entry_id,
+                            group,
+                            cover.as_deref(),
+                            true,
+                            album_title
+                        ],
+                    )?;
+                }
+                for song_id in &song_ids {
+                    tx.execute(
+                        sql::SET_SOURCE_MANUAL_ALBUM.text(),
+                        params![playlist_id, song_id],
                     )?;
                 }
                 if changed > 0 {
@@ -416,12 +464,226 @@ impl PlaylistStore {
                             let album = EntrySourceAlbum {
                                 source_id: row.album_source_id,
                                 listed_on: row.listed_on,
+                                album_title: row.album_title,
+                                album_artist: row.album_artist,
+                                album_kind: row.album_kind,
+                                album_tracks: row.album_tracks,
+                                album_pick: row.album_pick,
                             };
                             (row.entry_id, album)
                         })
                     })
                     .collect::<rusqlite::Result<_>>()?;
                 Ok(rows)
+            })
+            .await
+    }
+
+    /// One entry of `playlist_id` with its source album context, or none.
+    pub async fn match_entry(
+        &self,
+        playlist_id: &str,
+        entry_id: &str,
+    ) -> Result<Option<MatchEntry>, StoreError> {
+        let (playlist_id, entry_id) = (playlist_id.to_owned(), entry_id.to_owned());
+        self.db
+            .read("playlists.match_entry", move |conn| {
+                Ok(conn
+                    .query_row(
+                        sql::MATCH_ENTRY.text(),
+                        params![playlist_id, entry_id],
+                        sql::MatchEntryColumns::read,
+                    )
+                    .optional()?
+                    .map(|row| MatchEntry {
+                        entry_id: row.entry_id,
+                        album_name: row.album_name,
+                        missing: row.missing,
+                        track_name: row.track_name,
+                        artist_name: row.artist_name,
+                        isrc: row.isrc,
+                        source_song_id: row.source_song_id,
+                        album_source_id: row.album_source_id,
+                        album_title: row.album_title,
+                        album_artist: row.album_artist,
+                        album_kind: row.album_kind,
+                        album_tracks: row.album_tracks,
+                        album_pick: row.album_pick,
+                        filed_kind: row.filed_kind,
+                        filed_key: row.filed_key,
+                    }))
+            })
+            .await
+    }
+
+    /// Match `playlist_id`'s missing entry `entry_id` to release group `group`,
+    /// titled `album_title`, for its owner. With [`MatchScope::Album`] on a
+    /// source-backed entry, missing siblings on the same source album across
+    /// the owner's playlists follow (except own-album moved siblings other
+    /// than the clicked entry), bounded to 500 rows. Clears `recording_mbid`
+    /// and sync columns, marks source songs `'manual'`, and reports waiting
+    /// requests the update left orphaned.
+    pub async fn match_manual_album<F>(
+        &self,
+        user_id: &str,
+        playlist_id: &str,
+        entry_id: &str,
+        group: &str,
+        album_title: &str,
+        scope: MatchScope,
+        on_written: F,
+    ) -> Result<ManualAlbumOutcome, StoreError>
+    where
+        F: FnOnce(&rusqlite::Transaction<'_>, &ManualAlbumWritten) -> rusqlite::Result<()>
+            + Send
+            + 'static,
+    {
+        let (user_id, playlist_id, entry_id) = (
+            user_id.to_owned(),
+            playlist_id.to_owned(),
+            entry_id.to_owned(),
+        );
+        let group = group.to_ascii_lowercase();
+        let album_title = album_title.to_owned();
+        let now = self.db.now_ms();
+        self.db
+            .write("playlists.match_manual_album", move |tx| {
+                if !owns(tx, &playlist_id, &user_id)? {
+                    return Ok(ManualAlbumOutcome::Missing);
+                }
+                let Some(entry) = match_entry_in(tx, &playlist_id, &entry_id)? else {
+                    return Ok(ManualAlbumOutcome::Missing);
+                };
+                if !entry.missing {
+                    return Ok(ManualAlbumOutcome::EntryChanged);
+                }
+                let clicked = TargetRow::from_entry(&entry, &playlist_id);
+                let mut targets = Vec::new();
+                if scope == MatchScope::Album
+                    && let Some(source_album_id) = entry.album_source_id.as_deref()
+                {
+                    targets = siblings_in(
+                        tx,
+                        sql::MATCH_ALBUM_SIBLINGS.text(),
+                        source_album_id,
+                        &user_id,
+                        &playlist_id,
+                        &entry_id,
+                        None,
+                    )?;
+                }
+                if !targets.iter().any(|row| row.entry_id == clicked.entry_id) {
+                    targets.insert(0, clicked);
+                }
+                let mut outcome = write_manual_album(
+                    tx,
+                    &user_id,
+                    &targets,
+                    Some(&group),
+                    Some(&album_title),
+                    true,
+                    now,
+                )?;
+                outcome.album_name = if entry.source_song_id.is_some() {
+                    album_title
+                } else {
+                    entry.album_name
+                };
+                let written = ManualAlbumWritten {
+                    source_album_id: entry.album_source_id,
+                    album_kind: entry.album_kind,
+                    album_artist: entry.album_artist.unwrap_or_default(),
+                    ..outcome
+                };
+                on_written(tx, &written)?;
+                Ok(ManualAlbumOutcome::Done(written))
+            })
+            .await
+    }
+
+    /// Clear the manual album match on `playlist_id`'s missing entry
+    /// `entry_id` for its owner, restoring automatic matching: source-backed
+    /// rows get `resolved_group` (or none), their source album title, and
+    /// reset sync columns. When an album-level override set `override_group`,
+    /// manual siblings on the same source album across the owner's playlists
+    /// that carry that group follow, bounded to 500 rows; without one only
+    /// the clicked entry clears.
+    pub async fn clear_manual_album<F>(
+        &self,
+        user_id: &str,
+        playlist_id: &str,
+        entry_id: &str,
+        resolved_group: Option<&str>,
+        override_group: Option<&str>,
+        on_written: F,
+    ) -> Result<ManualAlbumOutcome, StoreError>
+    where
+        F: FnOnce(&rusqlite::Transaction<'_>, &ManualAlbumWritten) -> rusqlite::Result<()>
+            + Send
+            + 'static,
+    {
+        let (user_id, playlist_id, entry_id) = (
+            user_id.to_owned(),
+            playlist_id.to_owned(),
+            entry_id.to_owned(),
+        );
+        let resolved_group = resolved_group.map(str::to_ascii_lowercase);
+        let override_group = override_group.map(str::to_ascii_lowercase);
+        let now = self.db.now_ms();
+        self.db
+            .write("playlists.clear_manual_album", move |tx| {
+                if !owns(tx, &playlist_id, &user_id)? {
+                    return Ok(ManualAlbumOutcome::Missing);
+                }
+                let Some(entry) = match_entry_in(tx, &playlist_id, &entry_id)? else {
+                    return Ok(ManualAlbumOutcome::Missing);
+                };
+                if !entry.missing {
+                    return Ok(ManualAlbumOutcome::EntryChanged);
+                }
+                if entry.source_song_id.is_some() && entry.album_pick != Some(AlbumPick::Manual) {
+                    return Ok(ManualAlbumOutcome::NotManual);
+                }
+                let clicked = TargetRow::from_entry(&entry, &playlist_id);
+                let mut targets = Vec::new();
+                if let (Some(group), Some(source_album_id)) =
+                    (override_group.as_deref(), entry.album_source_id.as_deref())
+                {
+                    targets = siblings_in(
+                        tx,
+                        sql::CLEAR_ALBUM_SIBLINGS.text(),
+                        source_album_id,
+                        &user_id,
+                        &playlist_id,
+                        &entry_id,
+                        Some(group),
+                    )?;
+                }
+                if !targets.iter().any(|row| row.entry_id == clicked.entry_id) {
+                    targets.insert(0, clicked);
+                }
+                let mut outcome = write_manual_album(
+                    tx,
+                    &user_id,
+                    &targets,
+                    resolved_group.as_deref(),
+                    None,
+                    false,
+                    now,
+                )?;
+                outcome.album_name = if entry.source_song_id.is_some() {
+                    entry.album_title.unwrap_or_default()
+                } else {
+                    entry.album_name
+                };
+                let written = ManualAlbumWritten {
+                    source_album_id: entry.album_source_id,
+                    album_kind: entry.album_kind,
+                    album_artist: entry.album_artist.unwrap_or_default(),
+                    ..outcome
+                };
+                on_written(tx, &written)?;
+                Ok(ManualAlbumOutcome::Done(written))
             })
             .await
     }
@@ -515,4 +777,181 @@ impl PlaylistStore {
     pub fn strays(&self, _admin: &Admin) -> StrayPlaylists<'_> {
         StrayPlaylists { store: self }
     }
+}
+
+/// One entry a manual album match or clear updates.
+struct TargetRow {
+    playlist_id: String,
+    entry_id: String,
+    source_song_id: Option<String>,
+    album_title: Option<String>,
+    filed_kind: Option<FiledKind>,
+    filed_key: Option<String>,
+}
+
+impl TargetRow {
+    fn from_entry(entry: &MatchEntry, playlist_id: &str) -> Self {
+        Self {
+            playlist_id: playlist_id.to_owned(),
+            entry_id: entry.entry_id.clone(),
+            source_song_id: entry.source_song_id.clone(),
+            album_title: entry.album_title.clone(),
+            filed_kind: entry.filed_kind,
+            filed_key: entry.filed_key.clone(),
+        }
+    }
+}
+
+fn match_entry_in(
+    tx: &rusqlite::Transaction<'_>,
+    playlist_id: &str,
+    entry_id: &str,
+) -> rusqlite::Result<Option<MatchEntry>> {
+    Ok(tx
+        .query_row(
+            sql::MATCH_ENTRY.text(),
+            params![playlist_id, entry_id],
+            sql::MatchEntryColumns::read,
+        )
+        .optional()?
+        .map(|row| MatchEntry {
+            entry_id: row.entry_id,
+            album_name: row.album_name,
+            missing: row.missing,
+            track_name: row.track_name,
+            artist_name: row.artist_name,
+            isrc: row.isrc,
+            source_song_id: row.source_song_id,
+            album_source_id: row.album_source_id,
+            album_title: row.album_title,
+            album_artist: row.album_artist,
+            album_kind: row.album_kind,
+            album_tracks: row.album_tracks,
+            album_pick: row.album_pick,
+            filed_kind: row.filed_kind,
+            filed_key: row.filed_key,
+        }))
+}
+
+fn siblings_in(
+    tx: &rusqlite::Transaction<'_>,
+    statement: &str,
+    source_album_id: &str,
+    user_id: &str,
+    playlist_id: &str,
+    entry_id: &str,
+    override_group: Option<&str>,
+) -> rusqlite::Result<Vec<TargetRow>> {
+    let mut stmt = tx.prepare_cached(statement)?;
+    if let Some(group) = override_group {
+        let rows = stmt.query_map(
+            params![source_album_id, user_id, playlist_id, entry_id, group],
+            sql::MatchSiblingColumns::read,
+        )?;
+        collect_sibling_rows(rows)
+    } else {
+        let rows = stmt.query_map(
+            params![source_album_id, user_id, playlist_id, entry_id],
+            sql::MatchSiblingColumns::read,
+        )?;
+        collect_sibling_rows(rows)
+    }
+}
+
+fn collect_sibling_rows(
+    rows: impl Iterator<Item = rusqlite::Result<sql::MatchSiblingColumns>>,
+) -> rusqlite::Result<Vec<TargetRow>> {
+    rows.map(|row| {
+        row.map(|row| TargetRow {
+            playlist_id: row.playlist_id,
+            entry_id: row.entry_id,
+            source_song_id: Some(row.source_song_id),
+            album_title: Some(row.album_title),
+            filed_kind: row.filed_kind,
+            filed_key: row.filed_key,
+        })
+    })
+    .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_manual_album(
+    tx: &rusqlite::Transaction<'_>,
+    user_id: &str,
+    targets: &[TargetRow],
+    new_group: Option<&str>,
+    new_title: Option<&str>,
+    mark_manual: bool,
+    now: i64,
+) -> rusqlite::Result<ManualAlbumWritten> {
+    let cover = new_group
+        .and_then(|group| entry_cover(&format!("/api/v3/covers/release-group/{group}?size=250")));
+    let mut old_pairs: Vec<(FiledKind, String)> = Vec::new();
+    let mut updated_entries = 0u32;
+    let mut updated_playlists: Vec<String> = Vec::new();
+    for row in targets {
+        let source_backed = row.source_song_id.is_some();
+        let title_for_entry = if mark_manual {
+            new_title.unwrap_or_default()
+        } else {
+            row.album_title.as_deref().unwrap_or_default()
+        };
+        let changed = tx.execute(
+            sql::SET_ENTRY_MANUAL_ALBUM.text(),
+            params![
+                row.playlist_id,
+                row.entry_id,
+                new_group,
+                cover.as_deref(),
+                source_backed,
+                title_for_entry
+            ],
+        )?;
+        if changed == 0 {
+            continue;
+        }
+        updated_entries = updated_entries.saturating_add(1);
+        if !updated_playlists.contains(&row.playlist_id) {
+            updated_playlists.push(row.playlist_id.clone());
+        }
+        if let Some(source_song_id) = &row.source_song_id {
+            let statement = if mark_manual {
+                sql::SET_SOURCE_MANUAL_ALBUM.text()
+            } else {
+                sql::CLEAR_SOURCE_MANUAL_ALBUM.text()
+            };
+            tx.execute(statement, params![row.playlist_id, source_song_id])?;
+        }
+        if let (Some(kind), Some(key)) = (row.filed_kind, row.filed_key.as_deref())
+            && new_group != Some(key)
+        {
+            let pair = (kind, key.to_owned());
+            if !old_pairs.contains(&pair) {
+                old_pairs.push(pair);
+            }
+        }
+    }
+    let mut orphaned_requests = Vec::new();
+    for (kind, key) in old_pairs {
+        let remaining: bool = tx.query_row(
+            sql::FILED_KEY_REMAINING.text(),
+            params![user_id, kind.as_str(), key],
+            |row| row.get(0),
+        )?;
+        if !remaining {
+            orphaned_requests.push((kind, key));
+        }
+    }
+    for playlist_id in &updated_playlists {
+        tx.execute(sql::STAMP.text(), params![now, playlist_id])?;
+    }
+    Ok(ManualAlbumWritten {
+        updated_entries,
+        updated_playlists,
+        orphaned_requests,
+        source_album_id: None,
+        album_kind: None,
+        album_artist: String::new(),
+        album_name: String::new(),
+    })
 }

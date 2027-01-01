@@ -16803,7 +16803,75 @@ async fn resolve_mbid_resolves_release_and_bare_uuid_and_enforces_curator_and_va
     );
     rel.date = Some("1994-08-22".to_owned());
     rel.primary_type = Some("Album".to_owned());
-    let (_rig, acquire, _fixed) = LandingRig::with_releases(vec![rel]).await;
+    let rig = LandingRig::new().await;
+    let mb_base = "http://127.0.0.1:9/musicbrainz/ws/2";
+    let wire = Arc::new(droppedneedle_providers::test_support::ScriptedWire::new());
+    wire.answer(
+        &format!("{mb_base}/release/{GOOD_RELEASE}"),
+        200,
+        &[("content-type", "application/json")],
+        serde_json::json!({
+            "id": GOOD_RELEASE,
+            "title": "Dummy",
+            "date": "1994-08-22",
+            "artist-credit": [{
+                "name": "Portishead",
+                "artist": {"id": "8f6bd1e4-fbe1-4f50-aa9b-94c450ec0f11", "name": "Portishead"}
+            }],
+            "release-group": {
+                "id": GOOD_GROUP,
+                "title": "Dummy",
+                "primary-type": "Album",
+                "secondary-types": []
+            },
+            "media": [{
+                "position": 1,
+                "format": "CD",
+                "track-count": 2,
+                "tracks": [
+                    {"id": "11111111-1111-4111-8111-111111111111", "title": "Mysterons"},
+                    {"id": "22222222-2222-4222-8222-222222222222", "title": "Sour Times"}
+                ]
+            }]
+        })
+        .to_string(),
+    );
+    wire.answer(
+        &format!("{mb_base}/release-group/{GOOD_GROUP}"),
+        200,
+        &[("content-type", "application/json")],
+        serde_json::json!({
+            "id": GOOD_GROUP,
+            "title": "Dummy",
+            "primary-type": "Album",
+            "secondary-types": [],
+            "artist-credit": [{
+                "name": "Portishead",
+                "artist": {"id": "8f6bd1e4-fbe1-4f50-aa9b-94c450ec0f11", "name": "Portishead"}
+            }],
+            "releases": [{
+                "id": "33333333-3333-4333-8333-333333333333",
+                "title": "Dummy",
+                "status": "Official",
+                "date": "1994-08-22",
+                "media": [{"position": 1, "format": "CD", "track-count": 2}]
+            }, {
+                "id": "44444444-4444-4444-8444-444444444444",
+                "title": "Dummy",
+                "status": "Official",
+                "date": "1994-08-22",
+                "media": [{"position": 1, "format": "12\" Vinyl", "track-count": 3}]
+            }]
+        })
+        .to_string(),
+    );
+    let catalog = crate::common::bundles::catalog_on_wire(rig.db.db(), wire, mb_base).await;
+    let landing = Arc::new(LibraryLanding::new(
+        &rig.library,
+        every_priority(Arc::new(Releases(vec![rel]))),
+    ));
+    let acquire =
+        crate::common::bundles::acquire_on_catalog(&rig.platform, &rig.library, landing, catalog);
 
     let user = &test_principal("u-ada", Role::User, "sess-ada", SessionKind::Standard);
     let curator = &test_principal("u-tia", Role::Trusted, "sess-tia", SessionKind::Standard);
@@ -16830,6 +16898,7 @@ async fn resolve_mbid_resolves_release_and_bare_uuid_and_enforces_curator_and_va
             "artist-url",
             format!("https%3A%2F%2Fmusicbrainz.org%2Fartist%2F{GOOD_RELEASE}"),
         ),
+        ("multibyte", "a%C3%A9%C3%A9%C3%A9%C3%A9".to_owned()),
     ] {
         let (status, body) = held_call(
             &acquire,
@@ -16856,6 +16925,15 @@ async fn resolve_mbid_resolves_release_and_bare_uuid_and_enforces_curator_and_va
     assert_eq!(body["release_group_mbid"], GOOD_GROUP, "{body}");
     assert_eq!(body["release_mbid"], GOOD_RELEASE, "{body}");
     assert_eq!(body["matched_release_track_count"], 2, "{body}");
-    assert_eq!(body["track_counts"], serde_json::json!([2]), "{body}");
+    assert_eq!(
+        body["track_counts"],
+        serde_json::json!([2, 3]),
+        "held resolve-mbid includes edition track counts: {body}"
+    );
+    assert_eq!(
+        body["formats"],
+        serde_json::json!(["CD", "12\" Vinyl"]),
+        "held resolve-mbid includes edition formats: {body}"
+    );
     assert_eq!(body["year"], 1994, "{body}");
 }

@@ -17,6 +17,8 @@ export const AlbumQueryKeyFactory = {
 	similar: (userId: UserId, albumId: string, artistId: string) =>
 		key(userScope(userId), 'albums', 'similar', albumId, artistId),
 	editions: (userId: UserId, mbid: string) => key(userScope(userId), 'albums', 'editions', mbid),
+	resolveMbid: (userId: UserId, input: string) =>
+		key(userScope(userId), 'albums', 'resolve-mbid', input.trim()),
 	unlinkedCopiesPrefix: (userId: UserId) => key(userScope(userId), 'albums', 'unlinked-copies'),
 	unlinkedCopies: (userId: UserId, title: string, artist: string) =>
 		key(userScope(userId), 'albums', 'unlinked-copies', { title, artist }),

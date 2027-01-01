@@ -19,7 +19,8 @@ use super::models::{
     AlbumTrackPopularityRequest, AlbumTrackPopularityResponse, AlbumTracksInfo, ArtistExtendedInfo,
     ArtistInfo, ArtistPurchaseOptionsResponse, ArtistPurchaseQuery, ArtistReleases, DiscoveryQuery,
     MoreByArtistResponse, OwnedReleases, PluginDetails, PurchaseOptionsResponse, ReleasesQuery,
-    SimilarAlbumsResponse, SimilarArtistsResponse, TopAlbumsResponse, TopSongsResponse,
+    ResolveMbidQuery, ResolvedAlbumTarget, SimilarAlbumsResponse, SimilarArtistsResponse,
+    TopAlbumsResponse, TopSongsResponse,
 };
 use crate::local::view::LibraryView;
 
@@ -276,6 +277,34 @@ pub async fn album_basic(
     answer(
         deps.catalog
             .album_basic(&LibraryView::mine(&user), &id)
+            .await,
+    )
+}
+
+/// Resolve a MusicBrainz release or release-group URL, or a bare UUID, for
+/// manual album matching. Any signed-in user may resolve; edition counts and
+/// formats are skipped to save calls.
+#[utoipa::path(
+    get,
+    tag = "catalog",
+    path = "/api/v3/albums/resolve-mbid",
+    params(ResolveMbidQuery),
+    responses(
+        (status = 200, description = "Resolved album target", body = ResolvedAlbumTarget),
+        (status = 400, description = "Not a MusicBrainz release/release-group URL or UUID"),
+        (status = 401, description = "Not authenticated"),
+        (status = 404, description = "Unknown MusicBrainz release or release group"),
+        (status = 503, description = "MusicBrainz unavailable"),
+    )
+)]
+pub async fn album_resolve_mbid(
+    State(deps): State<CatalogDeps>,
+    User(user): User,
+    ValidQuery(query): ValidQuery<ResolveMbidQuery>,
+) -> Answer<ResolvedAlbumTarget> {
+    answer(
+        deps.catalog
+            .resolve_mbid_target(&LibraryView::mine(&user), &query.input, false)
             .await,
     )
 }

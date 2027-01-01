@@ -84,9 +84,33 @@ const STATE: RouteData<'GET /api/v3/playlists/{playlist_id}/request-state'> = {
 	no_album_songs: 1,
 	track_request_job: null,
 	entries: [
-		{ entry_id: 'e1', state: 'requestable' },
-		{ entry_id: 'e2', state: 'awaiting_approval' },
-		{ entry_id: 'e3', state: 'no_album_yet', spotify_album_id: 'sp0Album' }
+		{
+			entry_id: 'e1',
+			state: 'requestable',
+			spotify_album_id: 'sp0Album',
+			spotify_album_songs: 2,
+			spotify_album_compilation: false,
+			spotify_album_override: false,
+			manual_match: false
+		},
+		{
+			entry_id: 'e2',
+			state: 'awaiting_approval',
+			spotify_album_id: null,
+			spotify_album_songs: 0,
+			spotify_album_compilation: false,
+			spotify_album_override: false,
+			manual_match: false
+		},
+		{
+			entry_id: 'e3',
+			state: 'no_album_yet',
+			spotify_album_id: 'sp0Album',
+			spotify_album_songs: 2,
+			spotify_album_compilation: false,
+			spotify_album_override: false,
+			manual_match: false
+		}
 	]
 };
 
@@ -142,6 +166,9 @@ describe('missing songs on a playlist', () => {
 		await expect
 			.element(page.getByRole('menuitem', { name: 'Request just this song' }))
 			.toBeVisible();
+		await expect
+			.element(page.getByRole('menuitem', { name: 'Add to MusicBrainz' }))
+			.not.toBeInTheDocument();
 		await page.getByRole('menuitem', { name: 'Request album' }).click();
 
 		await expect
@@ -187,7 +214,18 @@ describe('missing songs on a playlist', () => {
 	it('says where Spotify lists a moved song and lets only the owner keep it there', async () => {
 		const moved: RouteData<'GET /api/v3/playlists/{playlist_id}/request-state'> = {
 			...STATE,
-			entries: [{ entry_id: 'e1', state: 'queued', listed_on: 'Pop Classics' }]
+			entries: [
+				{
+					entry_id: 'e1',
+					state: 'queued',
+					listed_on: 'Pop Classics',
+					spotify_album_id: 'sp0Album',
+					spotify_album_songs: 1,
+					spotify_album_compilation: false,
+					spotify_album_override: false,
+					manual_match: false
+				}
+			]
 		};
 		const api = fakeApi({
 			'GET /api/v3/playlists/{playlist_id}/request-state': moved,
@@ -234,9 +272,33 @@ describe('missing songs on a playlist', () => {
 			...STATE,
 			requestable_songs: 2,
 			entries: [
-				{ entry_id: 'e1', state: 'requestable' },
-				{ entry_id: 'e2', state: 'album_in_library' },
-				{ entry_id: 'e3', state: 'no_album_yet' }
+				{
+					entry_id: 'e1',
+					state: 'requestable',
+					spotify_album_id: 'sp0Album',
+					spotify_album_songs: 2,
+					spotify_album_compilation: false,
+					spotify_album_override: false,
+					manual_match: false
+				},
+				{
+					entry_id: 'e2',
+					state: 'album_in_library',
+					spotify_album_id: null,
+					spotify_album_songs: 0,
+					spotify_album_compilation: false,
+					spotify_album_override: false,
+					manual_match: false
+				},
+				{
+					entry_id: 'e3',
+					state: 'no_album_yet',
+					spotify_album_id: null,
+					spotify_album_songs: 0,
+					spotify_album_compilation: false,
+					spotify_album_override: false,
+					manual_match: false
+				}
 			]
 		};
 		const api = fakeApi({
@@ -276,6 +338,325 @@ describe('missing songs on a playlist', () => {
 		const body = call?.body as { idempotency_key: string; entry_ids: string[] };
 		expect(body.idempotency_key).toMatch(/^[0-9a-f-]{36}$/);
 		expect(body.entry_ids).toEqual(['e1', 'e2']);
+	});
+});
+
+describe('manual album matching', () => {
+	const MB_URL = 'https://musicbrainz.org/release/11111111-2222-3333-4444-555555555555';
+	const RESOLVED = {
+		release_group_mbid: GROUP,
+		release_mbid: '11111111-2222-3333-4444-555555555555',
+		title: 'Harbour Lights',
+		artist: 'Willow Fen',
+		year: 2020,
+		album_type: 'Album',
+		disambiguation: null,
+		track_counts: [],
+		matched_release_track_count: 8,
+		formats: [],
+		in_library: false
+	};
+	const MATCHED = {
+		album_id: GROUP,
+		album_name: 'Harbour Lights',
+		updated_entries: 2,
+		updated_playlists: 1,
+		linked: 0,
+		cancelled: false,
+		scope_saved: true
+	};
+
+	it('matches an unmatched song with album scope by default from a pasted MusicBrainz URL', async () => {
+		const api = fakeApi({
+			'GET /api/v3/playlists/{playlist_id}/request-state': STATE,
+			'GET /api/v3/search/{bucket}': {
+				bucket: 'albums',
+				limit: 20,
+				offset: 0,
+				status: 'ok',
+				results: []
+			},
+			'GET /api/v3/albums/resolve-mbid': RESOLVED,
+			'PUT /api/v3/playlists/{playlist_id}/tracks/{track_id}/album-match': MATCHED
+		});
+		await renderWithQuery(PlaylistTrackList, {
+			playlist: playlist(),
+			ontrackchange: () => {},
+			canRequest: true,
+			isOwner: true
+		});
+
+		await page.getByRole('button', { name: 'Match album' }).click();
+		await expect.element(page.getByText('Match to an album')).toBeVisible();
+		await expect
+			.element(page.getByRole('radio', { name: 'This Spotify album (2 songs)' }))
+			.toBeChecked();
+		await expect
+			.element(
+				page.getByText('Saved to your account and reused across your playlists, imports and sync.')
+			)
+			.toBeVisible();
+
+		await page.getByLabelText('Search for an album').fill(MB_URL);
+		await expect.element(page.getByRole('button', { name: 'Match to this album' })).toBeVisible();
+		await page.getByRole('button', { name: 'Match to this album' }).click();
+
+		await expect
+			.poll(
+				() => api.calls('PUT /api/v3/playlists/{playlist_id}/tracks/{track_id}/album-match').length
+			)
+			.toBe(1);
+		const [call] = api.calls('PUT /api/v3/playlists/{playlist_id}/tracks/{track_id}/album-match');
+		expect(call?.params).toEqual({ playlist_id: 'pl-1', track_id: 'e3' });
+		expect(call?.body).toEqual({ release_group_mbid: GROUP, scope: 'album' });
+		expect(api.calls('GET /api/v3/albums/resolve-mbid')[0]?.query.get('input')).toBe(MB_URL);
+	});
+
+	it('defaults compilation albums to single-song scope and sends entry scope', async () => {
+		const compState: RouteData<'GET /api/v3/playlists/{playlist_id}/request-state'> = {
+			...STATE,
+			no_album_songs: 1,
+			requestable_albums: 0,
+			requestable_songs: 0,
+			entries: [
+				{
+					entry_id: 'e3',
+					state: 'no_album_yet',
+					spotify_album_id: 'spComp',
+					spotify_album_songs: 2,
+					spotify_album_compilation: true,
+					spotify_album_override: false,
+					manual_match: false
+				}
+			]
+		};
+		const api = fakeApi({
+			'GET /api/v3/playlists/{playlist_id}/request-state': compState,
+			'GET /api/v3/search/{bucket}': {
+				bucket: 'albums',
+				limit: 20,
+				offset: 0,
+				status: 'ok',
+				results: []
+			},
+			'GET /api/v3/albums/resolve-mbid': RESOLVED,
+			'PUT /api/v3/playlists/{playlist_id}/tracks/{track_id}/album-match': {
+				...MATCHED,
+				updated_entries: 1,
+				scope_saved: false
+			}
+		});
+		await renderWithQuery(PlaylistTrackList, {
+			playlist: playlist([track('e3', 'Lost Song', { album_id: null })]),
+			ontrackchange: () => {},
+			canRequest: true,
+			isOwner: true
+		});
+
+		await page.getByRole('button', { name: 'Match album' }).click();
+		await expect.element(page.getByRole('radio', { name: 'Only this song' })).toBeChecked();
+		await expect.element(page.getByText('Changes only this song on this playlist.')).toBeVisible();
+		await page.getByLabelText('Search for an album').fill(MB_URL);
+		await expect.element(page.getByRole('button', { name: 'Match to this album' })).toBeVisible();
+		await page.getByRole('button', { name: 'Match to this album' }).click();
+
+		await expect
+			.poll(
+				() => api.calls('PUT /api/v3/playlists/{playlist_id}/tracks/{track_id}/album-match').length
+			)
+			.toBe(1);
+		expect(
+			api.calls('PUT /api/v3/playlists/{playlist_id}/tracks/{track_id}/album-match')[0]?.body
+		).toEqual({ release_group_mbid: GROUP, scope: 'entry' });
+	});
+
+	it('shows matched-by-you meta and clears a manual match from the menu', async () => {
+		const manualState: RouteData<'GET /api/v3/playlists/{playlist_id}/request-state'> = {
+			...STATE,
+			entries: [
+				{
+					entry_id: 'e1',
+					state: 'requestable',
+					spotify_album_id: 'sp0Album',
+					spotify_album_songs: 2,
+					spotify_album_compilation: false,
+					spotify_album_override: false,
+					manual_match: true
+				},
+				{
+					entry_id: 'e3',
+					state: 'no_album_yet',
+					spotify_album_id: 'sp0Album',
+					spotify_album_songs: 2,
+					spotify_album_compilation: false,
+					spotify_album_override: false,
+					manual_match: false
+				}
+			]
+		};
+		const api = fakeApi({
+			'GET /api/v3/playlists/{playlist_id}/request-state': manualState,
+			'DELETE /api/v3/playlists/{playlist_id}/tracks/{track_id}/album-match': {
+				album_id: null,
+				album_name: 'Harbour Lights',
+				updated_entries: 1,
+				updated_playlists: 1,
+				linked: 0,
+				cancelled: false,
+				scope_saved: false
+			}
+		});
+		await renderWithQuery(PlaylistTrackList, {
+			playlist: playlist(),
+			ontrackchange: () => {},
+			canRequest: true,
+			isOwner: true
+		});
+
+		await expect.element(page.getByText('Matched by you')).toBeVisible();
+		await page.getByLabelText('More actions for Paper Lanterns').click();
+		await expect
+			.element(page.getByRole('menuitem', { name: 'Change matched album...' }))
+			.toBeVisible();
+		await expect
+			.element(page.getByRole('menuitem', { name: 'Match album...' }))
+			.not.toBeInTheDocument();
+		await expect
+			.element(page.getByRole('menuitem', { name: 'Add to MusicBrainz' }))
+			.not.toBeInTheDocument();
+		await page.getByRole('menuitem', { name: 'Clear manual match' }).click();
+
+		await expect
+			.poll(
+				() =>
+					api.calls('DELETE /api/v3/playlists/{playlist_id}/tracks/{track_id}/album-match').length
+			)
+			.toBe(1);
+		expect(
+			api.calls('DELETE /api/v3/playlists/{playlist_id}/tracks/{track_id}/album-match')[0]?.params
+		).toEqual({ playlist_id: 'pl-1', track_id: 'e1' });
+
+		await page.getByLabelText('More actions for Lost Song').click();
+		await expect.element(page.getByRole('menuitem', { name: 'Match album...' })).toBeVisible();
+		await expect.element(page.getByRole('menuitem', { name: 'Add to MusicBrainz' })).toBeVisible();
+	});
+
+	it('opens the match modal from Change matched album with the scoped reset footer', async () => {
+		const manualState: RouteData<'GET /api/v3/playlists/{playlist_id}/request-state'> = {
+			...STATE,
+			entries: [
+				{
+					entry_id: 'e1',
+					state: 'requestable',
+					spotify_album_id: 'sp0Album',
+					spotify_album_songs: 2,
+					spotify_album_compilation: false,
+					spotify_album_override: true,
+					manual_match: true
+				},
+				{
+					entry_id: 'e3',
+					state: 'no_album_yet',
+					spotify_album_id: 'sp0Album',
+					spotify_album_songs: 2,
+					spotify_album_compilation: false,
+					spotify_album_override: false,
+					manual_match: false
+				}
+			]
+		};
+		const api = fakeApi({
+			'GET /api/v3/playlists/{playlist_id}/request-state': manualState,
+			'GET /api/v3/search/{bucket}': {
+				bucket: 'albums',
+				limit: 20,
+				offset: 0,
+				status: 'ok',
+				results: []
+			},
+			'DELETE /api/v3/playlists/{playlist_id}/tracks/{track_id}/album-match': {
+				album_id: null,
+				album_name: 'Harbour Lights',
+				updated_entries: 1,
+				updated_playlists: 1,
+				linked: 0,
+				cancelled: false,
+				scope_saved: false
+			}
+		});
+		await renderWithQuery(PlaylistTrackList, {
+			playlist: playlist(),
+			ontrackchange: () => {},
+			canRequest: true,
+			isOwner: true
+		});
+
+		await page.getByLabelText('More actions for Paper Lanterns').click();
+		await page.getByRole('menuitem', { name: 'Change matched album...' }).click();
+		await expect.element(page.getByText('Match to an album')).toBeVisible();
+		const reset = page.getByRole('button', {
+			name: 'Reset this Spotify album to automatic match'
+		});
+		await expect.element(reset).toBeVisible();
+		await reset.click();
+
+		await expect
+			.poll(
+				() =>
+					api.calls('DELETE /api/v3/playlists/{playlist_id}/tracks/{track_id}/album-match').length
+			)
+			.toBe(1);
+		expect(
+			api.calls('DELETE /api/v3/playlists/{playlist_id}/tracks/{track_id}/album-match')[0]?.params
+		).toEqual({ playlist_id: 'pl-1', track_id: 'e1' });
+	});
+
+	it('shows song-scoped reset copy when the manual match has no album override', async () => {
+		const manualState: RouteData<'GET /api/v3/playlists/{playlist_id}/request-state'> = {
+			...STATE,
+			entries: [
+				{
+					entry_id: 'e1',
+					state: 'requestable',
+					spotify_album_id: 'sp0Album',
+					spotify_album_songs: 2,
+					spotify_album_compilation: false,
+					spotify_album_override: false,
+					manual_match: true
+				},
+				{
+					entry_id: 'e3',
+					state: 'no_album_yet',
+					spotify_album_id: 'sp0Album',
+					spotify_album_songs: 2,
+					spotify_album_compilation: false,
+					spotify_album_override: false,
+					manual_match: false
+				}
+			]
+		};
+		fakeApi({
+			'GET /api/v3/playlists/{playlist_id}/request-state': manualState,
+			'GET /api/v3/search/{bucket}': {
+				bucket: 'albums',
+				limit: 20,
+				offset: 0,
+				status: 'ok',
+				results: []
+			}
+		});
+		await renderWithQuery(PlaylistTrackList, {
+			playlist: playlist(),
+			ontrackchange: () => {},
+			canRequest: true,
+			isOwner: true
+		});
+
+		await page.getByLabelText('More actions for Paper Lanterns').click();
+		await page.getByRole('menuitem', { name: 'Change matched album...' }).click();
+		await expect
+			.element(page.getByRole('button', { name: 'Reset this song to automatic match' }))
+			.toBeVisible();
 	});
 });
 

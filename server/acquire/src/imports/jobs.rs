@@ -332,6 +332,7 @@ impl JobHandler for SpotifyImportJobs {
                         &import.user_id,
                         &import.spotify_playlist_id,
                         &import.playlist_id,
+                        job.token(),
                     )
                     .await
                     .map(|_| announce_playlist_imported(&events, &import))

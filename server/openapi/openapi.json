@@ -4261,6 +4261,85 @@
         ]
       }
     },
+    "/api/v3/albums/resolve-mbid": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Resolve a MusicBrainz release or release-group URL, or a bare UUID, for\nmanual album matching. Any signed-in user may resolve; edition counts and\nformats are skipped to save calls.",
+        "operationId": "album_resolve_mbid",
+        "parameters": [
+          {
+            "name": "input",
+            "in": "query",
+            "description": "A MusicBrainz release/release-group URL or raw UUID.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Resolved album target",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResolvedAlbumTarget"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a MusicBrainz release/release-group URL or UUID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown MusicBrainz release or release group",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "MusicBrainz unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/albums/track-popularity": {
       "post": {
         "tags": [
@@ -38722,6 +38801,200 @@
         ]
       }
     },
+    "/api/v3/playlists/{playlist_id}/tracks/{track_id}/album-match": {
+      "put": {
+        "tags": [
+          "playlists"
+        ],
+        "summary": "Match a missing playlist song to a MusicBrainz release group, for the\nplaylist's owner. Album scope applies to the Spotify album across the\nowner's playlists and saves a per-account override for non-compilation\nalbums.",
+        "operationId": "match_album_handler",
+        "parameters": [
+          {
+            "name": "playlist_id",
+            "in": "path",
+            "description": "Playlist id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "track_id",
+            "in": "path",
+            "description": "Playlist entry id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlbumMatchBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The song is matched",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlbumMatchResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a valid MusicBrainz release-group MBID or unknown album",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such playlist the caller owns or no such entry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The song plays now or is on another album (ENTRY_CHANGED)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service unavailable: MusicBrainz unavailable or database busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "playlists"
+        ],
+        "summary": "Clear a manual album match on a missing playlist song for the playlist's\nowner, restoring automatic matching and deleting their saved Spotify album\noverride.",
+        "operationId": "clear_album_match_handler",
+        "parameters": [
+          {
+            "name": "playlist_id",
+            "in": "path",
+            "description": "Playlist id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "track_id",
+            "in": "path",
+            "description": "Playlist entry id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The match is cleared",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlbumMatchResult"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such playlist the caller owns or no such entry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The song plays now or is on another album (ENTRY_CHANGED), or has no manual album match to clear (ALBUM_NOT_MANUAL)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service unavailable: MusicBrainz unavailable or database busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/playlists/{playlist_id}/tracks/{track_id}/request-song": {
       "post": {
         "tags": [
@@ -55459,6 +55732,85 @@
           "rediscover"
         ]
       },
+      "AlbumMatchBody": {
+        "type": "object",
+        "description": "Body for matching a playlist song to a MusicBrainz release group.",
+        "required": [
+          "release_group_mbid",
+          "scope"
+        ],
+        "properties": {
+          "release_group_mbid": {
+            "type": "string",
+            "description": "Release-group MBID."
+          },
+          "scope": {
+            "$ref": "#/components/schemas/AlbumMatchScope",
+            "description": "How far the match applies."
+          }
+        }
+      },
+      "AlbumMatchResult": {
+        "type": "object",
+        "description": "What a manual album match or clear did.",
+        "required": [
+          "updated_entries",
+          "updated_playlists",
+          "linked",
+          "cancelled",
+          "scope_saved"
+        ],
+        "properties": {
+          "album_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The release group now on the entry, when one is."
+          },
+          "album_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The album title now on the entry, when known."
+          },
+          "cancelled": {
+            "type": "boolean",
+            "description": "An orphaned waiting request was withdrawn."
+          },
+          "linked": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Entries linked to library copies right after the write.",
+            "minimum": 0
+          },
+          "scope_saved": {
+            "type": "boolean",
+            "description": "The match was saved for the owner's Spotify album across playlists,\nimports and sync passes."
+          },
+          "updated_entries": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Entries updated across the owner's playlists.",
+            "minimum": 0
+          },
+          "updated_playlists": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Distinct playlists updated.",
+            "minimum": 0
+          }
+        }
+      },
+      "AlbumMatchScope": {
+        "type": "string",
+        "description": "How far a manual album match applies.",
+        "enum": [
+          "album",
+          "entry"
+        ]
+      },
       "AlbumPage": {
         "type": "object",
         "description": "One page of catalog albums.",
@@ -70785,7 +71137,11 @@
         "description": "One song's state.",
         "required": [
           "entry_id",
-          "state"
+          "state",
+          "spotify_album_songs",
+          "spotify_album_compilation",
+          "spotify_album_override",
+          "manual_match"
         ],
         "properties": {
           "entry_id": {
@@ -70799,12 +71155,30 @@
             ],
             "description": "The album Spotify lists the song on, when a sync asks for it on the\nartist's own album instead."
           },
+          "manual_match": {
+            "type": "boolean",
+            "description": "True when a person matched the song's album by hand."
+          },
+          "spotify_album_compilation": {
+            "type": "boolean",
+            "description": "True when Spotify files that album as a compilation."
+          },
           "spotify_album_id": {
             "type": [
               "string",
               "null"
             ],
-            "description": "The Spotify album id of a song with no album found yet, for a\nperson to add that album to MusicBrainz."
+            "description": "The Spotify album id of a missing Spotify-sourced song."
+          },
+          "spotify_album_override": {
+            "type": "boolean",
+            "description": "True when the playlist owner has a saved account override for that\nSpotify album."
+          },
+          "spotify_album_songs": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many songs of this playlist are on that Spotify album.",
+            "minimum": 0
           },
           "state": {
             "$ref": "#/components/schemas/PlaylistEntryState",
@@ -96143,6 +96517,92 @@
               "$ref": "#/components/schemas/ResolvedTrack"
             },
             "description": "One answer per asked position (first 200)."
+          }
+        }
+      },
+      "ResolvedAlbumTarget": {
+        "type": "object",
+        "description": "Resolved MusicBrainz release or release-group target for manual album\nmatching and instant Match picking.",
+        "required": [
+          "release_group_mbid",
+          "title",
+          "track_counts",
+          "formats",
+          "in_library"
+        ],
+        "properties": {
+          "album_type": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Primary type (`Album`, `EP`, ...)."
+          },
+          "artist": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Credited artist, when known."
+          },
+          "disambiguation": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Disambiguation comment, when known."
+          },
+          "formats": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Unique media formats reported across editions."
+          },
+          "in_library": {
+            "type": "boolean",
+            "description": "True when the caller's library holds this album."
+          },
+          "matched_release_track_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Exact audio track count when resolved from a specific release.",
+            "minimum": 0
+          },
+          "release_group_mbid": {
+            "type": "string",
+            "description": "Canonical release-group MBID, lowercased."
+          },
+          "release_mbid": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Release MBID when a release URL or id was resolved."
+          },
+          "title": {
+            "type": "string",
+            "description": "Canonical title."
+          },
+          "track_counts": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "Distinct audio track counts across editions of this release group,\nsorted ascending; empty when editions were not read."
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "First release year, when known."
           }
         }
       },

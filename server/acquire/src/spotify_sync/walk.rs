@@ -40,8 +40,8 @@ use droppedneedle_kernel::jobs::queue::JobCtx;
 use droppedneedle_providers::musicbrainz::is_valid_mbid;
 use droppedneedle_providers::{ProviderError, RequestPriority};
 
-use super::SpotifySync;
 use super::models::SyncHold;
+use super::{SpotifySync, stop_of_db};
 use crate::imports::spotify_albums::{
     GroupKind, SpotifyAlbum, filed_as_compilation, filed_as_single,
 };
@@ -57,6 +57,10 @@ pub const PASS_LOOKS: usize = 25;
 /// Songs one pass reads MusicBrainz for to file them, at most: the
 /// compilation rule's ISRC read and the song's recording.
 pub const PASS_CHECKS: usize = 25;
+/// Entries one pass places on albums from cached proofs, overrides or placed
+/// albums, at most: keeps a large ungranted playlist to bounded foreground
+/// writes.
+pub const PASS_PLACEMENTS: usize = 250;
 /// Songs whose library copies are checked in one read.
 const OWNED_CHUNK: usize = 50;
 /// Days after each look before the next: 1, 3, 7, 14, 30, then every 30.
@@ -204,9 +208,86 @@ impl SpotifySync {
         }
         let mut placed = self.playlists.placed_albums(playlist_id).await?;
         placed.retain(|_, group| is_valid_mbid(group));
-        let mut followed: HashSet<String> = HashSet::new();
-        let (mut looks, mut checks) = (0, 0);
+        let mut seen_albums = HashSet::new();
+        let mut album_ids: Vec<String> = Vec::new();
+        for song in &open {
+            let Some(source_id) = song.album.source_id.as_deref() else {
+                continue;
+            };
+            if source_id.is_empty() || !seen_albums.insert(source_id.to_owned()) {
+                continue;
+            }
+            album_ids.push(source_id.to_owned());
+        }
+        let overrides = self
+            .overrides
+            .get_many(owner.user_id(), &album_ids)
+            .await
+            .map_err(stop_of_db)?;
+        let mut unplaced_ids = Vec::new();
+        let mut seen_unplaced = HashSet::new();
+        for song in &open {
+            if group_of(song).is_some() {
+                continue;
+            }
+            let Some(source_id) = song.album.source_id.as_deref() else {
+                continue;
+            };
+            if placed.contains_key(source_id) || overrides.contains_key(source_id) {
+                continue;
+            }
+            if seen_unplaced.insert(source_id.to_owned()) {
+                unplaced_ids.push(source_id.to_owned());
+            }
+        }
+        let known = self.resolver.known_groups(&unplaced_ids).await;
+        for (id, group) in known {
+            if is_valid_mbid(&group) {
+                placed.insert(id, group.to_ascii_lowercase());
+            }
+        }
+        let mut prefetch_ids: Vec<String> = Vec::new();
+        for song in &open {
+            if group_of(song).is_some() {
+                continue;
+            }
+            let Some(source_id) = song.album.source_id.as_deref() else {
+                continue;
+            };
+            if placed.contains_key(source_id)
+                || overrides.contains_key(source_id)
+                || prefetch_ids.iter().any(|id| id == source_id)
+            {
+                continue;
+            }
+            prefetch_ids.push(source_id.to_owned());
+            if prefetch_ids.len() >= PASS_LOOKS {
+                break;
+            }
+        }
         let mut musicbrainz_down = false;
+        if !prefetch_ids.is_empty() {
+            match self
+                .resolver
+                .spotify_album_urls(&prefetch_ids, RequestPriority::BackgroundSync, job.token())
+                .await
+            {
+                Ok(Some(proven)) => {
+                    for (id, group) in proven {
+                        if is_valid_mbid(&group) {
+                            placed.insert(id, group.to_ascii_lowercase());
+                        }
+                    }
+                }
+                Ok(None) => return Ok(walked),
+                Err(error) => {
+                    tracing::warn!(%error, "spotify sync album url prefetch failed");
+                    musicbrainz_down = true;
+                }
+            }
+        }
+        let mut followed: HashSet<String> = HashSet::new();
+        let (mut looks, mut checks, mut placements) = (0, 0, 0);
         for chunk in open.chunks(OWNED_CHUNK) {
             // What the library holds matters only to songs that may be
             // requested now.
@@ -219,9 +300,12 @@ impl SpotifySync {
             let mut done: Vec<String> = Vec::new();
             let mut stop = false;
             for song in chunk {
+                let mut owned_song = song.clone();
+                let song = &mut owned_song;
                 // Every song left needs a look or a check this pass can no
                 // longer make, or waits for the next pass.
-                let spent = looks >= PASS_LOOKS && (!granted || checks >= PASS_CHECKS);
+                let spent = (looks >= PASS_LOOKS && (!granted || checks >= PASS_CHECKS))
+                    || placements >= PASS_PLACEMENTS;
                 if walked.requested >= PASS_SONGS || spent || job.token().is_cancelled() {
                     stop = true;
                     break;
@@ -241,9 +325,41 @@ impl SpotifySync {
                 // A song moved onto its own album in this pass is asked for
                 // under that album's title, not the one it was read with.
                 let mut album_name = song.album_name.clone();
+                let override_album = song
+                    .album
+                    .source_id
+                    .as_deref()
+                    .and_then(|id| overrides.get(id));
                 let (group, moved_to_own) = match group_of(song) {
                     Some(group) => (group, false),
+                    None if override_album.is_some() => {
+                        let Some(override_album) = override_album else {
+                            continue;
+                        };
+                        let group = override_album.release_group_mbid.to_ascii_lowercase();
+                        if !is_valid_mbid(&group) {
+                            continue;
+                        }
+                        if !override_album.album_title.trim().is_empty() {
+                            album_name = override_album.album_title.clone();
+                        }
+                        self.playlists
+                            .set_entries_manual_album(
+                                playlist_id,
+                                &group,
+                                &album_name,
+                                vec![song.entry_id.clone()],
+                                vec![song.song_id.clone()],
+                            )
+                            .await?;
+                        placements += 1;
+                        song.pick = Some(AlbumPick::Manual);
+                        song.album_id = Some(group.clone());
+                        (group, false)
+                    }
                     None => {
+                        // Placed, URL-proven and freshly cached known groups
+                        // are reused even when MusicBrainz is down.
                         let reused = song
                             .album
                             .source_id
@@ -277,6 +393,7 @@ impl SpotifySync {
                                         vec![(song.entry_id.clone(), None)],
                                     )
                                     .await?;
+                                placements += 1;
                                 (group, false)
                             }
                             // Kept out of `placed`: the compilation's other
@@ -358,10 +475,13 @@ impl SpotifySync {
                 // source holds a 40-track sampler whole, so it would wait.
                 // Moved songs and MusicBrainz-proven studio albums still
                 // ask for their album whole.
+                let manual = song.pick == Some(AlbumPick::Manual);
                 let whole = if !whole_albums {
                     false
                 } else if moved {
                     true
+                } else if manual {
+                    whole_album(GroupKind::Other, song, false)
                 } else if musicbrainz_down {
                     match self.resolver.cached_group_kind(&group).await {
                         Some(kind) => whole_album(kind, song, false),
@@ -870,7 +990,7 @@ impl SpotifySync {
         Ok(
             match self
                 .resolver
-                .resolve_for(
+                .resolve_for_uncached(
                     song.album.source_id.as_deref(),
                     &album,
                     RequestPriority::BackgroundSync,
@@ -901,7 +1021,7 @@ impl SpotifySync {
             .store
             .states_of(kind, std::slice::from_ref(&key.to_owned()))
             .await?;
-        let kept = song.pick == Some(AlbumPick::KeptSpotify);
+        let kept = matches!(song.pick, Some(AlbumPick::KeptSpotify | AlbumPick::Manual));
         Ok(states
             .get(key)
             .is_some_and(|(status, _)| !(kept && *status == RequestStatus::Cancelled)))

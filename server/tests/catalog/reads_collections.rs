@@ -1979,6 +1979,7 @@ async fn a_landing_links_every_playlist_without_a_visit() {
                 library_file_id: file.map(str::to_owned),
                 ..NewEntry::default()
             },
+            album_pick: None,
         };
         let store = store.clone();
         async move {
@@ -3344,4 +3345,73 @@ async fn upcoming_releases_window_returns_future_soonest_first_and_keeps_recent_
         unseen["count"], 2,
         "only past + undated rows count as unseen, never future releases"
     );
+}
+
+#[tokio::test]
+async fn placed_albums_include_automatic_and_kept_spotify_but_exclude_own_and_manual() {
+    let rig = Rig::open().await;
+    rig.runtime
+        .db()
+        .write(
+            droppedneedle_kernel::db::Lane::Foreground,
+            "seed placed albums",
+            |tx| {
+                tx.execute_batch(
+                    "INSERT INTO catalog_playlists (id, name, created_at, updated_at, user_id) \
+                     VALUES ('p-placed', 'Placed', 1, 1, 'u-ada'); \
+                     INSERT INTO catalog_playlist_tracks \
+                     (id, playlist_id, position, track_name, artist_name, album_name, album_id, \
+                      source_type, created_at) \
+                     VALUES \
+                     ('e-auto', 'p-placed', 0, 'Auto', 'Artist', 'Auto Album', \
+                      '11111111-1111-4111-8111-111111111111', '', 1), \
+                     ('e-kept', 'p-placed', 1, 'Kept', 'Artist', 'Kept Album', \
+                      '22222222-2222-4222-8222-222222222222', '', 1), \
+                     ('e-own', 'p-placed', 2, 'Own', 'Artist', 'Own Album', \
+                      '33333333-3333-4333-8333-333333333333', '', 1), \
+                     ('e-manual', 'p-placed', 3, 'Manual', 'Artist', 'Manual Album', \
+                      '44444444-4444-4444-8444-444444444444', '', 1); \
+                     INSERT INTO catalog_playlist_source_songs \
+                     (playlist_id, source_song_id, entry_id, seen_at, album_source_id, \
+                      album_title, album_artist, album_kind, album_tracks, album_pick, \
+                      followed_up_at, filed_kind, filed_key, look_again_at, looks) \
+                     VALUES \
+                     ('p-placed', 's-auto', 'e-auto', 1, 'spAuto', 'Auto Album', 'Artist', \
+                      'album', 2, NULL, NULL, NULL, NULL, NULL, 0), \
+                     ('p-placed', 's-kept', 'e-kept', 1, 'spKept', 'Kept Album', 'Artist', \
+                      'album', 2, 'kept_spotify', NULL, NULL, NULL, NULL, 0), \
+                     ('p-placed', 's-own', 'e-own', 1, 'spOwn', 'Own Album', 'Artist', \
+                      'album', 2, 'own_album', NULL, NULL, NULL, NULL, 0), \
+                     ('p-placed', 's-manual', 'e-manual', 1, 'spManual', 'Manual Album', \
+                      'Artist', 'album', 2, 'manual', NULL, NULL, NULL, NULL, 0);",
+                )?;
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            },
+        )
+        .await
+        .unwrap();
+    let store = droppedneedle_catalog::collections::store::PlaylistStore::new(CollectionsDb::new(
+        rig.runtime.db().clone(),
+        std::sync::Arc::new(droppedneedle_kernel::clock::SystemClock),
+    ));
+    let placed = store.placed_albums("p-placed").await.unwrap();
+    assert_eq!(
+        placed.get("spAuto").map(String::as_str),
+        Some("11111111-1111-4111-8111-111111111111"),
+        "album_pick IS NULL stays placed"
+    );
+    assert_eq!(
+        placed.get("spKept").map(String::as_str),
+        Some("22222222-2222-4222-8222-222222222222"),
+        "kept_spotify stays placed"
+    );
+    assert!(
+        !placed.contains_key("spOwn"),
+        "own_album moved entries are not placed"
+    );
+    assert!(
+        !placed.contains_key("spManual"),
+        "manual entries are not automatic placements"
+    );
+    assert_eq!(placed.len(), 2);
 }

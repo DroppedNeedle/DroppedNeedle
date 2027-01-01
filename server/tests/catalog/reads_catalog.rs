@@ -1129,6 +1129,99 @@ async fn listenbrainz_top_albums_shares_cache_across_counts() {
 }
 
 #[tokio::test]
+async fn album_resolve_mbid_allows_signed_in_users_and_skips_editions() {
+    let release_id = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+    let mut custom = routes();
+    custom.push(Route {
+        path: format!("/mb/ws/2/release/{release_id}"),
+        param: None,
+        status: 200,
+        body: json!({
+            "id": release_id,
+            "title": "OK Computer",
+            "status": "Official",
+            "artist-credit": [{
+                "name": "Radiohead",
+                "artist": {"id": ARTIST, "name": "Radiohead"}
+            }],
+            "release-group": {
+                "id": OK_COMPUTER,
+                "title": "OK Computer",
+                "primary-type": "Album",
+                "secondary-types": []
+            },
+            "media": [{
+                "position": 1,
+                "format": "CD",
+                "track-count": 2,
+                "tracks": [
+                    {"id": "a1b2c3d4-0001-4e5f-8a9b-0c1d2e3f4a5b", "title": "Airbag"},
+                    {"id": "a1b2c3d4-0002-4e5f-8a9b-0c1d2e3f4a5b", "title": "Paranoid Android"}
+                ]
+            }]
+        })
+        .to_string(),
+    });
+    let fixtures = Fixtures::start_with(custom).await;
+    let (app, _auth) = app(&fixtures).await;
+
+    // Unauthenticated is refused.
+    let (status, _) = call(
+        &app,
+        Method::GET,
+        &format!("/api/v3/albums/resolve-mbid?input={OK_COMPUTER}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Any signed-in user resolves a release group without reading editions.
+    let group = get(
+        &app,
+        &format!("/api/v3/albums/resolve-mbid?input={OK_COMPUTER}"),
+    )
+    .await;
+    assert_eq!(group["release_group_mbid"], OK_COMPUTER);
+    assert_eq!(group["title"], "OK Computer");
+    assert_eq!(group["album_type"], "Album");
+    assert_eq!(group["in_library"], true);
+    assert_eq!(
+        group["track_counts"],
+        json!([]),
+        "group paste skips edition lookup"
+    );
+    assert_eq!(group["formats"], json!([]));
+
+    // A release URL resolves to its parent release group.
+    let encoded = format!("https%3A%2F%2Fmusicbrainz.org%2Frelease%2F{release_id}");
+    let release = get(
+        &app,
+        &format!("/api/v3/albums/resolve-mbid?input={encoded}"),
+    )
+    .await;
+    assert_eq!(release["release_group_mbid"], OK_COMPUTER);
+    assert_eq!(release["release_mbid"], release_id);
+    assert_eq!(release["title"], "OK Computer");
+    assert_eq!(release["matched_release_track_count"], 2);
+    assert_eq!(release["formats"], json!(["CD"]));
+    assert_eq!(
+        release["track_counts"],
+        json!([2]),
+        "release paste skips edition lookup"
+    );
+
+    // Malformed input is a 400.
+    let (status, _) = call(
+        &app,
+        Method::GET,
+        "/api/v3/albums/resolve-mbid?input=not-an-mbid",
+        Some(TOKEN),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn album_page_shows_the_owned_edition_and_where_to_buy() {
     let fixtures = Fixtures::start().await;
     let (app, _auth) = app(&fixtures).await;

@@ -12,6 +12,7 @@ import {
 	createAppMutation,
 	pendingApprovalsChanged,
 	playlistChanged,
+	playlistDetailsChanged,
 	playlistListChanged,
 	playlistRequestStatesChanged,
 	playlistSourcesDropped,
@@ -30,6 +31,8 @@ export type ImportPlaylistBodyV3 = components['schemas']['ImportPlaylistBody'];
 export type ImportPlaylistResponseV3 = components['schemas']['ImportPlaylistResponse'];
 export type ImportUnmatchedReasonV3 = components['schemas']['ImportUnmatchedReason'];
 export type PlaylistRequestResultV3 = components['schemas']['PlaylistRequestResult'];
+export type AlbumMatchResultV3 = components['schemas']['AlbumMatchResult'];
+export type AlbumMatchScopeV3 = components['schemas']['AlbumMatchScope'];
 export type PlaylistTrackRequestResultV3 = components['schemas']['PlaylistTrackRequestResult'];
 const list = () => [playlistListChanged(authStore.user?.id)];
 const detail = (id: string) => [playlistChanged(authStore.user?.id, id)];
@@ -140,6 +143,53 @@ export const createKeepSpotifyAlbumMutation = () =>
 			playlistSyncChanged(authStore.user?.id, vars.playlistId),
 			anyRequestChanged(),
 			pendingApprovalsChanged(authStore.user?.id)
+		]
+	}));
+
+/**
+ * Matches a missing playlist song to a MusicBrainz release group, for the
+ * playlist's owner. Album scope follows the Spotify album across their
+ * playlists and saves a per-account override for non-compilation albums.
+ */
+export const createMatchPlaylistAlbumMutation = () =>
+	createAppMutation(() => ({
+		mutationFn: (vars: {
+			playlistId: string;
+			entryId: string;
+			releaseGroupMbid: string;
+			scope: AlbumMatchScopeV3;
+		}) =>
+			api.v3.PUT(
+				v3('/api/v3/playlists/{playlist_id}/tracks/{track_id}/album-match', {
+					path: { playlist_id: vars.playlistId, track_id: vars.entryId }
+				}),
+				{ release_group_mbid: vars.releaseGroupMbid, scope: vars.scope }
+			),
+		effects: (data, vars) => [
+			...detail(vars.playlistId),
+			...(data.updated_playlists > 1 ? [playlistDetailsChanged(authStore.user?.id)] : []),
+			playlistSyncChanged(authStore.user?.id, vars.playlistId),
+			playlistRequestStatesChanged()
+		]
+	}));
+
+/**
+ * Clears a manual album match on a missing playlist song for the playlist's
+ * owner, restoring automatic matching and deleting their saved override.
+ */
+export const createClearPlaylistAlbumMatchMutation = () =>
+	createAppMutation(() => ({
+		mutationFn: (vars: { playlistId: string; entryId: string }) =>
+			api.v3.DELETE(
+				v3('/api/v3/playlists/{playlist_id}/tracks/{track_id}/album-match', {
+					path: { playlist_id: vars.playlistId, track_id: vars.entryId }
+				})
+			),
+		effects: (data, vars) => [
+			...detail(vars.playlistId),
+			...(data.updated_playlists > 1 ? [playlistDetailsChanged(authStore.user?.id)] : []),
+			playlistSyncChanged(authStore.user?.id, vars.playlistId),
+			playlistRequestStatesChanged()
 		]
 	}));
 

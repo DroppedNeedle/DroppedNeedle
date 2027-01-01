@@ -10,9 +10,13 @@
 //! - [`CollectionsPlaylistBridge`]: imported playlists are ordinary rows in
 //!   `catalog_playlists` / `catalog_playlist_tracks`, written through the collections
 //!   playlist store, so they show up wherever playlists do.
+//! - [`SpotifyAlbumOverrides`]: per-user manual album matches in
+//!   `acquire_spotify_album_overrides`, read and written with typed `DbError`
+//!   so a busy database stays retryable.
 //!
-//! Errors carry a log-only cause.
+//! String errors carry a log-only cause.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use rusqlite::{OptionalExtension, params};
@@ -253,6 +257,99 @@ impl SqliteSpotifyLinks {
     }
 }
 
+/// One user's manual match of a Spotify album to a MusicBrainz release group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlbumOverride {
+    /// Release-group MBID, lowercased.
+    pub release_group_mbid: String,
+    /// Canonical release-group title.
+    pub album_title: String,
+}
+
+/// Per-user manual Spotify album matches in `acquire_spotify_album_overrides`.
+/// Reads and writes keep the database's typed error so `Busy` stays retryable.
+#[derive(Clone)]
+pub struct SpotifyAlbumOverrides {
+    db: AcquireDb,
+}
+
+impl SpotifyAlbumOverrides {
+    /// Overrides over the serving database.
+    pub fn new(db: AcquireDb) -> Self {
+        Self { db }
+    }
+
+    /// User `user_id`'s overrides for `spotify_album_ids`, by Spotify album id.
+    pub async fn get_many(
+        &self,
+        user_id: &str,
+        spotify_album_ids: &[String],
+    ) -> Result<HashMap<String, AlbumOverride>, DbError> {
+        if spotify_album_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let user_id = user_id.to_owned();
+        let ids = serde_json::to_string(spotify_album_ids).map_err(DbError::Json)?;
+        self.db
+            .db()
+            .read("spotify.album_overrides.get_many", move |conn| {
+                let rows = conn
+                    .prepare_cached(sql::SPOTIFY_ALBUM_OVERRIDES.text())?
+                    .query_map(params![user_id, ids], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            AlbumOverride {
+                                release_group_mbid: row.get::<_, String>(1)?,
+                                album_title: row.get::<_, String>(2)?,
+                            },
+                        ))
+                    })?
+                    .collect::<rusqlite::Result<HashMap<_, _>>>()
+                    .map_err(DbError::from)?;
+                Ok::<_, DbError>(rows)
+            })
+            .await
+    }
+
+    /// Save user `user_id`'s manual match for Spotify album `spotify_album_id`
+    /// inside an existing write transaction.
+    pub fn upsert_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        user_id: &str,
+        spotify_album_id: &str,
+        release_group_mbid: &str,
+        album_title: &str,
+    ) -> rusqlite::Result<()> {
+        let now = self.db.clock().now_ms();
+        tx.execute(
+            sql::UPSERT_SPOTIFY_ALBUM_OVERRIDE.text(),
+            params![
+                user_id,
+                spotify_album_id,
+                release_group_mbid.to_ascii_lowercase(),
+                album_title,
+                now
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Drop user `user_id`'s manual match for Spotify album `spotify_album_id`
+    /// inside an existing write transaction. Answers whether one was there.
+    pub fn delete_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        user_id: &str,
+        spotify_album_id: &str,
+    ) -> rusqlite::Result<bool> {
+        Ok(tx.execute(
+            sql::DELETE_SPOTIFY_ALBUM_OVERRIDE.text(),
+            params![user_id, spotify_album_id],
+        )? > 0)
+    }
+}
+
 /// Imported playlists as collection playlists, keyed on `spotify:{id}`
 /// source refs.
 #[derive(Clone)]
@@ -452,6 +549,7 @@ pub(crate) fn source_entry(track: &ImportedTrack) -> SourceEntry {
         song_id: track.song_id.clone(),
         album: track.album.clone(),
         entry: entry_for(track),
+        album_pick: track.album_pick,
     }
 }
 

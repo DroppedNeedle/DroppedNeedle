@@ -25,6 +25,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::{
@@ -627,16 +628,33 @@ fn find(path: &str, query: &HashMap<String, String>) -> Option<&'static str> {
 /// The requests the mock answered, in order, as path and query.
 type Calls = Arc<Mutex<Vec<String>>>;
 
+/// Shared state of one running mock: its call log, the Spotify album URL
+/// links it answers, and whether `/url` is out of service.
+#[derive(Clone, Default)]
+struct MockState {
+    calls: Calls,
+    album_groups: Arc<Mutex<HashMap<String, String>>>,
+    fail_urls: Arc<AtomicBool>,
+}
+
 async fn answer(
-    State(calls): State<Calls>,
+    State(state): State<MockState>,
     uri: Uri,
     Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
-    if let Ok(mut calls) = calls.lock() {
+    if let Ok(mut calls) = state.calls.lock() {
         calls.push(uri.to_string());
     }
     let query: HashMap<String, String> = pairs.iter().cloned().collect();
     let path = uri.path().strip_prefix("/ws/2").unwrap_or_default();
+    if path == "/url" && state.fail_urls.load(Ordering::SeqCst) {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+            r#"{"error":"unavailable"}"#,
+        )
+            .into_response();
+    }
     let synthetic = match path {
         "/recording" => query.get("query").and_then(|query| sync_isrc_answer(query)),
         "/url" => {
@@ -645,20 +663,16 @@ async fn answer(
                 .filter(|(k, _)| k == "resource")
                 .map(|(_, v)| v.as_str())
                 .collect();
-            if resources.len() > 1 {
-                let matched: Vec<String> = resources
-                    .into_iter()
-                    .filter_map(spotify_artist_answer)
-                    .collect();
-                if matched.is_empty() {
-                    None
-                } else {
-                    Some(format!(r#"{{"urls":[{}]}}"#, matched.join(",")))
-                }
+            let matched: Vec<String> = resources
+                .iter()
+                .filter_map(|resource| spotify_url_answer(resource, &state.album_groups))
+                .collect();
+            if matched.is_empty() {
+                None
+            } else if resources.len() > 1 {
+                Some(format!(r#"{{"urls":[{}]}}"#, matched.join(",")))
             } else {
-                resources
-                    .first()
-                    .and_then(|resource| spotify_artist_answer(resource))
+                matched.into_iter().next()
             }
         }
         _ => sync_release_group_answer(path),
@@ -686,8 +700,27 @@ async fn answer(
         .into_response()
 }
 
-fn router(calls: Calls) -> axum::Router {
-    axum::Router::new().fallback(answer).with_state(calls)
+/// One `/ws/2/url` answer for `resource`: a followed artist link, or a
+/// test-set Spotify album link to one release group.
+fn spotify_url_answer(
+    resource: &str,
+    album_groups: &Mutex<HashMap<String, String>>,
+) -> Option<String> {
+    if let Some(answer) = spotify_artist_answer(resource) {
+        return Some(answer);
+    }
+    let id = resource
+        .strip_prefix("https://open.spotify.com/album/")
+        .or_else(|| resource.strip_prefix("http://open.spotify.com/album/"))?
+        .trim_end_matches('/');
+    let group = album_groups.lock().ok()?.get(id).cloned()?;
+    Some(format!(
+        r#"{{"resource":"{resource}","relations":[{{"type":"streaming","type-id":"11111111-1111-4111-8111-111111111111","release-group":{{"id":"{group}"}}}}]}}"#
+    ))
+}
+
+fn router(state: MockState) -> axum::Router {
+    axum::Router::new().fallback(answer).with_state(state)
 }
 
 /// A running mock MusicBrainz. Point a client at [`Self::base_url`].
@@ -695,6 +728,8 @@ fn router(calls: Calls) -> axum::Router {
 pub struct MockMusicBrainz {
     addr: SocketAddr,
     calls: Calls,
+    album_groups: Arc<Mutex<HashMap<String, String>>>,
+    fail_urls: Arc<AtomicBool>,
     _guard: ServerGuard,
 }
 
@@ -712,8 +747,8 @@ impl MockMusicBrainz {
         let addr = listener
             .local_addr()
             .map_err(|error| format!("mock musicbrainz has an address: {error}"))?;
-        let calls = Calls::default();
-        let app = router(calls.clone());
+        let state = MockState::default();
+        let app = router(state.clone());
         let guard = ServerGuard::new(tokio::spawn(async move {
             if let Err(error) = axum::serve(listener, app).await {
                 eprintln!("mock musicbrainz stopped: {error}");
@@ -721,9 +756,24 @@ impl MockMusicBrainz {
         }));
         Ok(Self {
             addr,
-            calls,
+            calls: state.calls,
+            album_groups: state.album_groups,
+            fail_urls: state.fail_urls,
             _guard: guard,
         })
+    }
+
+    /// Answer `/ws/2/url` for Spotify album `album_id` with release group
+    /// `group`.
+    pub fn set_album_group(&self, album_id: &str, group: &str) {
+        if let Ok(mut groups) = self.album_groups.lock() {
+            groups.insert(album_id.to_owned(), group.to_owned());
+        }
+    }
+
+    /// Answer `/ws/2/url` with 503 while `fail` is true.
+    pub fn fail_urls(&self, fail: bool) {
+        self.fail_urls.store(fail, Ordering::SeqCst);
     }
 
     /// Every request the mock answered so far, in order, as path and

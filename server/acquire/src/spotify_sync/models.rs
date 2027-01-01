@@ -146,3 +146,42 @@ pub struct PlaylistSyncBody {
     #[serde(default)]
     pub whole_albums: bool,
 }
+
+/// How far a manual album match applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AlbumMatchScope {
+    /// The whole Spotify album, across the owner's playlists.
+    Album,
+    /// Only the clicked song.
+    Entry,
+}
+
+/// Body for matching a playlist song to a MusicBrainz release group.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct AlbumMatchBody {
+    /// Release-group MBID.
+    pub release_group_mbid: String,
+    /// How far the match applies.
+    pub scope: AlbumMatchScope,
+}
+
+/// What a manual album match or clear did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct AlbumMatchResult {
+    /// The release group now on the entry, when one is.
+    pub album_id: Option<String>,
+    /// The album title now on the entry, when known.
+    pub album_name: Option<String>,
+    /// Entries updated across the owner's playlists.
+    pub updated_entries: u32,
+    /// Distinct playlists updated.
+    pub updated_playlists: u32,
+    /// Entries linked to library copies right after the write.
+    pub linked: u32,
+    /// An orphaned waiting request was withdrawn.
+    pub cancelled: bool,
+    /// The match was saved for the owner's Spotify album across playlists,
+    /// imports and sync passes.
+    pub scope_saved: bool,
+}

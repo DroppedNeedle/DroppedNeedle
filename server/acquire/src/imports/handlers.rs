@@ -59,7 +59,9 @@ use super::spotify_oauth::{
     format_binding_cookie, mint_oauth_token, redirect_uri, spotify_state_cookie_path,
     state_storage_key, verify_binding_cookie,
 };
-use super::spotify_store::{CollectionsPlaylistBridge, SqliteSpotifyLinks, SqliteSpotifyStates};
+use super::spotify_store::{
+    CollectionsPlaylistBridge, SpotifyAlbumOverrides, SqliteSpotifyLinks, SqliteSpotifyStates,
+};
 use super::{FOLLOWED_ARTISTS_REF, LIKED_SONGS_NAME, LIKED_SONGS_REF, SAVED_ALBUMS_REF};
 use crate::client_error::ClientError;
 use crate::follows::Follows;
@@ -89,6 +91,8 @@ pub struct ImportsDeps {
     pub spotify_playlists: Arc<CollectionsPlaylistBridge>,
     /// Finds each imported album's MusicBrainz release group.
     pub resolver: Arc<AlbumResolver>,
+    /// Per-user manual Spotify album matches.
+    pub spotify_album_overrides: SpotifyAlbumOverrides,
     /// Queues Spotify imports on the jobs table and reads their state.
     pub spotify_imports: SpotifyImports,
     /// The sync rows: an import of a synced playlist queues its sync pass
@@ -124,6 +128,7 @@ impl ImportsDeps {
             self.spotify_playlists.clone(),
             self.resolver.clone(),
             self.syncs.clone(),
+            self.spotify_album_overrides.clone(),
         )
     }
 }

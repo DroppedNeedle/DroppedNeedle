@@ -9,8 +9,10 @@ export const PlaylistQueryKeyFactory = {
 	feature: 'playlists',
 	root: (userId: PlaylistV3UserId) => key(userScope(userId), 'playlists'),
 	list: (userId: PlaylistV3UserId) => [...PlaylistQueryKeyFactory.root(userId), 'list'] as const,
+	details: (userId: PlaylistV3UserId) =>
+		[...PlaylistQueryKeyFactory.root(userId), 'detail'] as const,
 	detail: (userId: PlaylistV3UserId, id: string) =>
-		[...PlaylistQueryKeyFactory.root(userId), 'detail', id] as const,
+		[...PlaylistQueryKeyFactory.details(userId), id] as const,
 	sources: (userId: PlaylistV3UserId, id: string) =>
 		[...PlaylistQueryKeyFactory.root(userId), 'sources', id] as const,
 	members: (userId: PlaylistV3UserId, id: string) =>

@@ -44,7 +44,9 @@ use crate::imports::{
     spotify::SpotifyImportService,
     spotify_albums::AlbumResolver,
     spotify_client::SpotifyClient,
-    spotify_store::{CollectionsPlaylistBridge, SqliteSpotifyLinks, SqliteSpotifyStates},
+    spotify_store::{
+        CollectionsPlaylistBridge, SpotifyAlbumOverrides, SqliteSpotifyLinks, SqliteSpotifyStates,
+    },
 };
 use crate::landing::{LandingService, ports::LandingLibrary};
 use crate::playlist_requests::{PlaylistRequests, tracks::PlaylistRequestTracksJobs};
@@ -885,6 +887,7 @@ impl AcquireSetup {
             db.clone(),
         ));
         let sync_store = SyncStore::new(platform.db.clone(), platform.clock.clone(), queue.clone());
+        let spotify_album_overrides = SpotifyAlbumOverrides::new(db.clone());
         let spotify_service = Arc::new(SpotifyImportService::new(
             spotify_client.clone(),
             spotify_settings.clone(),
@@ -892,6 +895,7 @@ impl AcquireSetup {
             spotify_playlists.clone(),
             resolver.clone(),
             sync_store.clone(),
+            spotify_album_overrides.clone(),
         ));
         let saved_albums = Arc::new(SavedAlbumsFiling::new(
             core.requests.clone(),
@@ -923,6 +927,7 @@ impl AcquireSetup {
                 ),
                 resolver: resolver.clone(),
                 catalog: ports.catalog.clone(),
+                overrides: spotify_album_overrides.clone(),
             },
             core.mixer.clone(),
         ));
@@ -933,6 +938,7 @@ impl AcquireSetup {
             ports.catalog.clone(),
             resolver.clone(),
             spotify_imports.clone(),
+            spotify_album_overrides.clone(),
             queue.clone(),
             sync_store.clone(),
         ));
@@ -951,6 +957,7 @@ impl AcquireSetup {
             spotify_links,
             spotify_playlists,
             resolver,
+            spotify_album_overrides,
             spotify_imports,
             syncs: sync_store,
             probes: probes.clone(),

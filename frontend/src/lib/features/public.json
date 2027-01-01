@@ -1,6 +1,7 @@
 {
 	"album": [
 		"components/AlbumCardOverlay.svelte",
+		"components/AlbumMatchModal.svelte",
 		"components/DeleteAlbumModal.svelte",
 		"components/LibraryBadge.svelte",
 		"components/PlaceMark.svelte",
@@ -11,6 +12,7 @@
 		"queries/albumMatch.svelte.ts",
 		"queries/albumTracks.ts",
 		"queries/catalogAdapters.ts",
+		"queries/mbidInput.ts",
 		"queries/types.ts"
 	],
 	"artist": [

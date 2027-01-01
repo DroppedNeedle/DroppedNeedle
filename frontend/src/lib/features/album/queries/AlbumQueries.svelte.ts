@@ -3,7 +3,7 @@ import { createQuery } from '@tanstack/svelte-query';
 import type { Getter } from 'runed';
 
 import { api } from '$lib/api/client';
-import { STALE_SLOW } from '$lib/queries/staleTime';
+import { STALE_DEFAULT, STALE_SLOW } from '$lib/queries/staleTime';
 import { compareDiscTrack } from '$lib/features/player/playback/queueHelpers';
 import type { AlbumBasicInfo } from '$lib/features/album/queries/types';
 import type { YouTubeLink, YouTubeTrackLink } from '$lib/features/youtube/queries/types';
@@ -34,6 +34,20 @@ export const getAlbumBasicQuery = (getUserId: Getter<UserId>, getAlbumId: Getter
 				api.v3.GET(v3('/api/v3/albums/{album_id}/basic', { path: { album_id: albumId } }), {
 					signal
 				})
+		};
+	});
+
+/** Resolve a pasted MusicBrainz release or release-group URL / MBID for any signed-in user. */
+export const getResolveAlbumMbidQuery = (getInput: Getter<string | null>) =>
+	createQuery(() => {
+		const input = getInput()?.trim() ?? '';
+		return {
+			enabled: Boolean(authStore.user?.id && input),
+			staleTime: STALE_DEFAULT,
+			retry: false,
+			queryKey: AlbumQueryKeyFactory.resolveMbid(authStore.user?.id, input),
+			queryFn: ({ signal }: { signal: AbortSignal }) =>
+				api.v3.GET(v3('/api/v3/albums/resolve-mbid', { query: { input } }), { signal })
 		};
 	});
 

@@ -14,7 +14,7 @@ use droppedneedle_kernel::mount::{Routes, routes};
 
 use super::grant::{GrantDecided, PlaylistSyncApprovalsResponse};
 use super::keep::SpotifyAlbumKept;
-use super::models::{PlaylistSync, PlaylistSyncBody};
+use super::models::{AlbumMatchBody, AlbumMatchResult, PlaylistSync, PlaylistSyncBody};
 use super::{PlaylistSyncError, SpotifySync};
 use crate::requests::ledger::ApprovalState;
 use crate::requests::models::ActionResponse;
@@ -33,6 +33,8 @@ pub const LISTENBRAINZ_OFF: &str = "LISTENBRAINZ_OFF";
 pub const ALBUM_NOT_MOVED: &str = "ALBUM_NOT_MOVED";
 /// The moved song plays now, or is on another album.
 pub const ENTRY_CHANGED: &str = "ENTRY_CHANGED";
+/// The song has no manual album match to clear.
+pub const ALBUM_NOT_MANUAL: &str = "ALBUM_NOT_MANUAL";
 
 impl From<PlaylistSyncError> for ApiError {
     fn from(error: PlaylistSyncError) -> Self {
@@ -70,7 +72,13 @@ impl From<PlaylistSyncError> for ApiError {
                 ENTRY_CHANGED,
                 "This song plays now or is on another album, so it stays as it is.",
             ),
+            PlaylistSyncError::NotManual => conflict(
+                ALBUM_NOT_MANUAL,
+                "This song does not have a manual album match to clear.",
+            ),
+            PlaylistSyncError::InvalidInput(message) => ApiError::invalid_input(message),
             PlaylistSyncError::Settings(error) => crate::settings::settings_failed(error).into(),
+            PlaylistSyncError::Unavailable(error) => ApiError::from(error),
             PlaylistSyncError::Busy => {
                 ApiError::unavailable(Unavailable::ServerBusy, "database busy: spotify sync")
             }
@@ -85,6 +93,7 @@ pub fn routes() -> Routes<Arc<SpotifySync>> {
     Routes::new()
         .user(routes!(get_sync_handler, put_sync_handler))
         .user(routes!(keep_spotify_album_handler))
+        .user(routes!(match_album_handler, clear_album_match_handler))
         .admin(routes!(sync_approvals_handler))
         .admin(routes!(approve_sync_handler))
         .admin(routes!(reject_sync_handler))
@@ -117,6 +126,70 @@ pub async fn keep_spotify_album_handler(
 ) -> Result<Json<SpotifyAlbumKept>, ApiError> {
     Ok(Json(
         sync.keep_spotify_album(&user, &playlist_id, &track_id)
+            .await?,
+    ))
+}
+
+/// Match a missing playlist song to a MusicBrainz release group, for the
+/// playlist's owner. Album scope applies to the Spotify album across the
+/// owner's playlists and saves a per-account override for non-compilation
+/// albums.
+#[utoipa::path(
+    put,
+    tag = "playlists",
+    path = "/api/v3/playlists/{playlist_id}/tracks/{track_id}/album-match",
+    params(
+        ("playlist_id" = String, Path, description = "Playlist id"),
+        ("track_id" = String, Path, description = "Playlist entry id"),
+    ),
+    request_body = AlbumMatchBody,
+    responses(
+        (status = 200, description = "The song is matched", body = AlbumMatchResult),
+        (status = 400, description = "Not a valid MusicBrainz release-group MBID or unknown album"),
+        (status = 401, description = "Not authenticated"),
+        (status = 404, description = "No such playlist the caller owns or no such entry"),
+        (status = 409, description = "The song plays now or is on another album (ENTRY_CHANGED)"),
+        (status = 503, description = "Service unavailable: MusicBrainz unavailable or database busy"),
+    )
+)]
+pub async fn match_album_handler(
+    State(sync): State<Arc<SpotifySync>>,
+    User(user): User,
+    Path((playlist_id, track_id)): Path<(String, String)>,
+    ValidJson(body): ValidJson<AlbumMatchBody>,
+) -> Result<Json<AlbumMatchResult>, ApiError> {
+    Ok(Json(
+        sync.match_album(&user, &playlist_id, &track_id, &body)
+            .await?,
+    ))
+}
+
+/// Clear a manual album match on a missing playlist song for the playlist's
+/// owner, restoring automatic matching and deleting their saved Spotify album
+/// override.
+#[utoipa::path(
+    delete,
+    tag = "playlists",
+    path = "/api/v3/playlists/{playlist_id}/tracks/{track_id}/album-match",
+    params(
+        ("playlist_id" = String, Path, description = "Playlist id"),
+        ("track_id" = String, Path, description = "Playlist entry id"),
+    ),
+    responses(
+        (status = 200, description = "The match is cleared", body = AlbumMatchResult),
+        (status = 401, description = "Not authenticated"),
+        (status = 404, description = "No such playlist the caller owns or no such entry"),
+        (status = 409, description = "The song plays now or is on another album (ENTRY_CHANGED), or has no manual album match to clear (ALBUM_NOT_MANUAL)"),
+        (status = 503, description = "Service unavailable: MusicBrainz unavailable or database busy"),
+    )
+)]
+pub async fn clear_album_match_handler(
+    State(sync): State<Arc<SpotifySync>>,
+    User(user): User,
+    Path((playlist_id, track_id)): Path<(String, String)>,
+) -> Result<Json<AlbumMatchResult>, ApiError> {
+    Ok(Json(
+        sync.clear_album_match(&user, &playlist_id, &track_id)
             .await?,
     ))
 }

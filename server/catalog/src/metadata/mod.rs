@@ -43,12 +43,13 @@ use std::time::Duration;
 use serde::{Serialize, de::DeserializeOwned};
 
 use droppedneedle_kernel::mount::{Routes, routes};
+use droppedneedle_library::matching::model::is_video_format;
 use droppedneedle_providers::ProviderError;
 use droppedneedle_providers::{CacheKey, Fetched, Policy, RequestPriority, Source};
 
 use self::error::CatalogError;
 use self::library::LocalCatalog;
-use self::models::ReleaseItem;
+use self::models::{MbidHint, ReleaseItem, ResolvedAlbumTarget};
 use self::upstream::Upstream;
 use crate::artwork::warm::{CoverWarm, WarmTargets};
 use crate::discover::facts::KeptFacts;
@@ -340,6 +341,227 @@ impl Catalog {
             })
     }
 
+    /// Resolve a pasted MusicBrainz release URL, release-group URL, or bare
+    /// UUID into canonical release-group metadata. When `include_editions`
+    /// is true, edition track counts and formats are filled in (from the
+    /// group lookup when it lists fewer than 25 releases, else from the
+    /// editions index); when false those fields stay empty to save calls.
+    ///
+    /// # Errors
+    ///
+    /// [`CatalogError::Invalid`] for input that is not a MusicBrainz
+    /// release/release-group URL or UUID, [`CatalogError::NotFound`] for an
+    /// unknown id, and the provider's failure when MusicBrainz is down.
+    pub async fn resolve_mbid_target(
+        &self,
+        view: &LibraryView,
+        raw_input: &str,
+        include_editions: bool,
+    ) -> Result<ResolvedAlbumTarget, CatalogError> {
+        let Some((hint, mbid)) = self::models::parse_mbid_input(raw_input) else {
+            return Err(CatalogError::Invalid(
+                "Paste a MusicBrainz release or release-group URL, or a valid MBID.".to_owned(),
+            ));
+        };
+        match hint {
+            MbidHint::Release => {
+                self.resolve_release_mbid(view, &mbid, include_editions)
+                    .await
+            }
+            MbidHint::ReleaseGroup => {
+                self.resolve_release_group_mbid(view, &mbid, include_editions)
+                    .await
+            }
+            MbidHint::Unknown => match self
+                .resolve_release_group_mbid(view, &mbid, include_editions)
+                .await
+            {
+                Ok(target) => Ok(target),
+                Err(CatalogError::NotFound) => {
+                    self.resolve_release_mbid(view, &mbid, include_editions)
+                        .await
+                }
+                Err(error) => Err(error),
+            },
+        }
+    }
+
+    async fn resolve_release_group_mbid(
+        &self,
+        view: &LibraryView,
+        mbid: &str,
+        include_editions: bool,
+    ) -> Result<ResolvedAlbumTarget, CatalogError> {
+        let basic = self.album_basic(view, mbid).await?;
+        let (track_counts, formats) = if include_editions {
+            self.group_edition_hints(&basic.musicbrainz_id).await
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        Ok(ResolvedAlbumTarget {
+            release_group_mbid: basic.musicbrainz_id,
+            release_mbid: None,
+            title: basic.title,
+            artist: non_empty_str(&basic.artist_name),
+            year: basic.year,
+            album_type: basic.album_type,
+            disambiguation: basic.disambiguation,
+            track_counts,
+            matched_release_track_count: None,
+            formats,
+            in_library: basic.in_library,
+        })
+    }
+
+    async fn resolve_release_mbid(
+        &self,
+        view: &LibraryView,
+        mbid: &str,
+        include_editions: bool,
+    ) -> Result<ResolvedAlbumTarget, CatalogError> {
+        use droppedneedle_providers::musicbrainz::cache::cached_release;
+        use droppedneedle_providers::musicbrainz::normalize_mb_id;
+
+        let (client, namespace) = self.upstream().musicbrainz(RequestPriority::UserInitiated);
+        let outcome = cached_release(self.upstream().cache(), &client, &namespace, mbid)
+            .await
+            .map_err(mb_error)?;
+        let Some(lookup) = outcome.value else {
+            return Err(CatalogError::NotFound);
+        };
+        let release = lookup.entity;
+        let release_group_mbid = release
+            .release_group
+            .as_ref()
+            .map(|group| normalize_mb_id(&group.id))
+            .unwrap_or_default();
+        if !is_mbid(&release_group_mbid) {
+            return Err(CatalogError::NotFound);
+        }
+        let matched_count = release
+            .media
+            .iter()
+            .filter(|medium| !medium.format.as_deref().is_some_and(is_video_format))
+            .map(|medium| {
+                if medium.tracks.is_empty() {
+                    medium.track_count.unwrap_or(0)
+                } else {
+                    u32::try_from(medium.tracks.len()).unwrap_or(u32::MAX)
+                }
+            })
+            .sum::<u32>();
+        let matched_release_track_count = (matched_count > 0).then_some(matched_count);
+        let release_year = release
+            .release_group
+            .as_ref()
+            .and_then(|group| group.first_release_date.as_deref())
+            .or(release.date.as_deref())
+            .and_then(|date| date.get(..4))
+            .and_then(|year| year.parse::<i32>().ok());
+        let mut formats = Vec::new();
+        for medium in &release.media {
+            if let Some(format) = medium.format.as_deref().and_then(non_empty_str)
+                && !formats.contains(&format)
+            {
+                formats.push(format);
+            }
+        }
+        let mut target = ResolvedAlbumTarget {
+            release_group_mbid: release_group_mbid.clone(),
+            release_mbid: Some(release.id.to_ascii_lowercase()),
+            title: release
+                .title
+                .clone()
+                .filter(|title| !title.trim().is_empty())
+                .unwrap_or_default(),
+            artist: non_empty_str(&mapping::full_credit(&release.artist_credit)),
+            year: release_year,
+            album_type: release
+                .release_group
+                .as_ref()
+                .and_then(|group| group.primary_type.clone()),
+            disambiguation: non_empty_str(release.disambiguation.as_deref().unwrap_or_default()),
+            track_counts: matched_release_track_count.into_iter().collect(),
+            matched_release_track_count,
+            formats,
+            in_library: false,
+        };
+        if let Ok(basic) = self.album_basic(view, &release_group_mbid).await {
+            if target.title.trim().is_empty() {
+                target.title = basic.title;
+            }
+            if target.artist.is_none() {
+                target.artist = non_empty_str(&basic.artist_name);
+            }
+            if target.year.is_none() {
+                target.year = basic.year;
+            }
+            if target.album_type.is_none() {
+                target.album_type = basic.album_type;
+            }
+            if target.disambiguation.is_none() {
+                target.disambiguation = basic.disambiguation;
+            }
+            target.in_library = basic.in_library;
+        }
+        if include_editions {
+            let (track_counts, edition_formats) =
+                self.group_edition_hints(&release_group_mbid).await;
+            if !track_counts.is_empty() {
+                target.track_counts = track_counts;
+            }
+            for format in edition_formats {
+                if !target.formats.contains(&format) {
+                    target.formats.push(format);
+                }
+            }
+        }
+        Ok(target)
+    }
+
+    /// Edition track counts and formats for `mbid`: read from the cached
+    /// group lookup when it lists fewer than 25 releases, else from the
+    /// editions index. Failures degrade to empty hints.
+    async fn group_edition_hints(&self, mbid: &str) -> (Vec<u32>, Vec<String>) {
+        match self
+            .group_detail_at(mbid, RequestPriority::UserInitiated)
+            .await
+        {
+            Ok(Some(group)) if group.releases.len() < album::GROUP_LOOKUP_RELEASE_CAP => {
+                let mut track_counts: Vec<u32> = group
+                    .releases
+                    .iter()
+                    .map(|release| release.track_count)
+                    .filter(|&count| count > 0)
+                    .collect();
+                track_counts.sort_unstable();
+                track_counts.dedup();
+                let mut formats = Vec::new();
+                for release in &group.releases {
+                    for format in &release.formats {
+                        if let Some(format) = non_empty_str(format)
+                            && !formats.contains(&format)
+                        {
+                            formats.push(format);
+                        }
+                    }
+                }
+                (track_counts, formats)
+            }
+            _ => match self.album_editions(mbid).await {
+                Ok(editions) => collect_edition_hints(&editions.items, None),
+                Err(error) => {
+                    tracing::info!(
+                        mbid = %mbid,
+                        %error,
+                        "resolve-mbid editions lookup unavailable; returning basic group details"
+                    );
+                    (Vec::new(), Vec::new())
+                }
+            },
+        }
+    }
+
     /// Where the artist MBIDs the server holds among `mbids` stand for
     /// `view`, failing soft like [`Self::album_flags`].
     pub(crate) async fn artist_flags(
@@ -358,6 +580,41 @@ impl Catalog {
                 HashMap::new()
             })
     }
+}
+
+/// One non-empty trimmed string, else none.
+fn non_empty_str(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+/// Distinct track counts and formats from editions, plus an optional extra
+/// release track count.
+fn collect_edition_hints(
+    items: &[models::AlbumEditionItem],
+    extra_count: Option<u32>,
+) -> (Vec<u32>, Vec<String>) {
+    let mut track_counts: Vec<u32> = items
+        .iter()
+        .map(|item| item.track_count)
+        .filter(|&count| count > 0)
+        .collect();
+    if let Some(count) = extra_count.filter(|&count| count > 0) {
+        track_counts.push(count);
+    }
+    track_counts.sort_unstable();
+    track_counts.dedup();
+    let mut formats = Vec::new();
+    for item in items {
+        for raw in &item.media_formats {
+            if let Some(format) = non_empty_str(raw)
+                && !formats.contains(&format)
+            {
+                formats.push(format);
+            }
+        }
+    }
+    (track_counts, formats)
 }
 
 /// Where a page's answer came from: MusicBrainz, or the library's copy
@@ -453,6 +710,7 @@ pub fn routes() -> Routes<CatalogDeps> {
         .user(routes!(top_albums))
         .user(routes!(artist_purchase_options))
         .user(routes!(album_basic))
+        .user(routes!(album_resolve_mbid))
         .user(routes!(album_tracks))
         .user(routes!(album_track_popularity))
         .user(routes!(album_editions))

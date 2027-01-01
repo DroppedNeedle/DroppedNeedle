@@ -203,6 +203,57 @@ pub fn acquire_landing_with_albums_at(
     .expect("acquire bundle builds")
 }
 
+/// As [`acquire_on`], with a caller-supplied catalog (for example one wired
+/// to a scripted MusicBrainz wire).
+pub fn acquire_on_catalog(
+    platform: &Platform,
+    library: &LibrarySetup,
+    landing: Arc<dyn LandingLibrary>,
+    catalog: Catalog,
+) -> AcquireSetup {
+    let outbound = super::closed_outbound();
+    let providers = Arc::new(Providers::build(
+        platform,
+        outbound.providers(),
+        droppedneedle_kernel::db::cache::CacheDb::scratch(),
+    ));
+    let mb_source = providers.musicbrainz.live_source(platform.settings.live());
+    let plugins = idle_host(platform, library.core.clone());
+    let ticks = Arc::new(FlowTicks::new(plugins.clone(), platform.events.clone()));
+    AcquireSetup::build(
+        platform,
+        super::auth::AuthRig::on(platform).deps,
+        AcquireStores::open(
+            platform,
+            ticks,
+            Arc::new(droppedneedle_acquire::notifications_port::NoopNotificationSink),
+        ),
+        AcquirePorts {
+            library: landing,
+            edition_plans: Arc::new(crate::common::library::operations(library)),
+            album_lookup: Arc::new(droppedneedle_acquire::target::lookup::live_albums(
+                &providers,
+                mb_source.clone(),
+            )),
+            release_poll: Arc::new(droppedneedle_acquire::search::live_release_poll(
+                &providers, mb_source,
+            )),
+            catalog,
+            plugins,
+            collections: collections_at(platform).stores,
+            providers,
+            albums: droppedneedle_library::removal::Mutations::new(library),
+            listening: super::listening_store(platform),
+            facts: Arc::new(KeptFacts::new(platform.db.clone(), platform.clock.clone())),
+        },
+        droppedneedle_kernel::jobs::queue::JobQueue::new(
+            platform.db.clone(),
+            Arc::new(droppedneedle_kernel::clock::SystemClock),
+        ),
+    )
+    .expect("acquire bundle builds")
+}
+
 /// As [`acquire_landing_at`], with plugins on `plugins`.
 pub fn acquire_hosted(
     platform: &Platform,

@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex};
 use droppedneedle_auth::Principal;
 use droppedneedle_catalog::collections::db::{CollectionsDb, StoreError as PlaylistStoreError};
 use droppedneedle_catalog::collections::identify_job::{IDENTIFY, identify_key};
-use droppedneedle_catalog::collections::models::PlaylistTrack;
+use droppedneedle_catalog::collections::models::{AlbumPick, PlaylistTrack, SourceAlbumKind};
 use droppedneedle_catalog::collections::store::playlists::PlaylistRow;
 use droppedneedle_catalog::collections::store::{PlaylistStore, entry_recordings};
 use droppedneedle_catalog::local::stores::StoreError as LibraryStoreError;
@@ -46,7 +46,8 @@ use self::models::{
 };
 use self::tracks::TrackProgressMap;
 use crate::imports::jobs::{ImportState, SpotifyImports};
-use crate::imports::spotify_albums::AlbumResolver;
+use crate::imports::spotify_albums::{AlbumResolver, title_key};
+use crate::imports::spotify_store::SpotifyAlbumOverrides;
 use crate::requests::RequestsState;
 use crate::requests::auth::auto_approves;
 use crate::requests::batches::BatchFiling;
@@ -198,6 +199,7 @@ pub struct PlaylistRequests {
     catalog: Catalog,
     resolver: Arc<AlbumResolver>,
     imports: SpotifyImports,
+    overrides: SpotifyAlbumOverrides,
     queue: JobQueue,
     syncs: SyncStore,
     progress: TrackProgressMap,
@@ -206,14 +208,16 @@ pub struct PlaylistRequests {
 impl PlaylistRequests {
     /// Playlist requests filed through `requests`, reading playlists from
     /// `playlists`, album tracklists from `catalog`, ISRCs through `resolver`,
-    /// Spotify imports from `imports`, durable jobs from `queue` and Spotify
-    /// syncs from `syncs`.
+    /// Spotify imports from `imports`, manual album overrides from `overrides`,
+    /// durable jobs from `queue` and Spotify syncs from `syncs`.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         requests: RequestsState,
         playlists: PlaylistStore,
         catalog: Catalog,
         resolver: Arc<AlbumResolver>,
         imports: SpotifyImports,
+        overrides: SpotifyAlbumOverrides,
         queue: JobQueue,
         syncs: SyncStore,
     ) -> Self {
@@ -229,6 +233,7 @@ impl PlaylistRequests {
             catalog,
             resolver,
             imports,
+            overrides,
             queue,
             syncs,
             progress: Arc::new(Mutex::new(HashMap::new())),
@@ -558,10 +563,51 @@ impl PlaylistRequests {
             .is_some_and(|job| matches!(job.state, State::Queued | State::Running));
         let missing: Vec<&PlaylistTrack> =
             tracks.iter().filter(|track| is_missing(track)).collect();
-        let mut sources = if from_spotify && !missing.is_empty() {
+        let mut sources = if !missing.is_empty() {
             self.playlists.source_albums(playlist_id).await?
         } else {
             HashMap::new()
+        };
+        let missing_ids: HashSet<&str> = missing.iter().map(|track| track.id.as_str()).collect();
+        let mut album_song_counts: HashMap<String, u32> = HashMap::new();
+        for (entry_id, album) in &sources {
+            if !missing_ids.contains(entry_id.as_str()) {
+                continue;
+            }
+            if let Some(id) = &album.source_id {
+                *album_song_counts.entry(id.clone()).or_default() += 1;
+            }
+        }
+        let spotify_album_ids: Vec<String> = if from_spotify {
+            let mut seen = HashSet::new();
+            missing
+                .iter()
+                .filter_map(|track| {
+                    let source = sources.get(&track.id)?;
+                    let id = source.source_id.as_deref()?;
+                    is_spotify_id(id).then(|| id.to_owned())
+                })
+                .filter(|id| seen.insert(id.clone()))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let overrides = match (row.owner_id.as_deref(), spotify_album_ids.is_empty()) {
+            (Some(owner), false) => self
+                .overrides
+                .get_many(owner, &spotify_album_ids)
+                .await
+                .map_err(|error| {
+                    PlaylistRequestError::Requests(match error {
+                        droppedneedle_kernel::db::DbError::Busy { operation } => {
+                            RequestsError::Busy {
+                                operation: operation.to_owned(),
+                            }
+                        }
+                        other => RequestsError::internal(&other),
+                    })
+                })?,
+            _ => HashMap::new(),
         };
         let groups: Vec<String> = missing
             .iter()
@@ -625,12 +671,29 @@ impl PlaylistRequests {
                 }
             };
             let source = sources.remove(&track.id).unwrap_or_default();
-            let spotify_album_id = source.source_id.filter(|id| {
-                from_spotify && state == PlaylistEntryState::NoAlbumYet && is_spotify_id(id)
-            });
+            let spotify_album_id = source
+                .source_id
+                .clone()
+                .filter(|id| from_spotify && is_spotify_id(id));
+            let spotify_album_songs = source
+                .source_id
+                .as_ref()
+                .and_then(|id| album_song_counts.get(id))
+                .copied()
+                .unwrap_or(0);
+            let spotify_album_compilation = source.album_kind == Some(SourceAlbumKind::Compilation)
+                || title_key(&source.album_artist) == "various artists";
+            let spotify_album_override = spotify_album_id
+                .as_deref()
+                .is_some_and(|id| overrides.contains_key(id));
+            let manual_match = source.album_pick == Some(AlbumPick::Manual);
             entries.push(EntryRequestState {
                 listed_on: source.listed_on,
                 spotify_album_id,
+                spotify_album_songs,
+                spotify_album_compilation,
+                spotify_album_override,
+                manual_match,
                 entry_id: track.id.clone(),
                 state,
             });

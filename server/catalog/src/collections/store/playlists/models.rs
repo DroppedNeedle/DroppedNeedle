@@ -166,6 +166,94 @@ pub struct EntrySourceAlbum {
     /// The album's title, when a sync asks for the song on the artist's
     /// own album instead.
     pub listed_on: Option<String>,
+    /// The source album's title.
+    pub album_title: String,
+    /// The source album's first artist.
+    pub album_artist: String,
+    /// What the source files the album as.
+    pub album_kind: Option<SourceAlbumKind>,
+    /// Tracks on the album, as the source counts them.
+    pub album_tracks: Option<u32>,
+    /// How its album was chosen, when not as the source files it.
+    pub album_pick: Option<AlbumPick>,
+}
+
+/// One entry of a playlist with its source song's album context, for manual
+/// album matching and clearing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatchEntry {
+    /// Entry id.
+    pub entry_id: String,
+    /// Album name currently on the entry.
+    pub album_name: String,
+    /// True when the entry has no file and no source it plays from.
+    pub missing: bool,
+    /// Track title.
+    pub track_name: String,
+    /// Artist text, every credit included.
+    pub artist_name: String,
+    /// The song's ISRC.
+    pub isrc: Option<String>,
+    /// The source song row's id, when the entry is source-backed.
+    pub source_song_id: Option<String>,
+    /// The source's album id, when the entry is source-backed.
+    pub album_source_id: Option<String>,
+    /// The source album's title, when the entry is source-backed.
+    pub album_title: Option<String>,
+    /// The source album's first artist, when the entry is source-backed.
+    pub album_artist: Option<String>,
+    /// What the source files the album as.
+    pub album_kind: Option<SourceAlbumKind>,
+    /// Tracks on the album, as the source counts them.
+    pub album_tracks: Option<u32>,
+    /// How its album was chosen, when not as the source files it.
+    pub album_pick: Option<AlbumPick>,
+    /// The request kind the sync filed for this source song, when it did.
+    pub filed_kind: Option<FiledKind>,
+    /// The request key the sync filed for this source song, when it did.
+    pub filed_key: Option<String>,
+}
+
+/// How far a manual album match applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchScope {
+    /// The whole source album, across the owner's playlists.
+    Album,
+    /// Only the clicked song.
+    Entry,
+}
+
+/// What a manual album match or clear wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManualAlbumWritten {
+    /// Entries updated across the playlists.
+    pub updated_entries: u32,
+    /// Distinct playlists whose entries changed, current playlist first.
+    pub updated_playlists: Vec<String>,
+    /// Waiting requests no updated source song references any more, by kind
+    /// and key.
+    pub orphaned_requests: Vec<(FiledKind, String)>,
+    /// The clicked entry's source album id, when source-backed.
+    pub source_album_id: Option<String>,
+    /// What the source files the clicked entry's album as.
+    pub album_kind: Option<SourceAlbumKind>,
+    /// The source album's first artist.
+    pub album_artist: String,
+    /// The clicked entry's album name after the write.
+    pub album_name: String,
+}
+
+/// Outcome of a manual album match or clear write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ManualAlbumOutcome {
+    /// The write happened.
+    Done(ManualAlbumWritten),
+    /// The playlist is gone, not the owner's, or the entry is gone.
+    Missing,
+    /// The entry plays now or is on another album, so it stays as it is.
+    EntryChanged,
+    /// The clicked source-backed entry has no manual album match to clear.
+    NotManual,
 }
 
 /// One song taken from a playlist's source and the entry it becomes.
@@ -177,6 +265,8 @@ pub struct SourceEntry {
     pub album: SourceAlbum,
     /// The entry.
     pub entry: NewEntry,
+    /// How the song's album was chosen, when a person matched it by hand.
+    pub album_pick: Option<AlbumPick>,
 }
 
 /// One song a playlist took from its source that a sync has not followed

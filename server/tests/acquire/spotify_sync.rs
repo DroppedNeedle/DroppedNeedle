@@ -364,6 +364,17 @@ fn song(n: u32) -> Value {
     )
 }
 
+/// Spotify track number `n` on the named album.
+fn album_song(n: u32, album_id: &str, album_name: &str) -> Value {
+    spotify_track(
+        &format!("sp-album-song-{n}"),
+        &format!("Song {n}"),
+        "Aurora Current",
+        (album_id, album_name),
+        &format!("QZSYN26{n:05}"),
+    )
+}
+
 /// Playlist sync lifecycle: backfilling ISRCs on old entries, incremental
 /// updates/deletes/save-failure recovery, seeding pre-source-song playlists,
 /// racing queued imports, Liked Songs top-insertion/scopes, saved albums
@@ -896,6 +907,7 @@ async fn replace_from_source_unless_commits_and_rolls_back_atomically(rig: &Rig,
                 source_type: "spotify".to_owned(),
                 ..NewEntry::default()
             },
+            album_pick: None,
         }]
     };
     let read_next_check = || -> i64 {
@@ -1408,45 +1420,7 @@ async fn saved_albums_become_favorites_and_requests(rig: &Rig, ada: &Login) {
             .collect()
     };
 
-    async fn import_for(rig: &Rig, who: &Login) {
-        let before_id: i64 = rig
-            .app
-            .db()
-            .query_row(
-                "SELECT COALESCE(MAX(id), 0) FROM durable_jobs WHERE kind = 'spotify.import'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        let (status, body) = rig
-            .call(
-                who,
-                "POST",
-                "/api/v3/acquire/spotify/saved-albums/import",
-                None,
-            )
-            .await;
-        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-        let key = format!("spotify:import:{}:albums", who.user_id);
-        rig.app
-            .until("the saved albums import", || async {
-                let state: Option<String> = rig
-                    .app
-                    .db()
-                    .query_row(
-                        "SELECT state || ':' || COALESCE(last_error, '') FROM durable_jobs \
-                         WHERE kind = 'spotify.import' AND idempotency_key = ?1 AND id > ?2 \
-                         ORDER BY id DESC LIMIT 1",
-                        rusqlite::params![key, before_id],
-                        |row| row.get(0),
-                    )
-                    .ok();
-                (state.as_deref() == Some("done:")).then_some(())
-            })
-            .await;
-    }
-
-    import_for(rig, ada).await;
+    import_saved_albums_for(rig, ada).await;
     let (_, body) = rig
         .call(ada, "GET", "/api/v3/acquire/spotify/playlists", None)
         .await;
@@ -1515,7 +1489,7 @@ async fn saved_albums_become_favorites_and_requests(rig: &Rig, ada: &Login) {
     let batch_id = card_list[0]["id"].as_str().expect("batch id").to_owned();
 
     // Re-importing asks for nothing twice and hits 0 new Spotify track reads.
-    import_for(rig, ada).await;
+    import_saved_albums_for(rig, ada).await;
     assert_eq!(favorites_of(ada), ["alb-sv-71"]);
     assert_eq!(requests_of(&rig.app, ada), (expected_groups, 2));
     assert_eq!(
@@ -1560,7 +1534,7 @@ async fn saved_albums_become_favorites_and_requests(rig: &Rig, ada: &Login) {
             "QZSYN2600071",
         )],
     )]);
-    import_for(rig, &bea).await;
+    import_saved_albums_for(rig, &bea).await;
     let bea_state: String = rig
         .app
         .db()
@@ -1589,7 +1563,7 @@ async fn saved_albums_become_favorites_and_requests(rig: &Rig, ada: &Login) {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{decided_add}");
-    import_for(rig, &bea).await;
+    import_saved_albums_for(rig, &bea).await;
     assert_eq!(
         favorites_of(&bea),
         ["alb-sv-71"],
@@ -1698,6 +1672,7 @@ async fn followed_artists_are_followed_on_proof(rig: &Rig, ada: &Login) {
             })
             .await;
     };
+    let url_before = url_reads();
     import().await;
     let rows = follows();
     assert_eq!(rows.len(), 2, "unlinked artist 901 is left out: {rows:?}");
@@ -1721,13 +1696,17 @@ async fn followed_artists_are_followed_on_proof(rig: &Rig, ada: &Login) {
         "already-followed artist row is untouched (no redundant write)"
     );
     assert_eq!(
-        url_reads(),
+        url_reads() - url_before,
         1,
         "all 3 artists resolved in one batched /ws/2/url call"
     );
     import().await;
     assert_eq!(follows(), rows, "re-import changes nothing");
-    assert_eq!(url_reads(), 1, "answers are kept under the Spotify id");
+    assert_eq!(
+        url_reads() - url_before,
+        1,
+        "answers are kept under the Spotify id"
+    );
 
     rig.link(ada, "user-library-read", SPOTIFY_TOKEN).await;
     let (_, link_body) = rig
@@ -1855,6 +1834,45 @@ fn requested_album(app: &TestApp, key: &str) -> String {
             |row| row.get(0),
         )
         .unwrap()
+}
+
+/// Run `who`'s saved albums import job and wait for it to finish.
+async fn import_saved_albums_for(rig: &Rig, who: &Login) {
+    let before_id: i64 = rig
+        .app
+        .db()
+        .query_row(
+            "SELECT COALESCE(MAX(id), 0) FROM durable_jobs WHERE kind = 'spotify.import'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let (status, body) = rig
+        .call(
+            who,
+            "POST",
+            "/api/v3/acquire/spotify/saved-albums/import",
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let key = format!("spotify:import:{}:albums", who.user_id);
+    rig.app
+        .until("the saved albums import", || async {
+            let state: Option<String> = rig
+                .app
+                .db()
+                .query_row(
+                    "SELECT state || ':' || COALESCE(last_error, '') FROM durable_jobs \
+                     WHERE kind = 'spotify.import' AND idempotency_key = ?1 AND id > ?2 \
+                     ORDER BY id DESC LIMIT 1",
+                    rusqlite::params![key, before_id],
+                    |row| row.get(0),
+                )
+                .ok();
+            (state.as_deref() == Some("done:")).then_some(())
+        })
+        .await;
 }
 
 /// `songs` as `who`'s Spotify playlist `spotify_id`, imported and synced,
@@ -2395,10 +2413,10 @@ async fn request_missing_leaves_the_syncs_songs_to_it(rig: &Rig, admin: &Login) 
         assert_eq!(status, StatusCode::OK, "{state}");
         let entries = state["entries"].as_array().expect("entries");
         assert!(
-            entries.iter().all(
-                |entry| entry["state"] == "no_album_yet" || entry["spotify_album_id"].is_null()
-            ),
-            "only a song with no album names its Spotify album: {state}"
+            entries
+                .iter()
+                .all(|entry| entry["spotify_album_id"].as_str().is_some()),
+            "every missing Spotify song names its Spotify album: {state}"
         );
         let queued: Vec<String> = entries
             .iter()
@@ -3628,6 +3646,991 @@ async fn keeping_spotifys_album_leaves_someone_elses_ask_standing(rig: &Rig, adm
     let (status, who) = asked_by(&rig.app, NIGHT_AT_THE_OPERA);
     assert_eq!(status, "queued", "bobby's ask stands");
     assert!(who.contains(&bobby.user_id), "{who:?}");
+}
+
+#[tokio::test]
+async fn manual_album_match_override_and_clear() {
+    let rig = rig("spotify-manual-match").await;
+    let admin = admin(&rig).await;
+    let tess = rig.app.login_user("tess_manual").await;
+    set_role(&rig, &admin, &tess, "trusted").await;
+    rig.link(&tess, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
+
+    let manual_track = |n: u32| {
+        spotify_track(
+            &format!("sp-song-{n}"),
+            &format!("Song {n}"),
+            "Aurora Current",
+            ("sp-manual-album", "Manual Album"),
+            &format!("QZSYN26{n:05}"),
+        )
+    };
+    rig.spotify.set_playlist(
+        "sp-manual-1",
+        "v1",
+        vec![manual_track(901), manual_track(902), manual_track(903)],
+    );
+    let list_a = rig.import(&tess, "sp-manual-1", 3).await;
+    rig.spotify.set_playlist(
+        "sp-manual-2",
+        "v1",
+        vec![manual_track(901), manual_track(902)],
+    );
+    let list_b = rig.import(&tess, "sp-manual-2", 2).await;
+
+    // Missing Spotify rows expose album metadata; matched rows still name
+    // their Spotify album so the UI can gate Harmony itself.
+    let (status, state) = rig
+        .call(
+            &tess,
+            "GET",
+            &format!("/api/v3/playlists/{list_a}/request-state"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{state}");
+    let entries = state["entries"].as_array().expect("entries");
+    assert_eq!(entries.len(), 3);
+    for entry in entries {
+        assert_eq!(entry["state"], "no_album_yet", "{entry}");
+        assert_eq!(entry["spotify_album_id"], "sp-manual-album");
+        assert_eq!(entry["spotify_album_songs"], 3);
+        assert_eq!(entry["spotify_album_compilation"], false);
+        assert_eq!(entry["spotify_album_override"], false);
+        assert_eq!(entry["manual_match"], false);
+    }
+    rig.spotify.set_playlist("sp-auto", "v1", vec![song(1)]);
+    let list_auto = rig.import(&tess, "sp-auto", 1).await;
+    let (_, auto_state) = rig
+        .call(
+            &tess,
+            "GET",
+            &format!("/api/v3/playlists/{list_auto}/request-state"),
+            None,
+        )
+        .await;
+    let auto_entries = auto_state["entries"].as_array().expect("entries");
+    assert_eq!(auto_entries.len(), 1);
+    assert_ne!(auto_entries[0]["state"], "no_album_yet");
+    assert_eq!(auto_entries[0]["spotify_album_id"], "sp-album-1");
+    assert_eq!(auto_entries[0]["manual_match"], false);
+
+    let entry_of = |playlist_id: &str, offset: i64| -> String {
+        rig.app
+            .db()
+            .query_row(
+                "SELECT id FROM catalog_playlist_tracks WHERE playlist_id = ?1 \
+                 ORDER BY position LIMIT 1 OFFSET ?2",
+                rusqlite::params![playlist_id, offset],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    let entry_a0 = entry_of(&list_a, 0);
+    let target = sync_group(7);
+    rig.app
+        .seed(format!(
+            "UPDATE catalog_playlist_tracks SET recording_mbid = \
+             '11111111-2222-4333-8444-555555555555' WHERE id = '{entry_a0}'"
+        ))
+        .await;
+
+    // Owner-only match: another user gets 404.
+    let bo = rig.app.login_user("bobby_manual").await;
+    let match_path = format!("/api/v3/playlists/{list_a}/tracks/{entry_a0}/album-match");
+    let body = json!({"release_group_mbid": target, "scope": "album"});
+    let (status, _) = rig.call(&bo, "PUT", &match_path, Some(body.clone())).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "only the owner matches");
+    let (status, _) = rig.call(&bo, "DELETE", &match_path, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "only the owner clears");
+
+    // Album scope matches every sibling in this playlist and the owner's
+    // other playlists, clears recording ids and saves the override.
+    let (status, matched) = rig.call(&tess, "PUT", &match_path, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{matched}");
+    assert_eq!(matched["album_id"], target, "{matched}");
+    assert_eq!(matched["album_name"], "Album 7", "{matched}");
+    assert_eq!(matched["updated_entries"], 5, "{matched}");
+    assert_eq!(matched["updated_playlists"], 2, "{matched}");
+    assert_eq!(matched["scope_saved"], true, "{matched}");
+    assert_eq!(matched["cancelled"], false, "{matched}");
+    let manual = Some("manual".to_owned());
+    let expected_a = vec![(Some(target.clone()), "Album 7".to_owned(), manual.clone()); 3];
+    let expected_b = vec![(Some(target.clone()), "Album 7".to_owned(), manual.clone()); 2];
+    assert_eq!(filings(&rig.app, &list_a), expected_a);
+    assert_eq!(filings(&rig.app, &list_b), expected_b);
+    let recording: Option<String> = rig
+        .app
+        .db()
+        .query_row(
+            "SELECT recording_mbid FROM catalog_playlist_tracks WHERE id = ?1",
+            [&entry_a0],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(recording, None, "manual match clears recording_mbid");
+    let (override_group, override_title): (String, String) = rig
+        .app
+        .db()
+        .query_row(
+            "SELECT release_group_mbid, album_title FROM acquire_spotify_album_overrides \
+             WHERE user_id = ?1 AND spotify_album_id = 'sp-manual-album'",
+            [&tess.user_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(override_group, target);
+    assert_eq!(override_title, "Album 7");
+    let (_, state) = rig
+        .call(
+            &tess,
+            "GET",
+            &format!("/api/v3/playlists/{list_a}/request-state"),
+            None,
+        )
+        .await;
+    let entries = state["entries"].as_array().expect("entries");
+    assert!(
+        entries.iter().all(|entry| entry["manual_match"] == true),
+        "{state}"
+    );
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry["spotify_album_override"] == true),
+        "album-scope match exposes the saved override: {state}"
+    );
+    assert!(
+        entries.iter().all(|entry| entry["state"] == "requestable"),
+        "{state}"
+    );
+
+    // A new import of the same Spotify album uses the saved override with
+    // 0 MusicBrainz calls and no per-track ISRC reads.
+    let mb_before = rig.musicbrainz.calls().len();
+    let spotify_before = rig.mark();
+    rig.spotify
+        .set_playlist("sp-manual-3", "v1", vec![manual_track(904)]);
+    let list_c = rig.import(&tess, "sp-manual-3", 1).await;
+    assert_eq!(
+        rig.musicbrainz.calls().len(),
+        mb_before,
+        "override import makes 0 MusicBrainz calls"
+    );
+    assert!(
+        !rig.calls_since(spotify_before)
+            .iter()
+            .any(|path| path.starts_with("/tracks/")),
+        "override import skips Spotify track ISRC reads"
+    );
+    assert_eq!(
+        filings(&rig.app, &list_c),
+        vec![(Some(target.clone()), "Album 7".to_owned(), manual.clone())]
+    );
+
+    // Saved Albums re-import uses the override with 0 MB calls and 0 track reads.
+    rig.spotify.set_saved_albums(vec![(
+        "sp-manual-album",
+        "Manual Album",
+        "Aurora Current",
+        vec![manual_track(905)],
+    )]);
+    let mb_before = rig.musicbrainz.calls().len();
+    let spotify_before = rig.mark();
+    import_saved_albums_for(&rig, &tess).await;
+    assert_eq!(
+        rig.musicbrainz.calls().len(),
+        mb_before,
+        "override saved album makes 0 MusicBrainz calls"
+    );
+    assert!(
+        !rig.calls_since(spotify_before)
+            .iter()
+            .any(|path| path.starts_with("/tracks/")),
+        "override saved album skips Spotify track ISRC reads"
+    );
+    assert_eq!(requested_album(&rig.app, &target), "Album 7");
+
+    // Sync walk applies the override to a newly added song with 0 MB calls.
+    rig.spotify
+        .set_playlist("sp-manual-sync", "v1", vec![manual_track(906)]);
+    let list_sync = rig.import(&tess, "sp-manual-sync", 1).await;
+    let (status, body) = rig
+        .call(
+            &tess,
+            "PUT",
+            &format!("/api/v3/playlists/{list_sync}/sync"),
+            Some(json!({"enabled": true, "whole_albums": true})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    rig.app
+        .until("the first pass", || async {
+            rig.checked_at(&list_sync).map(|_| ())
+        })
+        .await;
+    rig.spotify.set_playlist(
+        "sp-manual-sync",
+        "v2",
+        vec![manual_track(906), manual_track(907)],
+    );
+    let mb_before = rig.musicbrainz.calls().len();
+    rig.pass(&tess, "sp-manual-sync", &list_sync).await;
+    assert_eq!(
+        rig.musicbrainz.calls().len(),
+        mb_before,
+        "sync walk override makes 0 MusicBrainz calls"
+    );
+    assert_eq!(
+        filings(&rig.app, &list_sync),
+        vec![
+            (Some(target.clone()), "Album 7".to_owned(), manual.clone()),
+            (Some(target.clone()), "Album 7".to_owned(), manual.clone()),
+        ]
+    );
+
+    // A shared waiting request is withdrawn when a manual match moves every
+    // song off its old filed key.
+    let withdraw_track = |n: u32| {
+        spotify_track(
+            &format!("sp-song-{n}"),
+            &format!("Song {n}"),
+            "Aurora Current",
+            ("sp-withdraw-album", "Withdraw Album"),
+            &format!("QZSYN26{n:05}"),
+        )
+    };
+    rig.spotify.set_playlist(
+        "sp-withdraw",
+        "v1",
+        vec![withdraw_track(920), withdraw_track(921)],
+    );
+    let list_w = rig.import(&tess, "sp-withdraw", 2).await;
+    let entry_w0 = entry_of(&list_w, 0);
+    let old_group = sync_group(20);
+    let (status, body) = rig
+        .call(
+            &tess,
+            "PUT",
+            &format!("/api/v3/playlists/{list_w}/tracks/{entry_w0}/album-match"),
+            Some(json!({"release_group_mbid": old_group, "scope": "album"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = rig
+        .call(
+            &tess,
+            "PUT",
+            &format!("/api/v3/playlists/{list_w}/sync"),
+            Some(json!({"enabled": true, "whole_albums": true})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    rig.app
+        .until("the withdraw playlist pass", || async {
+            rig.checked_at(&list_w).map(|_| ())
+        })
+        .await;
+    assert_eq!(requested_album(&rig.app, &old_group), "Album 20");
+    rig.app
+        .seed(format!(
+            "UPDATE request_history SET status = 'awaiting_approval', download_task_id = NULL \
+             WHERE musicbrainz_id_lower = '{old_group}'"
+        ))
+        .await;
+    let new_group = sync_group(21);
+    let (status, moved) = rig
+        .call(
+            &tess,
+            "PUT",
+            &format!("/api/v3/playlists/{list_w}/tracks/{entry_w0}/album-match"),
+            Some(json!({"release_group_mbid": new_group, "scope": "album"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{moved}");
+    assert_eq!(moved["cancelled"], true, "{moved}");
+    assert_eq!(asked_by(&rig.app, &old_group).0, "cancelled");
+
+    // A compilation album's entry scope changes only the clicked song and
+    // saves no per-account override.
+    let comp_track = |n: u32| {
+        let mut track = manual_track(n);
+        track["album"]["id"] = json!("sp-comp-album");
+        track["album"]["name"] = json!("Comp Hits");
+        track["album"]["album_type"] = json!("compilation");
+        track["album"]["artists"] = json!([{"name": "Various Artists"}]);
+        track
+    };
+    rig.spotify
+        .set_playlist("sp-comp", "v1", vec![comp_track(910), comp_track(911)]);
+    let list_comp = rig.import(&tess, "sp-comp", 2).await;
+    let (_, comp_state) = rig
+        .call(
+            &tess,
+            "GET",
+            &format!("/api/v3/playlists/{list_comp}/request-state"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        comp_state["entries"][0]["spotify_album_compilation"], true,
+        "{comp_state}"
+    );
+    assert_eq!(comp_state["entries"][0]["spotify_album_songs"], 2);
+    let comp_entry = entry_of(&list_comp, 0);
+    let (status, body) = rig
+        .call(
+            &tess,
+            "PUT",
+            &format!("/api/v3/playlists/{list_comp}/tracks/{comp_entry}/album-match"),
+            Some(json!({"release_group_mbid": sync_group(8), "scope": "entry"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["updated_entries"], 1, "{body}");
+    assert_eq!(body["scope_saved"], false, "{body}");
+    assert_eq!(
+        filings(&rig.app, &list_comp),
+        vec![
+            (Some(sync_group(8)), "Album 8".to_owned(), manual.clone()),
+            (None, "Comp Hits".to_owned(), None),
+        ]
+    );
+    let comp_override: i64 = rig
+        .app
+        .db()
+        .query_row(
+            "SELECT COUNT(*) FROM acquire_spotify_album_overrides \
+             WHERE user_id = ?1 AND spotify_album_id = 'sp-comp-album'",
+            [&tess.user_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        comp_override, 0,
+        "compilation scope entry saves no override"
+    );
+
+    // Clearing resets source-backed rows, removes the override and is undoable.
+    let (status, cleared) = rig.call(&tess, "DELETE", &match_path, None).await;
+    assert_eq!(status, StatusCode::OK, "{cleared}");
+    assert_eq!(cleared["album_id"], serde_json::Value::Null, "{cleared}");
+    assert_eq!(cleared["album_name"], "Manual Album", "{cleared}");
+    assert_eq!(
+        cleared["updated_entries"], 8,
+        "all manual rows on the Spotify album clear: {cleared}"
+    );
+    assert_eq!(cleared["updated_playlists"], 4, "{cleared}");
+    assert_eq!(cleared["scope_saved"], false, "{cleared}");
+    assert_eq!(
+        filings(&rig.app, &list_a),
+        vec![(None, "Manual Album".to_owned(), None); 3]
+    );
+    assert_eq!(
+        filings(&rig.app, &list_b),
+        vec![(None, "Manual Album".to_owned(), None); 2]
+    );
+    let overrides: i64 = rig
+        .app
+        .db()
+        .query_row(
+            "SELECT COUNT(*) FROM acquire_spotify_album_overrides \
+             WHERE user_id = ?1 AND spotify_album_id = 'sp-manual-album'",
+            [&tess.user_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(overrides, 0, "clear deletes the saved override");
+    let (_, state) = rig
+        .call(
+            &tess,
+            "GET",
+            &format!("/api/v3/playlists/{list_a}/request-state"),
+            None,
+        )
+        .await;
+    assert!(
+        state["entries"]
+            .as_array()
+            .expect("entries")
+            .iter()
+            .all(|entry| entry["state"] == "no_album_yet"
+                && entry["manual_match"] == false
+                && entry["spotify_album_override"] == false),
+        "{state}"
+    );
+
+    // Matching again works (undoable), with entry scope updating only the row.
+    let (status, body) = rig
+        .call(
+            &tess,
+            "PUT",
+            &match_path,
+            Some(json!({"release_group_mbid": target, "scope": "entry"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["updated_entries"], 1, "{body}");
+    assert_eq!(body["scope_saved"], false, "{body}");
+    assert_eq!(
+        filings(&rig.app, &list_a),
+        vec![
+            (Some(target.clone()), "Album 7".to_owned(), manual.clone()),
+            (None, "Manual Album".to_owned(), None),
+            (None, "Manual Album".to_owned(), None),
+        ]
+    );
+
+    // A playable entry refuses both match and clear with 409 ENTRY_CHANGED.
+    rig.app
+        .seed(format!(
+            "UPDATE catalog_playlist_tracks SET source_type = 'local', \
+             available_sources = '[\"local\"]' WHERE id = '{entry_a0}'"
+        ))
+        .await;
+    let (status, body) = rig
+        .call(
+            &tess,
+            "PUT",
+            &match_path,
+            Some(json!({"release_group_mbid": target, "scope": "entry"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "ENTRY_CHANGED", "{body}");
+    let (status, body) = rig.call(&tess, "DELETE", &match_path, None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "ENTRY_CHANGED", "{body}");
+
+    rig.app.stop().await;
+}
+
+#[tokio::test]
+async fn clearing_one_compilation_match_leaves_other_manual_match_untouched() {
+    let rig = rig("spotify-comp-clear").await;
+    let admin = admin(&rig).await;
+    let tess = rig.app.login_user("tess_comp_clear").await;
+    set_role(&rig, &admin, &tess, "trusted").await;
+    rig.link(&tess, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
+    let comp_track = |n: u32| {
+        let mut track = spotify_track(
+            &format!("sp-comp-song-{n}"),
+            &format!("Comp Song {n}"),
+            "Aurora Current",
+            ("sp-comp-clear", "Comp Clear"),
+            &format!("QZSYN26{n:05}"),
+        );
+        track["album"]["album_type"] = json!("compilation");
+        track["album"]["artists"] = json!([{"name": "Various Artists"}]);
+        track
+    };
+    rig.spotify.set_playlist(
+        "sp-comp-clear",
+        "v1",
+        vec![comp_track(930), comp_track(931)],
+    );
+    let playlist_id = rig.import(&tess, "sp-comp-clear", 2).await;
+    let entries: Vec<String> = rig
+        .app
+        .db()
+        .prepare("SELECT id FROM catalog_playlist_tracks WHERE playlist_id = ?1 ORDER BY position")
+        .unwrap()
+        .query_map([&playlist_id], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let first_group = sync_group(30);
+    let second_group = sync_group(31);
+    for (entry, group) in [(&entries[0], &first_group), (&entries[1], &second_group)] {
+        let (status, body) = rig
+            .call(
+                &tess,
+                "PUT",
+                &format!("/api/v3/playlists/{playlist_id}/tracks/{entry}/album-match"),
+                Some(json!({"release_group_mbid": group, "scope": "entry"})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["updated_entries"], 1, "{body}");
+    }
+    let manual = Some("manual".to_owned());
+    assert_eq!(
+        filings(&rig.app, &playlist_id),
+        vec![
+            (
+                Some(first_group.clone()),
+                "Album 30".to_owned(),
+                manual.clone()
+            ),
+            (
+                Some(second_group.clone()),
+                "Album 31".to_owned(),
+                manual.clone()
+            ),
+        ]
+    );
+    let (status, cleared) = rig
+        .call(
+            &tess,
+            "DELETE",
+            &format!(
+                "/api/v3/playlists/{playlist_id}/tracks/{}/album-match",
+                entries[0]
+            ),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{cleared}");
+    assert_eq!(cleared["updated_entries"], 1, "{cleared}");
+    assert_eq!(cleared["album_name"], "Comp Clear", "{cleared}");
+    let after = filings(&rig.app, &playlist_id);
+    assert_eq!(after[0].1, "Comp Clear");
+    assert_eq!(after[0].2, None, "the clicked song resets to automatic");
+    assert_ne!(after[0].0, Some(first_group), "{after:?}");
+    assert_eq!(
+        after[1],
+        (Some(second_group), "Album 31".to_owned(), manual),
+        "the other entry-scoped compilation match stays untouched"
+    );
+
+    // A stale DELETE on an automatic source-backed entry is refused.
+    let (status, body) = rig
+        .call(
+            &tess,
+            "DELETE",
+            &format!(
+                "/api/v3/playlists/{playlist_id}/tracks/{}/album-match",
+                entries[0]
+            ),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "ALBUM_NOT_MANUAL", "{body}");
+    rig.app.stop().await;
+}
+
+#[tokio::test]
+async fn url_proofs_feed_import_saved_albums_and_walk_without_isrc_or_track_reads() {
+    let rig = rig("spotify-url-proofs").await;
+    let admin = admin(&rig).await;
+    let tess = rig.app.login_user("tess_url_proof").await;
+    set_role(&rig, &admin, &tess, "trusted").await;
+    rig.link(&tess, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
+    let import_group = sync_group(40);
+    let saved_group = sync_group(41);
+    let walk_group = sync_group(42);
+    rig.musicbrainz
+        .set_album_group("spUrlAlbum01", &import_group);
+    rig.musicbrainz
+        .set_album_group("spUrlSaved01", &saved_group);
+    rig.musicbrainz.set_album_group("spUrlWalk01", &walk_group);
+
+    rig.spotify.set_playlist(
+        "sp-url-import",
+        "v1",
+        vec![album_song(950, "spUrlAlbum01", "Url Album")],
+    );
+    let mb_before = rig.musicbrainz.calls().len();
+    let spotify_before = rig.mark();
+    let list_import = rig.import(&tess, "sp-url-import", 1).await;
+    let calls = rig.musicbrainz.calls()[mb_before..].to_vec();
+    assert_eq!(calls.len(), 1, "one URL proof call: {calls:?}");
+    assert!(calls[0].starts_with("/ws/2/url"), "{calls:?}");
+    let spotify_calls = rig.calls_since(spotify_before);
+    assert!(
+        spotify_calls
+            .iter()
+            .all(|path| !path.starts_with("/tracks/")),
+        "playlist import reads no track ISRCs: {spotify_calls:?}"
+    );
+    assert_eq!(
+        filings(&rig.app, &list_import),
+        vec![(Some(import_group.clone()), "Url Album".to_owned(), None)]
+    );
+
+    rig.spotify.set_saved_albums(vec![(
+        "spUrlSaved01",
+        "Url Saved",
+        "Aurora Current",
+        vec![album_song(951, "spUrlSaved01", "Url Saved")],
+    )]);
+    let mb_before = rig.musicbrainz.calls().len();
+    let spotify_before = rig.mark();
+    import_saved_albums_for(&rig, &tess).await;
+    let calls = rig.musicbrainz.calls()[mb_before..].to_vec();
+    assert_eq!(calls.len(), 1, "one URL proof call: {calls:?}");
+    assert!(calls[0].starts_with("/ws/2/url"), "{calls:?}");
+    let spotify_calls = rig.calls_since(spotify_before);
+    assert!(
+        spotify_calls
+            .iter()
+            .all(|path| !path.starts_with("/tracks/")),
+        "saved albums read no track ISRCs: {spotify_calls:?}"
+    );
+    assert_eq!(requested_album(&rig.app, &saved_group), "Url Saved");
+
+    let uma = rig.app.login_user("uma_url_walk").await;
+    rig.link(&uma, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
+    rig.spotify
+        .set_playlist("spUrlWalk01", "v1", vec![song(12)]);
+    let list_walk = rig.import(&uma, "spUrlWalk01", 1).await;
+    let (status, body) = rig.switch(&uma, &list_walk, true).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    rig.app
+        .until("the first pass", || async {
+            rig.checked_at(&list_walk).map(|_| ())
+        })
+        .await;
+    rig.spotify.set_playlist(
+        "spUrlWalk01",
+        "v2",
+        vec![song(12), album_song(952, "spUrlWalk01", "Walk Url")],
+    );
+    let mb_before = rig.musicbrainz.calls().len();
+    let spotify_before = rig.mark();
+    rig.pass(&uma, "spUrlWalk01", &list_walk).await;
+    let calls = rig.musicbrainz.calls()[mb_before..].to_vec();
+    assert_eq!(calls.len(), 1, "walk uses one URL proof call: {calls:?}");
+    assert!(calls[0].starts_with("/ws/2/url"), "{calls:?}");
+    let spotify_calls = rig.calls_since(spotify_before);
+    assert!(
+        spotify_calls
+            .iter()
+            .all(|path| !path.starts_with("/tracks/")),
+        "sync walk reads no track ISRCs: {spotify_calls:?}"
+    );
+    let rows = filings(&rig.app, &list_walk);
+    assert_eq!(rows[1], (Some(walk_group), "Walk Url".to_owned(), None));
+    rig.app.stop().await;
+}
+
+#[tokio::test]
+async fn url_prefetch_outage_preserves_overrides_and_cached_proofs() {
+    let rig = rig("spotify-url-outage").await;
+    let admin = admin(&rig).await;
+    let tess = rig.app.login_user("tess_outage").await;
+    set_role(&rig, &admin, &tess, "trusted").await;
+    rig.link(&tess, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
+    let cached_group = sync_group(43);
+    let override_group = sync_group(44);
+    rig.musicbrainz
+        .set_album_group("spCachedAlbum01", &cached_group);
+
+    rig.spotify.set_playlist(
+        "sp-cache-seed",
+        "v1",
+        vec![album_song(960, "spCachedAlbum01", "Cached Album")],
+    );
+    let _ = rig.import(&tess, "sp-cache-seed", 1).await;
+
+    rig.spotify.set_playlist(
+        "sp-override-seed",
+        "v1",
+        vec![album_song(961, "spOverrideAlbum01", "Override Album")],
+    );
+    let override_seed = rig.import(&tess, "sp-override-seed", 1).await;
+    let seed_entry: String = rig
+        .app
+        .db()
+        .query_row(
+            "SELECT id FROM catalog_playlist_tracks WHERE playlist_id = ?1 LIMIT 1",
+            [&override_seed],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let (status, matched) = rig
+        .call(
+            &tess,
+            "PUT",
+            &format!("/api/v3/playlists/{override_seed}/tracks/{seed_entry}/album-match"),
+            Some(json!({"release_group_mbid": override_group, "scope": "album"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{matched}");
+    assert_eq!(matched["scope_saved"], true, "{matched}");
+
+    rig.musicbrainz.fail_urls(true);
+
+    rig.spotify.set_playlist(
+        "sp-outage-import",
+        "v1",
+        vec![
+            album_song(962, "spCachedAlbum01", "Cached Album"),
+            album_song(963, "spOverrideAlbum01", "Override Album"),
+            album_song(964, "spOutageAlbum01", "Outage Album"),
+        ],
+    );
+    let mb_before = rig.musicbrainz.calls().len();
+    let list_outage = rig.import(&tess, "sp-outage-import", 3).await;
+    let calls = rig.musicbrainz.calls()[mb_before..].to_vec();
+    assert!(
+        !calls.is_empty(),
+        "the uncached album tried the URL prefetch"
+    );
+    assert!(
+        calls.iter().all(|call| call.starts_with("/ws/2/url")),
+        "outage stops further MusicBrainz dialing: {calls:?}"
+    );
+    assert_eq!(
+        filings(&rig.app, &list_outage),
+        vec![
+            (Some(cached_group.clone()), "Cached Album".to_owned(), None),
+            (
+                Some(override_group.clone()),
+                "Album 44".to_owned(),
+                Some("manual".to_owned())
+            ),
+            (None, "Outage Album".to_owned(), None),
+        ]
+    );
+
+    rig.spotify.set_saved_albums(vec![
+        (
+            "spCachedAlbum01",
+            "Cached Album",
+            "Aurora Current",
+            vec![album_song(965, "spCachedAlbum01", "Cached Album")],
+        ),
+        (
+            "spOverrideAlbum01",
+            "Override Album",
+            "Aurora Current",
+            vec![album_song(966, "spOverrideAlbum01", "Override Album")],
+        ),
+    ]);
+    let mb_before = rig.musicbrainz.calls().len();
+    let spotify_before = rig.mark();
+    import_saved_albums_for(&rig, &tess).await;
+    assert_eq!(
+        rig.musicbrainz.calls().len(),
+        mb_before,
+        "cached proof and override saved albums dial MusicBrainz not at all"
+    );
+    let spotify_calls = rig.calls_since(spotify_before);
+    assert!(
+        spotify_calls
+            .iter()
+            .all(|path| !path.starts_with("/tracks/")),
+        "cached proof and override saved albums read no track ISRCs: {spotify_calls:?}"
+    );
+    assert_eq!(requested_album(&rig.app, &cached_group), "Cached Album");
+    assert_eq!(requested_album(&rig.app, &override_group), "Album 44");
+
+    let uma = rig.app.login_user("uma_outage_walk").await;
+    rig.link(&uma, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
+    rig.spotify.set_playlist(
+        "sp-uma-override-seed",
+        "v1",
+        vec![album_song(973, "spOverrideAlbum01", "Override Album")],
+    );
+    let uma_seed = rig.import(&uma, "sp-uma-override-seed", 1).await;
+    let uma_entry: String = rig
+        .app
+        .db()
+        .query_row(
+            "SELECT id FROM catalog_playlist_tracks WHERE playlist_id = ?1 LIMIT 1",
+            [&uma_seed],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let (status, matched) = rig
+        .call(
+            &uma,
+            "PUT",
+            &format!("/api/v3/playlists/{uma_seed}/tracks/{uma_entry}/album-match"),
+            Some(json!({"release_group_mbid": override_group, "scope": "album"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{matched}");
+    rig.spotify.set_playlist(
+        "sp-outage-walk",
+        "v1",
+        vec![album_song(967, "spCachedAlbum01", "Cached Album")],
+    );
+    let list_walk = rig.import(&uma, "sp-outage-walk", 1).await;
+    let (status, body) = rig.switch(&uma, &list_walk, true).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    rig.app
+        .until("the first pass", || async {
+            rig.checked_at(&list_walk).map(|_| ())
+        })
+        .await;
+    rig.spotify.set_playlist(
+        "sp-outage-walk",
+        "v2",
+        vec![
+            album_song(967, "spCachedAlbum01", "Cached Album"),
+            album_song(968, "spCachedAlbum01", "Cached Album"),
+            album_song(969, "spOverrideAlbum01", "Override Album"),
+            album_song(970, "spOutageWalk01", "Outage Walk Album"),
+        ],
+    );
+    let mb_before = rig.musicbrainz.calls().len();
+    rig.pass(&uma, "sp-outage-walk", &list_walk).await;
+    let calls = rig.musicbrainz.calls()[mb_before..].to_vec();
+    assert!(
+        !calls.is_empty(),
+        "the uncached album tried the URL prefetch"
+    );
+    assert!(
+        calls.iter().all(|call| call.starts_with("/ws/2/url")),
+        "walk outage stops further MusicBrainz dialing: {calls:?}"
+    );
+    let rows = filings(&rig.app, &list_walk);
+    assert_eq!(
+        rows[1],
+        (Some(cached_group), "Cached Album".to_owned(), None)
+    );
+    assert_eq!(
+        rows[2],
+        (
+            Some(override_group.clone()),
+            "Album 44".to_owned(),
+            Some("manual".to_owned())
+        )
+    );
+    assert_eq!(rows[3], (None, "Outage Walk Album".to_owned(), None));
+    let overrides: i64 = rig
+        .app
+        .db()
+        .query_row(
+            "SELECT COUNT(*) FROM acquire_spotify_album_overrides \
+             WHERE user_id = ?1 AND spotify_album_id = 'spOverrideAlbum01'",
+            [&tess.user_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(overrides, 1, "the outage keeps the saved override");
+    rig.app.stop().await;
+}
+
+#[tokio::test]
+async fn clearing_entry_match_removes_album_override_and_prevents_ghost_reapply() {
+    let rig = rig("spotify-m1-clear").await;
+    let admin = admin(&rig).await;
+    let tess = rig.app.login_user("tess_m1_clear").await;
+    set_role(&rig, &admin, &tess, "trusted").await;
+    rig.link(&tess, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
+    let album_group = sync_group(45);
+    let entry_group = sync_group(46);
+    rig.spotify.set_playlist(
+        "sp-m1-clear",
+        "v1",
+        vec![
+            album_song(971, "spM1Album01", "M1 Album"),
+            album_song(972, "spM1Album01", "M1 Album"),
+        ],
+    );
+    let playlist_id = rig.import(&tess, "sp-m1-clear", 2).await;
+    let entries: Vec<String> = rig
+        .app
+        .db()
+        .prepare("SELECT id FROM catalog_playlist_tracks WHERE playlist_id = ?1 ORDER BY position")
+        .unwrap()
+        .query_map([&playlist_id], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let match_path =
+        |entry: &str| format!("/api/v3/playlists/{playlist_id}/tracks/{entry}/album-match");
+    let (status, matched) = rig
+        .call(
+            &tess,
+            "PUT",
+            &match_path(&entries[0]),
+            Some(json!({"release_group_mbid": album_group, "scope": "album"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{matched}");
+    assert_eq!(matched["updated_entries"], 2, "{matched}");
+    assert_eq!(matched["scope_saved"], true, "{matched}");
+    let (status, entry_matched) = rig
+        .call(
+            &tess,
+            "PUT",
+            &match_path(&entries[0]),
+            Some(json!({"release_group_mbid": entry_group, "scope": "entry"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{entry_matched}");
+    assert_eq!(entry_matched["updated_entries"], 1, "{entry_matched}");
+    assert_eq!(entry_matched["scope_saved"], false, "{entry_matched}");
+    let manual = Some("manual".to_owned());
+    assert_eq!(
+        filings(&rig.app, &playlist_id),
+        vec![
+            (Some(entry_group), "Album 46".to_owned(), manual.clone()),
+            (
+                Some(album_group.clone()),
+                "Album 45".to_owned(),
+                manual.clone()
+            ),
+        ]
+    );
+    let (_, state) = rig
+        .call(
+            &tess,
+            "GET",
+            &format!("/api/v3/playlists/{playlist_id}/request-state"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        state["entries"][0]["spotify_album_override"], true,
+        "entry-scoped match still sees the album override: {state}"
+    );
+    let (status, cleared) = rig
+        .call(&tess, "DELETE", &match_path(&entries[0]), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{cleared}");
+    assert_eq!(cleared["updated_entries"], 2, "{cleared}");
+    let overrides: i64 = rig
+        .app
+        .db()
+        .query_row(
+            "SELECT COUNT(*) FROM acquire_spotify_album_overrides \
+             WHERE user_id = ?1 AND spotify_album_id = 'spM1Album01'",
+            [&tess.user_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(overrides, 0, "DELETE removes the album override");
+    assert_eq!(
+        filings(&rig.app, &playlist_id),
+        vec![(None, "M1 Album".to_owned(), None); 2]
+    );
+
+    let (status, body) = rig
+        .call(
+            &tess,
+            "PUT",
+            &format!("/api/v3/playlists/{playlist_id}/sync"),
+            Some(json!({"enabled": true, "whole_albums": true})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    rig.app
+        .until("the first pass", || async {
+            rig.checked_at(&playlist_id).map(|_| ())
+        })
+        .await;
+    assert_eq!(
+        filings(&rig.app, &playlist_id),
+        vec![(None, "M1 Album".to_owned(), None); 2],
+        "the next pass does not re-apply the cleared override"
+    );
+    let ghost_requests: i64 = rig
+        .app
+        .db()
+        .query_row(
+            "SELECT COUNT(*) FROM request_history WHERE musicbrainz_id_lower = ?1",
+            [&album_group],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(ghost_requests, 0, "no request for the cleared override");
+    rig.app.stop().await;
 }
 
 /// Keeping a moved song takes back what the sync filed for it, even after

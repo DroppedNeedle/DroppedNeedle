@@ -15,6 +15,7 @@ use crate::collections::state::AutoDownloadState;
 use crate::local::models::LibraryPlace;
 use droppedneedle_kernel::runtime_config::sections::ListenSource;
 use droppedneedle_library::matching::model::is_video_format;
+use droppedneedle_providers::musicbrainz::is_valid_mbid;
 
 /// The recordings on one displayed album tracklist.
 #[derive(Debug, Deserialize, ToSchema)]
@@ -858,4 +859,145 @@ pub struct AlbumArtistQuery {
     pub artist_id: String,
     /// How many to return, 1 to 30 (default 10).
     pub count: Option<u32>,
+}
+
+/// Query for `GET /albums/resolve-mbid`.
+#[derive(Debug, Clone, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ResolveMbidQuery {
+    /// A MusicBrainz release/release-group URL or raw UUID.
+    pub input: String,
+}
+
+/// Hint extracted from a pasted MusicBrainz URL or bare UUID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MbidHint {
+    /// A release URL.
+    Release,
+    /// A release-group URL.
+    ReleaseGroup,
+    /// A bare UUID, release group tried first.
+    Unknown,
+}
+
+/// Strict parser accepting only `musicbrainz.org/(release|release-group)/<uuid>`
+/// (including `www.` and `beta.`, `http`/`https`) or a bare MusicBrainz UUID.
+/// Never dials user-provided hosts.
+#[must_use]
+pub fn parse_mbid_input(raw: &str) -> Option<(MbidHint, String)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if is_valid_mbid(trimmed) {
+        return Some((MbidHint::Unknown, trimmed.to_ascii_lowercase()));
+    }
+    let after_scheme = if trimmed
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
+    {
+        &trimmed[8..]
+    } else if trimmed
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"))
+    {
+        &trimmed[7..]
+    } else {
+        return None;
+    };
+    let (authority, path_rest) = after_scheme.split_once('/')?;
+    if !(authority.eq_ignore_ascii_case("musicbrainz.org")
+        || authority.eq_ignore_ascii_case("www.musicbrainz.org")
+        || authority.eq_ignore_ascii_case("beta.musicbrainz.org"))
+    {
+        return None;
+    }
+    let path = path_rest.split(['?', '#']).next().unwrap_or_default();
+    let mut segments = path.split('/').filter(|part| !part.is_empty());
+    let kind = segments.next()?;
+    let id = segments.next()?;
+    if !is_valid_mbid(id) {
+        return None;
+    }
+    let hint = if kind.eq_ignore_ascii_case("release") {
+        MbidHint::Release
+    } else if kind.eq_ignore_ascii_case("release-group") {
+        MbidHint::ReleaseGroup
+    } else {
+        return None;
+    };
+    Some((hint, id.to_ascii_lowercase()))
+}
+
+/// Resolved MusicBrainz release or release-group target for manual album
+/// matching and instant Match picking.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ResolvedAlbumTarget {
+    /// Canonical release-group MBID, lowercased.
+    pub release_group_mbid: String,
+    /// Release MBID when a release URL or id was resolved.
+    pub release_mbid: Option<String>,
+    /// Canonical title.
+    pub title: String,
+    /// Credited artist, when known.
+    pub artist: Option<String>,
+    /// First release year, when known.
+    pub year: Option<i32>,
+    /// Primary type (`Album`, `EP`, ...).
+    pub album_type: Option<String>,
+    /// Disambiguation comment, when known.
+    pub disambiguation: Option<String>,
+    /// Distinct audio track counts across editions of this release group,
+    /// sorted ascending; empty when editions were not read.
+    pub track_counts: Vec<u32>,
+    /// Exact audio track count when resolved from a specific release.
+    pub matched_release_track_count: Option<u32>,
+    /// Unique media formats reported across editions.
+    pub formats: Vec<String>,
+    /// True when the caller's library holds this album.
+    pub in_library: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_mbid_input_accepts_only_musicbrainz_release_or_group_or_bare_uuid() {
+        let id = "11111111-2222-3333-4444-555555555555";
+        assert_eq!(
+            parse_mbid_input(id),
+            Some((MbidHint::Unknown, id.to_owned()))
+        );
+        assert_eq!(
+            parse_mbid_input(&format!("https://musicbrainz.org/release/{id}")),
+            Some((MbidHint::Release, id.to_owned()))
+        );
+        assert_eq!(
+            parse_mbid_input(&format!(
+                "http://beta.musicbrainz.org/release-group/{id}/details?foo=1"
+            )),
+            Some((MbidHint::ReleaseGroup, id.to_owned()))
+        );
+        assert_eq!(
+            parse_mbid_input(&format!("https://musicbrainz.org/artist/{id}")),
+            None
+        );
+        assert_eq!(
+            parse_mbid_input(&format!("https://evil.example/release/{id}")),
+            None
+        );
+        assert_eq!(
+            parse_mbid_input(&format!(
+                "https://musicbrainz.org@evil.example/release/{id}"
+            )),
+            None
+        );
+        assert_eq!(
+            parse_mbid_input("aéééé"),
+            None,
+            "multibyte input before the scheme boundary is refused without panicking"
+        );
+        assert_eq!(parse_mbid_input("not-an-mbid"), None);
+    }
 }

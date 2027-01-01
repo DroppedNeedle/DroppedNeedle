@@ -1,6 +1,8 @@
 //! Which MusicBrainz release group a Spotify album is.
 //!
-//! An album is matched only on proof, never on its name alone: a release
+//! An album is matched only on proof, never on its name alone: MusicBrainz
+//! may link the Spotify album page to one release group through `/ws/2/url`
+//! (batched by [`AlbumResolver::spotify_album_urls`]); otherwise a release
 //! counts when it carries a recording with an ISRC Spotify gave for a
 //! track of that album, under one of the album's title forms. The
 //! releases come first from a recording search by those ISRCs, which
@@ -10,15 +12,17 @@
 //! multi-track release (two or more tracks) MusicBrainz lists no ISRCs
 //! for at all can't be proven that way, so it counts by its listing
 //! instead: the album's title, an artist of it, Spotify's track count
-//! and known album type, and every song of the album on the playlist on
-//! it. One-track singles still require ISRC proof, a release listing any
-//! ISRC must prove itself by one, and an ISRC proof wins over a listing.
-//! Two proven groups (an album and a same-named single carrying the same
-//! recording) are told apart by Spotify's album type, then its track
-//! count. No proven release, or a tie left after that, leaves the album
-//! unresolved, so an import never points a request at the wrong music.
-//! Lookups run at background priority, paced by the executor, and each
-//! album's answer is kept in the metadata cache.
+//! and known album type (or a single-artist `Album + Compilation` group
+//! for a non-compilation Spotify album credited to that artist), and every
+//! song of the album on the playlist on it. One-track singles still require
+//! ISRC proof, a release listing any ISRC must prove itself by one, and an
+//! ISRC proof wins over a listing. Ties among proven groups (an album and a
+//! same-named single carrying the same recording, say) are narrowed by more
+//! distinct proving ISRCs, Official status, a matching artist credit,
+//! Spotify's album type, then its track count. No proven release, or a tie
+//! left after that, leaves the album unresolved, so an import never points a
+//! request at the wrong music. Lookups run at background priority, paced by
+//! the executor, and each album's answer is kept in the metadata cache.
 //!
 //! A playlist file's album ([`FileAlbum`]) is proven the same way by an
 //! ISRC the file gives, else by its listing, read from one recording
@@ -35,7 +39,7 @@
 //! the source row keeps Spotify's album; the owner's "Use Spotify's album"
 //! action locks it back and withdraws any waiting solo ask.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -57,6 +61,7 @@ use droppedneedle_providers::{ProviderError, Providers, RequestPriority};
 mod matching;
 #[cfg(test)]
 mod tests;
+mod urls;
 
 pub use self::matching::{
     GroupKind, OwnGroup, filed_as_compilation, filed_as_single, pick_own_group,
@@ -114,12 +119,14 @@ pub struct ProvenArtist {
     pub name: String,
 }
 
-/// Extract the Spotify artist id from a MusicBrainz `resource` URL.
-fn spotify_artist_id_from_url(resource: &str) -> Option<String> {
+/// Extract a Spotify `kind` (`artist` or `album`) id from a MusicBrainz
+/// `resource` URL.
+pub(super) fn spotify_id_from_url(resource: &str, kind: &str) -> Option<String> {
     let trimmed = resource.trim().trim_end_matches('/');
     let rest = trimmed
-        .strip_prefix("https://open.spotify.com/artist/")
-        .or_else(|| trimmed.strip_prefix("http://open.spotify.com/artist/"))?;
+        .strip_prefix("https://open.spotify.com/")
+        .or_else(|| trimmed.strip_prefix("http://open.spotify.com/"))?;
+    let rest = rest.strip_prefix(kind)?.strip_prefix('/')?;
     let id = rest.split(['?', '#']).next().unwrap_or("");
     if (1..=64).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
         Some(id.to_owned())
@@ -239,10 +246,16 @@ struct ProofTrack {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ProofRelease {
     title: Option<String>,
+    #[serde(default)]
+    group_title: Option<String>,
     group_id: String,
     primary_type: Option<String>,
     secondary_types: Vec<String>,
     various_artists: bool,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    artist_names: Vec<String>,
     tracks: Vec<ProofTrack>,
 }
 
@@ -255,6 +268,15 @@ impl ProofRelease {
         }
         let various_artists = credited_various_artists(&group.artist_credit)
             || credited_various_artists(&release.artist_credit);
+        let mut artist_names = Vec::new();
+        for credit in group.artist_credit.iter().chain(&release.artist_credit) {
+            if !credit.name.trim().is_empty() {
+                artist_names.push(credit.name.clone());
+            }
+            if !credit.artist.name.trim().is_empty() {
+                artist_names.push(credit.artist.name.clone());
+            }
+        }
         let tracks = release
             .media
             .iter()
@@ -276,10 +298,13 @@ impl ProofRelease {
             .collect();
         Some(Self {
             title: release.title,
+            group_title: group.title,
             group_id,
             primary_type: group.primary_type,
             secondary_types: group.secondary_types,
             various_artists,
+            status: release.status,
+            artist_names,
             tracks,
         })
     }
@@ -395,6 +420,30 @@ impl AlbumResolver {
         album: &SpotifyAlbum,
         priority: RequestPriority,
     ) -> Result<Option<String>, ProviderError> {
+        self.resolve_for_with_cache(spotify_id, album, priority, true)
+            .await
+    }
+
+    /// Like [`Self::resolve_for`] but skips the per-id cache check; for
+    /// callers that already read the id's cached proof through
+    /// [`Self::known_groups`].
+    pub(crate) async fn resolve_for_uncached(
+        &self,
+        spotify_id: Option<&str>,
+        album: &SpotifyAlbum,
+        priority: RequestPriority,
+    ) -> Result<Option<String>, ProviderError> {
+        self.resolve_for_with_cache(spotify_id, album, priority, false)
+            .await
+    }
+
+    async fn resolve_for_with_cache(
+        &self,
+        spotify_id: Option<&str>,
+        album: &SpotifyAlbum,
+        priority: RequestPriority,
+        check_cached_id: bool,
+    ) -> Result<Option<String>, ProviderError> {
         let can_list = !album.songs.is_empty() && album.total_tracks.is_some_and(|n| n >= 2);
         if album.title.trim().is_empty() || (album.isrcs.is_empty() && !can_list) {
             return Ok(None);
@@ -402,7 +451,8 @@ impl AlbumResolver {
         let reads = self.isrc_reads(priority)?;
         let namespace = reads.namespace.clone();
         let clean_spotify_id = spotify_id.map(str::trim).filter(|id| !id.is_empty());
-        if let Some(id) = clean_spotify_id
+        if check_cached_id
+            && let Some(id) = clean_spotify_id
             && let Some(group) = self.proven_by_id(&namespace, id).await
         {
             return Ok(Some(group));
@@ -449,20 +499,51 @@ impl AlbumResolver {
         Ok(resolved)
     }
 
-    /// The release group Spotify album `spotify_id` was proven as before,
-    /// from the cache alone, so an import that already knows it reads none
-    /// of the album's ISRCs. Never dials out.
-    pub async fn known_group(&self, spotify_id: &str) -> Option<String> {
-        let settings = self.settings.read()?;
+    /// The release groups Spotify albums in `spotify_ids` were proven as
+    /// before, read from the cache in one batched lookup and keyed by the ids
+    /// as given. Never dials out.
+    pub async fn known_groups(&self, spotify_ids: &[String]) -> HashMap<String, String> {
+        if spotify_ids.is_empty() {
+            return HashMap::new();
+        }
+        let Some(settings) = self.settings.read() else {
+            return HashMap::new();
+        };
         let namespace = format!("{}:g{}", settings.source_id, settings.generation);
-        self.proven_by_id(&namespace, spotify_id.trim()).await
+        let mut raw_to_trimmed = Vec::with_capacity(spotify_ids.len());
+        let mut keys = Vec::new();
+        let mut seen = HashSet::new();
+        for raw in spotify_ids {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if seen.insert(trimmed.to_owned()) {
+                keys.push(trimmed.to_owned());
+            }
+            raw_to_trimmed.push((raw, trimmed));
+        }
+        let (held, _) = self
+            .cache
+            .held_each::<String>(&keys, |id| {
+                CacheKey::new(Source::MusicBrainz, &[&namespace, "spotify_album_id", id])
+            })
+            .await;
+        let mut found = HashMap::new();
+        for (raw, trimmed) in raw_to_trimmed {
+            if let Some(group) = held.get(trimmed) {
+                found.insert(raw.clone(), group.clone());
+            }
+        }
+        found
     }
 
     /// Try to prove a Spotify album solely from the ISRCs already on `album`,
     /// without running the fallback release search. Used by saved-albums
     /// imports after reading track 1 so track 2 is only fetched from Spotify
-    /// when track 1 did not prove the album.
-    pub async fn resolve_by_isrc_only(
+    /// when track 1 did not prove the album. Callers that already read cached
+    /// proofs through [`Self::known_groups`] skip a redundant per-id check.
+    pub(crate) async fn resolve_by_isrc_only(
         &self,
         spotify_id: Option<&str>,
         album: &SpotifyAlbum,
@@ -474,11 +555,6 @@ impl AlbumResolver {
         let reads = self.isrc_reads(priority)?;
         let namespace = reads.namespace.clone();
         let clean_spotify_id = spotify_id.map(str::trim).filter(|id| !id.is_empty());
-        if let Some(id) = clean_spotify_id
-            && let Some(group) = self.proven_by_id(&namespace, id).await
-        {
-            return Ok(Some(group));
-        }
         let proven = by_isrc(&reads, album).await?;
         let picked = pick_with_kind(album, proven);
         if let Some((ref group, kind)) = picked {
@@ -603,7 +679,7 @@ impl AlbumResolver {
                 if let Some(id) = entry
                     .resource
                     .as_deref()
-                    .and_then(spotify_artist_id_from_url)
+                    .and_then(|resource| spotify_id_from_url(resource, "artist"))
                 {
                     by_id.entry(id).or_default().extend(entry.relations);
                 }

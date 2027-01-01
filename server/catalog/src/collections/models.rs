@@ -40,11 +40,14 @@ pub enum AlbumPick {
     OwnAlbum,
     /// A person kept the source's album over the artist's own.
     KeptSpotify,
+    /// A person matched the song's album by hand.
+    Manual,
 }
 
 droppedneedle_kernel::spelled!(AlbumPick {
     OwnAlbum => "own_album",
     KeptSpotify => "kept_spotify",
+    Manual => "manual",
 });
 
 /// What a sync filed for a song: the values of

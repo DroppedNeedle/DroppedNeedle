@@ -171,6 +171,7 @@ impl PersonalMixBuilder {
                         ..SourceAlbum::default()
                     },
                     entry,
+                    album_pick: None,
                 })
             })
             .collect())

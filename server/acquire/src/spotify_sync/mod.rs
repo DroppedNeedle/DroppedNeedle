@@ -65,7 +65,7 @@ use self::store::SyncStore;
 use crate::imports::LIKED_SONGS_REF;
 use crate::imports::spotify_albums::AlbumResolver;
 use crate::imports::spotify_client::SpotifyClient;
-use crate::imports::spotify_store::SqliteSpotifyLinks;
+use crate::imports::spotify_store::{SpotifyAlbumOverrides, SqliteSpotifyLinks};
 use crate::requests::RequestsState;
 use crate::requests::ledger::ApprovalState;
 use crate::requests::mix::PersonalMixBuilder;
@@ -135,8 +135,14 @@ pub enum PlaylistSyncError {
     /// The moved song has since gained a file or a source, or another
     /// album, so it stays as it is.
     EntryChanged,
+    /// The clicked source-backed song has no manual album match to clear.
+    NotManual,
+    /// The request named a malformed or unknown MusicBrainz album.
+    InvalidInput(String),
     /// The Spotify app settings cannot be read.
     Settings(droppedneedle_kernel::runtime_config::ConfigError),
+    /// MusicBrainz could not answer.
+    Unavailable(droppedneedle_providers::ProviderError),
     /// The database was busy.
     Busy,
     /// A store failed; the cause is for the log only.
@@ -149,6 +155,14 @@ impl From<DbError> for PlaylistSyncError {
             DbError::Busy { .. } => Self::Busy,
             other => Self::Internal(other.to_string()),
         }
+    }
+}
+
+/// Why an override store failure stopped a walk.
+pub(in crate::spotify_sync) fn stop_of_db(error: DbError) -> walk::WalkStop {
+    match error {
+        DbError::Busy { .. } | DbError::LaneClosed => walk::WalkStop::Busy,
+        other => walk::WalkStop::Failed(format!("spotify album overrides: {other}")),
     }
 }
 
@@ -181,6 +195,8 @@ pub struct WalkPorts {
     pub resolver: Arc<AlbumResolver>,
     /// Album tracklists.
     pub catalog: Catalog,
+    /// Per-user manual Spotify album matches.
+    pub overrides: SpotifyAlbumOverrides,
 }
 
 /// Spotify sync: the pass, the switch and the state read.
@@ -195,6 +211,7 @@ pub struct SpotifySync {
     library: LocalCatalog,
     resolver: Arc<AlbumResolver>,
     catalog: Catalog,
+    overrides: SpotifyAlbumOverrides,
     listenbrainz: Arc<PersonalMixBuilder>,
 }
 
@@ -225,6 +242,7 @@ impl SpotifySync {
             library: walk.library,
             resolver: walk.resolver,
             catalog: walk.catalog,
+            overrides: walk.overrides,
             listenbrainz,
         }
     }

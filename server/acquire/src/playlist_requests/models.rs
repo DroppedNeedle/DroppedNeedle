@@ -168,9 +168,17 @@ pub struct EntryRequestState {
     /// The album Spotify lists the song on, when a sync asks for it on the
     /// artist's own album instead.
     pub listed_on: Option<String>,
-    /// The Spotify album id of a song with no album found yet, for a
-    /// person to add that album to MusicBrainz.
+    /// The Spotify album id of a missing Spotify-sourced song.
     pub spotify_album_id: Option<String>,
+    /// How many songs of this playlist are on that Spotify album.
+    pub spotify_album_songs: u32,
+    /// True when Spotify files that album as a compilation.
+    pub spotify_album_compilation: bool,
+    /// True when the playlist owner has a saved account override for that
+    /// Spotify album.
+    pub spotify_album_override: bool,
+    /// True when a person matched the song's album by hand.
+    pub manual_match: bool,
 }
 
 /// What a playlist's missing songs wait for. Songs with a file or a

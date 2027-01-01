@@ -176,6 +176,7 @@ export const smartPlaylistChanged = fact('smartPlaylistChanged');
 export const smartPlaylistRemoved = fact('smartPlaylistRemoved');
 export const playlistChanged = fact('playlistChanged');
 export const playlistRequestStatesChanged = fact('playlistRequestStatesChanged');
+export const playlistDetailsChanged = fact('playlistDetailsChanged');
 export const pluginsChanged = fact('pluginsChanged');
 export const pluginFilesChanged = fact('pluginFilesChanged');
 export const profileChanged = fact('profileChanged');

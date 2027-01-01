@@ -365,6 +365,7 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	],
 	smartPlaylistRemoved: [key(U, 'playlists', 'smart-list'), ...cardRead('smart_playlists.tracks')],
 	playlistChanged: [key(U, 'playlists', 'detail', 'job'), key(U, 'playlists', 'members', 'job')],
+	playlistDetailsChanged: [key(U, 'playlists', 'detail')],
 	pluginsChanged: [every('plugins'), every('cards', 'plugin-routes')],
 	pluginFilesChanged: [key('admin', 'plugins', 'files', 'u')],
 	profileChanged: [key(U, 'profile')],

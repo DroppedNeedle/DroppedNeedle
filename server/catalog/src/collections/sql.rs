@@ -1,11 +1,13 @@
 //! The collections stores' statements. In each playlist read that names a
 //! caller, `?1` is that user's id.
 
-use droppedneedle_kernel::db::statement::ListLen;
+mod helpers;
+
 use droppedneedle_kernel::db::time::Millis;
 
 use super::models::{AlbumPick, FiledKind, SourceAlbumKind};
-use crate::local::view::sql::MineRule;
+
+pub(crate) use helpers::*;
 
 use droppedneedle_auth::{listed_user, shown_name};
 use droppedneedle_library::{copy_of_group, current_track, holds_recording, owns_group};
@@ -572,8 +574,8 @@ droppedneedle_kernel::sql! {
     /// kept once, with its first entry.
     pub(super) INSERT_SOURCE_SONG = "INSERT INTO catalog_playlist_source_songs \
          (playlist_id, source_song_id, entry_id, seen_at, album_source_id, album_title, \
-         album_artist, album_kind, album_tracks) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
+         album_artist, album_kind, album_tracks, album_pick) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
          ON CONFLICT (playlist_id, source_song_id) DO NOTHING";
     /// Give entry `?1` the ISRC `?2` its source gives, while it has none:
     /// entries written before playlists kept ISRCs have none.
@@ -681,12 +683,13 @@ droppedneedle_kernel::sql! {
         looks: i64,
     }
     /// The release groups playlist `?1`'s entries were given, by the
-    /// source album their songs are on: none moved to an artist's own album.
+    /// source album their songs are on: none moved to an artist's own album
+    /// or matched by hand.
     pub(super) PLACED_ALBUMS = "SELECT s.album_source_id AS album_source_id, \
          lower(e.album_id) AS album_id \
          FROM catalog_playlist_source_songs s JOIN catalog_playlist_tracks e ON e.id = s.entry_id \
          WHERE s.playlist_id = ?1 AND s.album_source_id IS NOT NULL AND e.album_id IS NOT NULL \
-         AND s.album_pick IS NOT 'own_album' ORDER BY e.position";
+         AND s.album_pick IS NOT 'own_album' AND s.album_pick IS NOT 'manual' ORDER BY e.position";
     /// A source album and the release group one of its songs was given.
     pub(super) row PlacedAlbum for [PLACED_ALBUMS] {
         album_source_id: String,
@@ -760,17 +763,126 @@ droppedneedle_kernel::sql! {
          filed_key = NULL, looks = 0, look_again_at = NULL \
          WHERE playlist_id = ?1 AND source_song_id = ?2";
     /// The album the source lists each of playlist `?1`'s entries on: its
-    /// id, and its title when a sync moved the entry to the artist's own
-    /// album.
+    /// id, its title when a sync moved the entry to the artist's own
+    /// album, and the source album fields for manual matching.
     pub(super) SOURCE_ALBUMS = "SELECT entry_id, album_source_id, \
-         CASE WHEN album_pick = 'own_album' THEN album_title END AS listed_on \
+         CASE WHEN album_pick = 'own_album' THEN album_title END AS listed_on, \
+         album_title, album_artist, album_kind, album_tracks, album_pick \
          FROM catalog_playlist_source_songs WHERE playlist_id = ?1 AND entry_id IS NOT NULL";
     /// An entry and the album its source lists it on.
     pub(super) row SourceAlbumOf for [SOURCE_ALBUMS] {
         entry_id: String,
         album_source_id: Option<String>,
         listed_on: Option<String>,
+        album_title: String,
+        album_artist: String,
+        album_kind: Option<SourceAlbumKind>,
+        album_tracks: Option<u32>,
+        album_pick: Option<AlbumPick>,
     }
+    /// One entry of playlist `?1` with its source song's album context, for
+    /// manual album matching and clearing.
+    pub(super) MATCH_ENTRY = "SELECT e.id AS entry_id, e.album_name AS album_name, \
+         (e.library_file_id IS NULL AND e.source_type = '' \
+          AND COALESCE(e.available_sources, '[]') IN ('[]', '')) AS missing, \
+         e.track_name AS track_name, e.artist_name AS artist_name, e.isrc AS isrc, \
+         s.source_song_id AS source_song_id, s.album_source_id AS album_source_id, \
+         s.album_title AS album_title, s.album_artist AS album_artist, \
+         s.album_kind AS album_kind, s.album_tracks AS album_tracks, \
+         s.album_pick AS album_pick, s.filed_kind AS filed_kind, \
+         s.filed_key AS filed_key \
+         FROM catalog_playlist_tracks e \
+         LEFT JOIN catalog_playlist_source_songs s \
+         ON s.playlist_id = e.playlist_id AND s.entry_id = e.id \
+         WHERE e.playlist_id = ?1 AND e.id = ?2 LIMIT 1";
+    /// One entry's source album context.
+    pub(super) row MatchEntryColumns for [MATCH_ENTRY] {
+        entry_id: String,
+        album_name: String,
+        missing: bool,
+        track_name: String,
+        artist_name: String,
+        isrc: Option<String>,
+        source_song_id: Option<String>,
+        album_source_id: Option<String>,
+        album_title: Option<String>,
+        album_artist: Option<String>,
+        album_kind: Option<SourceAlbumKind>,
+        album_tracks: Option<u32>,
+        album_pick: Option<AlbumPick>,
+        filed_kind: Option<FiledKind>,
+        filed_key: Option<String>,
+    }
+    /// Missing sibling source songs of owner `?2`'s playlists on source album
+    /// `?1` for an album-scoped manual match: `?3`/`?4` name the clicked
+    /// playlist and entry, which stay eligible even when own-album moved.
+    pub(super) MATCH_ALBUM_SIBLINGS = "SELECT s.playlist_id AS playlist_id, \
+         s.entry_id AS entry_id, s.source_song_id AS source_song_id, \
+         s.album_title AS album_title, s.filed_kind AS filed_kind, \
+         s.filed_key AS filed_key \
+         FROM catalog_playlist_source_songs s \
+         JOIN catalog_playlists p ON p.id = s.playlist_id \
+         JOIN catalog_playlist_tracks e ON e.id = s.entry_id \
+         WHERE s.album_source_id = ?1 AND s.entry_id IS NOT NULL \
+         AND p.user_id = ?2 \
+         AND e.library_file_id IS NULL AND e.source_type = '' \
+         AND COALESCE(e.available_sources, '[]') IN ('[]', '') \
+         AND (s.album_pick IS NOT 'own_album' \
+              OR (s.playlist_id = ?3 AND s.entry_id = ?4)) \
+         ORDER BY CASE WHEN s.playlist_id = ?3 THEN 0 ELSE 1 END, \
+         s.playlist_id, s.entry_id LIMIT 500";
+    /// Missing sibling source songs of owner `?2`'s playlists on source album
+    /// `?1` that a manual match set to override group `?5`, plus clicked
+    /// playlist `?3`'s entry `?4`, for clearing an album-level manual match.
+    pub(super) CLEAR_ALBUM_SIBLINGS = "SELECT s.playlist_id AS playlist_id, \
+         s.entry_id AS entry_id, s.source_song_id AS source_song_id, \
+         s.album_title AS album_title, s.filed_kind AS filed_kind, \
+         s.filed_key AS filed_key \
+         FROM catalog_playlist_source_songs s \
+         JOIN catalog_playlists p ON p.id = s.playlist_id \
+         JOIN catalog_playlist_tracks e ON e.id = s.entry_id \
+         WHERE s.album_source_id = ?1 AND s.entry_id IS NOT NULL \
+         AND p.user_id = ?2 \
+         AND e.library_file_id IS NULL AND e.source_type = '' \
+         AND COALESCE(e.available_sources, '[]') IN ('[]', '') \
+         AND ((s.album_pick = 'manual' AND lower(e.album_id) = ?5) \
+              OR (s.playlist_id = ?3 AND s.entry_id = ?4)) \
+         ORDER BY CASE WHEN s.playlist_id = ?3 THEN 0 ELSE 1 END, \
+         s.playlist_id, s.entry_id LIMIT 500";
+    /// A source song sibling target for manual matching or clearing.
+    pub(super) row MatchSiblingColumns for [MATCH_ALBUM_SIBLINGS, CLEAR_ALBUM_SIBLINGS] {
+        playlist_id: String,
+        entry_id: String,
+        source_song_id: String,
+        album_title: String,
+        filed_kind: Option<FiledKind>,
+        filed_key: Option<String>,
+    }
+    /// Give missing entry `?2` of playlist `?1` manual album `?3`, cover `?4`
+    /// and title `?6` when source-backed (`?5`), clearing its recording when
+    /// the album changes.
+    pub(super) SET_ENTRY_MANUAL_ALBUM = "UPDATE catalog_playlist_tracks \
+         SET album_id = ?3, cover_url = ?4, \
+         album_name = CASE WHEN ?5 THEN ?6 ELSE album_name END, \
+         recording_mbid = CASE WHEN lower(album_id) IS ?3 THEN recording_mbid ELSE NULL END \
+         WHERE playlist_id = ?1 AND id = ?2 \
+         AND library_file_id IS NULL AND source_type = '' \
+         AND COALESCE(available_sources, '[]') IN ('[]', '')";
+    /// Mark playlist `?1`'s source song `?2` manually matched and reset its
+    /// sync columns so the next pass follows the manual album.
+    pub(super) SET_SOURCE_MANUAL_ALBUM = "UPDATE catalog_playlist_source_songs \
+         SET album_pick = 'manual', followed_up_at = NULL, filed_kind = NULL, \
+         filed_key = NULL, looks = 0, look_again_at = NULL \
+         WHERE playlist_id = ?1 AND source_song_id = ?2";
+    /// Reset playlist `?1`'s source song `?2` to automatic matching.
+    pub(super) CLEAR_SOURCE_MANUAL_ALBUM = "UPDATE catalog_playlist_source_songs \
+         SET album_pick = NULL, followed_up_at = NULL, filed_kind = NULL, \
+         filed_key = NULL, looks = 0, look_again_at = NULL \
+         WHERE playlist_id = ?1 AND source_song_id = ?2";
+    /// Whether any of owner `?1`'s source songs still filed `?2` for key `?3`.
+    pub(super) FILED_KEY_REMAINING = "SELECT EXISTS (SELECT 1 FROM catalog_playlist_source_songs s \
+         JOIN catalog_playlists p ON p.id = s.playlist_id \
+         WHERE p.user_id = ?1 AND s.filed_kind = ?2 AND s.filed_key = ?3)";
     /// A sync followed up playlist `?1`'s source song `?2` at `?3`.
     pub(super) FOLLOW_UP_SOURCE_SONG = "UPDATE catalog_playlist_source_songs \
          SET followed_up_at = ?3 WHERE playlist_id = ?1 AND source_song_id = ?2 \
@@ -1049,150 +1161,6 @@ droppedneedle_kernel::sql! {
     /// Mark the tracks of one scope `?3` played or unplayed for user `?1`
     /// at `?2`, milliseconds.
     family MARK_PLAY = mark_play;
-}
-
-/// `STARRED_AT`: the user, the kind, then the ids.
-pub(super) fn starred_at(ids: ListLen) -> String {
-    format!(
-        "SELECT item_id, created_at FROM catalog_user_favorites \
-         WHERE user_id = ? AND item_kind = ? AND item_id IN ({})",
-        ids.marks()
-    )
-}
-
-/// `RATINGS`: the user, the kind, then the ids.
-pub(super) fn ratings(ids: ListLen) -> String {
-    format!(
-        "SELECT item_id, MAX(CASE WHEN user_id = ? THEN rating END), AVG(rating) \
-         FROM catalog_user_ratings WHERE item_kind = ? AND item_id IN ({}) GROUP BY item_id",
-        ids.marks()
-    )
-}
-
-/// `UNSEEN_RELEASES`.
-pub(super) fn unseen_releases(rule: MineRule) -> String {
-    rule.text(format!(
-        "SELECT COUNT(*) FROM acquire_new_release_feed n \
-         JOIN acquire_followed_artists f \
-         ON f.artist_mbid_lower = n.artist_mbid_lower AND f.user_id = ?1 \
-         LEFT JOIN catalog_new_release_seen_marks s ON s.user_id = ?1 \
-         WHERE NOT EXISTS ({}{UNSEEN_RELEASES_TAIL}",
-        rule.held_by(OWNERS)
-    ))
-}
-
-droppedneedle_kernel::sql_choice! {
-    /// Which release-date window the followed-artist release list reads.
-    pub(super) enum ReleaseWindowSql {
-        /// Every release sighting for the caller's followed artists.
-        All,
-        /// Releases dated in `from..=to`, or undated and discovered at or after `discovered`.
-        Recent,
-        /// Strictly future releases (`first_release_date > after`), soonest first.
-        Upcoming,
-    }
-}
-
-/// The rows a release list reads. The user binds first, then with `Recent`
-/// a `from..=to` date range (`YYYY-MM-DD`) and a discovery time, or with
-/// `Upcoming` today's UTC date (`YYYY-MM-DD`). An album in the person's
-/// library counts as held.
-fn release_from(owned_too: bool, window: ReleaseWindowSql, rule: MineRule) -> String {
-    let mut from = match window {
-        ReleaseWindowSql::Upcoming => "FROM acquire_new_release_feed n \
-             INDEXED BY idx_acquire_new_release_feed_date \
-             CROSS JOIN acquire_followed_artists f \
-             ON f.artist_mbid_lower = n.artist_mbid_lower AND f.user_id = ? \
-             WHERE n.first_release_date > ?"
-            .to_owned(),
-        ReleaseWindowSql::All | ReleaseWindowSql::Recent => "FROM acquire_new_release_feed n \
-             JOIN acquire_followed_artists f \
-             ON f.artist_mbid_lower = n.artist_mbid_lower AND f.user_id = ? WHERE 1 = 1"
-            .to_owned(),
-    };
-    if !owned_too {
-        from.push_str(&format!(" AND NOT EXISTS ({})", rule.held_by(OWNERS)));
-    }
-    if window == ReleaseWindowSql::Recent {
-        from.push_str(
-            " AND ((n.first_release_date >= ? AND n.first_release_date <= ?) \
-             OR (n.first_release_date IS NULL AND n.discovered_at >= ?))",
-        );
-    }
-    from
-}
-
-/// `RELEASE_COUNT`.
-pub(super) fn release_count(owned_too: bool, window: ReleaseWindowSql, rule: MineRule) -> String {
-    rule.text(format!(
-        "SELECT COUNT(*) {}",
-        release_from(owned_too, window, rule)
-    ))
-}
-
-/// `RELEASE_PAGE`: the binds of [`release_from`], then limit and offset.
-pub(super) fn release_page(owned_too: bool, window: ReleaseWindowSql, rule: MineRule) -> String {
-    let order = match window {
-        ReleaseWindowSql::Upcoming => "n.first_release_date ASC, n.discovered_at DESC",
-        ReleaseWindowSql::All | ReleaseWindowSql::Recent => {
-            "n.first_release_date DESC, n.discovered_at DESC"
-        }
-    };
-    rule.text(format!(
-        "SELECT n.release_group_mbid, n.title, n.artist_name, f.artist_mbid, n.primary_type, \
-         n.first_release_date, EXISTS ({OWNERS}) \
-         {} ORDER BY {order} LIMIT ? OFFSET ?",
-        release_from(owned_too, window, rule)
-    ))
-}
-
-droppedneedle_kernel::sql_choice! {
-    /// What a played or unplayed mark covers.
-    pub(super) enum MarkTracks {
-        /// One track row.
-        Track,
-        /// Every track row of an album, apart from the missing rows that
-        /// continued into another track.
-        Album,
-        /// The streamable tracks on the albums an artist leads.
-        AlbumArtist,
-    }
-}
-
-/// `MARK_PLAY`: played keeps an earlier unplayed mark; unplayed clears
-/// the played one.
-pub(super) fn mark_play(tracks: MarkTracks, played: bool) -> String {
-    let tracks = match tracks {
-        MarkTracks::Track => "SELECT id FROM local_tracks WHERE id = ?3",
-        MarkTracks::Album => {
-            "SELECT id FROM local_tracks WHERE local_album_id = ?3 \
-             AND id NOT IN (SELECT alias FROM local_track_aliases)"
-        }
-        MarkTracks::AlbumArtist => {
-            "SELECT t.id FROM ( \
-             SELECT la.id AS id FROM local_albums la WHERE la.album_artist_id = ?3 \
-             UNION \
-             SELECT laa.local_album_id AS id FROM local_album_artists laa \
-             WHERE laa.local_artist_id = ?3) owned \
-             JOIN local_albums a ON a.id = owned.id \
-             JOIN local_tracks t ON t.local_album_id = a.id \
-             WHERE +t.availability = 'indexed' AND +a.retired_into_album_id IS NULL"
-        }
-    };
-    let (values, update) = if played {
-        ("?2, NULL", "marked_played_at = excluded.marked_played_at")
-    } else {
-        (
-            "NULL, ?2",
-            "marked_unplayed_at = excluded.marked_unplayed_at, marked_played_at = NULL",
-        )
-    };
-    format!(
-        "INSERT INTO catalog_user_play_marks \
-         (user_id, local_track_id, marked_played_at, marked_unplayed_at) \
-         SELECT ?1, id, {values} FROM ({tracks}) WHERE true \
-         ON CONFLICT (user_id, local_track_id) DO UPDATE SET {update}"
-    )
 }
 
 #[cfg(test)]

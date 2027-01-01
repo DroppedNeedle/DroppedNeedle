@@ -305,7 +305,7 @@ const EDITION_PAGES: u32 = 5;
 /// MusicBrainz caps `lookup_release_group` at 25 releases; groups at or above
 /// this count consult the shared page-1 release index cache when choosing a
 /// preferred edition.
-const GROUP_LOOKUP_RELEASE_CAP: usize = 25;
+pub(super) const GROUP_LOOKUP_RELEASE_CAP: usize = 25;
 
 /// Page 0 of a release group's editions from MusicBrainz's release index,
 /// shared between `select_edition_with` and `every_edition`.

@@ -1,6 +1,7 @@
-//! Spotify album ISRC proof, listing verification, compilation override, and title matching.
+//! Spotify album proof by ISRC or listing, compilation override, and title matching.
 
 use std::borrow::Cow;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use droppedneedle_kernel::db::fold_text;
@@ -12,7 +13,10 @@ use droppedneedle_providers::musicbrainz::models::{
 };
 use droppedneedle_providers::musicbrainz::{Criticality, is_valid_mbid, normalize_mb_id};
 
-use super::{ISRC_SEARCHES, IsrcReads, ProofRelease, SEARCH_LIMIT, SpotifyAlbum, cache_group_kind};
+use super::{
+    ISRC_SEARCHES, IsrcReads, ProofRelease, ProofTrack, SEARCH_LIMIT, SpotifyAlbum,
+    cache_group_kind,
+};
 
 /// How MusicBrainz files a release group, as the compilation rule reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,11 +72,46 @@ fn merge_kind(left: GroupKind, right: GroupKind) -> GroupKind {
     }
 }
 
+/// Whether any credited artist name matches the Spotify album artist key.
+fn credit_matches_artist(album_artist_key: &str, credit: &[ArtistCreditName]) -> bool {
+    !album_artist_key.is_empty()
+        && credit.iter().any(|entry| {
+            title_key(&entry.name) == album_artist_key
+                || title_key(&entry.artist.name) == album_artist_key
+        })
+}
+
+/// Whether a release group is a single-artist `Album + Compilation` that a
+/// non-compilation Spotify album can still be listed on when the artist
+/// matches.
+fn single_artist_album_compilation(
+    album: &SpotifyAlbum,
+    primary_type: Option<&str>,
+    secondary_types: &[String],
+    various_artists: bool,
+    artist_matches: bool,
+) -> bool {
+    !filed_as_compilation(album)
+        && artist_matches
+        && !various_artists
+        && primary_type == Some("Album")
+        && secondary_types.len() == 1
+        && secondary_types[0].eq_ignore_ascii_case("Compilation")
+}
+
 /// A release group a release proved, with what a tie is broken by.
 pub(super) struct Proven {
     primary_type: Option<String>,
     secondary_types: Vec<String>,
     various_artists: bool,
+    /// Some proving release is Official.
+    has_official: bool,
+    /// Some proving release is explicitly Bootleg or Pseudo-Release.
+    explicit_unofficial: bool,
+    /// Some proving release or group credit matches the Spotify album artist.
+    artist_matches: bool,
+    /// Distinct proving ISRCs that reached this group.
+    proving_isrcs: BTreeSet<String>,
     /// The track counts of its proving releases.
     track_counts: BTreeSet<u32>,
 }
@@ -83,13 +122,55 @@ impl Proven {
             primary_type: group.primary_type.clone(),
             secondary_types: group.secondary_types.clone(),
             various_artists: credited_various_artists(&group.artist_credit),
+            has_official: false,
+            explicit_unofficial: false,
+            artist_matches: false,
+            proving_isrcs: BTreeSet::new(),
             track_counts: BTreeSet::new(),
         }
     }
 
-    fn with_release_credit(mut self, credit: &[ArtistCreditName]) -> Self {
+    fn with_release_credit(mut self, credit: &[ArtistCreditName], album_artist_key: &str) -> Self {
         self.various_artists |= credited_various_artists(credit);
+        self.artist_matches |= credit_matches_artist(album_artist_key, credit);
         self
+    }
+
+    fn with_release_status(mut self, status: Option<&str>) -> Self {
+        if let Some(status) = status {
+            if status.eq_ignore_ascii_case("Official") {
+                self.has_official = true;
+            }
+            if status.eq_ignore_ascii_case("Bootleg")
+                || status.eq_ignore_ascii_case("Pseudo-Release")
+            {
+                self.explicit_unofficial = true;
+            }
+        }
+        self
+    }
+
+    /// Merge another proof of the same group without losing flags, proving
+    /// ISRCs or track counts.
+    fn merge(&mut self, other: Self) {
+        self.various_artists |= other.various_artists;
+        self.has_official |= other.has_official;
+        self.explicit_unofficial |= other.explicit_unofficial;
+        self.artist_matches |= other.artist_matches;
+        self.proving_isrcs.extend(other.proving_isrcs);
+        if self.primary_type.is_none() {
+            self.primary_type = other.primary_type;
+        }
+        for secondary in other.secondary_types {
+            if !self
+                .secondary_types
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(&secondary))
+            {
+                self.secondary_types.push(secondary);
+            }
+        }
+        self.track_counts.extend(other.track_counts);
     }
 
     /// How MusicBrainz files this group for the compilation rule.
@@ -165,6 +246,7 @@ pub(super) async fn isrc_search(
         return Ok((BTreeMap::new(), hits));
     }
     let is_compilation = filed_as_compilation(album);
+    let artist_key = title_key(&album.artist);
     let mut exact_proven: BTreeMap<String, Proven> = BTreeMap::new();
     let mut loose_proven: BTreeMap<String, Proven> = BTreeMap::new();
     for isrc in album
@@ -175,32 +257,49 @@ pub(super) async fn isrc_search(
     {
         let items = reads.hits(isrc).await?;
         for release in items.iter().flat_map(|hit| &hit.releases) {
-            let (Some(title), Some(group)) = (&release.title, &release.release_group) else {
+            let Some(group) = &release.release_group else {
                 continue;
             };
             let id = normalize_mb_id(&group.id);
             if !is_valid_mbid(&id) {
                 continue;
             }
-            let candidate = Proven::new(group).with_release_credit(&release.artist_credit);
-            let target = match matcher.match_release(title) {
-                Some(TitleMatch::Exact) => &mut exact_proven,
-                Some(TitleMatch::Loose) => {
-                    if is_compilation && candidate.kind() == GroupKind::Studio {
+            let Some(title_match) =
+                best_title_match(&matcher, release.title.as_deref(), group.title.as_deref())
+            else {
+                continue;
+            };
+            let mut candidate = Proven::new(group)
+                .with_release_credit(&group.artist_credit, &artist_key)
+                .with_release_credit(&release.artist_credit, &artist_key)
+                .with_release_status(release.status.as_deref());
+            candidate.proving_isrcs.insert(isrc.clone());
+            let target = match title_match {
+                TitleMatch::Exact => &mut exact_proven,
+                TitleMatch::Loose => {
+                    let kind = candidate.kind();
+                    if (is_compilation && kind == GroupKind::Studio)
+                        || (!is_compilation && kind == GroupKind::Compilation)
+                    {
                         continue;
                     }
                     &mut loose_proven
                 }
-                None => continue,
             };
-            target
-                .entry(id)
-                .or_insert(candidate)
-                .track_counts
-                .extend(release.track_count);
+            match target.entry(id.clone()) {
+                Entry::Occupied(mut occupied) => {
+                    occupied.get_mut().merge(candidate);
+                    occupied.get_mut().track_counts.extend(release.track_count);
+                }
+                Entry::Vacant(vacant) => {
+                    let mut proven = candidate;
+                    proven.track_counts.extend(release.track_count);
+                    vacant.insert(proven);
+                }
+            }
         }
         hits.extend(items.into_iter().map(|hit| (isrc.clone(), hit)));
-        if !exact_proven.is_empty() || !loose_proven.is_empty() {
+        if exact_proven.len() == 1 {
             break;
         }
     }
@@ -212,6 +311,21 @@ pub(super) async fn isrc_search(
     Ok((proven, hits))
 }
 
+/// The stronger of a release title and its release-group title match.
+fn best_title_match(
+    matcher: &AlbumTitleMatcher,
+    release_title: Option<&str>,
+    group_title: Option<&str>,
+) -> Option<TitleMatch> {
+    let release_match = release_title.and_then(|title| matcher.match_release(title));
+    let group_match = group_title.and_then(|title| matcher.match_release(title));
+    match (release_match, group_match) {
+        (Some(TitleMatch::Exact), _) | (_, Some(TitleMatch::Exact)) => Some(TitleMatch::Exact),
+        (Some(TitleMatch::Loose), _) | (_, Some(TitleMatch::Loose)) => Some(TitleMatch::Loose),
+        _ => None,
+    }
+}
+
 /// The groups proven by a release search for each title form, until one
 /// form proves any by ISRC; if none does, the first form's listing
 /// matches are returned. Release lookups are cached in `ProviderCacheStore`.
@@ -219,8 +333,16 @@ pub(super) async fn by_search_cached(
     reads: &IsrcReads,
     album: &SpotifyAlbum,
 ) -> Result<BTreeMap<String, Proven>, ProviderError> {
+    let matcher = AlbumTitleMatcher::new(album);
+    let artist_key = title_key(&album.artist);
+    let forms = title_forms(&album.title);
+    let queries: Vec<String> = if forms.len() > 1 {
+        vec![forms[0].clone(), forms[forms.len() - 1].clone()]
+    } else {
+        forms
+    };
     let mut fallback: Option<BTreeMap<String, Proven>> = None;
-    for title in title_forms(&album.title) {
+    for title in queries {
         let page = reads
             .view
             .search_releases(
@@ -243,19 +365,76 @@ pub(super) async fn by_search_cached(
             }) {
                 continue;
             }
+            let group_title = hit
+                .release_group
+                .as_ref()
+                .and_then(|group| group.title.as_deref());
+            let title_matches =
+                best_title_match(&matcher, hit.title.as_deref(), group_title).is_some();
+            // With no album ISRCs, a hit is pre-filtered by artist credit and
+            // release-group kind rather than its displayed title: MusicBrainz
+            // may list a canonical release-group or track display title that
+            // differs from Spotify's, so title agreement is checked on the
+            // proof release below instead of rejecting the search hit here.
+            if album.isrcs.is_empty() {
+                let artist_matches = credit_matches_artist(&artist_key, &hit.artist_credit);
+                if !artist_matches {
+                    continue;
+                }
+                let kind_ok = hit.release_group.as_ref().is_some_and(|group| {
+                    let kind_fits =
+                        Proven::new(group).fits_known(album.kind.as_deref()) == Some(true);
+                    kind_fits
+                        || single_artist_album_compilation(
+                            album,
+                            group.primary_type.as_deref(),
+                            &group.secondary_types,
+                            credited_various_artists(&group.artist_credit),
+                            artist_matches,
+                        )
+                });
+                if !kind_ok {
+                    continue;
+                }
+            } else if !title_matches {
+                continue;
+            }
             let Some(release) = reads.proof_release(&hit.id).await? else {
                 continue;
             };
             let id = release.group_id.clone();
-            let carries = release
+            let release_matches = best_title_match(
+                &matcher,
+                release.title.as_deref(),
+                release.group_title.as_deref(),
+            )
+            .is_some();
+            let matching_isrcs: BTreeSet<String> = release
                 .tracks
                 .iter()
                 .flat_map(|track| &track.isrcs)
-                .any(|isrc| album.isrcs.contains(isrc));
+                .filter(|isrc| album.isrcs.contains(*isrc))
+                .cloned()
+                .collect();
+            let carries = release_matches && !matching_isrcs.is_empty();
             let candidate = Proven {
                 primary_type: release.primary_type.clone(),
                 secondary_types: release.secondary_types.clone(),
                 various_artists: release.various_artists,
+                has_official: release
+                    .status
+                    .as_deref()
+                    .is_some_and(|status| status.eq_ignore_ascii_case("Official")),
+                explicit_unofficial: release.status.as_deref().is_some_and(|status| {
+                    status.eq_ignore_ascii_case("Bootleg")
+                        || status.eq_ignore_ascii_case("Pseudo-Release")
+                }),
+                artist_matches: !artist_key.is_empty()
+                    && release
+                        .artist_names
+                        .iter()
+                        .any(|name| title_key(name) == artist_key),
+                proving_isrcs: matching_isrcs,
                 track_counts: BTreeSet::new(),
             };
             let found = if carries {
@@ -265,11 +444,22 @@ pub(super) async fn by_search_cached(
             } else {
                 continue;
             };
-            found
-                .entry(id)
-                .or_insert(candidate)
-                .track_counts
-                .extend(u32::try_from(release.tracks.len()).ok());
+            match found.entry(id) {
+                Entry::Occupied(mut occupied) => {
+                    occupied.get_mut().merge(candidate);
+                    occupied
+                        .get_mut()
+                        .track_counts
+                        .extend(u32::try_from(release.tracks.len()).ok());
+                }
+                Entry::Vacant(vacant) => {
+                    let mut proven = candidate;
+                    proven
+                        .track_counts
+                        .extend(u32::try_from(release.tracks.len()).ok());
+                    vacant.insert(proven);
+                }
+            }
         }
         if !proven.is_empty() {
             return Ok(proven);
@@ -286,8 +476,9 @@ pub(super) async fn by_search_cached(
     Ok(fallback.unwrap_or_default())
 }
 
-/// The one proven group, after a tie is narrowed by the album's type and
-/// then its track count; a rule that would rule out every group is skipped.
+/// The one proven group, after a tie is narrowed by distinct proving ISRCs,
+/// Official status, artist match, the album's type and then its track count;
+/// a rule that would rule out every group is skipped.
 pub(super) fn pick(album: &SpotifyAlbum, proven: BTreeMap<String, Proven>) -> Option<String> {
     pick_with_kind(album, proven).map(|(group, _)| group)
 }
@@ -297,6 +488,56 @@ pub(super) fn pick_with_kind(
     proven: BTreeMap<String, Proven>,
 ) -> Option<(String, GroupKind)> {
     let mut left: Vec<(&String, &Proven)> = proven.iter().collect();
+    // More distinct proving ISRCs wins ties.
+    if left.len() > 1 {
+        let most = left
+            .iter()
+            .map(|(_, group)| group.proving_isrcs.len())
+            .max()
+            .unwrap_or(0);
+        if most > 0 {
+            let kept: Vec<_> = left
+                .iter()
+                .copied()
+                .filter(|(_, group)| group.proving_isrcs.len() == most)
+                .collect();
+            if !kept.is_empty() && kept.len() < left.len() {
+                left = kept;
+            }
+        }
+    }
+    // Official beats unknown, which beats explicit Bootleg/Pseudo-Release.
+    if left.len() > 1 {
+        let rank = |group: &Proven| -> u8 {
+            if group.has_official {
+                2
+            } else if group.explicit_unofficial {
+                0
+            } else {
+                1
+            }
+        };
+        let best = left.iter().map(|(_, group)| rank(group)).max().unwrap_or(0);
+        let kept: Vec<_> = left
+            .iter()
+            .copied()
+            .filter(|(_, group)| rank(group) == best)
+            .collect();
+        if !kept.is_empty() && kept.len() < left.len() {
+            left = kept;
+        }
+    }
+    // A release group credited to the Spotify album artist wins next.
+    if left.len() > 1 {
+        let kept: Vec<_> = left
+            .iter()
+            .copied()
+            .filter(|(_, group)| group.artist_matches)
+            .collect();
+        if !kept.is_empty() && kept.len() < left.len() {
+            left = kept;
+        }
+    }
     let rules: [&dyn Fn(&Proven) -> bool; 2] =
         [&|group| group.fits(album.kind.as_deref()), &|group| {
             album
@@ -333,7 +574,9 @@ pub(super) fn pick_with_kind(
 /// album by its listing: its title is one of the album's title forms, the
 /// album's artist is among its credited artists, it has at least two
 /// tracks and as many as Spotify counts, its group is the known kind
-/// Spotify gives, and every song of the album on the playlist is on it.
+/// Spotify gives (or a single-artist `Album + Compilation` group for a
+/// non-compilation Spotify album), and every song of the album on the
+/// playlist is on it.
 fn lists_the_album(
     album: &SpotifyAlbum,
     hit: &ReleaseSearchHit,
@@ -345,29 +588,52 @@ fn lists_the_album(
     if artist.is_empty() || album_forms.is_empty() || album.songs.is_empty() {
         return false;
     }
-    let on_release: BTreeSet<String> = release
-        .tracks
-        .iter()
-        .filter_map(|track| track.title.as_deref())
-        .flat_map(non_empty_forms)
-        .collect();
-    let release_title = release
-        .title
-        .as_deref()
+    let artist_matches = hit.artist_credit.iter().any(|credit| {
+        title_key(&credit.name) == artist || title_key(&credit.artist.name) == artist
+    });
+    let title_matches = [release.title.as_deref(), release.group_title.as_deref()]
+        .into_iter()
+        .flatten()
         .filter(|title| !title.trim().is_empty())
-        .or(hit.title.as_deref());
+        .chain(hit.title.as_deref())
+        .any(|title| !non_empty_forms(title).is_disjoint(&album_forms));
+    let kind_matches = group.fits_known(album.kind.as_deref()) == Some(true)
+        || single_artist_album_compilation(
+            album,
+            group.primary_type.as_deref(),
+            &group.secondary_types,
+            group.various_artists,
+            group.artist_matches || artist_matches,
+        );
     album
         .total_tracks
         .is_some_and(|n| n >= 2 && Some(n) == u32::try_from(release.tracks.len()).ok())
-        && release.tracks.iter().all(|track| track.isrcs.is_empty())
-        && release_title.is_some_and(|title| !non_empty_forms(title).is_disjoint(&album_forms))
-        && hit.artist_credit.iter().any(|credit| {
-            title_key(&credit.name) == artist || title_key(&credit.artist.name) == artist
-        })
-        && group.fits_known(album.kind.as_deref()) == Some(true)
+        && title_matches
+        && artist_matches
+        && kind_matches
         && album.songs.iter().all(|song| {
             let song_forms = non_empty_forms(song);
-            !song_forms.is_empty() && !song_forms.is_disjoint(&on_release)
+            if song_forms.is_empty() {
+                return false;
+            }
+            let matching: Vec<&ProofTrack> = release
+                .tracks
+                .iter()
+                .filter(|track| {
+                    track
+                        .title
+                        .as_deref()
+                        .is_some_and(|title| !non_empty_forms(title).is_disjoint(&song_forms))
+                })
+                .collect();
+            if matching.is_empty() {
+                return false;
+            }
+            matching.iter().all(|track| {
+                track.isrcs.is_empty()
+                    || album.isrcs.is_empty()
+                    || track.isrcs.iter().any(|isrc| album.isrcs.contains(isrc))
+            })
         })
 }
 
@@ -473,15 +739,15 @@ fn filing_groups<'a>(
         return (exact, loose);
     }
     for release in hits.iter().flat_map(|hit| &hit.releases) {
-        let (Some(title), Some(group)) = (release.title.as_deref(), release.release_group.as_ref())
-        else {
+        let Some(group) = release.release_group.as_ref() else {
             continue;
         };
-        let target = match matcher.match_release(title) {
-            Some(TitleMatch::Exact) => &mut exact,
-            Some(TitleMatch::Loose) => &mut loose,
-            None => continue,
-        };
+        let target =
+            match best_title_match(&matcher, release.title.as_deref(), group.title.as_deref()) {
+                Some(TitleMatch::Exact) => &mut exact,
+                Some(TitleMatch::Loose) => &mut loose,
+                None => continue,
+            };
         let kind = kind_of(
             group.primary_type.as_deref(),
             &group.secondary_types,
@@ -692,10 +958,13 @@ pub(super) enum TitleMatch {
 }
 
 /// ISRC-only album title matcher: prefers exact title forms over loose forms
-/// (a trailing copy of the album artist's name or a one-sided `: ` subtitle).
+/// (a trailing copy of the album artist's name, a one-sided `: ` subtitle,
+/// `&`/`and`, or apostrophe-elided words).
 pub(super) struct AlbumTitleMatcher {
     album_base: BTreeSet<String>,
     album_artist_stripped: BTreeSet<String>,
+    album_loose: BTreeSet<String>,
+    album_artist_stripped_loose: BTreeSet<String>,
     album_sub: Option<String>,
 }
 
@@ -714,10 +983,22 @@ impl AlbumTitleMatcher {
                 .map(str::to_owned)
                 .collect()
         };
+        let album_loose: BTreeSet<String> = title_forms(&album.title)
+            .iter()
+            .map(|form| loose_title_key(form))
+            .filter(|key| !key.is_empty())
+            .collect();
+        let album_artist_stripped_loose: BTreeSet<String> = album_artist_stripped
+            .iter()
+            .map(|form| loose_title_key(form))
+            .filter(|key| !key.is_empty())
+            .collect();
         let album_sub = before_subtitle_key(&album.title);
         Self {
             album_base,
             album_artist_stripped,
+            album_loose,
+            album_artist_stripped_loose,
             album_sub,
         }
     }
@@ -731,7 +1012,14 @@ impl AlbumTitleMatcher {
         if !release_base.is_disjoint(&self.album_base) {
             return Some(TitleMatch::Exact);
         }
+        let release_loose: BTreeSet<String> = title_forms(release_title)
+            .iter()
+            .map(|form| loose_title_key(form))
+            .filter(|key| !key.is_empty())
+            .collect();
         let loose = !release_base.is_disjoint(&self.album_artist_stripped)
+            || !release_loose.is_disjoint(&self.album_loose)
+            || !release_loose.is_disjoint(&self.album_artist_stripped_loose)
             || self
                 .album_sub
                 .as_ref()
@@ -767,30 +1055,94 @@ pub(super) fn non_empty_forms(title: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// The title as Spotify gives it, then without a trailing edition note
-/// (`Abbey Road (Remastered)`, `Glass Tides - Single`), which MusicBrainz
-/// keeps out of the title.
+/// Trailing `(...)` or `[...]` segment stripped, trimmed, if it leaves a
+/// non-empty base.
+fn strip_trailing_bracket(title: &str) -> Option<&str> {
+    let stripped = if let Some(rest) = title.strip_suffix(')') {
+        rest.rfind('(').map(|at| &rest[..at])
+    } else if let Some(rest) = title.strip_suffix(']') {
+        rest.rfind('[').map(|at| &rest[..at])
+    } else {
+        None
+    }?;
+    let trimmed = stripped.trim();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
+/// The title as Spotify gives it, then with up to four trailing
+/// `(...)`/`[...]` edition notes and at most one trailing ` - ...` suffix
+/// stripped (`Abbey Road (Remastered)`, `Glass Tides - Single`), which
+/// MusicBrainz keeps out of the title.
 pub(super) fn title_forms(title: &str) -> Vec<String> {
     let title = title.trim();
     let mut forms = vec![title.to_owned()];
-    let base = if let Some(stripped) = title
-        .strip_suffix(')')
-        .and_then(|rest| rest.rfind('(').map(|at| &rest[..at]))
-    {
-        stripped
-    } else if let Some(stripped) = title
-        .strip_suffix(']')
-        .and_then(|rest| rest.rfind('[').map(|at| &rest[..at]))
-    {
-        stripped
-    } else if let Some(at) = title.rfind(" - ") {
-        &title[..at]
-    } else {
-        title
-    };
-    let base = base.trim();
-    if !base.is_empty() && base != title {
-        forms.push(base.to_owned());
+    if title.is_empty() {
+        return forms;
+    }
+    let mut base = title;
+    let mut brackets = 0usize;
+    let mut dash_used = false;
+    loop {
+        let mut next: Option<&str> = None;
+        if brackets < 4
+            && let Some(stripped) = strip_trailing_bracket(base)
+        {
+            brackets += 1;
+            next = Some(stripped);
+        }
+        if next.is_none()
+            && !dash_used
+            && let Some(at) = base.rfind(" - ")
+        {
+            let stripped = base[..at].trim();
+            if !stripped.is_empty() {
+                dash_used = true;
+                next = Some(stripped);
+            }
+        }
+        let Some(next) = next else {
+            break;
+        };
+        base = next;
+        if base != title && !forms.iter().any(|form| form == base) {
+            forms.push(base.to_owned());
+        }
     }
     forms
+}
+
+/// A loose title key for `&`/`and` and apostrophe-elided comparisons:
+/// `&` reads as `and`, apostrophes are dropped, and punctuation folds to
+/// spaces as in [`title_key`].
+fn loose_title_key(title: &str) -> String {
+    let normalized = normalize_degree_ordinal(title);
+    let folded = fold_text(&normalized);
+    let expanded = folded.replace('&', " and ");
+    let without_apostrophes: String = expanded
+        .chars()
+        .filter(|character| {
+            !matches!(
+                character,
+                '\'' | '\u{2018}' | '\u{2019}' | '\u{02bc}' | '\u{02bb}' | '`'
+            )
+        })
+        .collect();
+    let words = without_apostrophes
+        .chars()
+        .map(|character| {
+            if character.is_alphanumeric() {
+                character
+            } else {
+                ' '
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if words.is_empty() {
+        without_apostrophes.trim().to_owned()
+    } else {
+        words
+    }
 }

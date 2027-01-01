@@ -18,12 +18,15 @@ use super::spotify_client::{
     SpotifyClient, SpotifyError, TokenRefresher, best_image_url, playlist_track_count,
 };
 use super::spotify_oauth::SpotifyConnection;
-use super::spotify_store::{CollectionsPlaylistBridge, SqliteSpotifyLinks};
+use super::spotify_store::{
+    AlbumOverride, CollectionsPlaylistBridge, SpotifyAlbumOverrides, SqliteSpotifyLinks,
+};
 use crate::settings::{ConfigSpotifySettings, settings_failed};
 use crate::spotify_sync::store::SyncStore;
 use droppedneedle_auth::Principal;
-use droppedneedle_catalog::collections::models::SourceAlbumKind;
+use droppedneedle_catalog::collections::models::{AlbumPick, SourceAlbumKind};
 use droppedneedle_catalog::collections::store::playlists::SourceAlbum;
+use droppedneedle_kernel::db::DbError;
 use droppedneedle_kernel::jobs::CancellationToken;
 use droppedneedle_kernel::runtime_config::ConfigError;
 use droppedneedle_providers::spotify::models::{EntryTrack, PlaylistInfo};
@@ -56,12 +59,18 @@ pub struct ImportedTrack {
     pub isrc: Option<String>,
     /// What Spotify says about the track's album.
     pub album: SourceAlbum,
+    /// How the album was chosen, when a person matched it by hand.
+    pub album_pick: Option<AlbumPick>,
 }
 
 impl ImportedTrack {
     /// One Spotify track as a playlist row, with the release group found
     /// for its album when one was.
-    pub fn from_spotify(track: &EntryTrack, group: Option<String>) -> Self {
+    pub fn from_spotify(
+        track: &EntryTrack,
+        group: Option<String>,
+        album_pick: Option<AlbumPick>,
+    ) -> Self {
         let album = track.album.as_ref();
         let cover_url = match &group {
             Some(group) => Some(format!("/api/v3/covers/release-group/{group}?size=250")),
@@ -86,6 +95,7 @@ impl ImportedTrack {
                 .and_then(|ids| ids.isrc.as_deref())
                 .and_then(clean_isrc),
             album: source_album(track),
+            album_pick,
         }
     }
 }
@@ -148,6 +158,39 @@ pub struct SpotifyImportService {
     playlists: Arc<CollectionsPlaylistBridge>,
     resolver: Arc<AlbumResolver>,
     syncs: SyncStore,
+    overrides: SpotifyAlbumOverrides,
+}
+
+/// One Spotify album's release group, and whether a person matched it by hand.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ResolvedAlbum {
+    group: String,
+    title: Option<String>,
+    pick: Option<AlbumPick>,
+}
+
+/// Map an override store failure: a busy database stays retryable.
+fn override_failure(operation: &str, error: DbError) -> ImportFailure {
+    ImportFailure::Spotify(match error {
+        DbError::Busy { .. } | DbError::LaneClosed => SpotifyError::Busy,
+        other => SpotifyError::Store(format!("spotify album overrides {operation}: {other}")),
+    })
+}
+
+/// Seed `resolved` with the owner's saved override for a Spotify album.
+fn insert_override(
+    resolved: &mut HashMap<String, ResolvedAlbum>,
+    spotify_album_id: &str,
+    album: &AlbumOverride,
+) {
+    resolved.insert(
+        spotify_album_id.to_owned(),
+        ResolvedAlbum {
+            group: album.release_group_mbid.clone(),
+            title: Some(album.album_title.clone()).filter(|title| !title.trim().is_empty()),
+            pick: Some(AlbumPick::Manual),
+        },
+    );
 }
 
 /// Cover outcome the populate degrades on, never fails on.
@@ -176,6 +219,7 @@ impl SpotifyImportService {
         playlists: Arc<CollectionsPlaylistBridge>,
         resolver: Arc<AlbumResolver>,
         syncs: SyncStore,
+        overrides: SpotifyAlbumOverrides,
     ) -> Self {
         Self {
             client,
@@ -184,6 +228,7 @@ impl SpotifyImportService {
             playlists,
             resolver,
             syncs,
+            overrides,
         }
     }
 
@@ -400,6 +445,7 @@ impl SpotifyImportService {
         user_id: &str,
         spotify_playlist_id: &str,
         playlist_id: &str,
+        cancel: &CancellationToken,
     ) -> Result<usize, ImportFailure> {
         if self.left_to_sync(playlist_id).await? {
             return Ok(0);
@@ -422,17 +468,27 @@ impl SpotifyImportService {
             (Some(info?), tracks?)
         };
 
-        let album_mbid = self.resolve_albums(&tracks).await;
+        let album_mbid = self.resolve_albums(user_id, &tracks, cancel).await?;
+        if cancel.is_cancelled() {
+            return Err(ImportFailure::Spotify(SpotifyError::Busy));
+        }
 
         let rows: Vec<ImportedTrack> = tracks
             .iter()
             .map(|track| {
-                let group = track
+                let resolved = track
                     .album
                     .as_ref()
                     .and_then(|album| album.id.as_deref())
-                    .and_then(|id| album_mbid.get(id).cloned());
-                ImportedTrack::from_spotify(track, group)
+                    .and_then(|id| album_mbid.get(id));
+                let (group, title, pick) = resolved
+                    .map(|album| (Some(album.group.clone()), album.title.clone(), album.pick))
+                    .unwrap_or((None, None, None));
+                let mut imported = ImportedTrack::from_spotify(track, group, pick);
+                if let Some(title) = title.filter(|title| !title.trim().is_empty()) {
+                    imported.album_name = title;
+                }
+                imported
             })
             .collect();
         let written = rows.len();
@@ -466,11 +522,17 @@ impl SpotifyImportService {
 
     /// The release group of each Spotify album on the playlist, keyed by
     /// Spotify album id; an album nothing proves is left out. Every
-    /// ISRC the playlist has for an album counts toward its proof. A
-    /// MusicBrainz failure stops the lookups for this import: the albums
-    /// left are imported unresolved rather than waiting on a service that
-    /// is down.
-    async fn resolve_albums(&self, tracks: &[EntryTrack]) -> HashMap<String, String> {
+    /// ISRC the playlist has for an album counts toward its proof. Saved
+    /// overrides and fresh cached proofs are used first, then one batched
+    /// `/ws/2/url` prefetch for the rest; a MusicBrainz failure stops the
+    /// lookups for this import: the albums left are imported unresolved
+    /// rather than waiting on a service that is down.
+    async fn resolve_albums(
+        &self,
+        user_id: &str,
+        tracks: &[EntryTrack],
+        cancel: &CancellationToken,
+    ) -> Result<HashMap<String, ResolvedAlbum>, ImportFailure> {
         let mut albums: Vec<(String, SpotifyAlbum)> = Vec::new();
         for track in tracks {
             let Some(album) = &track.album else { continue };
@@ -510,15 +572,83 @@ impl SpotifyImportService {
                 albums[at].1.songs.insert(track.name.clone());
             }
         }
+        let ids: Vec<String> = albums.iter().map(|(id, _)| id.clone()).collect();
+        let overrides = self
+            .overrides
+            .get_many(user_id, &ids)
+            .await
+            .map_err(|error| override_failure("read", error))?;
         let mut resolved = HashMap::new();
-        for (index, (album_id, album)) in albums.iter().enumerate() {
+        for (id, album) in &overrides {
+            insert_override(&mut resolved, id, album);
+        }
+        let unresolved_ids: Vec<String> = ids
+            .iter()
+            .filter(|id| !resolved.contains_key(*id))
+            .cloned()
+            .collect();
+        let known = self.resolver.known_groups(&unresolved_ids).await;
+        for (id, group) in &known {
+            resolved.insert(
+                id.clone(),
+                ResolvedAlbum {
+                    group: group.clone(),
+                    title: None,
+                    pick: None,
+                },
+            );
+        }
+        let lookup_ids: Vec<String> = unresolved_ids
+            .into_iter()
+            .filter(|id| !resolved.contains_key(id))
+            .collect();
+        if !lookup_ids.is_empty() {
             match self
                 .resolver
-                .resolve_for(Some(album_id), album, RequestPriority::BackgroundSync)
+                .spotify_album_urls(&lookup_ids, RequestPriority::BackgroundSync, cancel)
+                .await
+            {
+                Ok(Some(proven)) => {
+                    for (id, group) in proven {
+                        resolved.insert(
+                            id,
+                            ResolvedAlbum {
+                                group,
+                                title: None,
+                                pick: None,
+                            },
+                        );
+                    }
+                }
+                Ok(None) => return Ok(resolved),
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        unresolved = lookup_ids.len(),
+                        "musicbrainz album url lookup failed; spotify albums imported without a release group"
+                    );
+                    return Ok(resolved);
+                }
+            }
+        }
+        for (index, (album_id, album)) in albums.iter().enumerate() {
+            if resolved.contains_key(album_id) {
+                continue;
+            }
+            match self
+                .resolver
+                .resolve_for_uncached(Some(album_id), album, RequestPriority::BackgroundSync)
                 .await
             {
                 Ok(Some(group)) => {
-                    resolved.insert(album_id.clone(), group);
+                    resolved.insert(
+                        album_id.clone(),
+                        ResolvedAlbum {
+                            group,
+                            title: None,
+                            pick: None,
+                        },
+                    );
                 }
                 Ok(None) => {}
                 Err(error) => {
@@ -531,7 +661,7 @@ impl SpotifyImportService {
                 }
             }
         }
-        resolved
+        Ok(resolved)
     }
 
     /// The user's saved albums, each with the release group that proves
@@ -550,6 +680,42 @@ impl SpotifyImportService {
             RequestPriority::BackgroundSync,
         )?;
         let albums = self.client.saved_albums(&refresher, cancel).await?;
+        let album_ids: Vec<String> = albums
+            .iter()
+            .map(|album| album.id.clone())
+            .filter(|id| !id.is_empty() && id.len() <= 64)
+            .collect();
+        let overrides = self
+            .overrides
+            .get_many(user_id, &album_ids)
+            .await
+            .map_err(|error| override_failure("read", error))?;
+        let known_ids: Vec<String> = album_ids
+            .iter()
+            .filter(|id| !overrides.contains_key(*id))
+            .cloned()
+            .collect();
+        let mut known = self.resolver.known_groups(&known_ids).await;
+        let lookup_ids: Vec<String> = known_ids
+            .iter()
+            .filter(|id| {
+                !known.contains_key(*id)
+                    && (1..=64).contains(&id.len())
+                    && id.bytes().all(|b| b.is_ascii_alphanumeric())
+            })
+            .cloned()
+            .collect();
+        if !lookup_ids.is_empty() {
+            match self
+                .resolver
+                .spotify_album_urls(&lookup_ids, RequestPriority::BackgroundSync, cancel)
+                .await
+                .map_err(ImportFailure::MusicBrainz)?
+            {
+                Some(proven) => known.extend(proven),
+                None => return Err(ImportFailure::Spotify(SpotifyError::Busy)),
+            }
+        }
         let mut found = Vec::with_capacity(albums.len());
         for album in albums {
             if cancel.is_cancelled() {
@@ -562,68 +728,77 @@ impl SpotifyImportService {
                 .find(|name| !name.is_empty())
                 .unwrap_or_default()
                 .to_owned();
-            let group = match self.resolver.known_group(&album.id).await {
-                Some(group) => Some(group),
-                None => {
-                    let tracks = album.tracks.map(|page| page.items).unwrap_or_default();
-                    let mut spotify = SpotifyAlbum {
-                        title: album.name.clone(),
-                        artist: artist.clone(),
-                        kind: album.album_type,
-                        total_tracks: album.total_tracks,
-                        songs: tracks
-                            .iter()
-                            .map(|track| track.name.clone())
-                            .filter(|name| !name.trim().is_empty())
-                            .collect(),
-                        isrcs: BTreeSet::new(),
-                    };
-                    let ids: Vec<&str> = tracks
+            let override_match = overrides.get(&album.id);
+            let override_title = override_match
+                .map(|found| found.album_title.clone())
+                .filter(|title| !title.trim().is_empty());
+            let group = if let Some(override_match) = override_match {
+                Some(override_match.release_group_mbid.clone())
+            } else if let Some(group) = known.get(&album.id) {
+                Some(group.clone())
+            } else {
+                let tracks = album.tracks.map(|page| page.items).unwrap_or_default();
+                let mut spotify = SpotifyAlbum {
+                    title: album.name.clone(),
+                    artist: artist.clone(),
+                    kind: album.album_type,
+                    total_tracks: album.total_tracks,
+                    songs: tracks
                         .iter()
-                        .filter_map(|track| track.id.as_deref())
-                        .filter(|id| {
-                            (1..=64).contains(&id.len())
-                                && id.bytes().all(|b| b.is_ascii_alphanumeric())
-                        })
-                        .take(ISRC_SEARCHES)
-                        .collect();
-                    let mut resolved = None;
-                    if let Some(&first_id) = ids.first() {
-                        if let Some(isrc) = self.cached_or_fetch_isrc(&refresher, first_id).await? {
-                            spotify.add_isrc(&isrc);
-                        }
-                        if ids.len() > 1 && !spotify.isrcs.is_empty() {
-                            resolved = self
-                                .resolver
-                                .resolve_by_isrc_only(
-                                    Some(&album.id),
-                                    &spotify,
-                                    RequestPriority::BackgroundSync,
-                                )
-                                .await
-                                .map_err(ImportFailure::MusicBrainz)?;
-                        }
+                        .map(|track| track.name.clone())
+                        .filter(|name| !name.trim().is_empty())
+                        .collect(),
+                    isrcs: BTreeSet::new(),
+                };
+                let ids: Vec<&str> = tracks
+                    .iter()
+                    .filter_map(|track| track.id.as_deref())
+                    .filter(|id| {
+                        (1..=64).contains(&id.len())
+                            && id.bytes().all(|b| b.is_ascii_alphanumeric())
+                    })
+                    .take(ISRC_SEARCHES)
+                    .collect();
+                let mut resolved = None;
+                if let Some(&first_id) = ids.first() {
+                    if let Some(isrc) = self.cached_or_fetch_isrc(&refresher, first_id).await? {
+                        spotify.add_isrc(&isrc);
                     }
-                    if resolved.is_none() {
-                        for &id in ids.iter().skip(1) {
-                            if cancel.is_cancelled() {
-                                return Err(ImportFailure::Spotify(SpotifyError::Busy));
-                            }
-                            if let Some(isrc) = self.cached_or_fetch_isrc(&refresher, id).await? {
-                                spotify.add_isrc(&isrc);
-                            }
-                        }
+                    if ids.len() > 1 && !spotify.isrcs.is_empty() {
                         resolved = self
                             .resolver
-                            .resolve_for(Some(&album.id), &spotify, RequestPriority::BackgroundSync)
+                            .resolve_by_isrc_only(
+                                Some(&album.id),
+                                &spotify,
+                                RequestPriority::BackgroundSync,
+                            )
                             .await
                             .map_err(ImportFailure::MusicBrainz)?;
                     }
-                    resolved
                 }
+                if resolved.is_none() {
+                    for &id in ids.iter().skip(1) {
+                        if cancel.is_cancelled() {
+                            return Err(ImportFailure::Spotify(SpotifyError::Busy));
+                        }
+                        if let Some(isrc) = self.cached_or_fetch_isrc(&refresher, id).await? {
+                            spotify.add_isrc(&isrc);
+                        }
+                    }
+                    resolved = self
+                        .resolver
+                        .resolve_for_uncached(
+                            Some(&album.id),
+                            &spotify,
+                            RequestPriority::BackgroundSync,
+                        )
+                        .await
+                        .map_err(ImportFailure::MusicBrainz)?;
+                }
+                resolved
             };
             found.push(SavedAlbumMatch {
-                title: album.name,
+                title: override_title.unwrap_or(album.name),
                 artist,
                 group,
             });

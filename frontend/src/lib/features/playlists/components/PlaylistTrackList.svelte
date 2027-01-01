@@ -1,7 +1,9 @@
 <script lang="ts">
 	import { tick } from 'svelte';
+	import type { Component } from 'svelte';
 	import type { PlaylistDetail, PlaylistTrack } from '$lib/api/playlists';
 	import {
+		createClearPlaylistAlbumMatchMutation,
 		createRemovePlaylistTrackV3Mutation,
 		createRemovePlaylistTracksV3Mutation,
 		createReorderPlaylistTrackV3Mutation,
@@ -11,7 +13,10 @@
 		createRequestPlaylistTracksMutation,
 		createUpdatePlaylistTrackV3Mutation
 	} from '$lib/features/playlists/queries/PlaylistV3Mutations.svelte';
-	import { getPlaylistRequestStateQuery } from '$lib/features/playlists/queries/PlaylistV3Queries.svelte';
+	import {
+		getPlaylistRequestStateQuery,
+		type PlaylistRequestStateV3
+	} from '$lib/features/playlists/queries/PlaylistV3Queries.svelte';
 	import { ENTRY_CHIPS, pressMessage, trackPressMessage } from './requestStates';
 	import { refusalMessage } from './syncStates';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
@@ -23,9 +28,7 @@
 		playlistTrackToQueueItem
 	} from '$lib/features/player/playback/queueHelpers';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
-	import { queueMenuItems } from '$lib/features/player/state/queueMenu';
 	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
-	import { soundTrackMenuItems } from '$lib/features/sound/state/soundMenu';
 	import { toastStore } from '$lib/stores/toast';
 	import { isAlreadyInLibrary } from '$lib/api/errors';
 	import type { QueueItem, SourceType } from '$lib/features/player/playback/types';
@@ -37,7 +40,6 @@
 		resolveEventTarget
 	} from '$lib/utils/keyboard';
 	import { withBasePath } from '$lib/utils/basePath';
-	import { outsideLink } from '$lib/ui/outsideLink';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import TrackPlayCell from '$lib/media/TrackPlayCell.svelte';
 	import ContextMenu from '$lib/ui/ContextMenu.svelte';
@@ -52,22 +54,14 @@
 	import SourcePickerDropdown from '$lib/features/playlists/components/SourcePickerDropdown.svelte';
 	import PlaylistSelectionBar from './PlaylistSelectionBar.svelte';
 	import { createPlaylistTrackFavorites } from './playlistTrackFavorites.svelte';
-	import {
-		Undo2,
-		Trash2,
-		GripVertical,
-		Heart,
-		Plus,
-		Download,
-		Music,
-		ExternalLink
-	} from 'lucide-svelte';
+	import { GripVertical } from 'lucide-svelte';
+	import Button from '$lib/ui/Button.svelte';
+	import { trackMenuItems } from './playlistTrackMenu';
 	import PlaceMark from '$lib/features/album/components/PlaceMark.svelte';
 	import {
 		createAddSongsToLibraryMutation,
 		createAddToLibraryMutation
 	} from '$lib/features/library/queries/LibraryPlaces.svelte';
-	import { addWord } from '$lib/features/library/state/place';
 	import VinylRecord from '$lib/ui/VinylRecord.svelte';
 	import PaperPanel from '$lib/ui/PaperPanel.svelte';
 	import VirtualRows, { type VirtualRange } from '$lib/ui/VirtualRows.svelte';
@@ -119,8 +113,60 @@
 	const songMutation = createRequestPlaylistSongMutation();
 	const tracksMutation = createRequestPlaylistTracksMutation();
 	const keepMutation = createKeepSpotifyAlbumMutation();
+	const clearAlbumMatchMutation = createClearPlaylistAlbumMatchMutation();
 	const addAlbum = createAddToLibraryMutation();
 	const addSongs = createAddSongsToLibraryMutation();
+
+	type EntryState = PlaylistRequestStateV3['entries'][number];
+	type PlaylistAlbumMatchModalComponent = Component<{
+		playlistId: string;
+		entryId: string;
+		trackName: string;
+		artistName: string;
+		albumName?: string | null;
+		spotifyAlbumId?: string | null;
+		spotifyAlbumSongs?: number;
+		spotifyAlbumCompilation?: boolean;
+		spotifyAlbumOverride?: boolean;
+		manualMatch?: boolean;
+		onclose: () => void;
+	}>;
+	let MatchModal = $state.raw<PlaylistAlbumMatchModalComponent | null>(null);
+	let matchTrack = $state.raw<PlaylistTrack | null>(null);
+	let matchEntry = $state.raw<EntryState | null>(null);
+
+	async function openAlbumMatch(track: PlaylistTrack) {
+		const entry = entries.get(track.id);
+		if (!entry) return;
+		if (!MatchModal) {
+			try {
+				const mod = await import('./PlaylistAlbumMatchModal.svelte');
+				MatchModal = mod.default;
+			} catch (error) {
+				toastStore.fromError(error, "Couldn't open the album picker");
+				return;
+			}
+		}
+		matchTrack = track;
+		matchEntry = entry;
+	}
+
+	function closeAlbumMatch() {
+		matchTrack = null;
+		matchEntry = null;
+	}
+
+	async function clearAlbumMatch(track: PlaylistTrack) {
+		try {
+			await clearAlbumMatchMutation.mutateAsync({
+				playlistId: playlist.id,
+				entryId: track.id
+			});
+			toastStore.show({ message: 'Reset to automatic match.', type: 'success' });
+		} catch (error) {
+			requestFailed(error, "Couldn't reset the album match");
+		}
+	}
 	// Keyed on the entry, so only the rows the server names carry a state.
 	const entries = $derived(
 		new Map((requestState.data?.entries ?? []).map((entry) => [entry.entry_id, entry]))
@@ -545,106 +591,27 @@
 		}, 400);
 	}
 
-	/**
-	 * Harmony opened on a song's Spotify album, where a person can add the
-	 * album, or its ISRCs, to MusicBrainz: the song finds its album once
-	 * MusicBrainz has it.
-	 */
-	function harmonyLink(albumId: string | null | undefined): string | undefined {
-		if (!albumId) return undefined;
-		const album = `https://open.spotify.com/album/${encodeURIComponent(albumId)}`;
-		return outsideLink(
-			`https://harmony.pulsewidth.org.uk/release?url=${encodeURIComponent(album)}`
-		);
-	}
-
 	const integrations = useIntegrationStatus();
 
 	function getTrackMenuItems(track: PlaylistTrack): MenuItem[] {
-		const items =
-			track.place === 'waiting'
-				? []
-				: [
-						...queueMenuItems(() => rowItems(track), { library: !!track.library_file_id }),
-						...soundTrackMenuItems(track.library_file_id, integrations.current.sound_analysis, {
-							title: track.track_name,
-							artist_name: track.artist_name,
-							album_id: track.local_album_id ?? '',
-							release_group_mbid:
-								!track.local_album_id && !track.cover_url && isValidMbid(track.album_id)
-									? track.album_id
-									: null,
-							cover_url: track.local_album_id ? null : (track.cover_url ?? null),
-							album_title: track.album_name || null,
-							art_missing: !track.cover_url,
-							duration_seconds: track.duration ?? null
-						})
-					];
-		const localTrackId = track.library_file_id;
-		if (localTrackId && track.place !== 'waiting') {
-			const fav = favorites.isFavorite(localTrackId);
-			items.push({
-				label: fav ? 'Remove from favourites' : 'Add to favourites',
-				icon: Heart,
-				onclick: () => favorites.toggle(localTrackId, !fav)
-			});
-		}
-		const albumId = track.local_album_id;
-		const songId = track.library_file_id;
-		if (track.place === 'on_server' && songId) {
-			items.push({
-				label: addWord() === 'Ask' ? 'Ask to add song' : 'Add song',
-				icon: Plus,
-				onclick: () => addSongs.mutate([songId])
-			});
-		}
-		if (track.place === 'on_server' && albumId) {
-			items.push({
-				label: addWord() === 'Ask' ? 'Ask to add album' : 'Add album',
-				icon: Plus,
-				onclick: () => addAlbum.mutate([albumId])
-			});
-		}
-		const entry = entries.get(track.id);
-		const state = entry?.state;
-		if (state === 'requestable') {
-			items.push({
-				label: 'Request album',
-				icon: Download,
-				onclick: () => void requestAlbum(track)
-			});
-		}
-		if (state === 'requestable' || state === 'album_in_library') {
-			items.push({
-				label: 'Request just this song',
-				icon: Music,
-				onclick: () => void requestSong(track)
-			});
-		}
-		const harmony = harmonyLink(entry?.spotify_album_id);
-		if (harmony) {
-			items.push({
-				label: 'Add to MusicBrainz',
-				icon: ExternalLink,
-				onclick: () => window.open(harmony, '_blank', 'noopener,noreferrer')
-			});
-		}
-		if (isOwner && entry?.listed_on) {
-			items.push({
-				label: "Use Spotify's album",
-				icon: Undo2,
-				onclick: () => void keepSpotifyAlbum(track)
-			});
-		}
-		// Non-owners (public read-only view) cannot mutate the playlist.
-		if (!readonly) {
-			items.push({
-				label: 'Remove',
-				icon: Trash2,
-				onclick: () => void removeTrack(track)
-			});
-		}
-		return items;
+		return trackMenuItems({
+			track,
+			entry: entries.get(track.id),
+			isOwner,
+			readonly,
+			soundAnalysis: integrations.current.sound_analysis,
+			isFavorite: (localTrackId) => favorites.isFavorite(localTrackId),
+			toggleFavorite: (localTrackId, favorited) => favorites.toggle(localTrackId, favorited),
+			addAlbum: (albumId) => addAlbum.mutate([albumId]),
+			addSong: (songId) => addSongs.mutate([songId]),
+			requestAlbum: (target) => void requestAlbum(target),
+			requestSong: (target) => void requestSong(target),
+			openAlbumMatch: (target) => void openAlbumMatch(target),
+			clearAlbumMatch: (target) => void clearAlbumMatch(target),
+			keepSpotifyAlbum: (target) => void keepSpotifyAlbum(target),
+			removeTrack: (target) => void removeTrack(target),
+			rowItems
+		});
 	}
 
 	export function clearReorderState() {
@@ -808,10 +775,28 @@
 								{/if}
 								{#if waits}
 									<StatusChip look="waiting" class="self-start">Waiting for approval</StatusChip>
-								{:else if chip}
-									<StatusChip tone={chip.tone} size="xs" class="self-start">
-										{chip.label}
-									</StatusChip>
+								{:else if chip || entry?.manual_match || (isOwner && entry?.state === 'no_album_yet')}
+									<span class="flex flex-wrap items-center gap-1.5 self-start">
+										{#if chip}
+											<StatusChip tone={chip.tone} size="xs">
+												{chip.label}
+											</StatusChip>
+										{/if}
+										{#if entry?.manual_match}
+											<StatusChip tone="neutral" size="xs">
+												{isOwner ? 'Matched by you' : 'Matched manually'}
+											</StatusChip>
+										{/if}
+										{#if isOwner && entry?.state === 'no_album_yet'}
+											<Button
+												variant="outline"
+												size="xs"
+												onclick={() => void openAlbumMatch(track)}
+											>
+												Match album
+											</Button>
+										{/if}
+									</span>
 								{/if}
 								<span class="pl-row__sub">
 									{#if track.artist_id}
@@ -931,6 +916,22 @@
 			onremove={() => void removeSelectedTracks()}
 		/>
 	{/if}
+{/if}
+
+{#if matchTrack && matchEntry && MatchModal}
+	<MatchModal
+		playlistId={playlist.id}
+		entryId={matchTrack.id}
+		trackName={matchTrack.track_name}
+		artistName={matchTrack.artist_name}
+		albumName={matchTrack.album_name}
+		spotifyAlbumId={matchEntry.spotify_album_id}
+		spotifyAlbumSongs={matchEntry.spotify_album_songs ?? 0}
+		spotifyAlbumCompilation={matchEntry.spotify_album_compilation ?? false}
+		spotifyAlbumOverride={matchEntry.spotify_album_override ?? false}
+		manualMatch={matchEntry.manual_match ?? false}
+		onclose={closeAlbumMatch}
+	/>
 {/if}
 
 <div class="sr-only" aria-live="polite" role="status">{liveMessage}</div>

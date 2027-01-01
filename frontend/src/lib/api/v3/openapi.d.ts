@@ -1334,6 +1334,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/albums/resolve-mbid": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Resolve a MusicBrainz release or release-group URL, or a bare UUID, for
+         *     manual album matching. Any signed-in user may resolve; edition counts and
+         *     formats are skipped to save calls.
+         */
+        get: operations["album_resolve_mbid"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/albums/track-popularity": {
         parameters: {
             query?: never;
@@ -9374,6 +9395,33 @@ export interface paths {
         patch: operations["update_track_handler"];
         trace?: never;
     };
+    "/api/v3/playlists/{playlist_id}/tracks/{track_id}/album-match": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Match a missing playlist song to a MusicBrainz release group, for the
+         *     playlist's owner. Album scope applies to the Spotify album across the
+         *     owner's playlists and saves a per-account override for non-compilation
+         *     albums.
+         */
+        put: operations["match_album_handler"];
+        post?: never;
+        /**
+         * Clear a manual album match on a missing playlist song for the playlist's
+         *     owner, restoring automatic matching and deleting their saved Spotify album
+         *     override.
+         */
+        delete: operations["clear_album_match_handler"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/playlists/{playlist_id}/tracks/{track_id}/request-song": {
         parameters: {
             query?: never;
@@ -14787,6 +14835,47 @@ export interface components {
          * @enum {string}
          */
         AlbumListSort: "server_plays" | "name" | "date_added" | "year" | "artist" | "random" | "rediscover";
+        /** @description Body for matching a playlist song to a MusicBrainz release group. */
+        AlbumMatchBody: {
+            /** @description Release-group MBID. */
+            release_group_mbid: string;
+            /** @description How far the match applies. */
+            scope: components["schemas"]["AlbumMatchScope"];
+        };
+        /** @description What a manual album match or clear did. */
+        AlbumMatchResult: {
+            /** @description The release group now on the entry, when one is. */
+            album_id?: string | null;
+            /** @description The album title now on the entry, when known. */
+            album_name?: string | null;
+            /** @description An orphaned waiting request was withdrawn. */
+            cancelled: boolean;
+            /**
+             * Format: int32
+             * @description Entries linked to library copies right after the write.
+             */
+            linked: number;
+            /**
+             * @description The match was saved for the owner's Spotify album across playlists,
+             *     imports and sync passes.
+             */
+            scope_saved: boolean;
+            /**
+             * Format: int32
+             * @description Entries updated across the owner's playlists.
+             */
+            updated_entries: number;
+            /**
+             * Format: int32
+             * @description Distinct playlists updated.
+             */
+            updated_playlists: number;
+        };
+        /**
+         * @description How far a manual album match applies.
+         * @enum {string}
+         */
+        AlbumMatchScope: "album" | "entry";
         /** @description One page of catalog albums. */
         AlbumPage: {
             /** @description This page of albums. */
@@ -21616,11 +21705,22 @@ export interface components {
              *     artist's own album instead.
              */
             listed_on?: string | null;
-            /**
-             * @description The Spotify album id of a song with no album found yet, for a
-             *     person to add that album to MusicBrainz.
-             */
+            /** @description True when a person matched the song's album by hand. */
+            manual_match: boolean;
+            /** @description True when Spotify files that album as a compilation. */
+            spotify_album_compilation: boolean;
+            /** @description The Spotify album id of a missing Spotify-sourced song. */
             spotify_album_id?: string | null;
+            /**
+             * @description True when the playlist owner has a saved account override for that
+             *     Spotify album.
+             */
+            spotify_album_override: boolean;
+            /**
+             * Format: int32
+             * @description How many songs of this playlist are on that Spotify album.
+             */
+            spotify_album_songs: number;
             /** @description What it waits for. */
             state: components["schemas"]["PlaylistEntryState"];
         };
@@ -33005,6 +33105,43 @@ export interface components {
             items: components["schemas"]["ResolvedTrack"][];
         };
         /**
+         * @description Resolved MusicBrainz release or release-group target for manual album
+         *     matching and instant Match picking.
+         */
+        ResolvedAlbumTarget: {
+            /** @description Primary type (`Album`, `EP`, ...). */
+            album_type?: string | null;
+            /** @description Credited artist, when known. */
+            artist?: string | null;
+            /** @description Disambiguation comment, when known. */
+            disambiguation?: string | null;
+            /** @description Unique media formats reported across editions. */
+            formats: string[];
+            /** @description True when the caller's library holds this album. */
+            in_library: boolean;
+            /**
+             * Format: int32
+             * @description Exact audio track count when resolved from a specific release.
+             */
+            matched_release_track_count?: number | null;
+            /** @description Canonical release-group MBID, lowercased. */
+            release_group_mbid: string;
+            /** @description Release MBID when a release URL or id was resolved. */
+            release_mbid?: string | null;
+            /** @description Canonical title. */
+            title: string;
+            /**
+             * @description Distinct audio track counts across editions of this release group,
+             *     sorted ascending; empty when editions were not read.
+             */
+            track_counts: number[];
+            /**
+             * Format: int32
+             * @description First release year, when known.
+             */
+            year?: number | null;
+        };
+        /**
          * @description A board item returned on GET/PUT/DELETE responses, annotated with viewer
          *     availability while keeping saved slots intact across role changes.
          */
@@ -43177,6 +43314,65 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    album_resolve_mbid: {
+        parameters: {
+            query: {
+                /** @description A MusicBrainz release/release-group URL or raw UUID. */
+                input: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Resolved album target */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResolvedAlbumTarget"];
+                };
+            };
+            /** @description Not a MusicBrainz release/release-group URL or UUID */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unknown MusicBrainz release or release group */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description MusicBrainz unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
             };
         };
     };
@@ -67204,6 +67400,141 @@ export interface operations {
             };
             /** @description Unknown playlist or track id */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    match_album_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Playlist id */
+                playlist_id: string;
+                /** @description Playlist entry id */
+                track_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AlbumMatchBody"];
+            };
+        };
+        responses: {
+            /** @description The song is matched */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlbumMatchResult"];
+                };
+            };
+            /** @description Not a valid MusicBrainz release-group MBID or unknown album */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No such playlist the caller owns or no such entry */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The song plays now or is on another album (ENTRY_CHANGED) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service unavailable: MusicBrainz unavailable or database busy */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    clear_album_match_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Playlist id */
+                playlist_id: string;
+                /** @description Playlist entry id */
+                track_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The match is cleared */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlbumMatchResult"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No such playlist the caller owns or no such entry */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The song plays now or is on another album (ENTRY_CHANGED), or has no manual album match to clear (ALBUM_NOT_MANUAL) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service unavailable: MusicBrainz unavailable or database busy */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -42,6 +42,7 @@ pub(super) fn insert_source_song(
             song.album.artist,
             song.album.kind,
             song.album.tracks,
+            song.album_pick,
         ],
     )?;
     Ok(())

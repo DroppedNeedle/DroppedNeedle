@@ -1,3 +1,7 @@
+<!--
+	Private artist discography picker for AlbumMatchModal: filter releases by
+	type or title and pick one.
+-->
 <script lang="ts">
 	import { ArrowLeft, Search } from 'lucide-svelte';
 
@@ -142,7 +146,7 @@
 				{@const year = releaseYear(release)}
 				<button
 					type="button"
-					class="flex w-full items-center gap-3 rounded-lg p-2 text-left transition-colors hover:bg-neutral disabled:opacity-50"
+					class="flex w-full items-center gap-3 rounded-lg p-2 text-left transition-colors hover:bg-neutral disabled:cursor-wait disabled:text-muted"
 					onclick={() => onpick(release.id)}
 					{disabled}
 				>

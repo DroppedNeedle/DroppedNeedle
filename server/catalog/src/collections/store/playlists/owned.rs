@@ -200,6 +200,7 @@ impl OwnedPlaylists<'_> {
                                 ..SourceAlbum::default()
                             },
                             entry: entry.clone(),
+                            album_pick: None,
                         };
                         insert_source_song(tx, &id, &song, entry_id, now)?;
                     }

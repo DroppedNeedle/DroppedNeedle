@@ -73,7 +73,9 @@ use imports::spotify::{ImportedTrack, SpotifyImportService};
 use imports::spotify_albums::{AlbumResolver, FileAlbum, FileSong, FoundAlbum, SpotifyAlbum};
 use imports::spotify_client::SpotifyClient;
 use imports::spotify_oauth::{PendingAuth, SPOTIFY_CALLBACK_PATH, SpotifyConnection};
-use imports::spotify_store::{CollectionsPlaylistBridge, SqliteSpotifyLinks, SqliteSpotifyStates};
+use imports::spotify_store::{
+    CollectionsPlaylistBridge, SpotifyAlbumOverrides, SqliteSpotifyLinks, SqliteSpotifyStates,
+};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
@@ -161,6 +163,7 @@ fn rig_with(
         platform.clock.clone(),
         queue.clone(),
     );
+    let spotify_album_overrides = SpotifyAlbumOverrides::new(db.clone());
     let service = Arc::new(SpotifyImportService::new(
         spotify_client.clone(),
         job_settings.map_or_else(
@@ -171,6 +174,7 @@ fn rig_with(
         spotify_playlists.clone(),
         resolver.clone(),
         syncs.clone(),
+        spotify_album_overrides.clone(),
     ));
     let import_jobs = SpotifyImportJobs::new(
         service,
@@ -219,6 +223,7 @@ fn rig_with(
         spotify_links: spotify_links.clone(),
         spotify_playlists,
         resolver,
+        spotify_album_overrides,
         spotify_imports,
         syncs,
         probes,
@@ -3060,6 +3065,7 @@ async fn spotify_sqlite_stores_persist_and_expire() {
         song_id: "sp-track-1".to_owned(),
         isrc: None,
         album: Default::default(),
+        album_pick: None,
     };
     db.write("test.owned_album", |tx| {
         tx.execute_batch(&format!(
@@ -3416,9 +3422,10 @@ fn spotify_import_service(
         client,
         Arc::new(ConfigSpotifySettings::new(platform.settings.clone())),
         Arc::new(SqliteSpotifyLinks::new(db.clone(), platform.crypto.clone())),
-        Arc::new(CollectionsPlaylistBridge::new(playlists, db)),
+        Arc::new(CollectionsPlaylistBridge::new(playlists, db.clone())),
         resolver,
         syncs,
+        SpotifyAlbumOverrides::new(db),
     ))
 }
 

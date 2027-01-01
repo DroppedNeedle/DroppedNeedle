@@ -323,6 +323,7 @@ fn forward_walk_upgrades() {
                 248 => upgrade_0247_to_0248_mastering_lab_v2(step),
                 249 => per_track_libraries_upgrade_keeps_everyones_songs(step),
                 250 => unheld_songs_upgrade_creates_table_indexes_and_trigger(step),
+                251 => spotify_album_overrides_upgrade_keeps_source_songs_and_indexes(step),
                 other => panic!(
                     "migration {other} ({}) has no upgrade verification in forward_walk_upgrades",
                     migration.name
@@ -2637,6 +2638,10 @@ const SHIPPED: &[(&str, &str)] = &[
     (
         "0250_unheld_songs.sql",
         "1ac81c0a51a0543d1eecdf3ea9d23ddc1d883801f91314f56ee660c9ca6bd245",
+    ),
+    (
+        "0251_spotify_album_overrides.sql",
+        "0aba0ad9db7c3373a0750423942e0da201b8dea3699ba97f4f9e1fc6a39915a1",
     ),
 ];
 
@@ -12538,4 +12543,208 @@ fn unheld_songs_upgrade_creates_table_indexes_and_trigger(step: UpgradeStep<'_>)
         0,
         "track delete must cascade acquire_unheld_songs"
     );
+}
+
+/// 0251 adds `acquire_spotify_album_overrides`, rebuilds
+/// `catalog_playlist_source_songs` to accept `album_pick = 'manual'`, keeps
+/// every row, rowid and existing index, and adds partial indexes used by
+/// sibling propagation and filed-key lookups.
+fn spotify_album_overrides_upgrade_keeps_source_songs_and_indexes(step: UpgradeStep<'_>) {
+    let connection = step.pre_clone();
+    connection
+        .execute_batch(
+            "INSERT INTO auth_users (id, display_name, created_at) \
+             VALUES ('u1', 'One', 1), ('u2', 'Two', 1);
+             INSERT INTO catalog_playlists (id, name, created_at, updated_at, user_id) \
+             VALUES ('p1', 'One', 1, 1, 'u1'), ('p2', 'Two', 1, 1, 'u1');
+             INSERT INTO catalog_playlist_tracks \
+             (id, playlist_id, position, track_name, artist_name, album_name, \
+              source_type, created_at) \
+             VALUES ('e1', 'p1', 0, 'Song', 'Artist', 'Album', '', 1), \
+                    ('e2', 'p1', 1, 'Song 2', 'Artist', 'Album', '', 1), \
+                    ('e3', 'p2', 0, 'Song', 'Artist', 'Album', '', 1);
+             INSERT INTO catalog_playlist_source_songs \
+             (playlist_id, source_song_id, entry_id, seen_at, album_source_id, \
+              album_title, album_artist, album_kind, album_tracks, album_pick, \
+              followed_up_at, filed_kind, filed_key, look_again_at, looks) \
+             VALUES ('p1', 'sp1', 'e1', 10, 'spAlbum1', 'Album', 'Artist', \
+                     'album', 10, 'kept_spotify', NULL, NULL, NULL, NULL, 0), \
+                    ('p1', 'sp2', 'e2', 11, 'spAlbum1', 'Album', 'Artist', \
+                     'album', 10, 'own_album', NULL, 'album', \
+                     '11111111-1111-4111-8111-111111111111', NULL, 2), \
+                    ('p2', 'sp3', 'e3', 12, 'spAlbum1', 'Album', 'Artist', \
+                     'album', 10, NULL, NULL, NULL, NULL, NULL, 0);",
+        )
+        .unwrap();
+    let before = table_rows(&connection, "catalog_playlist_source_songs", "rowid, *");
+    let before_indexes = texts(
+        &connection,
+        "SELECT name FROM sqlite_master WHERE type = 'index' \
+         AND tbl_name = 'catalog_playlist_source_songs' ORDER BY name",
+        [],
+    );
+
+    let connection = step.apply_and_match_schema(connection);
+    assert_eq!(
+        table_rows(&connection, "catalog_playlist_source_songs", "rowid, *"),
+        before,
+        "every source-song row and rowid stays"
+    );
+    for index in [
+        "idx_catalog_playlist_source_songs_entry",
+        "idx_catalog_playlist_source_songs_open",
+        "idx_catalog_playlist_source_songs_album_source",
+        "idx_catalog_playlist_source_songs_filed",
+    ] {
+        assert!(
+            before_indexes.contains(&index.to_owned())
+                || index == "idx_catalog_playlist_source_songs_album_source"
+                || index == "idx_catalog_playlist_source_songs_filed",
+            "index {index} exists"
+        );
+        assert_eq!(
+            scalar(
+                &connection,
+                &format!(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = '{index}'"
+                )
+            ),
+            1,
+            "index {index} exists after 0251"
+        );
+    }
+
+    // album_pick accepts manual and refuses other values.
+    connection
+        .execute_batch(
+            "UPDATE catalog_playlist_source_songs SET album_pick = 'manual' \
+             WHERE playlist_id = 'p1' AND source_song_id = 'sp1';",
+        )
+        .unwrap();
+    assert!(
+        connection
+            .execute_batch(
+                "UPDATE catalog_playlist_source_songs SET album_pick = 'mine' \
+                 WHERE playlist_id = 'p1' AND source_song_id = 'sp1';"
+            )
+            .is_err(),
+        "unknown album_pick must fail CHECK"
+    );
+
+    // Override rows validate length, cascade on account removal, and upsert.
+    connection
+        .execute_batch("PRAGMA foreign_keys = ON;")
+        .unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO acquire_spotify_album_overrides \
+             (user_id, spotify_album_id, release_group_mbid, album_title, updated_at) \
+             VALUES ('u1', 'spAlbum1', 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', 'Album', 5), \
+                    ('u2', 'spAlbum2', 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', 'Album 2', 6);",
+        )
+        .unwrap();
+    assert!(
+        connection
+            .execute_batch(
+                "INSERT INTO acquire_spotify_album_overrides \
+                 (user_id, spotify_album_id, release_group_mbid, album_title, updated_at) \
+                 VALUES ('u1', '', 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', 'Album', 5)"
+            )
+            .is_err(),
+        "empty spotify album id must fail CHECK"
+    );
+    assert!(
+        connection
+            .execute_batch(
+                "INSERT INTO acquire_spotify_album_overrides \
+                 (user_id, spotify_album_id, release_group_mbid, album_title, updated_at) \
+                 VALUES ('u1', 'spAlbum9', 'short', 'Album', 5)"
+            )
+            .is_err(),
+        "short release group id must fail CHECK"
+    );
+    connection
+        .execute_batch(
+            "INSERT INTO acquire_spotify_album_overrides \
+             (user_id, spotify_album_id, release_group_mbid, album_title, updated_at) \
+             VALUES ('u2', 'spAlbum1', 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', 'Album', 7);",
+        )
+        .unwrap();
+    connection
+        .execute_batch("DELETE FROM auth_users WHERE id = 'u1';")
+        .unwrap();
+    assert_eq!(
+        scalar(
+            &connection,
+            "SELECT COUNT(*) FROM acquire_spotify_album_overrides"
+        ),
+        2,
+        "deleting the user cascades their overrides"
+    );
+    connection
+        .execute_batch(
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 200), \
+             m(y) AS (SELECT 1 UNION ALL SELECT y + 1 FROM m WHERE y < 5) \
+             INSERT INTO auth_users (id, display_name, created_at) \
+             SELECT 'ux' || x, 'User', 1 FROM n; \
+             WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 200), \
+             m(y) AS (SELECT 1 UNION ALL SELECT y + 1 FROM m WHERE y < 5) \
+             INSERT INTO acquire_spotify_album_overrides \
+             (user_id, spotify_album_id, release_group_mbid, album_title, updated_at) \
+             SELECT 'ux' || x, 'spAlbum' || y, \
+                    'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', 'Album', 5 FROM n, m;",
+        )
+        .unwrap();
+
+    // Query plans stay index-driven with and without sqlite_stat1.
+    let source_album_songs = "SELECT e.track_name, e.isrc \
+         FROM catalog_playlist_source_songs s \
+         JOIN catalog_playlist_tracks e ON e.id = s.entry_id \
+         WHERE s.playlist_id = 'p1' AND s.album_source_id = 'spAlbum1' \
+         ORDER BY e.position";
+    let sibling_propagation = "SELECT s.playlist_id, s.entry_id \
+         FROM catalog_playlist_source_songs s \
+         JOIN catalog_playlists p ON p.id = s.playlist_id \
+         JOIN catalog_playlist_tracks e ON e.id = s.entry_id \
+         WHERE s.album_source_id = 'spAlbum1' AND p.user_id = 'u2' \
+         AND e.library_file_id IS NULL AND e.source_type = '' \
+         AND COALESCE(e.available_sources, '[]') IN ('[]', '') \
+         AND (s.album_pick IS NOT 'own_album' \
+              OR (s.playlist_id = 'p1' AND s.entry_id = 'e1')) \
+         ORDER BY CASE WHEN s.playlist_id = 'p1' THEN 0 ELSE 1 END, \
+         s.playlist_id, s.entry_id LIMIT 500";
+    let override_lookup = "SELECT release_group_mbid, album_title \
+         FROM acquire_spotify_album_overrides \
+         WHERE user_id = 'u2' AND spotify_album_id IN ('spAlbum1', 'spAlbum2')";
+    let filed_key_remaining = "SELECT EXISTS (SELECT 1 FROM catalog_playlist_source_songs s \
+         JOIN catalog_playlists p ON p.id = s.playlist_id \
+         WHERE p.user_id = 'u2' AND s.filed_kind = 'album' \
+         AND s.filed_key = '11111111-1111-4111-8111-111111111111')";
+    let assert_plans = |conn: &Connection, phase: &str| {
+        for (name, query) in [
+            ("SOURCE_ALBUM_SONGS", source_album_songs),
+            ("sibling propagation", sibling_propagation),
+        ] {
+            let plan = query_plan_lines(conn, query).join("\n");
+            assert!(
+                plan.contains("idx_catalog_playlist_source_songs_album_source")
+                    && plan.contains("SEARCH s"),
+                "[{phase}] {name} must use the source-album index: {plan}"
+            );
+        }
+        let plan = query_plan_lines(conn, filed_key_remaining).join("\n");
+        assert!(
+            plan.contains("idx_catalog_playlist_source_songs_filed") && plan.contains("SEARCH s"),
+            "[{phase}] FILED_KEY_REMAINING must use the filed-key index: {plan}"
+        );
+        let plan = query_plan_lines(conn, override_lookup).join("\n");
+        assert!(
+            plan.contains("SEARCH acquire_spotify_album_overrides")
+                && !plan.contains("SCAN acquire_spotify_album_overrides"),
+            "[{phase}] override lookup must use the primary key: {plan}"
+        );
+    };
+    assert_plans(&connection, "without sqlite_stat1");
+    connection.execute_batch("ANALYZE;").unwrap();
+    assert_plans(&connection, "with sqlite_stat1");
 }
