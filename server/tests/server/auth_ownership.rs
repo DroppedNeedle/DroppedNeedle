@@ -32,6 +32,9 @@ use droppedneedle_acquire::held::store::{
 };
 use droppedneedle_acquire::reason::Reason;
 use droppedneedle_acquire::requests::ledger::{RequestStatus, WantedWatch, WatchKind, WatchState};
+use droppedneedle_acquire::requests::missing_tracks::{
+    KIND as MISSING_TRACKS_KIND, MissingTracksPayload,
+};
 use droppedneedle_acquire::requests::models::RequestKind;
 use droppedneedle_acquire::search_jobs::store::{JobPayload, JobStatus, JobStore, NewJob};
 use serde_json::{Value, json};
@@ -115,6 +118,9 @@ enum Owned {
     HeldMatch,
     /// A queued background held bulk import job: owner or admin.
     HeldBulkJob,
+    /// A queued many-album "Get missing tracks" press between two trusted
+    /// users: whoever pressed it or an admin.
+    MissingTracksJob,
     /// A share link, which only its owner deletes through `/me/shares`.
     Share,
     /// A playlist folder, which only its owner sees or changes.
@@ -788,6 +794,15 @@ const PATH_ID_ROWS: &[(Owned, &str, &str, u16, u16)] = &[
         Owned::HeldBulkJob,
         "GET",
         "/api/v3/held/bulk/{job_id}",
+        404,
+        ADMITTED,
+    ),
+    // A "Get missing tracks" press, between two trusted users: the
+    // presser or an admin; another curator sees 404.
+    (
+        Owned::MissingTracksJob,
+        "GET",
+        "/api/v3/requests/missing-tracks/{job_id}",
         404,
         ADMITTED,
     ),
@@ -1923,6 +1938,27 @@ async fn seed(app: &TestApp, kind: Owned, owner: &Who, n: u32) -> Ids {
                 .expect("held bulk job seeds");
             ids.insert("job_id", job_id.to_string());
         }
+        Owned::MissingTracksJob => {
+            let payload = MissingTracksPayload {
+                user_id: owner.id.clone(),
+                albums: Vec::new(),
+            };
+            let key = format!("missing_tracks_ownership:{}:{n}", owner.id);
+            let queue = app.state().jobs.queue().clone();
+            let job_id = app
+                .state()
+                .acquire
+                .db
+                .write("test.seed_missing_tracks_job", move |tx| {
+                    let enqueued = queue
+                        .enqueue_at(tx, MISSING_TRACKS_KIND, &key, &payload, i64::MAX / 2)
+                        .expect("missing tracks job enqueues");
+                    Ok(enqueued.id)
+                })
+                .await
+                .expect("missing tracks job seeds");
+            ids.insert("job_id", job_id.to_string());
+        }
         Owned::SearchJob => {
             let job_id = format!("search-job-{n}");
             let jobs = JobStore::new(app.state().acquire.db.clone());
@@ -2081,6 +2117,9 @@ async fn look(app: &TestApp, kind: Owned, owner: &Who, ids: &Ids) -> Value {
             ),
         ]),
         Owned::HeldBulkJob => read(fill("/api/v3/held/bulk/{job_id}", ids)).await,
+        Owned::MissingTracksJob => {
+            read(fill("/api/v3/requests/missing-tracks/{job_id}", ids)).await
+        }
         Owned::SearchJob => read(fill("/api/v3/downloads/search/{job_id}", ids)).await,
         Owned::TagWrite => {
             read(fill(
@@ -2217,6 +2256,7 @@ async fn another_users_resources_stay_out_of_reach() {
         Owned::Held,
         Owned::HeldMatch,
         Owned::HeldBulkJob,
+        Owned::MissingTracksJob,
         Owned::SearchJob,
         Owned::TagWrite,
         Owned::Share,
@@ -2229,7 +2269,10 @@ async fn another_users_resources_stay_out_of_reach() {
     ];
     let mut wrong = Vec::new();
     for (n, kind) in (0u32..).step_by(2).zip(families) {
-        let (owner, other) = if matches!(kind, Owned::TagWrite | Owned::HeldMatch) {
+        let (owner, other) = if matches!(
+            kind,
+            Owned::TagWrite | Owned::HeldMatch | Owned::MissingTracksJob
+        ) {
             (&tia, &tom)
         } else {
             (&ada, &bob)

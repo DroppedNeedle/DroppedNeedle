@@ -873,6 +873,10 @@ fn build_job_handlers(
             acquire.held_bulk_jobs.clone(),
         )
         .with(
+            droppedneedle_acquire::requests::missing_tracks::SPEC,
+            acquire.missing_tracks_jobs.clone(),
+        )
+        .with(
             droppedneedle_catalog::collections::rotation::job::SPEC,
             droppedneedle_catalog::collections::rotation::job::RefreshJobs::new(
                 catalog_setup.collections.clone(),

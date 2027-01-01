@@ -85,6 +85,7 @@
 	import SelectionBar from '$lib/ui/SelectionBar.svelte';
 	import LibraryViewSwitch, { readView, type LibraryView } from './LibraryViewSwitch.svelte';
 	import NobodyEmpty from './NobodyEmpty.svelte';
+	import MissingTracksFetch from './MissingTracksFetch.svelte';
 	import AddToLibraryButton from './AddToLibraryButton.svelte';
 	import PlaceMark from '$lib/features/album/components/PlaceMark.svelte';
 	import { trackCountLabel } from '$lib/utils/trackCount';
@@ -786,6 +787,10 @@
 			onremove={removeRuleAt}
 			onclear={clearRules}
 		/>
+	{/if}
+
+	{#if params.missingTracks && authStore.isTrusted}
+		<MissingTracksFetch params={albumParams} />
 	{/if}
 
 	{#if showSelectionBar}
