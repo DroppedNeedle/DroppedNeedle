@@ -20,7 +20,7 @@ export const getLabelSearchQuery = (getQuery: Getter<string>) =>
 			queryFn: ({ pageParam, signal }) =>
 				api.v3.GET(
 					v3('/api/v3/labels', {
-						query: { q, limit: 100, cursor: pageParam }
+						query: { q, limit: 100, cursor: pageParam ?? undefined }
 					}),
 					{ signal }
 				),
@@ -45,7 +45,7 @@ function readLabelPage(id: string, cursor: string | null, signal: AbortSignal) {
 	return api.v3.GET(
 		v3('/api/v3/labels/{label_mbid}/releases', {
 			path: { label_mbid: id },
-			query: { limit: 100, cursor }
+			query: { limit: 100, cursor: cursor ?? undefined }
 		}),
 		{ signal }
 	);
