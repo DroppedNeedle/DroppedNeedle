@@ -67,6 +67,8 @@ export const DiscoverQueryKeyFactory = {
 			[...root(userId), 'radio-plan', fingerprint] as const,
 		playlistSuggestions: (userId: DiscoverV3UserId, playlistId: string, count: number) =>
 			[...root(userId), 'playlist-suggestions', playlistId, count] as const,
+		playlistSongs: (userId: DiscoverV3UserId, playlistId: string, round: number) =>
+			[...root(userId), 'playlist-songs', playlistId, round] as const,
 		albumPreview: (
 			userId: DiscoverV3UserId,
 			artist: string,

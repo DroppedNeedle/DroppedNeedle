@@ -30,6 +30,7 @@
 	import type { PageData } from './$types';
 	import PlaylistHeader from '$lib/features/playlists/components/PlaylistHeader.svelte';
 	import PlaylistTrackList from '$lib/features/playlists/components/PlaylistTrackList.svelte';
+	import PlaylistSuggestedSongs from '$lib/features/playlists/components/PlaylistSuggestedSongs.svelte';
 	import DeletePlaylistModal from '$lib/features/playlists/components/DeletePlaylistModal.svelte';
 	import SharePlaylistModal from '$lib/features/playlists/components/SharePlaylistModal.svelte';
 	import PlaylistNotice from '$lib/features/playlists/components/PlaylistNotice.svelte';
@@ -333,6 +334,10 @@
 				onsourcechange={handleSourceChange}
 				onplaytrack={playFromTrack}
 			/>
+
+			{#if playlist.can_edit && !playlist.rotation && playlist.tracks.length > 0}
+				<PlaylistSuggestedSongs {playlist} />
+			{/if}
 		</div>
 
 		{#if isOwner}
