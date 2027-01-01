@@ -1,7 +1,13 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
+	import { useQueryClient } from '@tanstack/svelte-query';
+	import { LabelQueryKeyFactory } from '../queries/LabelQueryKeyFactory';
 	import { Tag } from 'lucide-svelte';
-	import { getLabelQuery, getLabelReleasesQuery } from '../queries/LabelQueries.svelte';
+	import {
+		getLabelQuery,
+		getLabelReleasesQuery,
+		getLabelPreviewQuery
+	} from '../queries/LabelQueries.svelte';
 	import { createAddLabelAlbumsMutation } from '../queries/LabelMutations.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { toastStore } from '$lib/stores/toast';
@@ -21,6 +27,14 @@
 	const editions = $derived(catalogue.data?.pages.flatMap((page) => page.items) ?? []);
 	const total = $derived(catalogue.data?.pages[0]?.total);
 	let preparing = $state(false);
+	const client = useQueryClient();
+	let progress = $state({ seen: 0, total: null as number | null });
+	const preview = getLabelPreviewQuery(
+		() => id,
+		(seen, total) => {
+			progress = { seen, total };
+		}
+	);
 	let preparation = 0;
 	let selection = $state<{ albumIds: string[]; userId: string; labelId: string } | null>(null);
 	let confirmOpen = $state(false);
@@ -31,6 +45,10 @@
 	function cancelPreparation() {
 		preparation += 1;
 		preparing = false;
+		void client.cancelQueries({
+			queryKey: LabelQueryKeyFactory.preview(authStore.user?.id, id),
+			exact: true
+		});
 	}
 	onDestroy(cancelPreparation);
 
@@ -42,26 +60,11 @@
 		preparing = true;
 		selection = null;
 		try {
-			let data = catalogue.data;
-			let cursor = data?.pages.at(-1)?.next_cursor;
-			const visited: string[] = [];
-			while (cursor) {
-				if (run !== preparation || id !== labelId || authStore.user?.id !== userId) return;
-				if (visited.includes(cursor)) throw new Error('The catalogue repeated a page.');
-				visited.push(cursor);
-				const result = await catalogue.fetchNextPage();
-				if (result.error) throw result.error;
-				data = result.data;
-				cursor = data?.pages.at(-1)?.next_cursor;
-			}
+			progress = { seen: 0, total: total ?? null };
+			const result = await preview.refetch();
+			if (result.error) throw result.error;
 			if (run !== preparation || id !== labelId || authStore.user?.id !== userId) return;
-			const albumIds = [
-				...new Set(
-					(data?.pages.flatMap((page) => page.items) ?? [])
-						.filter((release) => release.place === 'on_server' && release.local_album_id)
-						.map((release) => release.local_album_id as string)
-				)
-			];
+			const albumIds = result.data ?? [];
 			if (!albumIds.length) {
 				toastStore.show({
 					message: 'No additional albums from this label are available on the server.',
@@ -122,7 +125,7 @@
 <div class="space-y-5 px-4 pb-10 sm:px-6 lg:px-8">
 	{#if preparing}
 		<div role="status" class="flex flex-wrap items-center gap-3 font-mono text-sm">
-			Loading catalogue: {editions.length}{total == null ? '' : ` of ${total}`} editions
+			Loading catalogue: {progress.seen}{progress.total == null ? '' : ` of ${progress.total}`} editions
 			<Button variant="ghost" onclick={cancelPreparation}>Cancel</Button>
 		</div>
 	{/if}

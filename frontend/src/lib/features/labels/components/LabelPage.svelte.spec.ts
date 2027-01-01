@@ -75,6 +75,9 @@ it('loads every catalogue page before confirmation and adds only unique unowned 
 	await expect.element(page.getByRole('heading', { name: label.name, exact: true })).toBeVisible();
 	await page.getByRole('button', { name: 'Add all available to library' }).click();
 	await expect.element(page.getByText(/2 albums can be added from the server/)).toBeVisible();
+	await expect
+		.element(page.getByRole('link', { name: 'Second EP', exact: true }))
+		.not.toBeInTheDocument();
 	expect(api.calls('POST /api/v3/me/library/albums/held')).toHaveLength(0);
 	await page.getByRole('button', { name: 'Add to library', exact: true }).click();
 	await expect.poll(() => api.calls('POST /api/v3/me/library/albums/held').length).toBe(1);
@@ -98,7 +101,36 @@ it('keeps an unreadable next page from producing an incomplete bulk add', async 
 	await renderWithQuery(LabelPage, { id });
 	await expect.element(page.getByRole('link', { name: 'First EP', exact: true })).toBeVisible();
 	await page.getByRole('button', { name: 'Add all available to library' }).click();
-	await expect.poll(() => api.calls('GET /api/v3/labels/{label_mbid}/releases').length).toBe(2);
+	await expect.poll(() => api.calls('GET /api/v3/labels/{label_mbid}/releases').length).toBe(3);
+	await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+	expect(api.calls('POST /api/v3/me/library/albums/held')).toHaveLength(0);
+});
+
+it('cancels a pending bulk preview when the account changes', async () => {
+	let complete!: (page: RouteData<'GET /api/v3/labels/{label_mbid}/releases'>) => void;
+	const later = new Promise<RouteData<'GET /api/v3/labels/{label_mbid}/releases'>>((resolve) => {
+		complete = resolve;
+	});
+	const api = fakeApi({
+		'GET /api/v3/labels/{label_mbid}': label,
+		'GET /api/v3/labels/{label_mbid}/releases': ({ query }) =>
+			query.get('cursor')
+				? later
+				: {
+						items: [release('First EP', 'local-a', 'on_server')],
+						total: 2,
+						next_cursor: 'next'
+					}
+	});
+	await renderWithQuery(LabelPage, { id });
+	await expect.element(page.getByRole('link', { name: 'First EP', exact: true })).toBeVisible();
+	await page.getByRole('button', { name: 'Add all available to library' }).click();
+	await expect.poll(() => api.calls('GET /api/v3/labels/{label_mbid}/releases').length).toBe(3);
+	signInAs('user', { id: 'another-account' });
+	complete({ items: [release('Second EP', 'local-b', 'on_server')], total: 2, next_cursor: null });
+	await expect
+		.element(page.getByRole('button', { name: 'Add all available to library' }))
+		.not.toBeDisabled();
 	await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
 	expect(api.calls('POST /api/v3/me/library/albums/held')).toHaveLength(0);
 });
