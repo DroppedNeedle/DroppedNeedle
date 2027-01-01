@@ -136,6 +136,7 @@ async fn track_request_fetches_one_file_from_the_album_folder() {
             wanted: Vec::new(),
             planned_album: None,
             idempotency_key: None,
+            health_replace: None,
         })
         .await
         .expect("track dispatches");

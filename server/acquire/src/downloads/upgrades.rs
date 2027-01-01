@@ -131,6 +131,7 @@ impl Upgrades {
             wanted: Vec::new(),
             planned_album: None,
             idempotency_key: None,
+            health_replace: None,
         };
         match self.dispatch.dispatch(&request).await {
             Ok(DispatchOutcome::Dispatched { task_id }) => Ok(UpgradeOutcome::Queued(task_id)),

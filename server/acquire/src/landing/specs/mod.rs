@@ -17,7 +17,7 @@
 //! Every check is recorded (accept, hold, or reject with its reason), so
 //! the views can say why a download was held or failed over.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use serde::Serialize;
@@ -191,6 +191,8 @@ pub struct Target {
     pub expected_track_count: Option<usize>,
     /// Expected track title when the download plan holds a single expected track.
     pub expected_single_title: Option<String>,
+    /// Library tracks targeted by an Audio Health replacement plan.
+    pub health_replace_ids: HashSet<String>,
 }
 
 impl Target {
@@ -199,6 +201,11 @@ impl Target {
         self.planned_album
             .as_ref()
             .map(|planned| planned.album_id.as_str())
+    }
+
+    /// Whether this landing carries targeted Audio Health replacements.
+    pub fn is_health_replace(&self) -> bool {
+        !self.health_replace_ids.is_empty()
     }
 }
 

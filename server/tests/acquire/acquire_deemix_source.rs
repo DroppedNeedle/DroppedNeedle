@@ -605,6 +605,50 @@ async fn a_song_queues_one_track() {
     assert_eq!(handle.release_identity, "deezer:track:138546807");
 }
 
+/// A single-track Audio Health album task downloads only its wanted track
+/// when the pairing finds it, and falls back to the whole Deezer album when
+/// the wanted position cannot be paired (never returning None for a valid
+/// album).
+#[tokio::test]
+async fn queue_target_uses_single_track_when_wanted_len_is_one_and_falls_back_to_album_when_unpaired()
+ {
+    let rig = rig().await;
+    rig.allow_low();
+    let single = TaskPlan {
+        album_wanted: vec![TrackPosition { disc: 1, track: 3 }],
+        ..plan(in_rainbows(), None)
+    };
+    rig.album_task("t-wanted", single).await;
+    let handle = rig.enqueue("t-wanted").await.expect("track pick");
+    assert_eq!(
+        rig.adds()[0],
+        json!({"url": "https://www.deezer.com/track/138546807", "bitrate": 1})
+    );
+    assert!(
+        handle.job_name.starts_with("track_138546807_1:t-wanted:"),
+        "{}",
+        handle.job_name
+    );
+    assert_eq!(handle.release_identity, "deezer:track:138546807");
+
+    let unpaired = TaskPlan {
+        album_wanted: vec![TrackPosition { disc: 1, track: 99 }],
+        ..plan(in_rainbows(), None)
+    };
+    rig.album_task("t-fallback", unpaired).await;
+    let handle = rig.enqueue("t-fallback").await.expect("album fallback");
+    assert_eq!(
+        rig.adds()[1],
+        json!({"url": "https://www.deezer.com/album/14880659", "bitrate": 1})
+    );
+    assert!(
+        handle.job_name.starts_with("album_14880659_1:t-fallback:"),
+        "{}",
+        handle.job_name
+    );
+    assert_eq!(handle.release_identity, "deezer:album:14880659");
+}
+
 /// While another task's attempt holds the album, at any bitrate, nothing
 /// adds, removes or lands it.
 #[tokio::test]

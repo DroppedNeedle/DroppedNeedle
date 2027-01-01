@@ -3572,3 +3572,247 @@ async fn read_search_waits_for_flushed_responses() {
         "stuck search must retry responses inside completion_grace before returning empty"
     );
 }
+
+/// A targeted album search passes `target.wanted` into folder ranking so a
+/// complete folder is sliced to only the requested positions, an incomplete
+/// wanted folder is marked Possible with a requested-track note, and a target
+/// with no tracklist still lists folders (wanted ignored by name-less ranking).
+#[tokio::test]
+async fn search_album_slices_to_target_wanted_and_marks_incomplete_wanted_possible() {
+    use droppedneedle_acquire::downloads::plan::{ExpectedTrack, TrackPosition};
+    use droppedneedle_acquire::search_jobs::candidates::{CandidateNoteCode, CandidateTier, Pin};
+    use droppedneedle_acquire::sources::SlskdSource;
+
+    let peer = |username: &str, tracks: &[(usize, &str)]| {
+        let files: Vec<serde_json::Value> = tracks
+            .iter()
+            .map(|(number, title)| {
+                serde_json::json!({
+                    "filename": format!("@@music\\Artist\\Album\\{number:02} {title}.flac"),
+                    "size": 30_000_000,
+                    "extension": "flac",
+                    "length": 200,
+                    "bitDepth": 16,
+                    "sampleRate": 44_100,
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "username": username,
+            "hasFreeUploadSlot": true,
+            "uploadSpeed": 1_000_000,
+            "queueLength": 0,
+            "fileCount": files.len(),
+            "lockedFileCount": 0,
+            "files": files,
+            "lockedFiles": [],
+            "token": 1,
+        })
+    };
+    let tracklist: Vec<ExpectedTrack> = ["Alpha", "Beta", "Gamma"]
+        .into_iter()
+        .enumerate()
+        .map(|(index, title)| ExpectedTrack {
+            disc_number: 1,
+            track_number: index as i64 + 1,
+            duration_seconds: Some(200.0),
+            recording_mbid: None,
+            title: Some(title.to_owned()),
+            release_track_mbid: None,
+            isrcs: Vec::new(),
+        })
+        .collect();
+    let target = |tracks: Vec<ExpectedTrack>, wanted: Vec<TrackPosition>| SearchTarget {
+        artist: "Artist".to_owned(),
+        album_title: "Album".to_owned(),
+        release_group_mbid: String::new(),
+        year: None,
+        tracklist: tracks,
+        barcode: None,
+        wanted,
+        track: None,
+        edition_mode: droppedneedle_acquire::edition::EditionMode::Pinned,
+        tracklist_unread: false,
+        is_upgrade: false,
+        held_tier: None,
+    };
+    let wanted = vec![
+        TrackPosition { disc: 1, track: 1 },
+        TrackPosition { disc: 1, track: 2 },
+    ];
+
+    let clock = Arc::new(droppedneedle_kernel::test_support::ManualClock::at(
+        1_800_000_000_000,
+    ));
+    let mock = MockSlskd::start().await.expect("mock starts");
+    let db = AcquireDb::scratch().expect("scratch db");
+    let journal = Arc::new(Journal::new(db, quiet_ticks()));
+    let source = SlskdSource::new(
+        Arc::new(repository_with_clock(&mock, MOCK_API_KEY, clock.clone())),
+        journal.clone(),
+        no_targets(&journal).await,
+    );
+
+    // A complete 3-track folder is sliced to the 2 wanted files.
+    mock.script_responses(vec![peer(
+        "full",
+        &[(1, "Alpha"), (2, "Beta"), (3, "Gamma")],
+    )]);
+    let candidates = source
+        .search(&target(tracklist.clone(), wanted.clone()))
+        .await
+        .expect("search runs");
+    assert_eq!(candidates.len(), 1, "{candidates:?}");
+    let Pin::Soulseek { files, .. } = &candidates[0].pin else {
+        panic!("expected a Soulseek pin");
+    };
+    assert_eq!(
+        files.len(),
+        2,
+        "only the wanted tracks are pinned: {files:?}"
+    );
+    let pin_json = serde_json::to_value(&candidates[0].pin).expect("pin json");
+    assert!(
+        pin_json["files"]
+            .as_array()
+            .is_some_and(|files| files.iter().all(|file| file.get("position").is_some())),
+        "pinned files carry their requested positions: {pin_json}"
+    );
+    assert_eq!(candidates[0].view.tier, CandidateTier::Recommended);
+
+    // A folder missing one wanted track is Possible and says how many wanted
+    // tracks it holds, even when it holds another unrequested album track.
+    clock.advance(6 * 60 * 1_000);
+    mock.script_responses(vec![peer("short", &[(1, "Alpha"), (3, "Gamma")])]);
+    let candidates = source
+        .search(&target(tracklist.clone(), wanted.clone()))
+        .await
+        .expect("search runs");
+    assert_eq!(candidates.len(), 1, "{candidates:?}");
+    assert_eq!(candidates[0].view.tier, CandidateTier::Possible);
+    assert_eq!(candidates[0].view.note.code, CandidateNoteCode::Incomplete);
+    assert_eq!(
+        candidates[0].view.note.text,
+        "Holds 1 of the 2 requested tracks."
+    );
+
+    // Without a tracklist the wanted positions are ignored by folder ranking,
+    // so folders are still listed instead of every folder being dropped.
+    clock.advance(6 * 60 * 1_000);
+    mock.script_responses(vec![peer("notracklist", &[(1, "Alpha"), (2, "Beta")])]);
+    let candidates = source
+        .search(&target(Vec::new(), wanted))
+        .await
+        .expect("search runs");
+    assert_eq!(candidates.len(), 1, "{candidates:?}");
+}
+
+/// A health-replace refill keeps the live narrowed `album_wanted`: a stale
+/// partial decision listing the cancelled position must not widen the next
+/// Soulseek enqueue back to it.
+#[tokio::test]
+async fn health_replace_refill_keeps_live_narrowed_wanted_over_stale_missing_decision() {
+    use droppedneedle_acquire::downloads::landing_rows::{ImportDecisionRow, ImportOutcome};
+    use droppedneedle_acquire::downloads::plan::TaskPlan;
+    use droppedneedle_acquire::sources::SlskdSource;
+
+    let mock = MockSlskd::start().await.expect("mock starts");
+    mock.script_responses(vec![album_peer("refill-peer", "flac")]);
+    let db = AcquireDb::scratch().expect("scratch db");
+    db.add_user("u1", "U", "user").await.expect("user seeds");
+    let journal = Arc::new(Journal::new(db, quiet_ticks()));
+    seed_album_task(&journal, "t-health-refill").await;
+    let plan: TaskPlan = serde_json::from_value(serde_json::json!({
+        "release_mbid": "rel-health",
+        "expected_tracks": [
+            {"track_number": 1, "disc_number": 1, "duration_seconds": 200.0, "title": "Alpha"},
+            {"track_number": 2, "disc_number": 1, "duration_seconds": 201.0, "title": "Beta"},
+        ],
+        "album_wanted": [{"disc": 1, "track": 2}],
+        "health_replace": {
+            "targets": [{
+                "local_track_id": "track-b",
+                "disc": 1,
+                "track": 2,
+            }],
+        },
+    }))
+    .expect("health replace plan decodes");
+    journal
+        .run("test.health_refill", move |store| {
+            store.set_task_plan("t-health-refill", &plan, 1_000.0)?;
+            store.record_import_decision(&ImportDecisionRow {
+                task_id: "t-health-refill".to_owned(),
+                outcome: ImportOutcome::Partial,
+                files_imported: 1,
+                checks_json: "[]".to_owned(),
+                missing_positions: "[[1,1],[1,2]]".to_owned(),
+                decided_at: 1_000.0,
+                ..Default::default()
+            })
+        })
+        .await
+        .expect("plan and stale decision record");
+    let source = SlskdSource::new(
+        Arc::new(repository(&mock)),
+        journal.clone(),
+        no_targets(&journal).await,
+    );
+    let handle = source
+        .enqueue("t-health-refill", 0)
+        .await
+        .expect("enqueues");
+    assert_eq!(
+        handle.filenames,
+        vec!["@@music\\Artist\\Album\\02 Beta.flac".to_owned()],
+        "only the still-wanted position is requested, not the cancelled one"
+    );
+}
+
+/// A health-replace enqueue during a MusicBrainz outage (empty tracklist)
+/// still matches the wanted position by file name and requests only that
+/// track, rather than rejecting every folder for lack of a tracklist.
+#[tokio::test]
+async fn health_replace_enqueue_without_tracklist_matches_wanted_by_file_name() {
+    use droppedneedle_acquire::downloads::plan::TaskPlan;
+    use droppedneedle_acquire::sources::SlskdSource;
+
+    let mock = MockSlskd::start().await.expect("mock starts");
+    mock.script_responses(vec![album_peer("outage-peer", "flac")]);
+    let db = AcquireDb::scratch().expect("scratch db");
+    db.add_user("u1", "U", "user").await.expect("user seeds");
+    let journal = Arc::new(Journal::new(db, quiet_ticks()));
+    seed_album_task(&journal, "t-health-outage").await;
+    let plan: TaskPlan = serde_json::from_value(serde_json::json!({
+        "release_mbid": "rel-health",
+        "album_wanted": [{"disc": 1, "track": 2}],
+        "health_replace": {
+            "targets": [{
+                "local_track_id": "track-b",
+                "disc": 1,
+                "track": 2,
+            }],
+        },
+    }))
+    .expect("health replace plan decodes");
+    journal
+        .run("test.health_outage", move |store| {
+            store.set_task_plan("t-health-outage", &plan, 1_000.0)
+        })
+        .await
+        .expect("plan records");
+    let source = SlskdSource::new(
+        Arc::new(repository(&mock)),
+        journal.clone(),
+        no_targets(&journal).await,
+    );
+    let handle = source
+        .enqueue("t-health-outage", 0)
+        .await
+        .expect("enqueues without a tracklist");
+    assert_eq!(
+        handle.filenames,
+        vec!["@@music\\Artist\\Album\\02 Beta.flac".to_owned()],
+        "only the wanted position is requested, matched by file name"
+    );
+}

@@ -243,6 +243,11 @@ impl DownloadWorker {
         !lock(&self.reviews.running).is_empty()
     }
 
+    /// Whether an automatic search review look is currently running for `task_id`.
+    pub fn is_review_running(&self, task_id: &str) -> bool {
+        lock(&self.reviews.running).contains(task_id)
+    }
+
     async fn review(
         &self,
         mode: ReviewMode,

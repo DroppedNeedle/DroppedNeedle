@@ -84,7 +84,11 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 		every('library-management')
 	],
 	localChanged: [every('local')],
-	downloadsChanged: [key(U, 'downloads', 'tasks'), ...cardRead('admin.downloads')],
+	downloadsChanged: [
+		key(U, 'downloads', 'tasks'),
+		...cardRead('admin.downloads'),
+		key('admin', 'library-management', 'audio-health-replacements')
+	],
 	requestsChanged: [
 		key(U, 'requests'),
 		key(U, 'discover', 'week'),
@@ -253,7 +257,8 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 		key('admin', 'downloads', 'nzbget-status'),
 		key('admin', 'downloads', 'deemix-status'),
 		every('home'),
-		key('admin', 'health', 'problems')
+		key('admin', 'health', 'problems'),
+		key('admin', 'library-management', 'audio-health-replacements')
 	],
 	slskdSettingsChanged: [
 		key('admin', 'downloads', 'client-config'),
@@ -487,6 +492,20 @@ describe('effects', () => {
 
 	it('names every fact in the table', () => {
 		expect(Object.keys(EFFECTS).sort()).toEqual(Object.keys(EXPECTED).sort());
+	});
+
+	it('downloadsChanged refreshes the Audio Health replacement overlay without reloading findings', () => {
+		const sweeps = EFFECTS.downloadsChanged('u');
+		expect(sweeps).toContainEqual(key('admin', 'library-management', 'audio-health-replacements'));
+		expect(
+			sweeps.some(
+				(sweep) =>
+					'key' in sweep &&
+					sweep.key[0] === 'admin' &&
+					sweep.key[1] === 'library-management' &&
+					sweep.key[2] === 'audio-health'
+			)
+		).toBe(false);
 	});
 
 	it('favoritesChanged actively refetches stats and mounted favourites list queries only', async () => {

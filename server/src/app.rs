@@ -322,6 +322,10 @@ fn mount(m: Mount<'_>) -> Mount<'_> {
         .area(droppedneedle_acquire::downloads::routes(), |state| {
             state.acquire.downloads_routes()
         })
+        .area(
+            droppedneedle_acquire::downloads::health_replace_routes(),
+            |state| state.acquire.health_replace_service(),
+        )
         .area(droppedneedle_acquire::downloads::search_routes(), |state| {
             state.acquire.search_jobs.clone()
         })

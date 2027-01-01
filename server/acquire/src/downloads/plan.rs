@@ -62,6 +62,9 @@ pub struct TaskPlan {
     /// `EditionMode` existed, which resolve via [`Self::edition_mode`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edition_mode: Option<EditionMode>,
+    /// Audio Health replacement targets fetched by this task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health_replace: Option<HealthReplacePlan>,
 }
 
 impl TaskPlan {
@@ -110,6 +113,13 @@ impl TaskPlan {
         }
     }
 
+    /// Whether this task fetches targeted Audio Health replacements.
+    pub fn is_health_replace(&self) -> bool {
+        self.health_replace
+            .as_ref()
+            .is_some_and(|plan| !plan.targets.is_empty())
+    }
+
     /// What a retry carries over: the release and whether it is only a
     /// preference, the positions it asks for, the copy it is for and "Get
     /// it from the album". The tracklist with its barcode and a track's
@@ -129,6 +139,7 @@ impl TaskPlan {
             album_version: self.album_version,
             release_preferred,
             edition_mode,
+            health_replace: self.health_replace.clone(),
             ..Self::default()
         }
     }
@@ -218,6 +229,43 @@ pub struct PlannedAlbum {
 pub struct ReplaceVersion {
     pub release_track_mbid: String,
     pub local_track_id: String,
+}
+
+/// Targeted Audio Health replacement targets for one task.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HealthReplacePlan {
+    pub targets: Vec<HealthReplaceTarget>,
+}
+
+impl HealthReplacePlan {
+    /// Distinct `(disc, track)` positions the remaining targets ask for.
+    pub fn wanted_positions(&self) -> Vec<TrackPosition> {
+        let mut wanted: Vec<TrackPosition> = Vec::new();
+        for target in &self.targets {
+            let position = TrackPosition {
+                disc: target.disc,
+                track: target.track,
+            };
+            if !wanted.contains(&position) {
+                wanted.push(position);
+            }
+        }
+        wanted
+    }
+}
+
+/// One damaged library track to replace from a release.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HealthReplaceTarget {
+    pub local_track_id: String,
+    pub disc: u32,
+    pub track: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_track_mbid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording_mbid: Option<String>,
 }
 
 #[cfg(test)]

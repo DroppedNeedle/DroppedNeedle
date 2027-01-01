@@ -236,7 +236,11 @@ impl SlskdSource {
         let cooled_down_peers = self.repo.active_cooldown_peers();
         let request = RankRequest {
             tracklist: &target.tracklist,
-            wanted: &[],
+            wanted: if target.tracklist.is_empty() {
+                &[]
+            } else {
+                &target.wanted
+            },
             single_track: false,
             artist_name: &target.artist,
             album_title: &target.album_title,
@@ -268,7 +272,10 @@ impl SlskdSource {
                                     pick.edition_marker,
                                     Some(EditionMarkerSeverity::Hard(_))
                                 )
-                                && (pick.total == 0 || pick.coverage == pick.total)
+                                && ((pick.wanted_total > 0
+                                    && pick.wanted_matched == pick.wanted_total)
+                                    || (pick.wanted_total == 0
+                                        && (pick.total == 0 || pick.coverage == pick.total)))
                         }),
                         LadderStage::ArtistOnly => listed.iter().any(|pick| {
                             !pick.not_an_upgrade
@@ -389,18 +396,31 @@ impl SlskdSource {
         // the folder ranker pairs files to those positions; without one,
         // files are kept by the position their name gives, or kept when it
         // gives none.
-        let missing = self
+        let (decision_missing, is_health_replace) = self
             .journal
             .read("downloads.missing_positions", {
                 let task_id = task_id.to_owned();
-                move |store| store.missing_positions(&task_id)
+                move |store| {
+                    // One WAL snapshot so the missing positions and the plan
+                    // read the task's same live state.
+                    Ok((
+                        store.missing_positions(&task_id)?,
+                        store.task_plan(&task_id)?.is_health_replace(),
+                    ))
+                }
             })
             .await
             .map_err(|error| SourceError::LocalFault(error.to_string()))?;
         let mut target = target;
-        let refill = target.track.is_none() && !missing.is_empty();
-        let missing = if refill {
-            missing
+        // A health-replace plan keeps `album_wanted` as the single source of
+        // truth (settlement and surgical cancel prune it), so a stale landing
+        // decision never widens or narrows the live target back. Without a
+        // tracklist the wanted positions are matched by file name instead.
+        let refill = !is_health_replace && target.track.is_none() && !decision_missing.is_empty();
+        let missing: Vec<(u32, u32)> = if is_health_replace && !target.tracklist.is_empty() {
+            target.wanted.iter().map(|at| (at.disc, at.track)).collect()
+        } else if refill {
+            decision_missing
         } else if target.track.is_none() && target.tracklist.is_empty() {
             // "Get missing tracks" while MusicBrainz is down: the wanted
             // positions are matched by file name, as a refill does.
@@ -409,7 +429,7 @@ impl SlskdSource {
                 .map(|at| (at.disc, at.track))
                 .collect()
         } else {
-            missing
+            decision_missing
         };
         let by_name = target.track.is_none() && target.tracklist.is_empty() && !missing.is_empty();
         if refill && !by_name {
@@ -481,6 +501,12 @@ impl SlskdSource {
                     } => files
                         .into_iter()
                         .filter(|file| !pin_blocked.blocks_file(&username, &file.filename))
+                        .filter(|file| {
+                            target.wanted.is_empty()
+                                || file
+                                    .position
+                                    .is_none_or(|position| target.wanted.contains(&position))
+                        })
                         .map(|file| EnqueueFile {
                             username: username.clone(),
                             filename: file.filename,

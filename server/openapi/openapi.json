@@ -24648,6 +24648,211 @@
         ]
       }
     },
+    "/api/v3/library/management/audio-health/replace": {
+      "post": {
+        "tags": [
+          "library management"
+        ],
+        "summary": "Start targeted replacement searches for one or more Audio Health tracks.",
+        "operationId": "replace_audio_health_tracks",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AudioHealthReplaceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Replacement searches started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AudioHealthReplaceResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid track id list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Settings unreadable or no download source configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/library/management/audio-health/replacements": {
+      "get": {
+        "tags": [
+          "library management"
+        ],
+        "summary": "Active Audio Health replacements and album overlays.",
+        "operationId": "get_audio_health_replacements",
+        "responses": {
+          "200": {
+            "description": "Active replacement overlay",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AudioHealthReplacementsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/library/management/audio-health/replacements/{track_id}": {
+      "delete": {
+        "tags": [
+          "library management"
+        ],
+        "summary": "Surgically cancel one track's Audio Health replacement.",
+        "operationId": "cancel_audio_health_replacement",
+        "parameters": [
+          {
+            "name": "track_id",
+            "in": "path",
+            "description": "Library track id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Replacement target cancelled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelHealthReplacementResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No active replacement targets the track",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Replacement is already importing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/library/management/automatic/skipped": {
       "get": {
         "tags": [
@@ -53889,6 +54094,37 @@
           }
         }
       },
+      "ActiveAlbumReplacement": {
+        "type": "object",
+        "description": "One active album task covering a library album.",
+        "required": [
+          "task_id",
+          "status",
+          "stage",
+          "is_health_replace",
+          "target_track_ids"
+        ],
+        "properties": {
+          "is_health_replace": {
+            "type": "boolean"
+          },
+          "stage": {
+            "$ref": "#/components/schemas/AudioHealthReplaceStage"
+          },
+          "status": {
+            "type": "string"
+          },
+          "target_track_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "task_id": {
+            "type": "string"
+          }
+        }
+      },
       "ActiveCountResponse": {
         "type": "object",
         "description": "Bare count shape for badges.",
@@ -53977,6 +54213,45 @@
             ],
             "format": "int32",
             "minimum": 0
+          }
+        }
+      },
+      "ActiveHealthReplacement": {
+        "type": "object",
+        "description": "One active replacement targeting a track.",
+        "required": [
+          "task_id",
+          "album_id",
+          "status",
+          "stage",
+          "grouped_track_count",
+          "is_health_replace"
+        ],
+        "properties": {
+          "album_id": {
+            "type": "string"
+          },
+          "grouped_track_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "is_health_replace": {
+            "type": "boolean"
+          },
+          "search_job_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "stage": {
+            "$ref": "#/components/schemas/AudioHealthReplaceStage"
+          },
+          "status": {
+            "type": "string"
+          },
+          "task_id": {
+            "type": "string"
           }
         }
       },
@@ -59887,6 +60162,8 @@
           "category",
           "track_count",
           "latest_event_at",
+          "replaceable",
+          "replaceable_track_count",
           "tracks"
         ],
         "properties": {
@@ -59920,6 +60197,36 @@
               "null"
             ],
             "format": "int64"
+          },
+          "release_group_mbid": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "release_mbid": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "replace_block_reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ReplaceBlockReason"
+              }
+            ]
+          },
+          "replaceable": {
+            "type": "boolean"
+          },
+          "replaceable_track_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           },
           "track_count": {
             "type": "integer",
@@ -60089,7 +60396,8 @@
           "album_title",
           "artist_name",
           "relative_path",
-          "event_at"
+          "event_at",
+          "replaceable"
         ],
         "properties": {
           "album_id": {
@@ -60157,6 +60465,31 @@
           },
           "relative_path": {
             "type": "string"
+          },
+          "release_group_mbid": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "release_mbid": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "replace_block_reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ReplaceBlockReason"
+              }
+            ]
+          },
+          "replaceable": {
+            "type": "boolean"
           },
           "sample_rate": {
             "type": [
@@ -60230,6 +60563,93 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          }
+        }
+      },
+      "AudioHealthReplaceRequest": {
+        "type": "object",
+        "description": "Request body for starting replacements.",
+        "required": [
+          "track_ids"
+        ],
+        "properties": {
+          "track_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "AudioHealthReplaceResponse": {
+        "type": "object",
+        "description": "Result of starting replacements.",
+        "required": [
+          "started",
+          "skipped",
+          "active_task_ids_by_track"
+        ],
+        "properties": {
+          "active_task_ids_by_track": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "skipped": {
+            "$ref": "#/components/schemas/SkippedHealthReplacements"
+          },
+          "started": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StartedHealthReplacement"
+            }
+          }
+        }
+      },
+      "AudioHealthReplaceStage": {
+        "type": "string",
+        "description": "Live stage of an active Audio Health replacement task.",
+        "enum": [
+          "queued",
+          "searching",
+          "awaiting_review",
+          "downloading",
+          "importing"
+        ]
+      },
+      "AudioHealthReplacementsResponse": {
+        "type": "object",
+        "description": "Active replacement overlay for Audio Health.",
+        "required": [
+          "download_source_available",
+          "by_track",
+          "by_album"
+        ],
+        "properties": {
+          "by_album": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ActiveAlbumReplacement"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "by_track": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ActiveHealthReplacement"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "download_source_available": {
+            "type": "boolean"
           }
         }
       },
@@ -62194,6 +62614,35 @@
           "rate_limited",
           "failed"
         ]
+      },
+      "CancelHealthReplacementAction": {
+        "type": "string",
+        "description": "What surgical cancellation did to the replacement task.",
+        "enum": [
+          "narrowed",
+          "cancelled"
+        ]
+      },
+      "CancelHealthReplacementResponse": {
+        "type": "object",
+        "description": "Result of cancelling one replacement target.",
+        "required": [
+          "action",
+          "task_id",
+          "remaining_tracks"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/CancelHealthReplacementAction"
+          },
+          "remaining_tracks": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "task_id": {
+            "type": "string"
+          }
+        }
       },
       "CandidateFile": {
         "type": "object",
@@ -85935,7 +86384,8 @@
                 "album_title",
                 "artist_name",
                 "relative_path",
-                "event_at"
+                "event_at",
+                "replaceable"
               ],
               "properties": {
                 "album_id": {
@@ -86003,6 +86453,31 @@
                 },
                 "relative_path": {
                   "type": "string"
+                },
+                "release_group_mbid": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "release_mbid": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "replace_block_reason": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ReplaceBlockReason"
+                    }
+                  ]
+                },
+                "replaceable": {
+                  "type": "boolean"
                 },
                 "sample_rate": {
                   "type": [
@@ -95796,6 +96271,15 @@
           }
         }
       },
+      "ReplaceBlockReason": {
+        "type": "string",
+        "description": "Why an Audio Health finding cannot be targeted for replacement.",
+        "enum": [
+          "unmatched_album",
+          "missing_edition",
+          "unplaced_track"
+        ]
+      },
       "ReplanAction": {
         "oneOf": [
           {
@@ -102392,6 +102876,39 @@
           "keeps_own_tags"
         ]
       },
+      "SkippedHealthReplacements": {
+        "type": "object",
+        "description": "Tracks the replacement request skipped, by reason.",
+        "required": [
+          "unmatched_album",
+          "missing_edition",
+          "unplaced_track",
+          "already_active",
+          "not_found"
+        ],
+        "properties": {
+          "already_active": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "missing_edition": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "not_found": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unmatched_album": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unplaced_track": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
       "SkippedReviews": {
         "type": "object",
         "description": "Reviews one reason held back.",
@@ -104764,6 +105281,33 @@
           "spotify_redirect_origin": {
             "type": "string",
             "description": "Optional absolute origin the OAuth redirect URI is built from."
+          }
+        }
+      },
+      "StartedHealthReplacement": {
+        "type": "object",
+        "description": "One replacement search started by the request.",
+        "required": [
+          "task_id",
+          "album_id",
+          "track_ids",
+          "status"
+        ],
+        "properties": {
+          "album_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "task_id": {
+            "type": "string"
+          },
+          "track_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },

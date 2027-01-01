@@ -114,19 +114,20 @@ macro_rules! doubted_guesses {
     };
 }
 
-/// The album, a column holding its id, holds a guess its files' tags
-/// contradict (flagged `NAMED_GROUP_DIFFERS`): its row names no copy of the
-/// group it guessed.
+/// The album, a column holding its id, carries a match flag with `$reason`.
 #[macro_export]
-macro_rules! named_group_guess {
-    ($album_id:literal) => {
+macro_rules! match_flag_reason {
+    ($album_id:literal, $reason:literal) => {
         concat!(
-            "EXISTS (SELECT 1 FROM library_album_match_state ngg WHERE ngg.local_album_id = ",
+            "EXISTS (SELECT 1 FROM library_album_match_state mfr WHERE mfr.local_album_id = ",
             $album_id,
-            " AND ngg.reason_code = 'NAMED_GROUP_DIFFERS')"
+            " AND mfr.reason_code = '",
+            $reason,
+            "')"
         )
     };
 }
+pub use match_flag_reason;
 
 /// The album, a column holding its id, carries the flag a person's
 /// decline left: they took its match off (`DETACHED_BY_PERSON`), or an
@@ -139,20 +140,6 @@ macro_rules! declined_flag {
             "EXISTS (SELECT 1 FROM library_album_match_state dcf WHERE dcf.local_album_id = ",
             $album_id,
             " AND dcf.reason_code IN ('DETACHED_BY_PERSON', 'AUTOMATIC_EDITION_UNDONE'))"
-        )
-    };
-}
-
-/// The album's last identification found its files' own ids ruling out
-/// every release MusicBrainz offered (`CONFLICTING_TRACK_EVIDENCE`): the
-/// albums whose files' ISRCs the scan reads again.
-#[macro_export]
-macro_rules! stuck_on_ids {
-    ($album_id:literal) => {
-        concat!(
-            "EXISTS (SELECT 1 FROM library_album_match_state sid WHERE sid.local_album_id = ",
-            $album_id,
-            " AND sid.reason_code = 'CONFLICTING_TRACK_EVIDENCE')"
         )
     };
 }

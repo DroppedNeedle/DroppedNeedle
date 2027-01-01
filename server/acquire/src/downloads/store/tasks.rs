@@ -6,8 +6,8 @@ use super::super::plan::TaskPlan;
 use super::super::sql;
 use super::super::state::TaskStatus;
 use super::{
-    DownloadStore, NewTask, ReimportStart, StoreError, TaskDetails, TaskOutcome, TaskRow,
-    TrackAlbumColumns,
+    DownloadStore, NarrowHealthReplaceOutcome, NewTask, ReimportStart, StoreError, TaskDetails,
+    TaskOutcome, TaskRow, TrackAlbumColumns,
 };
 use crate::db::ms_from_secs_f64 as ms;
 use droppedneedle_kernel::db::statement::ListLen;
@@ -196,6 +196,59 @@ impl<'conn> DownloadStore<'conn> {
             rusqlite::params![json, ms(now), task_id],
         )?;
         Ok(())
+    }
+
+    /// Surgically cancel one Audio Health replacement target: remove it from
+    /// the live task's plan, rebuild `album_wanted` from the remaining
+    /// targets, and cancel the task when no targets remain. A plan-only
+    /// narrowing bumps the global activity revision so SSE tabs refresh.
+    pub fn narrow_health_replace_target(
+        &self,
+        track_id: &str,
+        now: f64,
+    ) -> Result<NarrowHealthReplaceOutcome, StoreError> {
+        let rows = self.rows(
+            sql::ACTIVE_TASKS_OVERLAY.text(),
+            [],
+            sql::ActiveTaskOverlayRow::read,
+        )?;
+        for row in rows {
+            let mut plan = TaskPlan::decode(&row.plan_json).map_err(|error| StoreError::Plan {
+                task_id: row.id.clone(),
+                detail: error.to_string(),
+            })?;
+            let Some(health) = plan.health_replace.as_mut() else {
+                continue;
+            };
+            let Some(index) = health
+                .targets
+                .iter()
+                .position(|target| target.local_track_id == track_id)
+            else {
+                continue;
+            };
+            if TaskStatus::parse(&row.status) == Some(TaskStatus::Processing) {
+                return Ok(NarrowHealthReplaceOutcome::Importing);
+            }
+            health.targets.remove(index);
+            let remaining = health.targets.len();
+            if remaining == 0 {
+                self.cancel_task(&row.id, now)?;
+                return Ok(NarrowHealthReplaceOutcome::TaskCancelled {
+                    task_id: row.id,
+                    search_job_id: row.search_job_id,
+                });
+            }
+            plan.album_wanted = health.wanted_positions();
+            self.set_task_plan(&row.id, &plan, now)?;
+            self.conn
+                .execute(sql::BUMP_DOWNLOAD_ACTIVITY_GLOBAL_REVISION.text(), [])?;
+            return Ok(NarrowHealthReplaceOutcome::Narrowed {
+                task_id: row.id,
+                remaining_tracks: remaining,
+            });
+        }
+        Ok(NarrowHealthReplaceOutcome::NotFound)
     }
 
     /// Fetch one task row, if it exists.

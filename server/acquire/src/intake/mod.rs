@@ -15,6 +15,7 @@ pub mod dispose;
 pub mod forensics;
 mod place;
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 pub use self::forensics::ForensicsPolicy;
@@ -74,6 +75,9 @@ pub enum Origin {
         /// A person explicitly picked this source from "Pick a source":
         /// forensic and DR guards cap to `Hold` and never silently discard.
         picked_by_person: bool,
+        /// Targeted Audio Health replacement: strict forensic verification
+        /// always runs, even when global landing forensics are Off.
+        strict_forensics: bool,
         /// Name of the import's staging folder when it must differ from
         /// the task id (a held file imported while its task may land
         /// again).
@@ -131,6 +135,8 @@ pub struct Target {
     /// tags or `EffectivePolicy::LocalMetadata` (defaults to
     /// [`Reason::NotChosenEdition`]).
     pub read_only_tag_reason: Option<Reason>,
+    /// Library track ids targeted by an Audio Health replacement plan.
+    pub health_replace_ids: HashSet<String>,
 }
 
 /// Files to place, all from one origin and so one plan.

@@ -352,6 +352,7 @@ const DOWNLOAD_TASK_WALKS: &[&str] = &[
 /// bounded by open work: the worker's queue and live view with their
 /// attempts, startup recovery, and the live-twin check.
 const DOWNLOAD_LIVE_TASK_READS: &[&str] = &[
+    "droppedneedle_acquire::downloads::sql::ACTIVE_TASKS_OVERLAY",
     "droppedneedle_acquire::downloads::sql::HAS_ACTIVE_OR_DUE_CLEANUP",
     "droppedneedle_acquire::downloads::sql::QUEUED_FOR_WORKER",
     "droppedneedle_acquire::downloads::sql::TASKS_IN",
@@ -2109,6 +2110,53 @@ fn audio_health_and_mastering_query_plans_stay_indexed_with_and_without_stat1() 
                         && !d.contains("SCAN library_loudness_measurements")),
                 "[{phase}] {name} must seek library_loudness_measurements by PK: {plan:?}"
             );
+        }
+
+        // Audio Health replacement overlay and post-page enrichment stay
+        // indexed with zero table scans and zero TEMP B-TREE.
+        let overlay = statements
+            .get("droppedneedle_acquire::downloads::sql::ACTIVE_TASKS_OVERLAY")
+            .unwrap_or_else(|| panic!("missing statement ACTIVE_TASKS_OVERLAY"));
+        let plan = plan_of(&app, overlay);
+        assert!(
+            plan.iter()
+                .any(|d| d.contains("USING INDEX idx_download_tasks_status")),
+            "[{phase}] ACTIVE_TASKS_OVERLAY must use idx_download_tasks_status: {plan:?}"
+        );
+        assert!(
+            plan.iter()
+                .all(|d| !d.starts_with("SCAN ") && !d.contains("TEMP B-TREE")),
+            "[{phase}] ACTIVE_TASKS_OVERLAY must not scan or sort: {plan:?}"
+        );
+        for (family_name, expected_idx) in [
+            (
+                "droppedneedle_library::audio_health::sql::ALBUM_IDENTITIES_BY_IDS",
+                "sqlite_autoindex_local_album_external_identities_1",
+            ),
+            (
+                "droppedneedle_library::audio_health::sql::TRACK_REPLACE_META_BY_IDS",
+                "sqlite_autoindex_local_tracks_1",
+            ),
+            (
+                "droppedneedle_library::audio_health::sql::ALBUM_IDS_BY_GROUPS",
+                "idx_local_album_identity_rg_lower",
+            ),
+        ] {
+            let combos = families
+                .get(family_name)
+                .unwrap_or_else(|| panic!("missing family {family_name}"));
+            for (label, text) in combos {
+                let plan = plan_of(&app, text);
+                assert!(
+                    plan.iter().any(|d| d.contains(expected_idx)),
+                    "[{phase}] {family_name} {label} must use {expected_idx}: {plan:?}"
+                );
+                assert!(
+                    plan.iter()
+                        .all(|d| !d.starts_with("SCAN ") && !d.contains("TEMP B-TREE")),
+                    "[{phase}] {family_name} {label} must not scan or sort: {plan:?}"
+                );
+            }
         }
     };
 

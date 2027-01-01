@@ -439,11 +439,17 @@ impl Journal {
         now: f64,
     ) -> Result<Blocklist, StoreError> {
         let group = task.release_group_mbid.clone();
+        let task_id = task.id.clone();
         let not_better = task.origin == DispatchOrigin::Upgrade;
         let policy = self.policy().unwrap_or_default();
-        let filter = RejectedCopiesFilter::from_policy(&policy, not_better);
+        let mut filter = RejectedCopiesFilter::from_policy(&policy, not_better);
         let live = self
             .read("downloads.automatic_blocklist", move |store| {
+                // One WAL snapshot so the plan and rejected copies agree.
+                if store.task_plan(&task_id)?.is_health_replace() {
+                    filter.corrupt = true;
+                    filter.suspect_transcode = true;
+                }
                 let mut live = store.load_quarantine_set(now, QUARANTINE_TTL_SECONDS)?;
                 live.extend(
                     store

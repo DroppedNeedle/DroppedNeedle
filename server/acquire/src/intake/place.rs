@@ -406,6 +406,7 @@ async fn plan(
 ) -> Result<Planned, Deferred> {
     let release = &batch.target.release;
     let gate = batch.gate;
+    let is_health_replace = !batch.target.health_replace_ids.is_empty();
     let held_for = |file: usize| batch.files[file].held_for;
     let tier = |file: usize| batch.files[file].file.tier();
     let mut planned = Planned {
@@ -545,11 +546,18 @@ async fn plan(
             _ if gate.imports_held() => true,
             Origin::Upload { .. } | Origin::Folder { .. } => true,
             Origin::Download { upgrade, .. } => {
-                *upgrade
-                    || batch
+                if is_health_replace {
+                    batch
                         .target
                         .asked
                         .contains(&(release_track.disc.max(1), release_track.position))
+                } else {
+                    *upgrade
+                        || batch
+                            .target
+                            .asked
+                            .contains(&(release_track.disc.max(1), release_track.position))
+                }
             }
         }
     };
@@ -586,7 +594,9 @@ async fn plan(
     // lacks: those files stay out ("Get missing tracks" is a download of
     // its own). A version it replaces is the copy's own track. A person's
     // manual Match or Import on held files still imports what they picked.
-    if matches!(batch.origin, Origin::Download { upgrade: true, .. }) && gate == Gate::Automatic {
+    if (matches!(batch.origin, Origin::Download { upgrade: true, .. }) || is_health_replace)
+        && gate == Gate::Automatic
+    {
         import.retain(|(_, track)| handled.contains(track));
     }
     for (file, track) in owned {
@@ -664,10 +674,26 @@ async fn plan(
                 && (copy.flac_md5_status == Some(FlacMd5Status::Fail)
                     || copy.loudness_outcome == Some(LoudnessOutcome::Unmeasurable))
         };
-        if chosen
-            || copies
+        let replaces_health_target = |copy: &crate::landing::ports::OwnedCopy| {
+            batch.target.health_replace_ids.contains(&copy.track_id)
+                && batch.target.join.is_some()
+                && !quality::beats(copy.tier, tier(file))
+        };
+        if is_health_replace
+            && gate == Gate::Automatic
+            && !copies
                 .iter()
-                .all(|copy| quality::beats(tier(file), copy.tier) || replaces_corrupt(copy))
+                .any(|copy| batch.target.health_replace_ids.contains(&copy.track_id))
+        {
+            planned.owned(gate, file, track);
+            continue;
+        }
+        if chosen
+            || copies.iter().all(|copy| {
+                quality::beats(tier(file), copy.tier)
+                    || replaces_corrupt(copy)
+                    || replaces_health_target(copy)
+            })
         {
             if gate != Gate::PersonChoseFile && copies.iter().any(|copy| copy.replace_refused) {
                 planned.hold(file, Some(track), Reason::AlbumNeedsCheck, String::new());

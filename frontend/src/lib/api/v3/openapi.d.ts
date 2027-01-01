@@ -6208,6 +6208,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/library/management/audio-health/replace": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start targeted replacement searches for one or more Audio Health tracks. */
+        post: operations["replace_audio_health_tracks"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/library/management/audio-health/replacements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Active Audio Health replacements and album overlays. */
+        get: operations["get_audio_health_replacements"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/library/management/audio-health/replacements/{track_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Surgically cancel one track's Audio Health replacement. */
+        delete: operations["cancel_audio_health_replacement"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/library/management/automatic/skipped": {
         parameters: {
             query?: never;
@@ -14103,6 +14154,14 @@ export interface components {
             total_root_albums: number;
             waiting_unorganized_albums: number;
         };
+        /** @description One active album task covering a library album. */
+        ActiveAlbumReplacement: {
+            is_health_replace: boolean;
+            stage: components["schemas"]["AudioHealthReplaceStage"];
+            status: string;
+            target_track_ids: string[];
+            task_id: string;
+        };
         /** @description Bare count shape for badges. */
         ActiveCountResponse: {
             /**
@@ -14131,6 +14190,16 @@ export interface components {
             source: components["schemas"]["ActiveCoverSourceView"];
             /** Format: int32 */
             width?: number | null;
+        };
+        /** @description One active replacement targeting a track. */
+        ActiveHealthReplacement: {
+            album_id: string;
+            grouped_track_count: number;
+            is_health_replace: boolean;
+            search_job_id?: string | null;
+            stage: components["schemas"]["AudioHealthReplaceStage"];
+            status: string;
+            task_id: string;
         };
         /** @description Active-requests list. */
         ActiveRequestsResponse: {
@@ -16659,6 +16728,12 @@ export interface components {
             median_confidence?: number | null;
             /** Format: int64 */
             median_cutoff_hz?: number | null;
+            release_group_mbid?: string | null;
+            release_mbid?: string | null;
+            replace_block_reason?: null | components["schemas"]["ReplaceBlockReason"];
+            replaceable: boolean;
+            /** Format: int64 */
+            replaceable_track_count: number;
             /** Format: int64 */
             track_count: number;
             tracks: components["schemas"]["AudioHealthItem"][];
@@ -16751,6 +16826,10 @@ export interface components {
             /** Format: int64 */
             playback_fail_count?: number | null;
             relative_path: string;
+            release_group_mbid?: string | null;
+            release_mbid?: string | null;
+            replace_block_reason?: null | components["schemas"]["ReplaceBlockReason"];
+            replaceable: boolean;
             /** Format: int64 */
             sample_rate?: number | null;
             /** Format: int64 */
@@ -16770,6 +16849,33 @@ export interface components {
             total_indexed: number;
             /** Format: int64 */
             unmeasurable_count: number;
+        };
+        /** @description Request body for starting replacements. */
+        AudioHealthReplaceRequest: {
+            track_ids: string[];
+        };
+        /** @description Result of starting replacements. */
+        AudioHealthReplaceResponse: {
+            active_task_ids_by_track: {
+                [key: string]: string;
+            };
+            skipped: components["schemas"]["SkippedHealthReplacements"];
+            started: components["schemas"]["StartedHealthReplacement"][];
+        };
+        /**
+         * @description Live stage of an active Audio Health replacement task.
+         * @enum {string}
+         */
+        AudioHealthReplaceStage: "queued" | "searching" | "awaiting_review" | "downloading" | "importing";
+        /** @description Active replacement overlay for Audio Health. */
+        AudioHealthReplacementsResponse: {
+            by_album: {
+                [key: string]: components["schemas"]["ActiveAlbumReplacement"];
+            };
+            by_track: {
+                [key: string]: components["schemas"]["ActiveHealthReplacement"];
+            };
+            download_source_available: boolean;
         };
         /** @description One page of Audio Health findings plus backfill progress and category counts. */
         AudioHealthResponse: components["schemas"]["Page_AudioHealthItem"] & {
@@ -17736,6 +17842,17 @@ export interface components {
          * @enum {string}
          */
         CallOutcome: "ok" | "not_found" | "rate_limited" | "failed";
+        /**
+         * @description What surgical cancellation did to the replacement task.
+         * @enum {string}
+         */
+        CancelHealthReplacementAction: "narrowed" | "cancelled";
+        /** @description Result of cancelling one replacement target. */
+        CancelHealthReplacementResponse: {
+            action: components["schemas"]["CancelHealthReplacementAction"];
+            remaining_tracks: number;
+            task_id: string;
+        };
         /** @description One file a candidate would fetch. */
         CandidateFile: {
             /**
@@ -28432,6 +28549,10 @@ export interface components {
                 /** Format: int64 */
                 playback_fail_count?: number | null;
                 relative_path: string;
+                release_group_mbid?: string | null;
+                release_mbid?: string | null;
+                replace_block_reason?: null | components["schemas"]["ReplaceBlockReason"];
+                replaceable: boolean;
                 /** Format: int64 */
                 sample_rate?: number | null;
                 /** Format: int64 */
@@ -32772,6 +32893,11 @@ export interface components {
              */
             total_identities: number;
         };
+        /**
+         * @description Why an Audio Health finding cannot be targeted for replacement.
+         * @enum {string}
+         */
+        ReplaceBlockReason: "unmatched_album" | "missing_edition" | "unplaced_track";
         /** @description Inline single-album replan action on a ready preview. */
         ReplanAction: {
             /** @enum {string} */
@@ -35591,6 +35717,14 @@ export interface components {
          * @enum {string}
          */
         SkippedGenreAlbumReason: "no_tracks" | "excluded_path" | "keeps_own_tags";
+        /** @description Tracks the replacement request skipped, by reason. */
+        SkippedHealthReplacements: {
+            already_active: number;
+            missing_edition: number;
+            not_found: number;
+            unmatched_album: number;
+            unplaced_track: number;
+        };
         /** @description Reviews one reason held back. */
         SkippedReviews: {
             /** Format: int32 */
@@ -36677,6 +36811,13 @@ export interface components {
             enabled: boolean;
             /** @description Optional absolute origin the OAuth redirect URI is built from. */
             spotify_redirect_origin: string;
+        };
+        /** @description One replacement search started by the request. */
+        StartedHealthReplacement: {
+            album_id: string;
+            status: string;
+            task_id: string;
+            track_ids: string[];
         };
         /**
          * @description Closed list of library and listening figures for the `stat_ticket` custom
@@ -57517,6 +57658,163 @@ export interface operations {
             };
             /** @description Admin role required */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    replace_audio_health_tracks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AudioHealthReplaceRequest"];
+            };
+        };
+        responses: {
+            /** @description Replacement searches started */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AudioHealthReplaceResponse"];
+                };
+            };
+            /** @description Invalid track id list */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Settings unreadable or no download source configured */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_audio_health_replacements: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Active replacement overlay */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AudioHealthReplacementsResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    cancel_audio_health_replacement: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Library track id */
+                track_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Replacement target cancelled */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CancelHealthReplacementResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No active replacement targets the track */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Replacement is already importing */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

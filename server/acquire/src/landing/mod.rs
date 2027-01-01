@@ -39,6 +39,7 @@ pub(crate) mod sql;
 mod settle;
 mod target;
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -197,6 +198,8 @@ struct Acted {
     /// An upgrade that left tracks of the release out (it adds none the
     /// library lacks): what it brought is no complete copy.
     partial_upgrade: bool,
+    /// Positions of Audio Health targets replaced by this landing.
+    replaced_positions: HashSet<(u32, u32)>,
 }
 
 impl Acted {
@@ -212,6 +215,7 @@ impl Acted {
             format_set_held: false,
             note: None,
             partial_upgrade: false,
+            replaced_positions: HashSet::new(),
         }
     }
 

@@ -470,6 +470,7 @@ pub(super) fn album_dispatch(
         wanted: Vec::new(),
         planned_album: None,
         idempotency_key,
+        health_replace: None,
     }
 }
 

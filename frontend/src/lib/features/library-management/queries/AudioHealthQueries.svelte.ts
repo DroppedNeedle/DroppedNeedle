@@ -4,8 +4,9 @@ import type { Getter } from 'runed';
 import { api } from '$lib/api/client';
 import { v3 } from '$lib/api/v3/endpoint';
 import type { components } from '$lib/api/v3/openapi';
-import { audioHealthChanged, createAppMutation } from '$lib/queries/effects';
+import { audioHealthChanged, createAppMutation, downloadsChanged } from '$lib/queries/effects';
 import { STALE_DEFAULT } from '$lib/queries/staleTime';
+import { authStore } from '$lib/stores/authStore.svelte';
 import { LibraryManagementQueryKeyFactory } from './LibraryManagementQueryKeyFactory';
 
 type Schemas = components['schemas'];
@@ -21,6 +22,14 @@ export type AudioHealthDismissalResponse = Schemas['AudioHealthDismissalResponse
 export type AudioHealthDismissalDeleteResponse = Schemas['AudioHealthDismissalDeleteResponse'];
 export type RemeasureRequest = Schemas['RemeasureRequest'];
 export type RemeasureResponse = Schemas['RemeasureResponse'];
+export type ReplaceBlockReason = Schemas['ReplaceBlockReason'];
+export type AudioHealthReplaceStage = Schemas['AudioHealthReplaceStage'];
+export type ActiveHealthReplacement = Schemas['ActiveHealthReplacement'];
+export type ActiveAlbumReplacement = Schemas['ActiveAlbumReplacement'];
+export type AudioHealthReplacementsResponse = Schemas['AudioHealthReplacementsResponse'];
+export type AudioHealthReplaceRequest = Schemas['AudioHealthReplaceRequest'];
+export type AudioHealthReplaceResponse = Schemas['AudioHealthReplaceResponse'];
+export type CancelHealthReplacementResponse = Schemas['CancelHealthReplacementResponse'];
 
 const PAGE_LIMIT = 50;
 
@@ -113,4 +122,45 @@ export const createRestoreAudioHealthMutation = () =>
 				})
 			),
 		effects: () => [audioHealthChanged()]
+	}));
+
+/**
+ * Live overlay of active Audio Health replacements and album downloads.
+ * Refreshes on `downloads.changed` without reloading the findings list.
+ */
+export const getAudioHealthReplacementsQuery = (getEnabled: Getter<boolean>) =>
+	createQuery(() => ({
+		queryKey: LibraryManagementQueryKeyFactory.audioHealthReplacements(),
+		enabled: getEnabled(),
+		staleTime: STALE_DEFAULT,
+		refetchOnWindowFocus: false,
+		queryFn: ({ signal }): Promise<AudioHealthReplacementsResponse> =>
+			api.v3.GET(v3('/api/v3/library/management/audio-health/replacements'), { signal })
+	}));
+
+/** Starts 1-click or grouped album replacement searches for Audio Health tracks. */
+export const createReplaceAudioHealthTracksMutation = () =>
+	createAppMutation<AudioHealthReplaceResponse, Error, AudioHealthReplaceRequest>(() => ({
+		mutationFn: (body) => api.v3.POST(v3('/api/v3/library/management/audio-health/replace'), body),
+		effects: () => [downloadsChanged(authStore.user?.id)]
+	}));
+
+/** Surgically cancels one track's Audio Health replacement search. */
+export const createCancelAudioHealthReplacementMutation = () =>
+	createAppMutation<CancelHealthReplacementResponse, Error, string>(() => ({
+		mutationFn: (trackId) =>
+			api.v3.DELETE(
+				v3('/api/v3/library/management/audio-health/replacements/{track_id}', {
+					path: { track_id: trackId }
+				})
+			),
+		effects: () => [downloadsChanged(authStore.user?.id)]
+	}));
+
+/** Cancels an entire Audio Health replacement album task from the album view. */
+export const createCancelAudioHealthAlbumReplacementMutation = () =>
+	createAppMutation<Schemas['DownloadActionResponse'], Error, string>(() => ({
+		mutationFn: (taskId) =>
+			api.v3.POST(v3('/api/v3/downloads/tasks/{task_id}/cancel', { path: { task_id: taskId } })),
+		effects: () => [downloadsChanged(authStore.user?.id)]
 	}));

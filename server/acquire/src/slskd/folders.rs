@@ -131,6 +131,14 @@ pub struct FolderPick {
     /// Wanted tracks (single track or a subset of the album) asked of a
     /// folder that holds little of the album.
     pub lone_track: bool,
+    /// Wanted positions the request asked for (empty when whole album).
+    pub wanted: Vec<TrackPosition>,
+    /// Number of wanted positions requested (0 when none).
+    pub wanted_total: usize,
+    /// Wanted positions this folder pairs.
+    pub wanted_matched: usize,
+    /// The TrackPosition each kept file fills, parallel to `files`.
+    pub file_positions: Vec<Option<TrackPosition>>,
     /// Audio files to fetch from this folder.
     pub held: usize,
     /// What the search shows of a file to fetch is outside the band or the
@@ -636,16 +644,15 @@ fn judge(
             soft_duration_drifts = 0;
         }
     }
-    let wanted_files = request.wanted.iter().map(|position| {
-        let track = request.tracklist.iter().position(|track| {
-            track.disc_number == i64::from(position.disc)
-                && track.track_number == i64::from(position.track)
-        })?;
-        assigned
-            .get(&track)
-            .map(|(file, _)| audio[*file].hit.clone())
-    });
-    let to_fetch: Vec<SearchResult> = if request.wanted.is_empty() {
+    let wanted_total = if request.wanted.is_empty() {
+        0
+    } else {
+        request.wanted.len()
+    };
+    let (to_fetch, file_positions): (Vec<SearchResult>, Vec<Option<TrackPosition>>) = if request
+        .wanted
+        .is_empty()
+    {
         // A bonus file the recipe does not list is no reason to refuse the
         // album it sits beside: with a tracklist to say which files are the
         // album, it is left behind. When a pinned release pairs every track
@@ -663,7 +670,7 @@ fn judge(
             .values()
             .map(|(file, _)| audio[*file].hit.filename.as_str())
             .collect();
-        files
+        let kept: Vec<SearchResult> = files
             .iter()
             .filter(|hit| {
                 if !usable_audio(hit) {
@@ -679,19 +686,49 @@ fn judge(
                             != RecipeFit::Outside)
             })
             .map(|hit| (*hit).clone())
-            .collect()
-    } else if request.single_track {
-        wanted_files.collect::<Option<_>>()?
+            .collect();
+        let positions = vec![None; kept.len()];
+        (kept, positions)
     } else {
-        // Some tracks of the album (a refill after a short landing, or
-        // "get missing tracks"): fetch whichever of them this folder holds.
+        // Some tracks of the album (a refill after a short landing, "get
+        // missing tracks", or targeted Audio Health replacement): fetch
+        // whichever of them this folder holds, paired with their positions.
         // Folders still rank on how much of the whole edition they hold,
         // so a complete album folder beats a few loose files.
-        wanted_files.flatten().collect()
+        let mut wanted_hits: Vec<(SearchResult, TrackPosition)> = Vec::new();
+        for position in request.wanted {
+            let track = request.tracklist.iter().position(|track| {
+                track.disc_number == i64::from(position.disc)
+                    && track.track_number == i64::from(position.track)
+            });
+            let Some(track) = track else {
+                if request.single_track {
+                    return None;
+                }
+                continue;
+            };
+            let Some((file, _)) = assigned.get(&track) else {
+                if request.single_track {
+                    return None;
+                }
+                continue;
+            };
+            wanted_hits.push((audio[*file].hit.clone(), *position));
+        }
+        if request.single_track && wanted_hits.len() != request.wanted.len() {
+            return None;
+        }
+        let positions: Vec<Option<TrackPosition>> = wanted_hits
+            .iter()
+            .map(|(_, position)| Some(*position))
+            .collect();
+        let kept: Vec<SearchResult> = wanted_hits.into_iter().map(|(hit, _)| hit).collect();
+        (kept, positions)
     };
     if to_fetch.is_empty() {
         return None;
     }
+    let wanted_matched = if wanted_total == 0 { 0 } else { to_fetch.len() };
     let audio_to_fetch = || {
         to_fetch
             .iter()
@@ -796,6 +833,10 @@ fn judge(
         quality,
         unknown_quality,
         lone_track,
+        wanted: request.wanted.to_vec(),
+        wanted_total,
+        wanted_matched,
+        file_positions,
         held,
         out_of_band,
         refusals,

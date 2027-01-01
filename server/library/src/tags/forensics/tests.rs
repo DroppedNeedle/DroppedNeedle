@@ -1155,6 +1155,7 @@ fn landing_analysis_runs_single_pass_and_handles_noop_and_unreadable() {
         TrackFile::new(&fixtures, &fixtures.join("nonexistent.flac")),
         LandingAnalysisOptions {
             check_md5: true,
+            verify_decode: false,
             ..LandingAnalysisOptions::default()
         },
         deadline,
@@ -1168,6 +1169,7 @@ fn landing_analysis_runs_single_pass_and_handles_noop_and_unreadable() {
             check_md5: true,
             check_transcode: true,
             measure_dr: true,
+            verify_decode: false,
             fingerprint: true,
         },
         deadline,

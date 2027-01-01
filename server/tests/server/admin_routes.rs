@@ -1025,3 +1025,134 @@ async fn audio_health_remeasure_enforces_validation_and_admin_auth() {
 
     app.stop().await;
 }
+
+/// Audio Health replacement routes enforce admin-only sessions and API key
+/// scopes: replacements is readable with read_only, while replace and cancel
+/// are mutating and refused to read_only and stats_health keys.
+#[tokio::test]
+async fn audio_health_replace_enforces_admin_auth_and_api_key_scopes() {
+    let app = crate::common::TestApp::start("audio-health-replace-auth").await;
+    let admin = app.login_admin().await;
+    let admin_headers = [("authorization", admin.as_str())];
+    let plain = app.login_user("ah-plain").await;
+    let plain_headers = [("authorization", plain.authorization.as_str())];
+
+    let trusted_pw = "ah-trusted-password-1234";
+    let (status, created) = app
+        .call_through_busy(
+            "POST",
+            "/api/v3/admin/users",
+            &admin_headers,
+            Some(json!({"username": "ah-trusted", "password": trusted_pw, "role": "trusted"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let (status, login_body) = app
+        .call_through_busy(
+            "POST",
+            "/api/v3/auth/login",
+            &[],
+            Some(json!({
+                "username": "ah-trusted",
+                "password": trusted_pw,
+                "transport": "bearer",
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{login_body}");
+    let trusted_auth = format!(
+        "Bearer {}",
+        login_body["token"].as_str().expect("trusted token")
+    );
+    let trusted_headers = [("authorization", trusted_auth.as_str())];
+
+    let mut keys = std::collections::BTreeMap::new();
+    for (name, scope) in [
+        ("ah-stats", "stats_health"),
+        ("ah-read", "read_only"),
+        ("ah-full", "full_access"),
+    ] {
+        let (status, body) = app
+            .call_through_busy(
+                "POST",
+                "/api/v3/admin/api-keys",
+                &admin_headers,
+                Some(json!({"name": name, "scope": scope, "expiry": "never"})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        keys.insert(scope, body["token"].as_str().expect("key token").to_owned());
+    }
+
+    let get_uri = "/api/v3/library/management/audio-health/replacements";
+    let post_uri = "/api/v3/library/management/audio-health/replace";
+    let delete_uri = "/api/v3/library/management/audio-health/replacements/ah-missing";
+
+    // Unauthenticated is 401 on all three routes.
+    for (method, uri, body) in [
+        ("GET", get_uri, None),
+        ("POST", post_uri, Some(json!({"track_ids": ["t1"]}))),
+        ("DELETE", delete_uri, None),
+    ] {
+        let (status, payload) = app.call(method, uri, &[], body).await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "{method} {uri}: {payload}"
+        );
+    }
+
+    // Plain and trusted users are 403 on all three routes.
+    for headers in [&plain_headers, &trusted_headers] {
+        for (method, uri, body) in [
+            ("GET", get_uri, None),
+            ("POST", post_uri, Some(json!({"track_ids": ["t1"]}))),
+            ("DELETE", delete_uri, None),
+        ] {
+            let (status, payload) = app.call(method, uri, headers, body).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}: {payload}");
+        }
+    }
+
+    // stats_health keys are 403 on all three routes.
+    let stats_headers = [("x-api-key", keys["stats_health"].as_str())];
+    for (method, uri, body) in [
+        ("GET", get_uri, None),
+        ("POST", post_uri, Some(json!({"track_ids": ["t1"]}))),
+        ("DELETE", delete_uri, None),
+    ] {
+        let (status, payload) = app.call(method, uri, &stats_headers, body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}: {payload}");
+    }
+
+    // read_only keys may read replacements, but not mutate.
+    let read_headers = [("x-api-key", keys["read_only"].as_str())];
+    let (status, payload) = app.call("GET", get_uri, &read_headers, None).await;
+    assert_eq!(status, StatusCode::OK, "{payload}");
+    assert_eq!(payload["download_source_available"], Value::Bool(false));
+    for (method, uri, body) in [
+        ("POST", post_uri, Some(json!({"track_ids": ["t1"]}))),
+        ("DELETE", delete_uri, None),
+    ] {
+        let (status, payload) = app.call(method, uri, &read_headers, body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}: {payload}");
+    }
+
+    // full_access keys reach the handlers.
+    let full_headers = [("x-api-key", keys["full_access"].as_str())];
+    let (status, payload) = app.call("GET", get_uri, &full_headers, None).await;
+    assert_eq!(status, StatusCode::OK, "{payload}");
+    let (status, payload) = app
+        .call(
+            "POST",
+            post_uri,
+            &full_headers,
+            Some(json!({"track_ids": []})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{payload}");
+    let (status, payload) = app.call("DELETE", delete_uri, &full_headers, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{payload}");
+
+    app.stop().await;
+}

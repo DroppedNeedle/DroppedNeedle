@@ -97,6 +97,7 @@ const fn options_cover(cached: LandingAnalysisOptions, needed: LandingAnalysisOp
     (!needed.check_md5 || cached.check_md5)
         && (!needed.check_transcode || cached.check_transcode)
         && (!needed.measure_dr || cached.measure_dr)
+        && (!needed.verify_decode || cached.needs_full_track())
         && (!needed.fingerprint || cached.fingerprint)
 }
 
@@ -106,6 +107,7 @@ struct EffectiveModes {
     md5: ForensicGateMode,
     transcode: ForensicGateMode,
     dr: ForensicGateMode,
+    strict: bool,
 }
 
 impl EffectiveModes {
@@ -114,26 +116,46 @@ impl EffectiveModes {
             ForensicGateMode::Off => ForensicGateMode::Off,
             ForensicGateMode::Hold | ForensicGateMode::Reject => ForensicGateMode::Hold,
         };
+        let floor_hold = |mode: ForensicGateMode| match mode {
+            ForensicGateMode::Off => ForensicGateMode::Hold,
+            other => other,
+        };
+        let always_hold = |_mode: ForensicGateMode| ForensicGateMode::Hold;
         match gate {
             // Explicit per-file human override ALWAYS bypasses forensic & DR checks.
             Gate::PersonChoseFile | Gate::HeldRetry => Self {
                 md5: ForensicGateMode::Off,
                 transcode: ForensicGateMode::Off,
                 dr: ForensicGateMode::Off,
+                strict: false,
             },
             // Curator Match caps all active checks to Hold for downloads so
             // matching an album never silently bypasses MD5 or Fake-FLAC checks,
             // while uploads and import-folder batches only guard DR.
             Gate::PersonChoseAlbum => match origin {
-                Origin::Download { .. } => Self {
+                Origin::Download {
+                    strict_forensics: true,
+                    ..
+                } => Self {
+                    md5: always_hold(policy.flac_md5_check),
+                    transcode: always_hold(policy.lossless_transcode_check),
+                    dr: cap_hold(policy.protect_dynamic_range),
+                    strict: true,
+                },
+                Origin::Download {
+                    strict_forensics: false,
+                    ..
+                } => Self {
                     md5: cap_hold(policy.flac_md5_check),
                     transcode: cap_hold(policy.lossless_transcode_check),
                     dr: cap_hold(policy.protect_dynamic_range),
+                    strict: false,
                 },
                 Origin::Upload { .. } | Origin::Folder { .. } => Self {
                     md5: ForensicGateMode::Off,
                     transcode: ForensicGateMode::Off,
                     dr: cap_hold(policy.protect_dynamic_range),
+                    strict: false,
                 },
             },
             Gate::Automatic => match origin {
@@ -142,19 +164,43 @@ impl EffectiveModes {
                 // rejected and discarded.
                 Origin::Download {
                     picked_by_person: true,
+                    strict_forensics: true,
+                    ..
+                } => Self {
+                    md5: always_hold(policy.flac_md5_check),
+                    transcode: always_hold(policy.lossless_transcode_check),
+                    dr: cap_hold(policy.protect_dynamic_range),
+                    strict: true,
+                },
+                Origin::Download {
+                    picked_by_person: true,
+                    strict_forensics: false,
                     ..
                 } => Self {
                     md5: cap_hold(policy.flac_md5_check),
                     transcode: cap_hold(policy.lossless_transcode_check),
                     dr: cap_hold(policy.protect_dynamic_range),
+                    strict: false,
                 },
                 Origin::Download {
                     picked_by_person: false,
+                    strict_forensics: true,
+                    ..
+                } => Self {
+                    md5: floor_hold(policy.flac_md5_check),
+                    transcode: floor_hold(policy.lossless_transcode_check),
+                    dr: policy.protect_dynamic_range,
+                    strict: true,
+                },
+                Origin::Download {
+                    picked_by_person: false,
+                    strict_forensics: false,
                     ..
                 } => Self {
                     md5: policy.flac_md5_check,
                     transcode: policy.lossless_transcode_check,
                     dr: policy.protect_dynamic_range,
+                    strict: false,
                 },
                 // Uploads and import-folder batches are exempt from download-only
                 // Reject policies and keep existing behavior unless explicitly held.
@@ -162,6 +208,7 @@ impl EffectiveModes {
                     md5: ForensicGateMode::Off,
                     transcode: ForensicGateMode::Off,
                     dr: ForensicGateMode::Off,
+                    strict: false,
                 },
             },
         }
@@ -266,13 +313,15 @@ pub(super) async fn evaluate(
             !matches!(modes.transcode, ForensicGateMode::Off) && is_lossless_for_spectral(landed);
         let measure_dr = !matches!(modes.dr, ForensicGateMode::Off)
             && replaces.get(&file_idx).is_some_and(|ids| !ids.is_empty());
-        if !(check_md5 || check_transcode || measure_dr) {
+        let verify_decode = modes.strict && !(check_md5 || check_transcode || measure_dr);
+        if !(check_md5 || check_transcode || measure_dr || verify_decode) {
             continue;
         }
         let options = LandingAnalysisOptions {
             check_md5,
             check_transcode,
             measure_dr,
+            verify_decode,
             fingerprint: acoustid_ready && needs_fingerprint.contains(&file_idx),
         };
         let existing_opts = match cache.entries.get(&file_idx) {
@@ -290,6 +339,7 @@ pub(super) async fn evaluate(
                 check_md5: prev.check_md5 || options.check_md5,
                 check_transcode: prev.check_transcode || options.check_transcode,
                 measure_dr: prev.measure_dr || options.measure_dr,
+                verify_decode: prev.verify_decode || options.verify_decode,
                 fingerprint: prev.fingerprint || options.fingerprint,
             },
             None => options,
@@ -349,7 +399,8 @@ pub(super) async fn evaluate(
 
     // Check 2: Fake-FLAC / suspect lossy transcode consensus.
     if !matches!(modes.transcode, ForensicGateMode::Off)
-        && let Some(outcome) = check_transcode_consensus(batch, import, cache, modes.transcode)
+        && let Some(outcome) =
+            check_transcode_consensus(batch, import, cache, modes.transcode, modes.strict)
     {
         return Ok(outcome);
     }
@@ -399,6 +450,9 @@ fn hold_all_timeout(import: &[(usize, usize)]) -> ForensicGateOutcome {
 }
 
 fn decode_integrity_mode(modes: EffectiveModes, has_replaces: bool) -> Option<ForensicGateMode> {
+    if modes.strict {
+        return Some(modes.md5);
+    }
     if !matches!(modes.transcode, ForensicGateMode::Off) {
         Some(modes.transcode)
     } else if has_replaces && !matches!(modes.dr, ForensicGateMode::Off) {
@@ -554,6 +608,7 @@ fn check_transcode_consensus(
     import: &[(usize, usize)],
     cache: &AnalysisCache,
     mode: ForensicGateMode,
+    strict: bool,
 ) -> Option<ForensicGateOutcome> {
     let mut results: Vec<SpectralResult> = Vec::new();
     let mut by_file: HashMap<usize, &TrackForensics> = HashMap::new();
@@ -569,17 +624,50 @@ fn check_transcode_consensus(
         }
     }
     let consensus = album_transcode_consensus(&results);
-    if !consensus.suspect {
+    let strict_suspect = strict
+        && !consensus.suspect
+        && by_file
+            .values()
+            .any(|forensics| forensics.transcode_verdict == Some(TranscodeVerdict::Suspect));
+    if !consensus.suspect && !strict_suspect {
         return None;
     }
-    let cutoff_text = consensus
-        .median_cutoff_hz
-        .map(|hz| format!("{:.1} kHz", hz as f64 / 1000.0))
-        .unwrap_or_else(|| "below lossless Nyquist".to_owned());
-    let summary = format!(
-        "{} of {} lossless track(s) show a lossy spectral cutoff near {cutoff_text}",
-        consensus.flagged_tracks, consensus.decided_tracks
-    );
+    let cutoff_text = if consensus.suspect {
+        consensus
+            .median_cutoff_hz
+            .map(|hz| format!("{:.1} kHz", hz as f64 / 1000.0))
+    } else {
+        batch
+            .files
+            .iter()
+            .enumerate()
+            .filter_map(|(file_idx, _)| by_file.get(&file_idx).copied())
+            .find(|forensics| forensics.transcode_verdict == Some(TranscodeVerdict::Suspect))
+            .and_then(|forensics| forensics.spectral_cutoff_hz)
+            .map(|hz| format!("{:.1} kHz", hz as f64 / 1000.0))
+    }
+    .unwrap_or_else(|| "below lossless Nyquist".to_owned());
+    let summary = if consensus.suspect {
+        format!(
+            "{} of {} lossless track(s) show a lossy spectral cutoff near {cutoff_text}",
+            consensus.flagged_tracks, consensus.decided_tracks
+        )
+    } else {
+        let flagged = by_file
+            .values()
+            .filter(|forensics| forensics.transcode_verdict == Some(TranscodeVerdict::Suspect))
+            .count();
+        format!(
+            "{flagged} of {} lossless track(s) show a lossy spectral cutoff near {cutoff_text}",
+            results.len()
+        )
+    };
+    // Per-track strict suspect is always Hold, never a destructive Reject.
+    let mode = if consensus.suspect {
+        mode
+    } else {
+        ForensicGateMode::Hold
+    };
     match mode {
         ForensicGateMode::Reject => Some(ForensicGateOutcome::Reject(Rejection {
             code: Reason::SuspectTranscode,

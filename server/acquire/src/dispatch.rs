@@ -13,7 +13,7 @@
 use std::sync::Arc;
 
 use super::downloads::journal::Journal;
-use super::downloads::plan::{PlannedAlbum, TaskPlan, TrackPosition};
+use super::downloads::plan::{HealthReplacePlan, PlannedAlbum, TaskPlan, TrackPosition};
 use super::downloads::state::TaskStatus;
 use super::downloads::store::{NewTask, StoreError, TaskDetails, TaskRow};
 use super::downloads::watchdog::RetryPolicy;
@@ -103,6 +103,8 @@ pub struct DispatchRequest {
     /// key answers the original task instead of minting a duplicate;
     /// `None` always mints fresh.
     pub idempotency_key: Option<String>,
+    /// Targeted Audio Health replacement plan for the fetched tracks.
+    pub health_replace: Option<HealthReplacePlan>,
 }
 
 /// How a dispatch call resolved.
@@ -365,6 +367,7 @@ impl DownloadDispatch {
                     ..
                 }
             ),
+            health_replace: request.health_replace.clone().filter(|_| on_release),
             ..TaskPlan::default()
         };
         let namespaced = request

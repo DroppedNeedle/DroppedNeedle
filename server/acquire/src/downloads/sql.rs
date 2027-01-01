@@ -191,6 +191,29 @@ droppedneedle_kernel::sql! {
     /// Replace one task's plan.
     pub(super) SET_TASK_PLAN = "UPDATE download_tasks SET plan_json = ?1, updated_at = ?2 \
              WHERE id = ?3";
+    /// Every live task, bounded by open queue work through the status index.
+    pub(super) ACTIVE_TASKS_OVERLAY = "SELECT t.id, t.download_type, t.status, \
+             t.release_group_mbid, t.recording_mbid, t.plan_json, t.search_job_id, \
+             t.candidate_index, t.updated_at \
+             FROM download_tasks t INDEXED BY idx_download_tasks_status \
+             WHERE t.status IN ('queued', 'downloading', 'processing')";
+    /// One live task `ACTIVE_TASKS_OVERLAY` reads.
+    pub(super) row ActiveTaskOverlayRow for [ACTIVE_TASKS_OVERLAY] {
+        id: String,
+        download_type: String,
+        status: String,
+        release_group_mbid: String,
+        recording_mbid: Option<String>,
+        plan_json: String,
+        search_job_id: Option<String>,
+        candidate_index: Option<i64>,
+        updated_at: i64,
+    }
+    /// Bump the admins' activity revision after a plan-only narrowing so
+    /// `downloads.changed` reaches open tabs.
+    pub(super) BUMP_DOWNLOAD_ACTIVITY_GLOBAL_REVISION = "UPDATE download_activity_global_revision \
+             SET revision = revision + 1 \
+             WHERE singleton = 1";
     /// Tasks in any of the given statuses.
     family TASKS_IN = tasks_in;
     /// Every attempt of the tasks in any of the given statuses.

@@ -28,6 +28,37 @@
 //! ends when anything but an undo replaces or clears the file's row, and
 //! the edition undo brings it back with the row.
 
+/// The album, a column holding its id, holds a guess its files' tags
+/// contradict (flagged `NAMED_GROUP_DIFFERS`): its row names no copy of the
+/// group it guessed.
+#[macro_export]
+macro_rules! named_group_guess {
+    ($album_id:literal) => {
+        $crate::identity::match_flag_reason!($album_id, "NAMED_GROUP_DIFFERS")
+    };
+}
+
+/// The album's last identification found its files' own ids ruling out
+/// every release MusicBrainz offered (`CONFLICTING_TRACK_EVIDENCE`): the
+/// albums whose files' ISRCs the scan reads again.
+#[macro_export]
+macro_rules! stuck_on_ids {
+    ($album_id:literal) => {
+        $crate::identity::match_flag_reason!($album_id, "CONFLICTING_TRACK_EVIDENCE")
+    };
+}
+
+/// The album, a column holding its id, is pinned to an edition that fits no
+/// file on it (`CHOSEN_EDITION_FITS_NO_FILE`).
+#[macro_export]
+macro_rules! chosen_edition_unfitted {
+    ($album_id:literal) => {
+        $crate::identity::match_flag_reason!($album_id, "CHOSEN_EDITION_FITS_NO_FILE")
+    };
+}
+
+pub use sql::match_flag_reason;
+
 mod automatic;
 mod copies;
 mod custom;

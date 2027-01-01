@@ -282,6 +282,7 @@ async fn failed_dispatch_keeps_no_key() {
         wanted: Vec::new(),
         planned_album: None,
         idempotency_key: Some("ask-1".to_owned()),
+        health_replace: None,
     };
     // No such user yet: the task insert fails on its foreign key.
     assert!(dispatch.dispatch(&request).await.is_err());
@@ -2045,6 +2046,7 @@ async fn a_busy_edition_read_defers_the_dispatch_until_the_edition_reads() {
         wanted: Vec::new(),
         planned_album: None,
         idempotency_key: None,
+        health_replace: None,
     };
 
     // The one reader is taken, so the edition read hears busy.
@@ -2162,6 +2164,7 @@ async fn a_redirected_edition_keeps_its_plan_for_later_targets() {
             wanted: vec![(1, 2)],
             planned_album: None,
             idempotency_key: None,
+            health_replace: None,
         })
         .await
         .unwrap()
@@ -2892,6 +2895,7 @@ async fn best_fit_intake_never_stamps_pin_while_edition_refill_and_settled_upgra
             release_mbid: None,
             wanted: Vec::new(),
             planned_album: None,
+            health_replace: None,
         })
         .await
         .expect("edition dispatch");
@@ -2928,6 +2932,7 @@ async fn best_fit_intake_never_stamps_pin_while_edition_refill_and_settled_upgra
             release_mbid: None,
             wanted: Vec::new(),
             planned_album: None,
+            health_replace: None,
         })
         .await
         .expect("upgrade best_fit");
@@ -2956,6 +2961,7 @@ async fn best_fit_intake_never_stamps_pin_while_edition_refill_and_settled_upgra
             release_mbid: None,
             wanted: Vec::new(),
             planned_album: None,
+            health_replace: None,
         })
         .await
         .expect("upgrade group_only");

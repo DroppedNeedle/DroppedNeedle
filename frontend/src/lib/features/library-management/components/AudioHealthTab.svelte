@@ -1,12 +1,14 @@
 <!--
 	Library Management > Audio health tab (Working family: calm solid stock,
 	zero background texture). Shows background audio analysis progress, a quiet
-	ReceiptStrip folding zero-count checks, track vs album grouping, actionable
-	controls (Known lo-fi dismissal with undo, Clear failure, Spectrogram
-	inspector, Find replacement), and informational upsampled hi-res filtering.
+	ReceiptStrip folding zero-count checks, track vs album grouping, 1-click and
+	bulk grouped replacement searches with live status and surgical cancel,
+	Known lo-fi dismissal with undo, Clear failure, and Spectrogram inspection.
 -->
 <script lang="ts">
+	import { goto } from '$app/navigation';
 	import type { Component } from 'svelte';
+	import { SvelteSet } from 'svelte/reactivity';
 	import {
 		Activity,
 		CheckCircle2,
@@ -18,6 +20,7 @@
 	} from 'lucide-svelte';
 
 	import type { SpectrogramSource } from '$lib/features/mastering/SpectrogramDrawer.svelte';
+	import { settingsPageHref } from '$lib/features/settings/state/settingsPages';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { toastStore } from '$lib/stores/toast';
 	import { createUserChoice } from '$lib/stores/userChoice.svelte';
@@ -28,67 +31,54 @@
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import ReceiptStrip from '$lib/ui/ReceiptStrip.svelte';
 	import SegmentedChoice from '$lib/ui/SegmentedChoice.svelte';
+	import SelectionBar from '$lib/ui/SelectionBar.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
+	import { withBasePath } from '$lib/utils/basePath';
 	import { localAlbumHref } from '$lib/utils/entityRoutes';
 
+	import AudioHealthReplaceDialog from './AudioHealthReplaceDialog.svelte';
 	import {
+		GROUP_OPTIONS,
+		MAX_BULK_REPLACE,
+		MAX_STORED_DISMISSALS,
+		NO_SOURCE_TITLE,
+		albumGroupFact,
+		buildAlbumBreakdown,
+		buildCategoryFilters,
+		buildReceiptCells,
+		countWord,
+		dedupeTracks,
+		isDismissableCategory,
+		issueBadge,
+		issueFact,
+		parseDismissedRecords,
+		replaceToastMessage,
+		selectionStatusText,
+		skippedForGroup,
+		stageLabel,
+		stageTone,
+		type CategoryFilter,
+		type DismissedRecord,
+		type ReplaceDialogAlbumRow,
+		type ReplaceDialogSkipped
+	} from './audioHealthPresentation';
+	import {
+		createCancelAudioHealthAlbumReplacementMutation,
+		createCancelAudioHealthReplacementMutation,
 		createDismissAudioHealthMutation,
 		createRemeasureAudioHealthMutation,
+		createReplaceAudioHealthTracksMutation,
 		createRestoreAudioHealthMutation,
 		getAudioHealthQuery,
+		getAudioHealthReplacementsQuery,
+		type ActiveAlbumReplacement,
+		type ActiveHealthReplacement,
 		type AudioHealthAlbumGroup,
 		type AudioHealthCategory,
-		type AudioHealthDismissalCategory,
 		type AudioHealthGroupBy,
-		type AudioHealthItem
+		type AudioHealthItem,
+		type AudioHealthReplaceResponse
 	} from '../queries/AudioHealthQueries.svelte';
-
-	interface DismissedRecord {
-		readonly key: string;
-		readonly label: string;
-		readonly track_id?: string;
-		readonly album_id?: string;
-		readonly category: AudioHealthDismissalCategory;
-	}
-
-	const MAX_STORED_DISMISSALS = 50;
-	const DISMISSAL_CATS = new Set<AudioHealthDismissalCategory>([
-		'suspect_transcode',
-		'padded_bit_depth',
-		'upsampled_hires',
-		'playback_failed'
-	]);
-
-	function parseDismissedRecords(raw: string | null): DismissedRecord[] {
-		if (!raw) return [];
-		try {
-			const parsed = JSON.parse(raw) as unknown;
-			if (!Array.isArray(parsed)) return [];
-			const out: DismissedRecord[] = [];
-			for (const entry of parsed) {
-				if (typeof entry !== 'object' || entry === null) continue;
-				const rec = entry as Record<string, unknown>;
-				if (
-					typeof rec.key !== 'string' ||
-					typeof rec.label !== 'string' ||
-					typeof rec.category !== 'string' ||
-					!DISMISSAL_CATS.has(rec.category as AudioHealthDismissalCategory)
-				) {
-					continue;
-				}
-				out.push({
-					key: rec.key,
-					label: rec.label,
-					track_id: typeof rec.track_id === 'string' ? rec.track_id : undefined,
-					album_id: typeof rec.album_id === 'string' ? rec.album_id : undefined,
-					category: rec.category as AudioHealthDismissalCategory
-				});
-			}
-			return out.slice(0, MAX_STORED_DISMISSALS);
-		} catch {
-			return [];
-		}
-	}
 
 	const dismissedChoice = createUserChoice<DismissedRecord[]>({
 		keyPrefix: 'droppedneedle_audio_health_dismissed',
@@ -100,9 +90,19 @@
 	let groupBy = $state<AudioHealthGroupBy>('track');
 	let remeasuringId = $state<string | null>(null);
 	let remeasuringAll = $state(false);
+	let remeasuringBulk = $state(false);
 	let dismissingKey = $state<string | null>(null);
 	let restoringKey = $state<string | null>(null);
 	let showDismissed = $state(false);
+	let replacingTrackId = $state<string | null>(null);
+	let cancellingTrackId = $state<string | null>(null);
+	let replacingAlbumId = $state<string | null>(null);
+	let cancellingAlbumTaskId = $state<string | null>(null);
+	let replaceDialogOpen = $state(false);
+	let pendingBulkIds = $state.raw<string[]>([]);
+	let pendingAlbumBreakdown = $state.raw<ReplaceDialogAlbumRow[]>([]);
+	let pendingSkippedSummary = $state.raw<ReplaceDialogSkipped | null>(null);
+	const selectedTrackIds = new SvelteSet<string>();
 	const recentlyDismissed = $derived(dismissedChoice.value);
 
 	function setRecentlyDismissed(next: DismissedRecord[]): void {
@@ -114,9 +114,13 @@
 		() => authStore.isAdmin,
 		() => groupBy
 	);
+	const replacementsQuery = getAudioHealthReplacementsQuery(() => authStore.isAdmin);
 	const remeasure = createRemeasureAudioHealthMutation();
 	const dismissMut = createDismissAudioHealthMutation();
 	const restoreMut = createRestoreAudioHealthMutation();
+	const replaceMut = createReplaceAudioHealthTracksMutation();
+	const cancelTrackMut = createCancelAudioHealthReplacementMutation();
+	const cancelAlbumMut = createCancelAudioHealthAlbumReplacementMutation();
 
 	const firstPage = $derived(healthQuery.data?.pages[0] ?? null);
 	const progress = $derived(firstPage?.progress ?? null);
@@ -127,6 +131,49 @@
 	const albumGroups = $derived<AudioHealthAlbumGroup[]>(
 		healthQuery.data?.pages.flatMap((page) => page.albums ?? []) ?? []
 	);
+	const replacements = $derived(replacementsQuery.data ?? null);
+	const noSource = $derived(replacementsQuery.data?.download_source_available === false);
+	const activeQueuedCount = $derived(Object.keys(replacements?.by_track ?? {}).length);
+
+	function trackActiveFor(item: AudioHealthItem): ActiveHealthReplacement | null {
+		return replacements?.by_track[item.track_id] ?? null;
+	}
+
+	function albumActiveFor(albumId: string): ActiveAlbumReplacement | null {
+		return replacements?.by_album[albumId] ?? null;
+	}
+
+	/**
+	 * Any active task on the track's album covers the row for display and
+	 * disables replacement; per-track surgical Cancel only renders when the
+	 * track itself is targeted by a health-replace task.
+	 */
+	function activeForTrack(
+		item: AudioHealthItem
+	): ActiveHealthReplacement | ActiveAlbumReplacement | null {
+		return trackActiveFor(item) ?? albumActiveFor(item.album_id);
+	}
+
+	const loadedTracks = $derived(
+		dedupeTracks(groupBy === 'album' ? albumGroups.flatMap((group) => group.tracks) : items)
+	);
+
+	const replaceableIdleItems = $derived(
+		loadedTracks.filter((item) => item.replaceable && activeForTrack(item) == null)
+	);
+	const selectedEligible = $derived(
+		loadedTracks.filter(
+			(item) =>
+				selectedTrackIds.has(item.track_id) && item.replaceable && activeForTrack(item) == null
+		)
+	);
+	const selectedIds = $derived(selectedEligible.map((item) => item.track_id));
+	const selectedAlbumCount = $derived(new Set(selectedEligible.map((item) => item.album_id)).size);
+	const selectableTotal = $derived(Math.min(replaceableIdleItems.length, MAX_BULK_REPLACE));
+	const allReplaceableSelected = $derived(
+		selectableTotal > 0 && selectedIds.length >= selectableTotal
+	);
+	const selectionStatus = $derived(selectionStatusText(selectedIds.length, selectedAlbumCount));
 
 	const totalFindings = $derived(
 		counts?.total_findings ??
@@ -146,52 +193,8 @@
 		return Math.min(100, Math.round((progress.measured_v3 / progress.total_indexed) * 100));
 	});
 
-	interface CategoryFilter {
-		readonly id: AudioHealthCategory;
-		readonly label: string;
-		readonly count: number;
-		readonly tone: 'default' | 'error' | 'warning' | 'info';
-		readonly informational?: boolean;
-	}
-
 	const allCategoryFilters = $derived<CategoryFilter[]>(
-		counts
-			? [
-					{ id: 'all', label: 'All findings', count: totalFindings, tone: 'default' },
-					{ id: 'corrupt_md5', label: 'Corrupt MD5', count: counts.corrupt_md5, tone: 'error' },
-					{
-						id: 'unmeasurable',
-						label: 'Truncated / unreadable',
-						count: counts.unmeasurable,
-						tone: 'error'
-					},
-					{
-						id: 'playback_failed',
-						label: 'Playback failures (30d)',
-						count: counts.playback_failed,
-						tone: 'warning'
-					},
-					{
-						id: 'suspect_transcode',
-						label: 'Suspect transcodes',
-						count: counts.suspect_transcode,
-						tone: 'warning'
-					},
-					{
-						id: 'padded_bit_depth',
-						label: 'Padded 24-bit',
-						count: counts.padded_bit_depth,
-						tone: 'info'
-					},
-					{
-						id: 'upsampled_hires',
-						label: 'Upsampled hi-res (info)',
-						count: upsampledCount,
-						tone: 'info',
-						informational: true
-					}
-				]
-			: []
+		counts ? buildCategoryFilters(counts, totalFindings, upsampledCount) : []
 	);
 
 	// Fold zero-count non-selected categories into a quiet "N checks clean" summary.
@@ -202,125 +205,100 @@
 		allCategoryFilters.filter((f) => f.id !== 'all' && !f.informational && f.count === 0).length
 	);
 
-	const receiptCells = $derived.by(() => {
-		if (!counts) return [];
-		const list: { figure: string; label: string; total?: boolean }[] = [
-			{ figure: attentionCount.toLocaleString(), label: 'Needs attention', total: true },
-			{ figure: totalFindings.toLocaleString(), label: 'Active findings' }
-		];
-		if (cleanChecksCount > 0) {
-			list.push({
-				figure: `${cleanChecksCount} / 5`,
-				label: 'Clean checks'
-			});
-		}
-		if (upsampledCount > 0) {
-			list.push({
-				figure: upsampledCount.toLocaleString(),
-				label: 'Upsampled hi-res (info)'
-			});
-		}
-		return list;
-	});
+	const receiptCells = $derived(
+		counts
+			? buildReceiptCells(
+					attentionCount,
+					totalFindings,
+					cleanChecksCount,
+					upsampledCount,
+					activeQueuedCount
+				)
+			: []
+	);
 
-	const GROUP_OPTIONS: { value: AudioHealthGroupBy; label: string }[] = [
-		{ value: 'track', label: 'Tracks' },
-		{ value: 'album', label: 'Group by album' }
-	];
-
-	function isDismissableCategory(cat: AudioHealthCategory): cat is AudioHealthDismissalCategory {
-		return (
-			cat === 'suspect_transcode' ||
-			cat === 'padded_bit_depth' ||
-			cat === 'upsampled_hires' ||
-			cat === 'playback_failed'
-		);
+	function idleGroupTracks(group: AudioHealthAlbumGroup): AudioHealthItem[] {
+		return group.tracks.filter((track) => track.replaceable && activeForTrack(track) == null);
 	}
 
-	function issueBadge(
-		category: AudioHealthCategory,
-		unmeasurableReason?: AudioHealthItem['unmeasurable_reason']
-	): { label: string; tone: 'error' | 'warning' | 'info' | 'neutral' } {
-		switch (category) {
-			case 'corrupt_md5':
-				return { label: 'Corrupt MD5', tone: 'error' };
-			case 'unmeasurable':
-				return {
-					label: unmeasurableReason === 'truncated' ? 'Truncated' : 'Unreadable',
-					tone: 'error'
-				};
-			case 'playback_failed':
-				return { label: 'Playback failed', tone: 'warning' };
-			case 'suspect_transcode':
-				return { label: 'Suspect transcode', tone: 'warning' };
-			case 'padded_bit_depth':
-				return { label: 'Padded 24-bit', tone: 'info' };
-			case 'upsampled_hires':
-				return { label: 'Upsampled hi-res', tone: 'info' };
-			default:
-				return { label: 'Issue', tone: 'neutral' };
+	function toggleTrackSelection(trackId: string, input: HTMLInputElement): void {
+		if (!input.checked) {
+			selectedTrackIds.delete(trackId);
+			return;
 		}
+		if (selectedTrackIds.has(trackId)) return;
+		if (selectedIds.length >= MAX_BULK_REPLACE) {
+			input.checked = false;
+			return;
+		}
+		selectedTrackIds.add(trackId);
 	}
 
-	function issueFact(item: AudioHealthItem): string {
-		switch (item.category) {
-			case 'corrupt_md5':
-				return 'STREAMINFO MD5 mismatch (possible bitrot or damaged frame)';
-			case 'unmeasurable': {
-				switch (item.unmeasurable_reason) {
-					case 'truncated':
-						return 'Truncated stream (ended before expected frame count)';
-					case 'out_of_time':
-						return 'Analysis timed out before finishing';
-					case 'reshaped':
-						return 'File format or channel layout changed mid-stream';
-					default:
-						return 'Undecodable audio stream';
-				}
+	function toggleAlbumSelection(group: AudioHealthAlbumGroup, input: HTMLInputElement): void {
+		if (!input.checked) {
+			for (const track of group.tracks) selectedTrackIds.delete(track.track_id);
+			return;
+		}
+		const idle = group.tracks.filter((track) => track.replaceable && activeForTrack(track) == null);
+		let count = selectedIds.length;
+		let already = 0;
+		let added = 0;
+		for (const track of idle) {
+			if (selectedTrackIds.has(track.track_id)) {
+				already += 1;
+				continue;
 			}
-			case 'playback_failed': {
-				const n = item.playback_fail_count ?? 1;
-				return `Failed ${n} ${n === 1 ? 'time' : 'times'} during playback in the last 30 days`;
-			}
-			case 'suspect_transcode': {
-				const parts: string[] = [];
-				if (item.spectral_cutoff_hz != null) {
-					parts.push(`${(item.spectral_cutoff_hz / 1000).toFixed(1)} kHz cliff`);
-				} else {
-					parts.push('Sharp high-frequency cutoff');
-				}
-				if (item.transcode_confidence != null) {
-					parts.push(`${Math.round(item.transcode_confidence * 100)}% confidence`);
-				}
-				return parts.join(' · ');
-			}
-			case 'padded_bit_depth': {
-				const eff = item.effective_bit_depth ?? 16;
-				const container = item.bit_depth ?? 24;
-				const fmt = item.file_format ? ` ${item.file_format.toUpperCase()}` : '';
-				return `${eff}-bit audio zero-padded in ${container}-bit${fmt}`;
-			}
-			case 'upsampled_hires': {
-				const rateKhz = item.sample_rate ? `${(item.sample_rate / 1000).toFixed(1)} kHz` : 'hi-res';
-				const cut = item.spectral_cutoff_hz
-					? `band-limited near ${(item.spectral_cutoff_hz / 1000).toFixed(1)} kHz`
-					: 'no energy above CD band';
-				return `Informational: ${rateKhz} file ${cut}`;
-			}
-			default:
-				return item.relative_path;
+			if (count >= MAX_BULK_REPLACE) break;
+			selectedTrackIds.add(track.track_id);
+			count += 1;
+			added += 1;
+		}
+		input.checked = idle.length > 0 && already + added === idle.length;
+	}
+
+	function selectAllReplaceable(): void {
+		let count = selectedIds.length;
+		for (const item of replaceableIdleItems) {
+			if (selectedTrackIds.has(item.track_id)) continue;
+			if (count >= MAX_BULK_REPLACE) break;
+			selectedTrackIds.add(item.track_id);
+			count += 1;
 		}
 	}
 
-	function albumGroupFact(group: AudioHealthAlbumGroup): string {
-		const parts = [`${group.track_count} ${group.track_count === 1 ? 'track' : 'tracks'}`];
-		if (group.median_cutoff_hz != null) {
-			parts.push(`median ${(group.median_cutoff_hz / 1000).toFixed(1)} kHz cliff`);
+	function openBulkConfirm(): void {
+		const ids = selectedIds.slice(0, MAX_BULK_REPLACE);
+		if (ids.length === 0 || noSource) return;
+		pendingBulkIds = ids;
+		pendingAlbumBreakdown = buildAlbumBreakdown(ids, loadedTracks);
+		pendingSkippedSummary = null;
+		replaceDialogOpen = true;
+	}
+
+	function openGroupReplaceDialog(group: AudioHealthAlbumGroup, ids: readonly string[]): void {
+		const capped = ids.slice(0, MAX_BULK_REPLACE);
+		if (capped.length === 0) return;
+		pendingBulkIds = capped;
+		pendingAlbumBreakdown = buildAlbumBreakdown(capped, loadedTracks);
+		pendingSkippedSummary = skippedForGroup(group, capped, (item) => activeForTrack(item) != null);
+		replaceDialogOpen = true;
+	}
+
+	function showReplaceToast(res: AudioHealthReplaceResponse, singleTitle?: string): void {
+		const toast = replaceToastMessage(res, singleTitle);
+		if (res.started.length === 0 && res.skipped.already_active === 0) {
+			toastStore.show(toast);
+			return;
 		}
-		if (group.median_confidence != null) {
-			parts.push(`${Math.round(group.median_confidence * 100)}% confidence`);
-		}
-		return parts.join(' · ');
+		const activeTaskId = Object.values(res.active_task_ids_by_track)[0];
+		const downloadsHref =
+			res.started.length === 0 && activeTaskId
+				? `/downloads?task=${encodeURIComponent(activeTaskId)}`
+				: '/downloads';
+		toastStore.show({
+			...toast,
+			action: { label: 'View Downloads', run: () => void goto(withBasePath(downloadsHref)) }
+		});
 	}
 
 	async function handleRemeasureTrack(trackId: string): Promise<void> {
@@ -341,6 +319,27 @@
 		}
 	}
 
+	async function handleBulkRemeasure(): Promise<void> {
+		const ids = [...selectedIds];
+		if (ids.length === 0) return;
+		remeasuringBulk = true;
+		try {
+			const res = await remeasure.mutateAsync({ track_ids: ids });
+			selectedTrackIds.clear();
+			toastStore.show({
+				message:
+					res.cleared > 0
+						? `Queued ${countWord(res.cleared, 'track', 'tracks')} for re-analysis.`
+						: 'Tracks are already queued for analysis.',
+				type: 'success'
+			});
+		} catch (error) {
+			toastStore.fromError(error, 'Could not queue tracks for re-analysis.');
+		} finally {
+			remeasuringBulk = false;
+		}
+	}
+
 	async function handleRecheckUnmeasurable(): Promise<void> {
 		remeasuringAll = true;
 		try {
@@ -356,6 +355,84 @@
 			toastStore.fromError(error, 'Could not queue unmeasurable tracks.');
 		} finally {
 			remeasuringAll = false;
+		}
+	}
+
+	async function handleReplaceTrack(item: AudioHealthItem): Promise<void> {
+		if (noSource) return;
+		replacingTrackId = item.track_id;
+		try {
+			const res = await replaceMut.mutateAsync({ track_ids: [item.track_id] });
+			selectedTrackIds.delete(item.track_id);
+			showReplaceToast(res, item.track_title);
+		} catch (error) {
+			toastStore.fromError(error, 'Could not start replacement search.');
+		} finally {
+			replacingTrackId = null;
+		}
+	}
+
+	async function handleReplaceAlbum(
+		group: AudioHealthAlbumGroup,
+		tracks: readonly AudioHealthItem[]
+	): Promise<void> {
+		if (noSource) return;
+		const ids = tracks.slice(0, MAX_BULK_REPLACE).map((track) => track.track_id);
+		if (ids.length === 0) return;
+		if (ids.length === 1) {
+			replacingAlbumId = group.album_id;
+			try {
+				const res = await replaceMut.mutateAsync({ track_ids: ids });
+				selectedTrackIds.delete(ids[0]);
+				showReplaceToast(res, tracks[0]?.track_title);
+			} catch (error) {
+				toastStore.fromError(error, 'Could not start replacement search.');
+			} finally {
+				replacingAlbumId = null;
+			}
+			return;
+		}
+		openGroupReplaceDialog(group, ids);
+	}
+
+	async function confirmBulkReplace(): Promise<void> {
+		const ids = pendingBulkIds;
+		if (ids.length === 0) return;
+		const res = await replaceMut.mutateAsync({ track_ids: ids });
+		selectedTrackIds.clear();
+		showReplaceToast(res);
+	}
+
+	async function handleCancelTrack(item: AudioHealthItem): Promise<void> {
+		cancellingTrackId = item.track_id;
+		try {
+			const res = await cancelTrackMut.mutateAsync(item.track_id);
+			toastStore.show({
+				message:
+					res.action === 'cancelled'
+						? `Cancelled replacement for "${item.track_title}".`
+						: `Removed "${item.track_title}" from its replacement search.`,
+				type: 'info'
+			});
+		} catch (error) {
+			toastStore.fromError(error, 'Could not cancel replacement.');
+		} finally {
+			cancellingTrackId = null;
+		}
+	}
+
+	async function handleCancelAlbum(group: AudioHealthAlbumGroup, taskId: string): Promise<void> {
+		cancellingAlbumTaskId = taskId;
+		try {
+			await cancelAlbumMut.mutateAsync(taskId);
+			toastStore.show({
+				message: `Cancelled replacement search for "${group.album_title}".`,
+				type: 'info'
+			});
+		} catch (error) {
+			toastStore.fromError(error, 'Could not cancel replacement search.');
+		} finally {
+			cancellingAlbumTaskId = null;
 		}
 	}
 
@@ -497,6 +574,27 @@
 	{/snippet}
 
 	<div class="space-y-4" data-testid="audio-health-tab">
+		{#if noSource}
+			<Card variant="note" tone="warning" padding="sm" role="status">
+				<div class="flex flex-wrap items-center justify-between gap-2">
+					<div class="min-w-0">
+						<p class="text-sm font-semibold">No download source is configured</p>
+						<p class="font-mono text-xs text-muted">
+							Turn on Soulseek, Usenet, Deemix, or a plugin source to replace tracks.
+						</p>
+					</div>
+					<Button
+						variant="outline"
+						size="xs"
+						href={settingsPageHref('sources')}
+						class="max-sm:min-h-11 pointer-coarse:min-h-11"
+					>
+						Open Sources settings
+					</Button>
+				</div>
+			</Card>
+		{/if}
+
 		{#if progress}
 			<Card variant="bordered" padding="sm" class="gap-2">
 				<div class="flex flex-wrap items-center justify-between gap-2">
@@ -639,31 +737,103 @@
 							: 'Switch to All findings to inspect other categories.'}
 					/>
 				</Card>
-			{:else if groupBy === 'album'}
-				<Card variant="bordered" padding="none" class="overflow-hidden">
-					<ul class="divide-y divide-line" data-testid="audio-health-album-list">
-						{#each albumGroups as group (`${group.category}:${group.album_id}`)}
-							{@const badge = issueBadge(group.category)}
-							{@const firstTrack = group.tracks[0] ?? null}
-							{@const dismissable = isDismissableCategory(group.category)}
-							<li class="flex flex-col gap-2.5 px-3.5 py-3">
-								<div class="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
-									<div class="min-w-0">
-										<div class="flex flex-wrap items-center gap-2">
-											<p class="truncate text-sm font-semibold">{group.album_title}</p>
-											<StatusChip size="xs" tone={badge.tone}>{badge.label}</StatusChip>
+			{:else}
+				<SelectionBar
+					alwaysShow={true}
+					count={selectedIds.length}
+					statusText={selectionStatus}
+					label="Bulk audio health actions"
+					onclear={() => selectedTrackIds.clear()}
+				>
+					{#snippet meta()}
+						<Button
+							variant="ghost"
+							size="sm"
+							disabled={selectableTotal === 0 || allReplaceableSelected || noSource}
+							onclick={selectAllReplaceable}
+						>
+							Select all <span class="max-sm:hidden">replaceable</span> ({selectableTotal})
+						</Button>
+					{/snippet}
+					{#snippet actions()}
+						<Button
+							variant="outline"
+							size="sm"
+							loading={remeasuringBulk}
+							disabled={selectedIds.length === 0 || remeasure.isPending}
+							onclick={() => void handleBulkRemeasure()}
+						>
+							Re-measure
+						</Button>
+						<Button
+							variant="primary"
+							size="sm"
+							disabled={selectedIds.length === 0 || noSource || replaceMut.isPending}
+							title={noSource ? NO_SOURCE_TITLE : undefined}
+							onclick={openBulkConfirm}
+						>
+							{selectedIds.length > 0 ? `Replace ${selectedIds.length}` : 'Replace selected'}
+						</Button>
+					{/snippet}
+				</SelectionBar>
+
+				{#if groupBy === 'album'}
+					<Card variant="bordered" padding="none" class="overflow-hidden">
+						<ul class="divide-y divide-line" data-testid="audio-health-album-list">
+							{#each albumGroups as group (`${group.category}:${group.album_id}`)}
+								{@const badge = issueBadge(group.category)}
+								{@const firstTrack = group.tracks[0] ?? null}
+								{@const dismissable = isDismissableCategory(group.category)}
+								{@const albumActive = albumActiveFor(group.album_id)}
+								{@const idleTracks = idleGroupTracks(group)}
+								{@const groupSelected =
+									idleTracks.length > 0 &&
+									idleTracks.every((track) => selectedTrackIds.has(track.track_id))}
+								{@const canSelectGroup = group.replaceable && albumActive == null && !noSource}
+								<li
+									class="flex flex-col gap-2.5 px-3.5 py-3 transition-colors md:flex-row md:items-center md:justify-between max-sm:px-3 {groupSelected
+										? 'bg-selected'
+										: ''}"
+								>
+									<div class="flex min-w-0 flex-1 items-center gap-2.5">
+										<label
+											class="inline-flex size-8 shrink-0 items-center justify-center max-sm:-mx-2 max-sm:-my-1.5 max-sm:size-11 pointer-coarse:size-11 {canSelectGroup
+												? 'cursor-pointer'
+												: 'cursor-default'}"
+											aria-label={`Select ${group.album_title}`}
+										>
+											<input
+												type="checkbox"
+												class="checkbox checkbox-sm checkbox-primary"
+												checked={groupSelected}
+												disabled={!canSelectGroup}
+												onchange={(event) => toggleAlbumSelection(group, event.currentTarget)}
+											/>
+										</label>
+										<div class="min-w-0">
+											<div class="flex flex-wrap items-center gap-2">
+												<a
+													class="truncate text-sm font-semibold underline decoration-line underline-offset-2 hover:text-primary"
+													href={localAlbumHref(group.album_id)}
+												>
+													{group.album_title}
+												</a>
+												<StatusChip size="xs" tone={badge.tone}>{badge.label}</StatusChip>
+											</div>
+											<p class="truncate text-xs text-muted">
+												{group.artist_name}<span aria-hidden="true">
+													&nbsp;·&nbsp;
+												</span>{albumGroupFact(group)}
+											</p>
 										</div>
-										<p class="truncate text-xs text-muted">
-											{group.artist_name}<span aria-hidden="true">
-												&nbsp;·&nbsp;
-											</span>{albumGroupFact(group)}
-										</p>
 									</div>
 
-									<div class="flex shrink-0 flex-wrap items-center gap-1.5">
+									<div
+										class="flex shrink-0 flex-wrap items-center gap-1.5 max-sm:justify-start md:justify-end"
+									>
 										{#if firstTrack}
 											<Button
-												variant="outline"
+												variant="ghost"
 												size="xs"
 												icon={Activity}
 												loading={spekLoadingId === firstTrack.track_id}
@@ -675,7 +845,7 @@
 										{/if}
 										{#if dismissable}
 											<AsyncButton
-												variant="outline"
+												variant="ghost"
 												size="xs"
 												icon={group.category === 'playback_failed' ? CheckCircle2 : EyeOff}
 												class="max-sm:min-h-11 pointer-coarse:min-h-11"
@@ -685,119 +855,238 @@
 												{group.category === 'playback_failed' ? 'Clear failures' : 'Known lo-fi'}
 											</AsyncButton>
 										{/if}
-										<Button
-											variant="outline"
-											size="xs"
-											icon={Search}
-											class="max-sm:min-h-11 pointer-coarse:min-h-11"
-											href={localAlbumHref(group.album_id)}
-										>
-											Find replacement
-										</Button>
+										{#if !group.replaceable}
+											<Button
+												variant="outline"
+												size="xs"
+												class="max-sm:min-h-11 pointer-coarse:min-h-11"
+												href={localAlbumHref(group.album_id)}
+											>
+												{group.replace_block_reason === 'missing_edition'
+													? 'Choose edition first'
+													: 'Match album first'}
+											</Button>
+										{:else if albumActive}
+											<StatusChip size="xs" tone={stageTone(albumActive.stage)}>
+												{stageLabel(albumActive.stage)}
+											</StatusChip>
+											<Button
+												variant="ghost"
+												size="xs"
+												href={withBasePath('/downloads')}
+												class="max-sm:min-h-11 pointer-coarse:min-h-11"
+											>
+												Downloads
+											</Button>
+											{#if albumActive.is_health_replace}
+												<AsyncButton
+													variant="ghost"
+													size="xs"
+													class="max-sm:min-h-11 pointer-coarse:min-h-11"
+													disabled={albumActive.stage === 'importing'}
+													pending={cancellingAlbumTaskId === albumActive.task_id}
+													onclick={() => handleCancelAlbum(group, albumActive.task_id)}
+												>
+													Cancel
+												</AsyncButton>
+											{/if}
+										{:else}
+											<AsyncButton
+												variant="outline"
+												size="xs"
+												icon={Search}
+												class="max-sm:min-h-11 pointer-coarse:min-h-11"
+												disabled={noSource || idleTracks.length === 0}
+												title={noSource ? NO_SOURCE_TITLE : undefined}
+												pending={replacingAlbumId === group.album_id}
+												onclick={() => handleReplaceAlbum(group, idleTracks)}
+											>
+												Replace {idleTracks.length}
+												{idleTracks.length === 1 ? 'track' : 'tracks'}
+											</AsyncButton>
+										{/if}
 									</div>
-								</div>
-							</li>
-						{/each}
-					</ul>
-				</Card>
-			{:else}
-				<Card variant="bordered" padding="none" class="overflow-hidden">
-					<ul class="divide-y divide-line" data-testid="audio-health-list">
-						{#each items as item (`${item.category}:${item.track_id}`)}
-							{@const badge = issueBadge(item.category, item.unmeasurable_reason)}
-							{@const dismissable = isDismissableCategory(item.category)}
-							{@const isPlaybackFailure = item.category === 'playback_failed'}
-							<li
-								class="grid grid-cols-1 items-center gap-2 px-3.5 py-3 md:grid-cols-[minmax(0,1.4fr)_auto_minmax(0,1.2fr)_auto] md:gap-3"
-							>
-								<div class="min-w-0">
-									<p class="truncate text-sm font-semibold">{item.track_title}</p>
-									<p class="truncate text-xs text-muted">
-										{item.artist_name}<span aria-hidden="true">
-											&nbsp;·&nbsp;
-										</span>{item.album_title}
-									</p>
-									<p
-										class="mt-0.5 truncate font-mono text-[0.6875rem] text-muted"
-										title={item.relative_path}
+								</li>
+							{/each}
+						</ul>
+					</Card>
+				{:else}
+					<Card variant="bordered" padding="none" class="overflow-hidden">
+						<ul class="divide-y divide-line" data-testid="audio-health-list">
+							{#each items as item (`${item.category}:${item.track_id}`)}
+								{@const badge = issueBadge(item.category, item.unmeasurable_reason)}
+								{@const dismissable = isDismissableCategory(item.category)}
+								{@const isPlaybackFailure = item.category === 'playback_failed'}
+								{@const trackActive = trackActiveFor(item)}
+								{@const activeReplacement = activeForTrack(item)}
+								{@const isSelected =
+									selectedTrackIds.has(item.track_id) && activeReplacement == null}
+								{@const canSelect = item.replaceable && activeReplacement == null && !noSource}
+								<li
+									class="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-2.5 px-3.5 py-3 transition-colors max-sm:gap-2 max-sm:px-3 {isSelected
+										? 'bg-selected'
+										: ''}"
+								>
+									<label
+										class="inline-flex size-8 shrink-0 items-center justify-center max-sm:-mx-2 max-sm:-my-1.5 max-sm:size-11 pointer-coarse:size-11 {canSelect
+											? 'cursor-pointer'
+											: 'cursor-default'}"
+										aria-label={`Select ${item.track_title}`}
 									>
-										{item.relative_path}
-									</p>
-								</div>
+										<input
+											type="checkbox"
+											class="checkbox checkbox-sm checkbox-primary"
+											checked={isSelected}
+											disabled={!canSelect}
+											onchange={(event) => toggleTrackSelection(item.track_id, event.currentTarget)}
+										/>
+									</label>
 
-								<div class="justify-self-start">
-									<StatusChip size="xs" tone={badge.tone}>{badge.label}</StatusChip>
-								</div>
+									<div class="flex min-w-0 flex-col gap-2">
+										<div class="flex flex-wrap items-start justify-between gap-2 md:gap-x-3">
+											<div class="min-w-0 flex-1 basis-[200px]">
+												<p class="truncate text-sm font-semibold">{item.track_title}</p>
+												<p class="mt-0.5 truncate text-xs text-muted">
+													{item.artist_name}<span aria-hidden="true"> &nbsp;·&nbsp; </span>
+													<a
+														class="underline decoration-line underline-offset-2 hover:text-primary"
+														href={localAlbumHref(item.album_id)}
+													>
+														{item.album_title}
+													</a>
+												</p>
+												<p
+													class="mt-0.5 truncate font-mono text-[0.6875rem] text-muted"
+													title={item.relative_path}
+												>
+													{item.relative_path}
+												</p>
+											</div>
 
-								<p class="min-w-0 font-mono text-xs break-words text-muted">
-									{issueFact(item)}
-								</p>
+											<div class="flex max-w-full flex-wrap items-center gap-1.5 max-sm:w-full">
+												<StatusChip size="xs" tone={badge.tone}>{badge.label}</StatusChip>
+												{#if !item.replaceable}
+													<Button
+														variant="outline"
+														size="xs"
+														class="max-sm:min-h-11 pointer-coarse:min-h-11"
+														href={localAlbumHref(item.album_id)}
+														title={item.replace_block_reason === 'missing_edition'
+															? 'Choose an edition on the album page before replacing.'
+															: 'Match this album to MusicBrainz before replacing.'}
+													>
+														{item.replace_block_reason === 'missing_edition'
+															? 'Choose edition first'
+															: 'Match album first'}
+													</Button>
+												{:else if activeReplacement}
+													<StatusChip size="xs" tone={stageTone(activeReplacement.stage)}>
+														{stageLabel(activeReplacement.stage)}
+													</StatusChip>
+													<Button
+														variant="ghost"
+														size="xs"
+														href={withBasePath('/downloads')}
+														class="max-sm:min-h-11 pointer-coarse:min-h-11"
+													>
+														Downloads
+													</Button>
+													{#if trackActive?.is_health_replace}
+														<AsyncButton
+															variant="ghost"
+															size="xs"
+															class="max-sm:min-h-11 pointer-coarse:min-h-11"
+															disabled={activeReplacement.stage === 'importing'}
+															pending={cancellingTrackId === item.track_id}
+															onclick={() => handleCancelTrack(item)}
+														>
+															Cancel
+														</AsyncButton>
+													{/if}
+												{:else}
+													<AsyncButton
+														variant="outline"
+														size="xs"
+														icon={Search}
+														class="max-sm:min-h-11 pointer-coarse:min-h-11"
+														disabled={noSource}
+														title={noSource ? NO_SOURCE_TITLE : undefined}
+														pending={replacingTrackId === item.track_id}
+														onclick={() => handleReplaceTrack(item)}
+													>
+														Find replacement
+													</AsyncButton>
+												{/if}
+											</div>
+										</div>
 
-								<div class="flex shrink-0 flex-wrap items-center gap-1.5 md:justify-end">
-									{#if item.category === 'suspect_transcode' || item.category === 'upsampled_hires' || item.category === 'corrupt_md5' || item.category === 'padded_bit_depth'}
-										<Button
-											variant="outline"
-											size="xs"
-											icon={Activity}
-											loading={spekLoadingId === item.track_id}
-											class="max-sm:min-h-11 pointer-coarse:min-h-11"
-											onclick={() => void inspectTrackSpectrogram(item)}
-										>
-											Spectrum
-										</Button>
-									{/if}
-									{#if isPlaybackFailure}
-										<AsyncButton
-											variant="outline"
-											size="xs"
-											icon={CheckCircle2}
-											class="max-sm:min-h-11 pointer-coarse:min-h-11"
-											pending={dismissingKey === `track:${item.category}:${item.track_id}`}
-											disabled={dismissMut.isPending}
-											onclick={() => handleDismissTrack(item)}
-										>
-											Clear failure
-										</AsyncButton>
-									{:else}
-										<AsyncButton
-											variant="outline"
-											size="xs"
-											icon={RotateCcw}
-											class="max-sm:min-h-11 pointer-coarse:min-h-11"
-											pending={remeasuringId === item.track_id}
-											disabled={remeasure.isPending}
-											onclick={() => handleRemeasureTrack(item.track_id)}
-										>
-											Re-measure
-										</AsyncButton>
-									{/if}
-									{#if dismissable && !isPlaybackFailure}
-										<AsyncButton
-											variant="outline"
-											size="xs"
-											icon={EyeOff}
-											class="max-sm:min-h-11 pointer-coarse:min-h-11"
-											pending={dismissingKey === `track:${item.category}:${item.track_id}`}
-											disabled={dismissMut.isPending}
-											onclick={() => handleDismissTrack(item)}
-										>
-											Known lo-fi
-										</AsyncButton>
-									{/if}
-									<Button
-										variant="outline"
-										size="xs"
-										icon={Search}
-										class="max-sm:min-h-11 pointer-coarse:min-h-11"
-										href={localAlbumHref(item.album_id)}
-									>
-										Find replacement
-									</Button>
-								</div>
-							</li>
-						{/each}
-					</ul>
-				</Card>
+										<div class="flex flex-wrap items-center justify-between gap-1.5 md:gap-x-3">
+											<p
+												class="min-w-0 flex-1 basis-[220px] font-mono text-xs break-words text-muted"
+											>
+												{issueFact(item)}
+											</p>
+											<div
+												class="flex flex-wrap items-center gap-1.5 max-sm:justify-start md:justify-end"
+											>
+												{#if item.category === 'suspect_transcode' || item.category === 'upsampled_hires' || item.category === 'corrupt_md5' || item.category === 'padded_bit_depth'}
+													<Button
+														variant="ghost"
+														size="xs"
+														icon={Activity}
+														loading={spekLoadingId === item.track_id}
+														class="max-sm:min-h-11 pointer-coarse:min-h-11"
+														onclick={() => void inspectTrackSpectrogram(item)}
+													>
+														Spectrum
+													</Button>
+												{/if}
+												{#if isPlaybackFailure}
+													<AsyncButton
+														variant="ghost"
+														size="xs"
+														icon={CheckCircle2}
+														class="max-sm:min-h-11 pointer-coarse:min-h-11"
+														pending={dismissingKey === `track:${item.category}:${item.track_id}`}
+														disabled={dismissMut.isPending}
+														onclick={() => handleDismissTrack(item)}
+													>
+														Clear failure
+													</AsyncButton>
+												{:else}
+													<AsyncButton
+														variant="ghost"
+														size="xs"
+														icon={RotateCcw}
+														class="max-sm:min-h-11 pointer-coarse:min-h-11"
+														pending={remeasuringId === item.track_id}
+														disabled={remeasure.isPending}
+														onclick={() => handleRemeasureTrack(item.track_id)}
+													>
+														Re-measure
+													</AsyncButton>
+												{/if}
+												{#if dismissable && !isPlaybackFailure}
+													<AsyncButton
+														variant="ghost"
+														size="xs"
+														icon={EyeOff}
+														class="max-sm:min-h-11 pointer-coarse:min-h-11"
+														pending={dismissingKey === `track:${item.category}:${item.track_id}`}
+														disabled={dismissMut.isPending}
+														onclick={() => handleDismissTrack(item)}
+													>
+														Known lo-fi
+													</AsyncButton>
+												{/if}
+											</div>
+										</div>
+									</div>
+								</li>
+							{/each}
+						</ul>
+					</Card>
+				{/if}
 			{/if}
 
 			{#if !isEmpty && healthQuery.hasNextPage && !healthQuery.isPlaceholderData}
@@ -828,3 +1117,11 @@
 		onclose={() => (spekOpen = false)}
 	/>
 {/if}
+
+<AudioHealthReplaceDialog
+	bind:open={replaceDialogOpen}
+	trackCount={pendingBulkIds.length}
+	albumBreakdown={pendingAlbumBreakdown}
+	skippedSummary={pendingSkippedSummary}
+	onconfirm={confirmBulkReplace}
+/>

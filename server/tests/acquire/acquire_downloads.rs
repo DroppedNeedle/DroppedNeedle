@@ -5459,3 +5459,562 @@ async fn download_task_response_omits_final_path() {
         "DownloadTaskResponse must omit final_path: {body}"
     );
 }
+
+/// A scratch acquisition bundle over a real library for Audio Health routes.
+struct HealthRig {
+    acquire: droppedneedle_acquire::AcquireSetup,
+    _platform: droppedneedle_kernel::platform::Platform,
+    _scratch: AcquireDb,
+    _fixed: Option<crate::common::acquire::FixedPlugin>,
+}
+
+async fn health_rig(with_source: bool) -> HealthRig {
+    let scratch = AcquireDb::scratch().expect("scratch db");
+    scratch
+        .add_user("u-ada", "Ada", "admin")
+        .await
+        .expect("user");
+    let dir = scratch.path().parent().expect("scratch dir").to_path_buf();
+    let platform = crate::common::TestPlatform::on(scratch.db(), &dir)
+        .build()
+        .await;
+    let (library, _) = crate::common::library::library_at(&platform);
+    let music = dir.join("music");
+    std::fs::create_dir_all(&music).expect("music root");
+    library
+        .scans
+        .add_root(
+            Some("music".to_owned()),
+            music.to_string_lossy().into_owned(),
+            droppedneedle_library::scan::EffectivePolicy::Automatic,
+        )
+        .expect("root adds");
+    let landing = Arc::new(
+        droppedneedle_acquire::landing::library::LibraryLanding::new(
+            &library,
+            crate::common::library::every_priority(Arc::new(
+                crate::common::library::LookupOnlyReleases(Vec::new()),
+            )),
+        ),
+    );
+    let (acquire, fixed) = if with_source {
+        let (acquire, fixed) =
+            crate::common::bundles::acquire_serving(&platform, &library, landing);
+        (acquire, Some(fixed))
+    } else {
+        (
+            crate::common::bundles::acquire_on(&platform, &library, landing),
+            None,
+        )
+    };
+    HealthRig {
+        acquire,
+        _platform: platform,
+        _scratch: scratch,
+        _fixed: fixed,
+    }
+}
+
+fn health_plan_json(album_id: &str, release: &str, track_id: &str) -> String {
+    serde_json::json!({
+        "release_mbid": release,
+        "album_wanted": [{"disc": 1, "track": 1}],
+        "planned_album": {
+            "album_id": album_id,
+            "release_mbid": release,
+            "replace": [],
+        },
+        "health_replace": {
+            "targets": [{
+                "local_track_id": track_id,
+                "disc": 1,
+                "track": 1,
+            }],
+        },
+    })
+    .to_string()
+}
+
+async fn seed_health_library(rig: &HealthRig) {
+    rig.acquire
+        .db
+        .write("test.seed_health", |tx| {
+            tx.execute_batch(
+                "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) \
+                 VALUES ('ar1', 'Artist', 'artist', 'group', 1, 1); \
+                 INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, album_artist_id, album_artist_name, album_artist_name_folded, grouping_source, created_at, updated_at) VALUES \
+                   ('al1', 'r1', 'k1', 'Album One', 'album one', 'ar1', 'Artist', 'artist', 'automatic', 1, 1), \
+                   ('al_unmatched', 'r1', 'k2', 'Unmatched', 'unmatched', 'ar1', 'Artist', 'artist', 'automatic', 1, 1), \
+                   ('al_custom', 'r1', 'k3', 'Custom', 'custom', 'ar1', 'Artist', 'artist', 'automatic', 1, 1), \
+                   ('al_unfitted', 'r1', 'k4', 'Unfitted', 'unfitted', 'ar1', 'Artist', 'artist', 'automatic', 1, 1), \
+                   ('al_unplaced', 'r1', 'k5', 'Unplaced', 'unplaced', 'ar1', 'Artist', 'artist', 'automatic', 1, 1), \
+                   ('al_active', 'r1', 'k6', 'Active Album', 'active album', 'ar1', 'Artist', 'artist', 'automatic', 1, 1), \
+                   ('al_rec', 'r1', 'k7', 'Active Track', 'active track', 'ar1', 'Artist', 'artist', 'automatic', 1, 1), \
+                   ('al_review', 'r1', 'k8', 'Review', 'review', 'ar1', 'Artist', 'artist', 'automatic', 1, 1), \
+                   ('al_download', 'r1', 'k9', 'Download', 'download', 'ar1', 'Artist', 'artist', 'automatic', 1, 1), \
+                   ('al_import', 'r1', 'k10', 'Import', 'import', 'ar1', 'Artist', 'artist', 'automatic', 1, 1), \
+                   ('al_succ', 'r1', 'k11', 'Successor', 'successor', 'ar1', 'Artist', 'artist', 'automatic', 1, 1); \
+                 INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, album_title, album_title_folded, file_format, ingest_source, imported_at, membership_source, disc_number, track_number) VALUES \
+                   ('t1', 'al1', 'r1', '/m/1.flac', '1.flac', 'h1', 1000, 1, 'rev1', 'One', 'one', 'Album One', 'album one', 'flac', 'scan', 1, 'automatic', 1, 1), \
+                   ('t2', 'al1', 'r1', '/m/2.flac', '2.flac', 'h2', 1000, 1, 'rev2', 'Two', 'two', 'Album One', 'album one', 'flac', 'scan', 1, 'automatic', 1, 2), \
+                   ('t_no_identity', 'al1', 'r1', '/m/no.flac', 'no.flac', 'h13', 1000, 1, 'rev13', 'No Identity', 'no identity', 'Album One', 'album one', 'flac', 'scan', 1, 'automatic', 1, 1), \
+                   ('t_unmatched', 'al_unmatched', 'r1', '/m/u.flac', 'u.flac', 'h3', 1000, 1, 'rev3', 'Unmatched', 'unmatched', 'Unmatched', 'unmatched', 'flac', 'scan', 1, 'automatic', 1, 1), \
+                   ('t_custom', 'al_custom', 'r1', '/m/c.flac', 'c.flac', 'h4', 1000, 1, 'rev4', 'Custom', 'custom', 'Custom', 'custom', 'flac', 'scan', 1, 'automatic', 1, 1), \
+                   ('t_unfitted', 'al_unfitted', 'r1', '/m/f.flac', 'f.flac', 'h5', 1000, 1, 'rev5', 'Unfitted', 'unfitted', 'Unfitted', 'unfitted', 'flac', 'scan', 1, 'automatic', 1, 1), \
+                   ('t_unplaced', 'al_unplaced', 'r1', '/m/p.flac', 'p.flac', 'h6', 1000, 1, 'rev6', 'Unplaced', 'unplaced', 'Unplaced', 'unplaced', 'flac', 'scan', 1, 'automatic', 0, 0), \
+                   ('t_active', 'al_active', 'r1', '/m/a.flac', 'a.flac', 'h7', 1000, 1, 'rev7', 'Active', 'active', 'Active Album', 'active album', 'flac', 'scan', 1, 'automatic', 1, 1), \
+                   ('t_rec_active', 'al_rec', 'r1', '/m/r.flac', 'r.flac', 'h8', 1000, 1, 'rev8', 'Recording', 'recording', 'Active Track', 'active track', 'flac', 'scan', 1, 'automatic', 1, 1), \
+                   ('t_review', 'al_review', 'r1', '/m/v.flac', 'v.flac', 'h9', 1000, 1, 'rev9', 'Review', 'review', 'Review', 'review', 'flac', 'scan', 1, 'automatic', 1, 1), \
+                   ('t_download', 'al_download', 'r1', '/m/d.flac', 'd.flac', 'h10', 1000, 1, 'rev10', 'Download', 'download', 'Download', 'download', 'flac', 'scan', 1, 'automatic', 1, 1), \
+                   ('t_import', 'al_import', 'r1', '/m/i.flac', 'i.flac', 'h11', 1000, 1, 'rev11', 'Import', 'import', 'Import', 'import', 'flac', 'scan', 1, 'automatic', 1, 1), \
+                   ('t_succ', 'al_succ', 'r1', '/m/s.flac', 's.flac', 'h12', 1000, 1, 'rev12', 'Successor', 'successor', 'Successor', 'successor', 'flac', 'scan', 1, 'automatic', 1, 1); \
+                 INSERT INTO local_album_external_identities (local_album_id, provider, release_group_mbid, release_mbid, decision_source, selected_at) VALUES \
+                   ('al1', 'musicbrainz', 'rg-1', 'rel-1', 'manual', 1), \
+                   ('al_custom', 'musicbrainz', 'rg-custom', 'rel-custom', 'manual', 1), \
+                   ('al_unfitted', 'musicbrainz', 'rg-unfitted', 'rel-unfitted', 'manual', 1), \
+                   ('al_unplaced', 'musicbrainz', 'rg-unplaced', 'rel-unplaced', 'automatic', 1), \
+                   ('al_active', 'musicbrainz', 'rg-active', 'rel-active', 'manual', 1), \
+                   ('al_rec', 'musicbrainz', 'rg-rec', 'rel-rec', 'manual', 1), \
+                   ('al_review', 'musicbrainz', 'rg-review', 'rel-review', 'manual', 1), \
+                   ('al_download', 'musicbrainz', 'rg-download', 'rel-download', 'manual', 1), \
+                   ('al_import', 'musicbrainz', 'rg-import', 'rel-import', 'manual', 1), \
+                   ('al_succ', 'musicbrainz', 'rg-succ', 'rel-succ', 'manual', 1); \
+                 INSERT INTO library_album_match_state (local_album_id, state, reason_code, updated_at) VALUES \
+                   ('al_unfitted', 'unmatched', 'CHOSEN_EDITION_FITS_NO_FILE', 1); \
+                 INSERT INTO library_custom_edition_manifests (id, local_album_id, version, release_group_mbid, album_title, album_artist_name, source_album_revision, input_revision, content_hash, sealed_by_user_id, sealed_at) VALUES \
+                   ('man1', 'al_custom', 1, 'rg-custom', 'Custom', 'Artist', 1, 'in', 'hash', 'u-ada', 1); \
+                 INSERT INTO library_custom_edition_active (local_album_id, manifest_id, activated_at) VALUES ('al_custom', 'man1', 1); \
+                 INSERT INTO local_track_external_identities (local_track_id, provider, recording_mbid, release_mbid, release_track_mbid, medium_position, release_track_position, decision_source, selected_at) VALUES \
+                   ('t1', 'musicbrainz', 'rec-1', 'rel-1', 'rt-1', 1, 1, 'manual', 1), \
+                   ('t2', 'musicbrainz', 'rec-2', 'rel-1', 'rt-2', 1, 2, 'manual', 1), \
+                   ('t_unmatched', 'musicbrainz', 'rec-u', NULL, NULL, NULL, NULL, 'automatic', 1), \
+                   ('t_custom', 'musicbrainz', 'rec-c', 'rel-custom', 'rt-c', 1, 1, 'manual', 1), \
+                   ('t_unfitted', 'musicbrainz', 'rec-f', 'rel-unfitted', 'rt-f', 1, 1, 'manual', 1), \
+                   ('t_active', 'musicbrainz', 'rec-active', 'rel-active', 'rt-active', 1, 1, 'manual', 1), \
+                   ('t_rec_active', 'musicbrainz', 'rec-active', 'rel-rec', 'rt-rec', 1, 1, 'manual', 1), \
+                   ('t_review', 'musicbrainz', 'rec-review', 'rel-review', 'rt-review', 1, 1, 'manual', 1), \
+                   ('t_download', 'musicbrainz', 'rec-download', 'rel-download', 'rt-download', 1, 1, 'manual', 1), \
+                   ('t_import', 'musicbrainz', 'rec-import', 'rel-import', 'rt-import', 1, 1, 'manual', 1), \
+                   ('t_succ', 'musicbrainz', 'rec-succ', 'rel-succ', 'rt-succ', 1, 1, 'manual', 1);",
+            )?;
+            let insert_task = |id: &str,
+                               download_type: &str,
+                               group: &str,
+                               recording: Option<&str>,
+                               status: &str,
+                               plan: &str,
+                               job: Option<&str>,
+                               candidate: Option<i64>| {
+                tx.execute(
+                    "INSERT INTO download_tasks (id, user_id, download_type, release_group_mbid, \
+                     recording_mbid, artist_name, album_title, status, origin, created_at, \
+                     updated_at, plan_json, search_job_id, candidate_index) \
+                     VALUES (?1, 'u-ada', ?2, ?3, ?4, 'Artist', 'Album', ?5, 'edition', 1, 1, \
+                     ?6, ?7, ?8)",
+                    rusqlite::params![id, download_type, group, recording, status, plan, job, candidate],
+                )?;
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            };
+            insert_task("t-active-album", "album", "rg-active", None, "queued", "{}", None, None)?;
+            insert_task("t-active-track", "track", "", Some("rec-active"), "queued", "{}", None, None)?;
+            insert_task(
+                "t-stage-review",
+                "album",
+                "rg-review",
+                None,
+                "queued",
+                &health_plan_json("al_review", "rel-review", "t_review"),
+                Some("job-1"),
+                None,
+            )?;
+            insert_task(
+                "t-stage-download",
+                "album",
+                "rg-download",
+                None,
+                "downloading",
+                &health_plan_json("al_download", "rel-download", "t_download"),
+                None,
+                None,
+            )?;
+            insert_task(
+                "t-stage-import",
+                "album",
+                "rg-import",
+                None,
+                "processing",
+                &health_plan_json("al_import", "rel-import", "t_import"),
+                None,
+                None,
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("seed health library");
+}
+
+async fn health_call(
+    rig: &HealthRig,
+    method: &str,
+    uri: &str,
+    body: Option<serde_json::Value>,
+) -> (axum::http::StatusCode, serde_json::Value) {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt as _;
+    let router = droppedneedle_acquire::downloads::health_replace_routes()
+        .with_state(rig.acquire.health_replace_service())
+        .into_router();
+    let principal = crate::common::auth::test_principal(
+        "u-ada",
+        droppedneedle_auth::Role::Admin,
+        "sess-health",
+        droppedneedle_auth::session::store::SessionKind::Standard,
+    );
+    let mut builder = Request::builder().method(method).uri(uri);
+    if body.is_some() {
+        builder = builder.header("content-type", "application/json");
+    }
+    let request = builder
+        .body(body.map_or_else(Body::empty, |value| Body::from(value.to_string())))
+        .expect("request builds");
+    let response = crate::common::auth::with_test_principal(router, principal)
+        .oneshot(request)
+        .await
+        .expect("router answers");
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .expect("body reads");
+    let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    (status, json)
+}
+
+/// Targeted Audio Health replacement: dispatch dedupe, album grouping,
+/// surgical cancel, successor carry-over and pin-drop clearing.
+#[tokio::test]
+async fn audio_health_replace_dispatch_dedupe_grouping_and_surgical_cancel() {
+    use axum::http::StatusCode;
+    use droppedneedle_acquire::downloads::TaskPlan;
+
+    let rig = health_rig(true).await;
+    seed_health_library(&rig).await;
+
+    let (status, overlay) = health_call(
+        &rig,
+        "GET",
+        "/api/v3/library/management/audio-health/replacements",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{overlay}");
+    assert_eq!(overlay["download_source_available"], true);
+    assert_eq!(
+        overlay["by_album"]["al_active"]["task_id"],
+        "t-active-album"
+    );
+    assert_eq!(overlay["by_album"]["al_active"]["is_health_replace"], false);
+    assert_eq!(overlay["by_track"]["t_review"]["stage"], "awaiting_review");
+    assert_eq!(overlay["by_track"]["t_review"]["grouped_track_count"], 1);
+    assert_eq!(overlay["by_track"]["t_review"]["is_health_replace"], true);
+    assert_eq!(overlay["by_track"]["t_download"]["stage"], "downloading");
+    assert_eq!(overlay["by_track"]["t_import"]["stage"], "importing");
+
+    // Validation: 0 and >100 unique ids are 400, 100 is accepted.
+    let (status, body) = health_call(
+        &rig,
+        "POST",
+        "/api/v3/library/management/audio-health/replace",
+        Some(serde_json::json!({"track_ids": []})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let exactly_max: Vec<String> = (0..100).map(|index| format!("missing-{index}")).collect();
+    let (status, body) = health_call(
+        &rig,
+        "POST",
+        "/api/v3/library/management/audio-health/replace",
+        Some(serde_json::json!({"track_ids": exactly_max})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["skipped"]["not_found"], 100);
+    let too_many: Vec<String> = (0..101).map(|index| format!("x-{index}")).collect();
+    let (status, body) = health_call(
+        &rig,
+        "POST",
+        "/api/v3/library/management/audio-health/replace",
+        Some(serde_json::json!({"track_ids": too_many})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    // Replaceability blocks and unknown ids are counted, not started.
+    let (status, body) = health_call(
+        &rig,
+        "POST",
+        "/api/v3/library/management/audio-health/replace",
+        Some(serde_json::json!({
+            "track_ids": ["t_unmatched", "t_custom", "t_unfitted", "t_unplaced", "t_no_identity", "missing"]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["skipped"]["unmatched_album"], 1);
+    assert_eq!(body["skipped"]["missing_edition"], 1);
+    assert_eq!(body["skipped"]["unplaced_track"], 3);
+    assert_eq!(body["skipped"]["not_found"], 1);
+    assert_eq!(body["started"], serde_json::json!([]));
+
+    // Already-active album and track tasks dedupe by group and recording.
+    let (status, body) = health_call(
+        &rig,
+        "POST",
+        "/api/v3/library/management/audio-health/replace",
+        Some(serde_json::json!({"track_ids": ["t_active", "t_rec_active"]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["skipped"]["already_active"], 2);
+    assert_eq!(
+        body["active_task_ids_by_track"]["t_active"],
+        "t-active-album"
+    );
+    assert_eq!(
+        body["active_task_ids_by_track"]["t_rec_active"],
+        "t-active-track"
+    );
+    assert_eq!(body["started"], serde_json::json!([]));
+
+    // Grouped album search with duplicate ids deduped in order.
+    let (status, body) = health_call(
+        &rig,
+        "POST",
+        "/api/v3/library/management/audio-health/replace",
+        Some(serde_json::json!({"track_ids": ["t1", "t2", "t1"]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let started = body["started"].as_array().expect("started");
+    assert_eq!(started.len(), 1, "{body}");
+    assert_eq!(started[0]["album_id"], "al1");
+    assert_eq!(started[0]["track_ids"], serde_json::json!(["t1", "t2"]));
+    assert_eq!(started[0]["status"], "queued");
+    let task_id = started[0]["task_id"].as_str().expect("task id").to_owned();
+    let plan = rig
+        .acquire
+        .journal
+        .read("test.health_plan", {
+            let id = task_id.clone();
+            move |store| store.task_plan(&id)
+        })
+        .await
+        .expect("plan reads");
+    assert!(plan.is_health_replace());
+    let health = plan.health_replace.expect("health plan");
+    assert_eq!(health.targets.len(), 2);
+    assert_eq!(health.targets[0].local_track_id, "t1");
+    assert_eq!(health.targets[1].local_track_id, "t2");
+    assert_eq!(plan.album_wanted.len(), 2);
+    assert_eq!(
+        plan.planned_album
+            .as_ref()
+            .map(|album| album.album_id.as_str()),
+        Some("al1")
+    );
+    let row = rig
+        .acquire
+        .journal
+        .read_task(&task_id)
+        .await
+        .expect("task read")
+        .expect("task exists");
+    assert_eq!(row.download_type, "album");
+    assert_eq!(row.origin, DispatchOrigin::Edition);
+    assert_eq!(row.release_group_mbid, "rg-1");
+    assert_eq!(row.status, TaskStatus::Queued);
+
+    // Overlay reflects the grouped task.
+    let (status, overlay) = health_call(
+        &rig,
+        "GET",
+        "/api/v3/library/management/audio-health/replacements",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{overlay}");
+    assert_eq!(overlay["by_track"]["t1"]["task_id"], task_id);
+    assert_eq!(overlay["by_track"]["t1"]["grouped_track_count"], 2);
+    assert_eq!(overlay["by_track"]["t1"]["stage"], "queued");
+
+    // Surgical cancel narrows the plan and bumps the activity revision.
+    let rev_before: i64 = rig.acquire.db.db().one(
+        "SELECT revision FROM download_activity_global_revision WHERE singleton = 1",
+        [],
+    );
+    let (status, body) = health_call(
+        &rig,
+        "DELETE",
+        "/api/v3/library/management/audio-health/replacements/t1",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["action"], "narrowed");
+    assert_eq!(body["task_id"], task_id);
+    assert_eq!(body["remaining_tracks"], 1);
+    let rev_after: i64 = rig.acquire.db.db().one(
+        "SELECT revision FROM download_activity_global_revision WHERE singleton = 1",
+        [],
+    );
+    assert!(rev_after > rev_before, "narrowing bumps global revision");
+    let plan = rig
+        .acquire
+        .journal
+        .read("test.health_plan_narrow", {
+            let id = task_id.clone();
+            move |store| store.task_plan(&id)
+        })
+        .await
+        .expect("plan reads");
+    let health = plan.health_replace.expect("health plan");
+    assert_eq!(health.targets.len(), 1);
+    assert_eq!(health.targets[0].local_track_id, "t2");
+    assert_eq!(
+        plan.album_wanted,
+        vec![droppedneedle_acquire::downloads::TrackPosition { disc: 1, track: 2 }]
+    );
+
+    // Cancelling the last target cancels the task; a repeat is 404.
+    let (status, body) = health_call(
+        &rig,
+        "DELETE",
+        "/api/v3/library/management/audio-health/replacements/t2",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["action"], "cancelled");
+    assert_eq!(body["task_id"], task_id);
+    assert_eq!(body["remaining_tracks"], 0);
+    assert_eq!(
+        rig.acquire
+            .journal
+            .read_task(&task_id)
+            .await
+            .expect("task read")
+            .expect("task exists")
+            .status,
+        TaskStatus::Cancelled
+    );
+    let (status, _) = health_call(
+        &rig,
+        "DELETE",
+        "/api/v3/library/management/audio-health/replacements/t2",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Processing replacements refuse cancellation with 409.
+    let (status, body) = health_call(
+        &rig,
+        "DELETE",
+        "/api/v3/library/management/audio-health/replacements/t_import",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+    // TaskPlan::for_successor carries health_replace; drop_edition_pin clears it.
+    let plan_json = health_plan_json("al_succ", "rel-succ", "t_succ");
+    let plan: TaskPlan = serde_json::from_str(&plan_json).expect("successor plan");
+    rig.acquire
+        .journal
+        .run("test.seed_successor_source", move |store| {
+            store.insert_task(
+                &NewTask {
+                    id: "t-succ-source".to_owned(),
+                    user_id: "u-ada".to_owned(),
+                    artist_name: "Artist".to_owned(),
+                    album_title: "Album".to_owned(),
+                    release_group_mbid: "rg-succ".to_owned(),
+                    origin: "edition".to_owned(),
+                    retry_count: 0,
+                },
+                1.0,
+            )?;
+            store.transition_task("t-succ-source", TaskStatus::Failed, 1.0, None)?;
+            store.set_task_plan("t-succ-source", &plan, 1.0)
+        })
+        .await
+        .expect("source task");
+    let source = rig
+        .acquire
+        .journal
+        .read_task("t-succ-source")
+        .await
+        .expect("read source")
+        .expect("source exists");
+    let keep = NewTask {
+        id: "t-succ-keep".to_owned(),
+        user_id: "u-ada".to_owned(),
+        artist_name: "Artist".to_owned(),
+        album_title: "Album".to_owned(),
+        release_group_mbid: "rg-succ".to_owned(),
+        origin: "retry".to_owned(),
+        retry_count: 1,
+    };
+    let drop = NewTask {
+        id: "t-succ-drop".to_owned(),
+        ..keep.clone()
+    };
+    rig.acquire
+        .journal
+        .run("test.spawn_successors", move |store| {
+            store.spawn_successor(&source, &keep, 2.0, false)?;
+            store.spawn_successor(&source, &drop, 2.0, true)
+        })
+        .await
+        .expect("successors spawn");
+    let keep_plan = rig
+        .acquire
+        .journal
+        .read("test.keep_plan", |store| store.task_plan("t-succ-keep"))
+        .await
+        .expect("keep plan");
+    assert_eq!(
+        keep_plan
+            .health_replace
+            .as_ref()
+            .map(|health| health.targets.len()),
+        Some(1)
+    );
+    let drop_plan = rig
+        .acquire
+        .journal
+        .read("test.drop_plan", |store| store.task_plan("t-succ-drop"))
+        .await
+        .expect("drop plan");
+    assert_eq!(drop_plan.health_replace, None);
+    assert_eq!(drop_plan.planned_album, None);
+    assert!(drop_plan.album_wanted.is_empty());
+
+    // No configured source is 409 with the explicit source message.
+    let nosrc = health_rig(false).await;
+    seed_health_library(&nosrc).await;
+    let (status, body) = health_call(
+        &nosrc,
+        "POST",
+        "/api/v3/library/management/audio-health/replace",
+        Some(serde_json::json!({"track_ids": ["t1"]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("No download source is configured")),
+        "{body}"
+    );
+}

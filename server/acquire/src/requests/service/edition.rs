@@ -469,6 +469,7 @@ impl RequestsService {
             // so a key would pin re-acquires to the old task); the busy
             // check above owns double-submit dedup.
             idempotency_key: None,
+            health_replace: None,
         };
         match self.dispatch.dispatch(&request).await {
             Err(DispatchError::Busy { operation }) => Err(RequestsError::Busy { operation }),

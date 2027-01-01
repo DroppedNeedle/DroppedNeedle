@@ -529,6 +529,25 @@ pub struct RetryAnchor {
     pub origin: DispatchOrigin,
 }
 
+/// What surgically cancelling one Audio Health replacement target did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NarrowHealthReplaceOutcome {
+    /// No live task targets the track.
+    NotFound,
+    /// The task is already importing and cannot be cancelled.
+    Importing,
+    /// The last target was removed and the task was cancelled.
+    TaskCancelled {
+        task_id: String,
+        search_job_id: Option<String>,
+    },
+    /// The track was removed from the task's plan; other targets remain.
+    Narrowed {
+        task_id: String,
+        remaining_tracks: usize,
+    },
+}
+
 /// What starting a reimport did.
 #[derive(Debug, Clone)]
 pub enum ReimportStart {

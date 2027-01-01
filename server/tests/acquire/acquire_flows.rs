@@ -1101,6 +1101,7 @@ async fn upgrade_sweep_gates_cap_and_active() {
             wanted: Vec::new(),
             planned_album: None,
             idempotency_key: None,
+            health_replace: None,
         })
         .await
         .unwrap();

@@ -192,7 +192,14 @@ impl HeldService {
             }
             _ => (Vec::new(), Vec::new(), Vec::new()),
         };
-        let origin = self.origin_of(entry, first, task.as_ref(), folder);
+        let strict_forensics = target
+            .as_ref()
+            .is_some_and(specs::Target::is_health_replace);
+        let health_replace_ids = target
+            .as_ref()
+            .map(|target| target.health_replace_ids.clone())
+            .unwrap_or_default();
+        let origin = self.origin_of(entry, first, task.as_ref(), folder, strict_forensics);
         let presser = match asker {
             Asker::Person { admin, .. } => actor.map(|actor| (actor, admin)),
             Asker::Loop => None,
@@ -213,6 +220,7 @@ impl HeldService {
                 asked: target.map(|target| target.album_wanted).unwrap_or_default(),
                 require_tag_write: false,
                 read_only_tag_reason: None,
+                health_replace_ids,
             },
             origin,
             gate: asker.gate(),
@@ -392,6 +400,7 @@ impl HeldService {
         file: &HeldFile,
         task: Option<&TaskRow>,
         folder: Option<PathBuf>,
+        strict_forensics: bool,
     ) -> Origin {
         match (entry.origin, entry.drop_item_id, folder) {
             (EntryOrigin::ImportFolder, Some(drop_item_id), Some(folder)) => Origin::Folder {
@@ -406,6 +415,7 @@ impl HeldService {
                     .unwrap_or_else(|| staging_name(entry)),
                 upgrade: task.is_some_and(|task| task.origin == DispatchOrigin::Upgrade),
                 picked_by_person: task.is_some_and(|task| task.picked_by_person),
+                strict_forensics,
                 staging: Some(staging_name(entry)),
                 downloads_folders: None,
                 held_dir: self.folders.dir(file.root).map(Path::to_path_buf),
@@ -589,7 +599,10 @@ impl HeldService {
             };
             let release = found.release.clone();
             let first = &files[0];
-            let (task, _) = self.task_target(first).await?;
+            let (task, target) = self.task_target(first).await?;
+            let strict_forensics = target
+                .as_ref()
+                .is_some_and(specs::Target::is_health_replace);
             let holders = held_import_holders(
                 &self.journal,
                 actor.map(|actor| (actor, admin)),
@@ -603,6 +616,28 @@ impl HeldService {
                 .policy()
                 .map(|p| intake::ForensicsPolicy::from_download_policy(&p))
                 .unwrap_or_default();
+            let same_release = target.as_ref().is_some_and(|target| {
+                target
+                    .release_group_mbid
+                    .eq_ignore_ascii_case(&release.release_group_id)
+            });
+            let (join, asked, health_replace_ids) = if same_release {
+                (
+                    target
+                        .as_ref()
+                        .and_then(|target| target.planned_album.clone()),
+                    target
+                        .as_ref()
+                        .map(|target| target.album_wanted.clone())
+                        .unwrap_or_default(),
+                    target
+                        .as_ref()
+                        .map(|target| target.health_replace_ids.clone())
+                        .unwrap_or_default(),
+                )
+            } else {
+                (None, Vec::new(), std::collections::HashSet::new())
+            };
             let batch = IntakeBatch {
                 files: landing
                     .audio
@@ -615,12 +650,13 @@ impl HeldService {
                     .collect(),
                 target: intake::Target {
                     release: release.clone(),
-                    join: None,
-                    asked: Vec::new(),
+                    join,
+                    asked,
                     require_tag_write: false,
                     read_only_tag_reason: None,
+                    health_replace_ids,
                 },
-                origin: self.origin_of(entry, first, task.as_ref(), None),
+                origin: self.origin_of(entry, first, task.as_ref(), None, strict_forensics),
                 gate: Gate::PersonChoseAlbum,
                 owner: actor.map(str::to_owned),
                 holders,

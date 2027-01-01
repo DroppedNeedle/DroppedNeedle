@@ -255,6 +255,7 @@ pub struct LandingAnalysisOptions {
     pub check_md5: bool,
     pub check_transcode: bool,
     pub measure_dr: bool,
+    pub verify_decode: bool,
     pub fingerprint: bool,
 }
 
@@ -262,7 +263,7 @@ impl LandingAnalysisOptions {
     /// True when any full-track forensic sink is requested.
     #[must_use]
     pub const fn needs_full_track(self) -> bool {
-        self.check_md5 || self.check_transcode || self.measure_dr
+        self.check_md5 || self.check_transcode || self.measure_dr || self.verify_decode
     }
 
     /// True when nothing at all needs decoding.

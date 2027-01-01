@@ -9,6 +9,7 @@
 use super::SearchTarget;
 use super::reasons::TrackReason;
 use crate::client_error::ClientError;
+use crate::downloads::TrackPosition;
 use crate::landing::specs::EditionMarkerSeverity;
 use crate::reason::Reason;
 use crate::slskd::folders::{FolderPick, RankRequest, rank_folders, rank_listing};
@@ -90,9 +91,16 @@ pub async fn choose<H: SlskdHttp>(
     keep: impl Fn(&SearchResult) -> bool,
 ) -> Result<Vec<SoulseekChoice>, SoulseekMiss> {
     let cooled_down_peers = repo.active_cooldown_peers();
+    // Without a tracklist, wanted positions cannot be paired with folder
+    // files; the caller matches them by file name instead.
+    let wanted: &[TrackPosition] = if target.tracklist.is_empty() {
+        &[]
+    } else {
+        &target.wanted
+    };
     let request = RankRequest {
         tracklist: &target.tracklist,
-        wanted: &target.wanted,
+        wanted,
         single_track: target.track.is_some(),
         artist_name: &target.artist,
         album_title: &target.album_title,
@@ -128,8 +136,8 @@ pub async fn choose<H: SlskdHttp>(
                         LadderStage::Specific => ranked.first().is_some_and(|best| {
                             if target.track.is_some() {
                                 !best.lone_track
-                            } else if !target.wanted.is_empty() {
-                                best.held >= target.wanted.len()
+                            } else if !wanted.is_empty() {
+                                best.held >= wanted.len()
                             } else {
                                 best.total == 0 || best.coverage == best.total
                             }

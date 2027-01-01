@@ -25,6 +25,7 @@
 //!   in [`search_http`]; held files are in [`crate::held`].
 
 pub mod deezer_files;
+pub mod health_replace;
 pub mod http;
 pub mod journal;
 pub mod landing_rows;
@@ -45,9 +46,13 @@ pub mod upgrades;
 pub mod watchdog;
 pub mod worker;
 
+pub use health_replace::{HealthReplaceService, health_replace_routes};
 pub use http::{DownloadsRoutes, ReimportResponse, routes};
 pub use orphans::{OrphanDecision, OrphanEvidence, OrphanPolicy, evaluate_orphan, job_name_parts};
-pub use plan::{ExpectedTrack, PlannedAlbum, ReplaceVersion, TaskPlan, TrackAlbum, TrackPosition};
+pub use plan::{
+    ExpectedTrack, HealthReplacePlan, HealthReplaceTarget, PlannedAlbum, ReplaceVersion, TaskPlan,
+    TrackAlbum, TrackPosition,
+};
 pub use quarantine::{QUARANTINE_TTL_SECONDS, canonical_soulseek_identity};
 pub use recovery::{RetrySpawn, StartupAction, classify_startup, plan_retry};
 pub use search_http::search_routes;

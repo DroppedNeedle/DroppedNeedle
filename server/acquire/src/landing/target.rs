@@ -1,6 +1,6 @@
 //! Target construction, confinement, AcoustID hearing decisions, and hold-item helpers.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::confine::{Landed, Place, place};
@@ -82,6 +82,17 @@ pub fn target_for(task: &TaskRow, details: &TaskDetails, plan: &TaskPlan) -> Tar
         writes_tags: false,
         expected_track_count,
         expected_single_title,
+        health_replace_ids: plan
+            .health_replace
+            .as_ref()
+            .map(|health| {
+                health
+                    .targets
+                    .iter()
+                    .map(|target| target.local_track_id.clone())
+                    .collect::<HashSet<_>>()
+            })
+            .unwrap_or_default(),
     }
 }
 

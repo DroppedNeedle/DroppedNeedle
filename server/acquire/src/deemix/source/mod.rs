@@ -356,6 +356,14 @@ fn queue_target(target: &SearchTarget, album: &Tracklist) -> Option<QueueTarget>
         let wanted = pick::paired_track(target, album, *target.wanted.first()?)?;
         return QueueTarget::track(wanted.id).ok();
     }
+    if target.wanted.len() == 1
+        && let Some(wanted) = target
+            .wanted
+            .first()
+            .and_then(|pos| pick::paired_track(target, album, *pos))
+    {
+        return QueueTarget::track(wanted.id).ok();
+    }
     match album.tracks.as_slice() {
         [only] => QueueTarget::track(only.id).ok(),
         _ => QueueTarget::album(album.id).ok(),

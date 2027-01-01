@@ -3,6 +3,8 @@
 //! first-page / cursor-page keyset listings driven strictly by the partial
 //! indexes added in migrations 0247 and 0248.
 
+use droppedneedle_kernel::db::statement::ListLen;
+
 use crate::tags::forensics::{FlacMd5Status, TranscodeVerdict, UnmeasurableReason};
 
 macro_rules! not_dismissed {
@@ -550,4 +552,99 @@ droppedneedle_kernel::sql! {
                                          WHERE local_album_id = ?1 AND category = ?2";
     pub(super) TRACK_EXISTS = "SELECT EXISTS (SELECT 1 FROM local_tracks WHERE id = ?1) AS count";
     pub(super) ALBUM_EXISTS = "SELECT EXISTS (SELECT 1 FROM local_albums WHERE id = ?1) AS count";
+
+    /// Album identities and match flags for the albums in `ids`.
+    family ALBUM_IDENTITIES_BY_IDS = album_identities_by_ids;
+    /// Track replace metadata for the tracks in `ids`.
+    family TRACK_REPLACE_META_BY_IDS = track_replace_meta_by_ids;
+    /// Live albums owning any of `groups` (lowered release-group MBIDs).
+    family ALBUM_IDS_BY_GROUPS = album_ids_by_groups;
+
+    /// One album identity `ALBUM_IDENTITIES_BY_IDS` reads.
+    pub(super) row AlbumIdentityRow for family [album_identities_by_ids] {
+        local_album_id: String,
+        release_group_mbid: String,
+        release_mbid: Option<String>,
+        is_named_group_differs: i64,
+        is_chosen_edition_unfitted: i64,
+        has_custom_edition: i64,
+    }
+
+    /// One track replace metadata `TRACK_REPLACE_META_BY_IDS` reads.
+    pub(super) row TrackReplaceMetaRow for family [track_replace_meta_by_ids] {
+        id: String,
+        local_album_id: String,
+        availability: String,
+        title: String,
+        album_title: String,
+        artist_name: String,
+        local_disc_number: i64,
+        local_track_number: i64,
+        medium_position: Option<i64>,
+        release_track_position: Option<i64>,
+        track_release_mbid: Option<String>,
+        release_track_mbid: Option<String>,
+        embedded_release_track_mbid: Option<String>,
+        recording_mbid: Option<String>,
+    }
+
+    /// One album id `ALBUM_IDS_BY_GROUPS` reads.
+    pub(super) row AlbumIdByGroupRow for family [album_ids_by_groups] {
+        group_mbid: String,
+        local_album_id: String,
+    }
+}
+
+/// Album identities and match flags for the albums in `ids`.
+pub(super) fn album_identities_by_ids(ids: ListLen) -> String {
+    format!(
+        "SELECT ai.local_album_id, ai.release_group_mbid, ai.release_mbid, \
+         ({}) AS is_named_group_differs, \
+         ({}) AS is_chosen_edition_unfitted, \
+         EXISTS (SELECT 1 FROM library_custom_edition_active ce \
+                 WHERE ce.local_album_id = ai.local_album_id) AS has_custom_edition \
+         FROM local_album_external_identities ai \
+         WHERE ai.provider = 'musicbrainz' \
+           AND ai.local_album_id IN ({})",
+        crate::named_group_guess!("ai.local_album_id"),
+        crate::chosen_edition_unfitted!("ai.local_album_id"),
+        ids.marks()
+    )
+}
+
+/// Track replace metadata for the tracks in `ids`.
+pub(super) fn track_replace_meta_by_ids(ids: ListLen) -> String {
+    format!(
+        "SELECT t.id, t.local_album_id, t.availability, t.title, \
+         COALESCE(a.title, '') AS album_title, \
+         COALESCE(NULLIF(trim(an.display_name), ''), COALESCE(a.album_artist_name, t.artist_name, '')) AS artist_name, \
+         t.disc_number AS local_disc_number, t.track_number AS local_track_number, \
+         ti.medium_position, ti.release_track_position, \
+         ti.release_mbid AS track_release_mbid, \
+         ti.release_track_mbid, t.embedded_release_track_mbid, \
+         {} AS recording_mbid \
+         FROM local_tracks t \
+         CROSS JOIN local_albums a ON a.id = t.local_album_id \
+         LEFT JOIN local_artists an ON an.id = a.album_artist_id \
+         LEFT JOIN local_track_external_identities ti \
+           ON ti.local_track_id = t.id AND ti.provider = 'musicbrainz' \
+         WHERE t.id IN ({})",
+        crate::recording_mbid!("ti", "t"),
+        ids.marks()
+    )
+}
+
+/// Live albums owning any of `groups` (lowered release-group MBIDs).
+pub(super) fn album_ids_by_groups(groups: ListLen) -> String {
+    format!(
+        "SELECT lower(ai.release_group_mbid) AS group_mbid, ai.local_album_id \
+         FROM local_album_external_identities ai \
+         CROSS JOIN local_albums a ON a.id = ai.local_album_id \
+         WHERE ai.provider = 'musicbrainz' \
+           AND +a.retired_into_album_id IS NULL \
+           AND NOT ({}) \
+           AND lower(ai.release_group_mbid) IN ({})",
+        crate::named_group_guess!("ai.local_album_id"),
+        groups.marks()
+    )
 }

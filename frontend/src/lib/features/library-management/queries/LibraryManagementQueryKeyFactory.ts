@@ -139,5 +139,6 @@ export const LibraryManagementQueryKeyFactory = {
 	audioHealthPrefix: () => key(ADMIN, 'library-management', 'audio-health'),
 	audioHealthSummary: () => key(ADMIN, 'library-management', 'audio-health', 'summary'),
 	audioHealth: (category: string, groupBy: string, limit: number) =>
-		key(ADMIN, 'library-management', 'audio-health', category, groupBy, limit)
+		key(ADMIN, 'library-management', 'audio-health', category, groupBy, limit),
+	audioHealthReplacements: () => key(ADMIN, 'library-management', 'audio-health-replacements')
 };

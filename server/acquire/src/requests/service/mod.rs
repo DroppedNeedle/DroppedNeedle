@@ -214,6 +214,7 @@ fn stored_dispatch(
             origin.as_str(),
             record.generation
         )),
+        health_replace: None,
     }
 }
 

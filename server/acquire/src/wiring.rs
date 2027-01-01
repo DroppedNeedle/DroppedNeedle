@@ -1103,6 +1103,11 @@ impl AcquireSetup {
         )
     }
 
+    /// Audio Health replacement routes over the live download pipeline.
+    pub fn health_replace_service(&self) -> crate::downloads::HealthReplaceService {
+        crate::downloads::HealthReplaceService::from_setup(self)
+    }
+
     /// Run startup recovery before serving traffic: drop imports a restart
     /// cut off, the download journal classification, and the request
     /// ledger (interrupted cancels and dispatches). It may run again after

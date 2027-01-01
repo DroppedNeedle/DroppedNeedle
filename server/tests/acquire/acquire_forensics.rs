@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use crate::common::Probe as _;
 use droppedneedle_acquire::db::AcquireDb;
 use droppedneedle_acquire::downloads::SourceTag;
 use droppedneedle_acquire::downloads::queue_rows::Viewer as HeldViewer;
@@ -2642,4 +2643,711 @@ async fn mastering_v2_picked_by_person_curator_match_truncation_and_corrupt_repl
             "symlinked held file must fail closed with NotFound even on matching cached (len, mtime), got {res:?}"
         );
     }
+}
+
+/// Seed owned library tracks from fixture files tagged for `release`.
+async fn seed_owned_tracks(
+    rig: &ForensicsRig,
+    task_id: &str,
+    release: &Release,
+    files: &[(usize, &str)],
+) -> Vec<String> {
+    let dir = rig.downloads.join(task_id);
+    std::fs::create_dir_all(&dir).expect("seed dir");
+    let mut paths = Vec::new();
+    for (index, fixture_name) in files {
+        let track = &release.tracks[*index];
+        let extension = Path::new(fixture_name)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or("flac");
+        let path = dir.join(format!(
+            "{:02} - {}.{extension}",
+            track.position, track.title
+        ));
+        std::fs::copy(fixture(fixture_name), &path).expect("copy seed");
+        tag_track(
+            &path,
+            "Test Artist",
+            "Forensics Album",
+            &track.title,
+            track.position,
+            release.tracks.len() as u32,
+            &track.recording_id,
+            &track.id,
+        );
+        paths.push(path);
+    }
+    let task = rig.create_task(task_id, "user", None).await;
+    let report = rig
+        .acquire
+        .landing
+        .land(&task, None, rig.landed(paths), false)
+        .await;
+    assert_eq!(
+        report.files_imported,
+        files.len(),
+        "seed landing: {report:?}"
+    );
+    rig.owned_tracks().into_iter().map(|(id, _)| id).collect()
+}
+
+/// Store a health-replace plan targeting `owned` track indexes of `release`
+/// on the album `album_id`.
+async fn set_health_replace_plan(
+    rig: &ForensicsRig,
+    task_id: &str,
+    album_id: &str,
+    release: &Release,
+    targets: &[(String, u32, u32, usize)],
+) {
+    let wanted: Vec<serde_json::Value> = targets
+        .iter()
+        .map(|(_, disc, track, _)| serde_json::json!({"disc": disc, "track": track}))
+        .collect();
+    let health_targets: Vec<serde_json::Value> = targets
+        .iter()
+        .map(|(track_id, disc, track, index)| {
+            let on = &release.tracks[*index];
+            serde_json::json!({
+                "local_track_id": track_id,
+                "disc": disc,
+                "track": track,
+                "release_track_mbid": on.id,
+                "recording_mbid": on.recording_id,
+            })
+        })
+        .collect();
+    let plan: droppedneedle_acquire::downloads::TaskPlan =
+        serde_json::from_value(serde_json::json!({
+            "release_mbid": release.id,
+            "album_wanted": wanted,
+            "planned_album": {
+                "album_id": album_id,
+                "release_mbid": release.id,
+                "replace": [],
+            },
+            "health_replace": { "targets": health_targets },
+        }))
+        .expect("health replace plan decodes");
+    let id = task_id.to_owned();
+    rig.acquire
+        .journal
+        .run("test.health_replace_plan", move |store| {
+            store.set_task_plan(&id, &plan, 1_700_000_000.0)
+        })
+        .await
+        .expect("health plan set");
+}
+
+fn album_of_track(rig: &ForensicsRig, track_id: &str) -> String {
+    rig.db.db().one(
+        "SELECT local_album_id FROM local_tracks WHERE id = ?1",
+        rusqlite::params![track_id],
+    )
+}
+
+fn tagged_copy(
+    rig: &ForensicsRig,
+    dir: &str,
+    name: &str,
+    release: &Release,
+    index: usize,
+) -> PathBuf {
+    let dir = rig.downloads.join(dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let track = &release.tracks[index];
+    let path = dir.join(name);
+    std::fs::copy(fixture("flac_full_01.flac"), &path).expect("copy fixture");
+    tag_track(
+        &path,
+        "Test Artist",
+        "Forensics Album",
+        &track.title,
+        track.position,
+        release.tracks.len() as u32,
+        &track.recording_id,
+        &track.id,
+    );
+    path
+}
+
+/// Audio Health replacements always run FLAC MD5, fake-lossless spectral and
+/// decode integrity verification even when global landing forensics are Off:
+/// a bad MD5 FLAC is held Corrupt, a 1-of-2 suspect transcode is held
+/// SuspectTranscode (per-track strict, never Reject), and a truncated MP3 is
+/// decode-verified and held Corrupt. A manual pick under Reject caps to Hold.
+#[tokio::test]
+async fn health_replace_strict_forensics_holds_bad_md5_per_track_transcode_and_truncated_mp3_when_global_off()
+ {
+    // 1. Bad FLAC MD5 with all global toggles Off.
+    let release = build_release(1, 12_000);
+    let rig = ForensicsRig::new(release.clone()).await;
+    rig.save_download_policy(DownloadPolicy::default());
+    let owned = seed_owned_tracks(&rig, "seed-md5", &release, &[(0, "flac_full_01.flac")]).await;
+    let album = album_of_track(&rig, &owned[0]);
+    rig.create_task("t-health-md5", "edition", None).await;
+    set_health_replace_plan(
+        &rig,
+        "t-health-md5",
+        &album,
+        &release,
+        &[(owned[0].clone(), 1, 1, 0)],
+    )
+    .await;
+    let bad = tagged_copy(&rig, "health-md5", "01 - Track 1.flac", &release, 0);
+    write_dynamic_flac(&bad);
+    tag_track(
+        &bad,
+        "Test Artist",
+        "Forensics Album",
+        "Track 1",
+        1,
+        1,
+        &release.tracks[0].recording_id,
+        &release.tracks[0].id,
+    );
+    corrupt_flac_streaminfo_md5(&bad);
+    let task = rig
+        .acquire
+        .journal
+        .read_task("t-health-md5")
+        .await
+        .expect("task read")
+        .expect("task exists");
+    let report = rig
+        .acquire
+        .landing
+        .land(&task, None, rig.landed(vec![bad]), false)
+        .await;
+    assert!(
+        matches!(
+            report.result,
+            LandingResult::Held {
+                code: Reason::Corrupt,
+                ..
+            }
+        ),
+        "strict health-replace must hold bad MD5 with global Off, got {report:?}"
+    );
+    assert_eq!(report.files_imported, 0);
+
+    // 2. One suspect of two lossless tracks is held under strict per-track
+    //    transcode verification even though album consensus is not suspect.
+    let release2 = build_release(2, 12_000);
+    let rig2 = ForensicsRig::new(release2.clone()).await;
+    rig2.save_download_policy(DownloadPolicy::default());
+    let owned2 = seed_owned_tracks(
+        &rig2,
+        "seed-transcode",
+        &release2,
+        &[(0, "flac_full_01.flac"), (1, "flac_full_02.flac")],
+    )
+    .await;
+    let album2 = album_of_track(&rig2, &owned2[0]);
+    rig2.create_task("t-health-transcode", "edition", None)
+        .await;
+    set_health_replace_plan(
+        &rig2,
+        "t-health-transcode",
+        &album2,
+        &release2,
+        &[(owned2[0].clone(), 1, 1, 0), (owned2[1].clone(), 1, 2, 1)],
+    )
+    .await;
+    let clean = tagged_copy(&rig2, "health-transcode", "01 - Track 1.flac", &release2, 0);
+    write_dynamic_flac(&clean);
+    tag_track(
+        &clean,
+        "Test Artist",
+        "Forensics Album",
+        "Track 1",
+        1,
+        2,
+        &release2.tracks[0].recording_id,
+        &release2.tracks[0].id,
+    );
+    let fake = tagged_copy(&rig2, "health-transcode", "02 - Track 2.flac", &release2, 1);
+    write_fake_lossless_16k_flac(&fake);
+    tag_track(
+        &fake,
+        "Test Artist",
+        "Forensics Album",
+        "Track 2",
+        2,
+        2,
+        &release2.tracks[1].recording_id,
+        &release2.tracks[1].id,
+    );
+    let task2 = rig2
+        .acquire
+        .journal
+        .read_task("t-health-transcode")
+        .await
+        .expect("task read")
+        .expect("task exists");
+    let report2 = rig2
+        .acquire
+        .landing
+        .land(&task2, None, rig2.landed(vec![clean, fake]), false)
+        .await;
+    assert!(
+        matches!(
+            report2.result,
+            LandingResult::Held {
+                code: Reason::SuspectTranscode,
+                ..
+            }
+        ),
+        "strict per-track transcode must hold 1-of-2 suspect, got {report2:?}"
+    );
+    assert_eq!(report2.files_imported, 0);
+
+    // 3. Truncated MP3 with measure_dr Off is still decode-verified.
+    let release3 = build_release(1, 12_000);
+    let rig3 = ForensicsRig::new(release3.clone()).await;
+    rig3.save_download_policy(DownloadPolicy::default());
+    let owned3 = seed_owned_tracks(&rig3, "seed-mp3", &release3, &[(0, "mp3_full_01.mp3")]).await;
+    let album3 = album_of_track(&rig3, &owned3[0]);
+    rig3.create_task("t-health-mp3", "edition", None).await;
+    set_health_replace_plan(
+        &rig3,
+        "t-health-mp3",
+        &album3,
+        &release3,
+        &[(owned3[0].clone(), 1, 1, 0)],
+    )
+    .await;
+    let mp3_dir = rig3.downloads.join("health-mp3");
+    std::fs::create_dir_all(&mp3_dir).expect("mp3 dir");
+    let truncated = mp3_dir.join("01 - Track 1.mp3");
+    std::fs::copy(fixture("mp3_full_01.mp3"), &truncated).expect("copy mp3");
+    tag_track(
+        &truncated,
+        "Test Artist",
+        "Forensics Album",
+        "Track 1",
+        1,
+        1,
+        &release3.tracks[0].recording_id,
+        &release3.tracks[0].id,
+    );
+    let mut raw = std::fs::read(&truncated).expect("read mp3");
+    let info = raw
+        .windows(4)
+        .position(|window| window == b"Info")
+        .expect("mp3 Info frame");
+    // Keep the ID3 tag, Info frame and a few audio frames, but truncate the
+    // tail and corrupt the first audio frame's main data so decode fails.
+    let audio_start = info + 391;
+    raw.truncate((audio_start + 1_500).min(raw.len()));
+    let corrupt_end = (audio_start + 80).min(raw.len());
+    for byte in &mut raw[audio_start + 40..corrupt_end] {
+        *byte = 0xFF;
+    }
+    std::fs::write(&truncated, raw).expect("write truncated mp3");
+    let task3 = rig3
+        .acquire
+        .journal
+        .read_task("t-health-mp3")
+        .await
+        .expect("task read")
+        .expect("task exists");
+    let report3 = rig3
+        .acquire
+        .landing
+        .land(&task3, None, rig3.landed(vec![truncated]), false)
+        .await;
+    assert!(
+        matches!(
+            report3.result,
+            LandingResult::Held {
+                code: Reason::Corrupt,
+                ..
+            }
+        ),
+        "strict health-replace must decode-verify truncated MP3 with DR Off, got {report3:?}"
+    );
+    assert_eq!(report3.files_imported, 0);
+
+    // 4. A person-picked automatic attempt caps Reject to Hold.
+    let rig4 = ForensicsRig::new(release.clone()).await;
+    rig4.save_download_policy(DownloadPolicy {
+        flac_md5_check: ForensicGateMode::Reject,
+        ..DownloadPolicy::default()
+    });
+    let owned4 =
+        seed_owned_tracks(&rig4, "seed-picked", &release, &[(0, "flac_full_01.flac")]).await;
+    let album4 = album_of_track(&rig4, &owned4[0]);
+    let pinned_handle = serde_json::to_string(&SourceHandle {
+        username: "peer-picked".to_owned(),
+        filenames: vec!["Picked\\01 - Track 1.flac".to_owned()],
+        release_identity: "slsk:peer-picked:Picked".to_owned(),
+        pinned: true,
+        ..SourceHandle::new(SourceTag::Soulseek)
+    })
+    .expect("serialize pinned handle");
+    let mut task4 = rig4
+        .create_task(
+            "t-health-picked",
+            "edition",
+            Some(("att-picked", &pinned_handle)),
+        )
+        .await;
+    task4.picked_by_person = true;
+    set_health_replace_plan(
+        &rig4,
+        "t-health-picked",
+        &album4,
+        &release,
+        &[(owned4[0].clone(), 1, 1, 0)],
+    )
+    .await;
+    let picked_bad = tagged_copy(&rig4, "health-picked", "01 - Track 1.flac", &release, 0);
+    write_dynamic_flac(&picked_bad);
+    tag_track(
+        &picked_bad,
+        "Test Artist",
+        "Forensics Album",
+        "Track 1",
+        1,
+        1,
+        &release.tracks[0].recording_id,
+        &release.tracks[0].id,
+    );
+    corrupt_flac_streaminfo_md5(&picked_bad);
+    let report4 = rig4
+        .acquire
+        .landing
+        .land(
+            &task4,
+            Some("att-picked"),
+            rig4.landed(vec![picked_bad]),
+            false,
+        )
+        .await;
+    assert!(
+        matches!(
+            report4.result,
+            LandingResult::Held {
+                code: Reason::Corrupt,
+                ..
+            }
+        ),
+        "manual pick under strict health-replace must cap Reject to Hold, got {report4:?}"
+    );
+}
+
+/// Strict health-replace forensics with global gates set to Reject: an
+/// automatic corrupt FLAC MD5 stays a destructive Reject for auto-failover,
+/// an automatic 1-of-2 suspect transcode stays Hold, and a curator
+/// `Gate::PersonChoseAlbum` match caps Reject to Hold.
+#[tokio::test]
+async fn health_replace_strict_forensics_reject_paths() {
+    // 1. Automatic non-picked corrupt FLAC MD5 stays Reject.
+    let release = build_release(1, 12_000);
+    let rig = ForensicsRig::new(release.clone()).await;
+    rig.save_download_policy(DownloadPolicy::default());
+    let owned =
+        seed_owned_tracks(&rig, "seed-rej-md5", &release, &[(0, "flac_full_01.flac")]).await;
+    let album = album_of_track(&rig, &owned[0]);
+    rig.create_task("t-health-rej-md5", "edition", None).await;
+    set_health_replace_plan(
+        &rig,
+        "t-health-rej-md5",
+        &album,
+        &release,
+        &[(owned[0].clone(), 1, 1, 0)],
+    )
+    .await;
+    rig.save_download_policy(DownloadPolicy {
+        flac_md5_check: ForensicGateMode::Reject,
+        ..DownloadPolicy::default()
+    });
+    let bad = tagged_copy(&rig, "health-rej-md5", "01 - Track 1.flac", &release, 0);
+    write_dynamic_flac(&bad);
+    tag_track(
+        &bad,
+        "Test Artist",
+        "Forensics Album",
+        "Track 1",
+        1,
+        1,
+        &release.tracks[0].recording_id,
+        &release.tracks[0].id,
+    );
+    corrupt_flac_streaminfo_md5(&bad);
+    let task = rig
+        .acquire
+        .journal
+        .read_task("t-health-rej-md5")
+        .await
+        .expect("task read")
+        .expect("task exists");
+    let report = rig
+        .acquire
+        .landing
+        .land(&task, None, rig.landed(vec![bad]), false)
+        .await;
+    match report.result {
+        LandingResult::Rejected(rejection) => {
+            assert_eq!(rejection.code, Reason::Corrupt);
+            assert_eq!(rejection.disposition, Disposition::Permanent);
+        }
+        other => panic!("automatic corrupt MD5 under Reject must stay Reject, got {other:?}"),
+    }
+    assert_eq!(report.files_imported, 0);
+
+    // 2. Automatic non-picked 1-of-2 suspect transcode stays Hold.
+    let release2 = build_release(2, 12_000);
+    let rig2 = ForensicsRig::new(release2.clone()).await;
+    rig2.save_download_policy(DownloadPolicy::default());
+    let owned2 = seed_owned_tracks(
+        &rig2,
+        "seed-rej-transcode",
+        &release2,
+        &[(0, "flac_full_01.flac"), (1, "flac_full_02.flac")],
+    )
+    .await;
+    let album2 = album_of_track(&rig2, &owned2[0]);
+    rig2.create_task("t-health-rej-transcode", "edition", None)
+        .await;
+    set_health_replace_plan(
+        &rig2,
+        "t-health-rej-transcode",
+        &album2,
+        &release2,
+        &[(owned2[0].clone(), 1, 1, 0), (owned2[1].clone(), 1, 2, 1)],
+    )
+    .await;
+    rig2.save_download_policy(DownloadPolicy {
+        lossless_transcode_check: ForensicGateMode::Reject,
+        ..DownloadPolicy::default()
+    });
+    let clean = tagged_copy(
+        &rig2,
+        "health-rej-transcode",
+        "01 - Track 1.flac",
+        &release2,
+        0,
+    );
+    write_dynamic_flac(&clean);
+    tag_track(
+        &clean,
+        "Test Artist",
+        "Forensics Album",
+        "Track 1",
+        1,
+        2,
+        &release2.tracks[0].recording_id,
+        &release2.tracks[0].id,
+    );
+    let fake = tagged_copy(
+        &rig2,
+        "health-rej-transcode",
+        "02 - Track 2.flac",
+        &release2,
+        1,
+    );
+    write_fake_lossless_16k_flac(&fake);
+    tag_track(
+        &fake,
+        "Test Artist",
+        "Forensics Album",
+        "Track 2",
+        2,
+        2,
+        &release2.tracks[1].recording_id,
+        &release2.tracks[1].id,
+    );
+    let task2 = rig2
+        .acquire
+        .journal
+        .read_task("t-health-rej-transcode")
+        .await
+        .expect("task read")
+        .expect("task exists");
+    let report2 = rig2
+        .acquire
+        .landing
+        .land(&task2, None, rig2.landed(vec![clean, fake]), false)
+        .await;
+    assert!(
+        matches!(
+            report2.result,
+            LandingResult::Held {
+                code: Reason::SuspectTranscode,
+                ..
+            }
+        ),
+        "per-track suspect transcode under Reject must stay Hold, got {report2:?}"
+    );
+    assert_eq!(report2.files_imported, 0);
+
+    // 3. Curator Match (`Gate::PersonChoseAlbum`) caps Reject to Hold.
+    let release3 = build_release(1, 12_000);
+    let rig3 = ForensicsRig::new(release3.clone()).await;
+    rig3.save_download_policy(DownloadPolicy::default());
+    let owned3 = seed_owned_tracks(
+        &rig3,
+        "seed-rej-match",
+        &release3,
+        &[(0, "flac_full_01.flac")],
+    )
+    .await;
+    let album3 = album_of_track(&rig3, &owned3[0]);
+    rig3.create_task("t-health-rej-match", "edition", None)
+        .await;
+    set_health_replace_plan(
+        &rig3,
+        "t-health-rej-match",
+        &album3,
+        &release3,
+        &[(owned3[0].clone(), 1, 1, 0)],
+    )
+    .await;
+    rig3.save_download_policy(DownloadPolicy {
+        flac_md5_check: ForensicGateMode::Reject,
+        ..DownloadPolicy::default()
+    });
+    let held_root = rig3.acquire.held.folders().held.clone();
+    std::fs::create_dir_all(&held_root).expect("held root");
+    let held_path = plant_flac_copy(&held_root, "health-match-reject.flac");
+    tag_track(
+        &held_path,
+        "Test Artist",
+        "Forensics Album",
+        "Track 1",
+        1,
+        1,
+        &release3.tracks[0].recording_id,
+        &release3.tracks[0].id,
+    );
+    corrupt_flac_streaminfo_md5(&held_path);
+    let entry_id = rig3
+        .db
+        .write_background("test.insert_health_match_reject", move |tx| {
+            use droppedneedle_acquire::held::store::{
+                EntryOrigin, GroupKey, HeldRoot, HeldRows, NewEntry, NewFile,
+            };
+            let rows = HeldRows::new(tx);
+            let entry = NewEntry {
+                user_id: Some("u-ada".to_owned()),
+                origin: EntryOrigin::Download,
+                key: GroupKey::Album(RG_ID.to_owned()),
+                release_group_mbid: Some(RG_ID.to_owned()),
+                recording_mbid: None,
+                drop_item_id: None,
+                artist_name: Some("Test Artist".to_owned()),
+                album_title: Some("Forensics Album".to_owned()),
+            };
+            let mut file = NewFile::new(
+                HeldRoot::Held,
+                "health-match-reject.flac",
+                Reason::NoAlbumMatch,
+                "soulseek",
+            );
+            file.source_task_id = Some("t-health-rej-match".to_owned());
+            let (entry_id, _) = rows.hold(&entry, &[file], 1_700_000_000_000)?;
+            Ok::<_, DbError>(entry_id)
+        })
+        .await
+        .expect("insert held health replacement");
+    let viewer = HeldViewer {
+        user_id: "u-ada".to_owned(),
+        admin: true,
+    };
+    let acted = rig3
+        .acquire
+        .held
+        .match_album(&viewer, entry_id, RG_ID, None, "u-ada")
+        .await
+        .expect("match runs");
+    assert_eq!(acted.imported, 0);
+    assert_eq!(
+        acted.held,
+        vec![Reason::Corrupt],
+        "curator match under Reject must cap to Hold"
+    );
+}
+
+/// A health-replace task skips past corrupt and suspect-transcode copies even
+/// while global landing forensics are Off.
+#[tokio::test]
+async fn health_replace_automatic_blocklist_skips_corrupt_and_suspect_copies_when_forensics_off() {
+    use droppedneedle_acquire::downloads::landing_rows::{ImportDecisionRow, ImportOutcome};
+
+    let release = build_release(1, 12_000);
+    let rig = ForensicsRig::new(release.clone()).await;
+    rig.save_download_policy(DownloadPolicy::default());
+    let health_task = rig.create_task("t-health-block", "edition", None).await;
+    let normal_task = rig.create_task("t-normal-block", "edition", None).await;
+    set_health_replace_plan(
+        &rig,
+        "t-health-block",
+        "al-block",
+        &release,
+        &[("track-block".to_owned(), 1, 1, 0)],
+    )
+    .await;
+    let corrupt_handle = sample_soulseek_handle("peer-corrupt", "CorruptAlbum");
+    let suspect_handle = sample_soulseek_handle("peer-suspect", "SuspectAlbum");
+    rig.acquire
+        .journal
+        .run("test.health_blocklist", move |store| {
+            for (attempt, handle, reason) in [
+                ("att-corrupt", corrupt_handle, Reason::Corrupt),
+                ("att-suspect", suspect_handle, Reason::SuspectTranscode),
+            ] {
+                store.insert_attempt(
+                    attempt,
+                    "t-health-block",
+                    "soulseek",
+                    0,
+                    "",
+                    &handle,
+                    AttemptState::Complete,
+                    1_000.0,
+                )?;
+                store.record_import_decision(&ImportDecisionRow {
+                    task_id: "t-health-block".to_owned(),
+                    attempt_id: Some(attempt.to_owned()),
+                    outcome: ImportOutcome::Rejected,
+                    reason_code: Some(reason),
+                    checks_json: "[]".to_owned(),
+                    missing_positions: "[]".to_owned(),
+                    decided_at: 1_000.0,
+                    ..Default::default()
+                })?;
+            }
+            Ok(())
+        })
+        .await
+        .expect("rejected copies record");
+
+    let normal = rig
+        .acquire
+        .journal
+        .read_automatic_blocklist(&normal_task, &SourceTag::Soulseek, 1_700_000_100.0)
+        .await
+        .expect("normal blocklist");
+    assert!(
+        !normal.blocks_file("peer-corrupt", "CorruptAlbum\\01 - Track 1.flac")
+            && !normal.blocks_file("peer-suspect", "SuspectAlbum\\01 - Track 1.flac"),
+        "global Off keeps corrupt and suspect copies off the ordinary automatic blocklist"
+    );
+    let health = rig
+        .acquire
+        .journal
+        .read_automatic_blocklist(&health_task, &SourceTag::Soulseek, 1_700_000_100.0)
+        .await
+        .expect("health blocklist");
+    assert!(
+        health.blocks_file("peer-corrupt", "CorruptAlbum\\01 - Track 1.flac"),
+        "health replace always skips previously rejected corrupt copies"
+    );
+    assert!(
+        health.blocks_file("peer-suspect", "SuspectAlbum\\01 - Track 1.flac"),
+        "health replace always skips previously rejected suspect-transcode copies"
+    );
 }

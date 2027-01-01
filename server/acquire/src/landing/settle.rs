@@ -122,11 +122,13 @@ impl LandingService {
                 asked: target.album_wanted.clone(),
                 require_tag_write,
                 read_only_tag_reason,
+                health_replace_ids: target.health_replace_ids.clone(),
             },
             origin: intake::Origin::Download {
                 task_id: task.id.clone(),
                 upgrade,
                 picked_by_person: target.picked_by_person,
+                strict_forensics: target.is_health_replace(),
                 staging: None,
                 downloads_folders: Some(landing.downloads_folders.clone()),
                 held_dir: None,
@@ -264,7 +266,25 @@ impl LandingService {
         };
         // Tracks on a video medium (DVD-Video, Blu-ray and the like) are
         // never downloaded, so they are never lacking either.
-        let lacking: Vec<usize> = if target.is_track {
+        let health_replace = target.is_health_replace();
+        let health_lacking_positions: Vec<(u32, u32)> = if health_replace && !target.is_track {
+            let covered_positions: HashSet<(u32, u32)> = covered
+                .iter()
+                .map(|&index| {
+                    let track = &found.release.tracks[index];
+                    (track.disc.max(1), track.position)
+                })
+                .collect();
+            target
+                .album_wanted
+                .iter()
+                .copied()
+                .filter(|position| !covered_positions.contains(position))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let lacking: Vec<usize> = if target.is_track || health_replace {
             Vec::new()
         } else {
             found
@@ -287,19 +307,36 @@ impl LandingService {
                 .map(|(index, _)| index)
                 .collect()
         };
-        let missing: Vec<(u32, u32)> = lacking
-            .iter()
-            .filter(|index| !locally_held.contains(index))
-            .map(|index| {
-                let track = &found.release.tracks[*index];
-                (track.disc.max(1), track.position)
-            })
-            .collect();
+        let missing: Vec<(u32, u32)> = if health_replace && !target.is_track {
+            let held_positions: HashSet<(u32, u32)> = locally_held
+                .iter()
+                .map(|&index| {
+                    let track = &found.release.tracks[index];
+                    (track.disc.max(1), track.position)
+                })
+                .collect();
+            health_lacking_positions
+                .iter()
+                .copied()
+                .filter(|position| !held_positions.contains(position))
+                .collect()
+        } else {
+            lacking
+                .iter()
+                .filter(|index| !locally_held.contains(index))
+                .map(|index| {
+                    let track = &found.release.tracks[*index];
+                    (track.disc.max(1), track.position)
+                })
+                .collect()
+        };
         let requested_landed = if target.is_track {
             found.requested_pair(target).is_some_and(|pair| {
                 covered.contains(&pair.track)
                     || (!upgrade && matched.owns(&found.release.tracks[pair.track]))
             })
+        } else if health_replace {
+            health_lacking_positions.is_empty()
         } else {
             lacking.is_empty()
         };
@@ -320,7 +357,8 @@ impl LandingService {
             && found.release.audio_tracks().any(|(index, track)| {
                 !covered.contains(&index) && !owned_tracks.contains(&index) && !matched.owns(track)
             });
-        let anything_landed = !imported_tracks.is_empty() || (!upgrade && !owned_tracks.is_empty());
+        let anything_landed = !imported_tracks.is_empty()
+            || (!upgrade && !health_replace && !owned_tracks.is_empty());
         decision.outcome = if imported_tracks.is_empty()
             && let Some((code, detail)) = forensic_hold
         {
@@ -345,6 +383,13 @@ impl LandingService {
                 detail: "no file could be imported".to_owned(),
             }
         };
+        let replaced_positions: HashSet<(u32, u32)> = imported_tracks
+            .iter()
+            .map(|&index| {
+                let track = &found.release.tracks[index];
+                (track.disc.max(1), track.position)
+            })
+            .collect();
         Acted {
             decision,
             imported: imported_tracks.len(),
@@ -356,6 +401,7 @@ impl LandingService {
             format_set_held: false,
             note: None,
             partial_upgrade,
+            replaced_positions,
         }
     }
 
@@ -468,6 +514,7 @@ impl LandingService {
             format_set_held,
             note,
             partial_upgrade: _,
+            replaced_positions,
         } = acted;
         let result = match &decision.outcome {
             Outcome::Import(plan) => LandingResult::Imported {
@@ -544,6 +591,16 @@ impl LandingService {
             && let Err(error) = self
                 .journal
                 .run("downloads.landing.decision", move |store| {
+                    if row.outcome == ImportOutcome::Partial && !replaced_positions.is_empty() {
+                        let mut plan = store.task_plan(&row.task_id)?;
+                        if let Some(health) = plan.health_replace.as_mut() {
+                            health.targets.retain(|target| {
+                                !replaced_positions.contains(&(target.disc.max(1), target.track))
+                            });
+                            plan.album_wanted = health.wanted_positions();
+                            store.set_task_plan(&row.task_id, &plan, row.decided_at)?;
+                        }
+                    }
                     store.record_import_decision(&row)
                 })
                 .await

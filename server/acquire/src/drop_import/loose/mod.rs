@@ -943,6 +943,7 @@ impl DropImports {
                 asked: Vec::new(),
                 require_tag_write: false,
                 read_only_tag_reason: None,
+                health_replace_ids: std::collections::HashSet::new(),
             },
             origin: intake::Origin::Folder {
                 drop_item_id: item.id,

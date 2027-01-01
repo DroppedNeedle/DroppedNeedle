@@ -26,7 +26,7 @@ use utoipa::ToSchema;
 use crate::deemix::client::Bitrate;
 use crate::deemix::models::Tracklist;
 use crate::deemix::pick::{Misfit, Score};
-use crate::downloads::plan::ExpectedTrack;
+use crate::downloads::plan::{ExpectedTrack, TrackPosition};
 use crate::downloads::quarantine::RejectedCopies;
 use crate::downloads::source_tag::SourceTag;
 use crate::edition::EditionMode;
@@ -209,6 +209,9 @@ pub struct PinnedFile {
     pub filename: String,
     /// Advertised size.
     pub size: i64,
+    /// The requested track position this file fills, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<TrackPosition>,
 }
 
 /// What the source fetches once a candidate is picked.
@@ -265,6 +268,7 @@ struct ListedFolder {
     album_title: String,
     single_track: bool,
     held_tier: Option<QualityTier>,
+    wanted: Vec<TrackPosition>,
 }
 
 /// What a Deezer album was judged from, retained in memory while the search
@@ -402,6 +406,7 @@ impl Candidate {
             album_title: album_title.to_owned(),
             single_track,
             held_tier,
+            wanted: pick.wanted.clone(),
         };
         Self {
             listed: Some(ListedCandidate::Soulseek(listed)),
@@ -503,7 +508,11 @@ impl Candidate {
                 let no_cooldown = HashSet::new();
                 let request = RankRequest {
                     tracklist,
-                    wanted: &[],
+                    wanted: if tracklist.is_empty() {
+                        &[]
+                    } else {
+                        &listed.wanted
+                    },
                     single_track: listed.single_track,
                     artist_name: &listed.artist_name,
                     album_title: &listed.album_title,
@@ -607,9 +616,11 @@ impl Candidate {
             files: pick
                 .files
                 .iter()
-                .map(|file| PinnedFile {
+                .zip(pick.file_positions.iter())
+                .map(|(file, position)| PinnedFile {
                     filename: file.filename.clone(),
                     size: file.size,
+                    position: *position,
                 })
                 .collect(),
         };
@@ -921,7 +932,18 @@ fn folder_note(pick: &FolderPick) -> (CandidateTier, CandidateNote) {
             ),
         );
     }
-    if pick.coverage < pick.total {
+    if pick.wanted_total > 0 && pick.wanted_matched < pick.wanted_total {
+        return possible(
+            CandidateNoteCode::Incomplete,
+            format!(
+                "Holds {} of the {} requested tracks.",
+                pick.wanted_matched, pick.wanted_total
+            ),
+        );
+    }
+    if pick.coverage < pick.total
+        && !(pick.wanted_total > 0 && pick.wanted_matched == pick.wanted_total)
+    {
         return possible(
             CandidateNoteCode::Incomplete,
             format!(

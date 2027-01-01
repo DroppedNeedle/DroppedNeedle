@@ -4,6 +4,7 @@ import { key, userScope } from '$lib/queries/keys';
 import { DiscoverQueryKeyFactory } from '$lib/features/discover/queries/DiscoverQueryKeyFactory';
 import { DownloadQueryKeyFactory } from '$lib/features/downloads/queries/DownloadQueryKeyFactory';
 import { FollowQueryKeyFactory } from '$lib/features/following/queries/FollowQueryKeyFactory';
+import { LibraryManagementQueryKeyFactory } from '$lib/features/library-management/queries/LibraryManagementQueryKeyFactory';
 import { RequestQueryKeyFactory } from '$lib/features/requests/queries/RequestQueryKeyFactory';
 import { SettingsQueryKeyFactory } from '$lib/features/settings/queries/SettingsQueryKeyFactory';
 import {
@@ -19,7 +20,8 @@ export const ACQUIRE_EFFECTS = {
 	/** The download queue moved: a task, its status, its source or a held file. */
 	downloadsChanged: (userId: UserId): Sweep[] => [
 		{ key: DownloadQueryKeyFactory.tasksPrefix(userId) },
-		...cardReads(userId, ['admin.downloads'])
+		...cardReads(userId, ['admin.downloads']),
+		{ key: LibraryManagementQueryKeyFactory.audioHealthReplacements() }
 	],
 	/**
 	 * The caller's requests, and their week, past weeks, the albums they kept
@@ -81,7 +83,8 @@ export const ACQUIRE_EFFECTS = {
 		{ key: DownloadQueryKeyFactory.nzbgetStatus() },
 		{ key: DownloadQueryKeyFactory.deemixStatus() },
 		{ everyScope: [HomeQueryKeyFactory.feature] },
-		{ key: ProblemsQueryKeyFactory.list() }
+		{ key: ProblemsQueryKeyFactory.list() },
+		{ key: LibraryManagementQueryKeyFactory.audioHealthReplacements() }
 	],
 	/** The Soulseek connection settings. */
 	slskdSettingsChanged: (): Sweep[] => [

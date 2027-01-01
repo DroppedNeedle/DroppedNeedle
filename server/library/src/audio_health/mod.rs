@@ -6,11 +6,12 @@
 //! admin dismissals ("Known lo-fi / accepted master" or timestamped playback
 //! failure clears). Never deletes or writes music files.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use droppedneedle_auth::Admin;
 use droppedneedle_kernel::clock::{Clock, SystemClock};
+use droppedneedle_kernel::db::statement::ListLen;
 use droppedneedle_kernel::db::{Db, DbError, Lane};
 use droppedneedle_kernel::spelled;
 use serde::{Deserialize, Serialize};
@@ -110,6 +111,15 @@ pub struct AudioHealthCounts {
     pub total_findings: u64,
 }
 
+/// Why an Audio Health finding cannot be targeted for replacement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplaceBlockReason {
+    UnmatchedAlbum,
+    MissingEdition,
+    UnplacedTrack,
+}
+
 /// One track finding shown in the admin Audio Health list.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct AudioHealthItem {
@@ -133,6 +143,13 @@ pub struct AudioHealthItem {
     pub effective_bit_depth: Option<u8>,
     pub dr_score: Option<f64>,
     pub playback_fail_count: Option<u64>,
+    pub replaceable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replace_block_reason: Option<ReplaceBlockReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_group_mbid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_mbid: Option<String>,
 }
 
 /// Album-grouped summary of Audio Health findings (`group_by=album`).
@@ -147,7 +164,33 @@ pub struct AudioHealthAlbumGroup {
     pub median_cutoff_hz: Option<i64>,
     pub median_confidence: Option<f64>,
     pub latest_event_at: i64,
+    pub replaceable: bool,
+    pub replaceable_track_count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replace_block_reason: Option<ReplaceBlockReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_group_mbid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_mbid: Option<String>,
     pub tracks: Vec<AudioHealthItem>,
+}
+
+/// One track resolved for targeted Audio Health replacement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedReplaceTarget {
+    pub track_id: String,
+    pub album_id: String,
+    pub availability: String,
+    pub artist_name: String,
+    pub album_title: String,
+    pub track_title: String,
+    pub release_group_mbid: Option<String>,
+    pub release_mbid: Option<String>,
+    pub disc: Option<u32>,
+    pub track: Option<u32>,
+    pub release_track_mbid: Option<String>,
+    pub recording_mbid: Option<String>,
+    pub block_reason: Option<ReplaceBlockReason>,
 }
 
 /// One page of Audio Health findings together with progress and category counts.
@@ -331,6 +374,7 @@ impl AudioHealth {
 
             let has_more = items.len() > limit;
             items.truncate(limit);
+            enrich_replaceability(conn, &mut items)?;
             let next = if has_more {
                 items
                     .last()
@@ -430,6 +474,313 @@ impl AudioHealth {
             },
         )
     }
+
+    /// Resolve one or more tracks for targeted replacement in one read
+    /// snapshot. Unknown ids are left out; duplicates are resolved once.
+    pub async fn resolve_replace_targets(
+        &self,
+        track_ids: &[String],
+    ) -> Result<Vec<ResolvedReplaceTarget>, AudioHealthError> {
+        let unique = dedupe_ids(track_ids);
+        if unique.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.db
+            .read("library.audio_health_replace_targets", move |conn| {
+                let meta = track_replace_meta(conn, &unique)?;
+                let mut album_ids: Vec<String> = Vec::new();
+                let mut seen_albums = HashSet::new();
+                for track_id in &unique {
+                    if let Some(row) = meta.get(track_id)
+                        && seen_albums.insert(row.local_album_id.clone())
+                    {
+                        album_ids.push(row.local_album_id.clone());
+                    }
+                }
+                let identities = album_identities(conn, &album_ids)?;
+                let mut resolved = Vec::with_capacity(unique.len());
+                for track_id in unique {
+                    let Some(row) = meta.get(&track_id) else {
+                        continue;
+                    };
+                    let identity = identities.get(&row.local_album_id);
+                    let (block_reason, disc, track, release_track_mbid, recording_mbid) =
+                        evaluate_replaceability(identity, Some(row));
+                    resolved.push(ResolvedReplaceTarget {
+                        track_id,
+                        album_id: row.local_album_id.clone(),
+                        availability: row.availability.clone(),
+                        artist_name: row.artist_name.clone(),
+                        album_title: row.album_title.clone(),
+                        track_title: row.title.clone(),
+                        release_group_mbid: identity
+                            .and_then(|identity| non_empty(identity.release_group_mbid.as_str())),
+                        release_mbid: identity
+                            .and_then(|identity| identity.release_mbid.as_deref())
+                            .and_then(non_empty),
+                        disc,
+                        track,
+                        release_track_mbid,
+                        recording_mbid,
+                        block_reason,
+                    });
+                }
+                Ok::<_, AudioHealthError>(resolved)
+            })
+            .await
+    }
+
+    /// Resolve live album ids for lowered release-group MBIDs, chunked to
+    /// 200 MBIDs per statement.
+    pub async fn album_ids_by_groups(
+        &self,
+        release_group_mbids: &[String],
+    ) -> Result<BTreeMap<String, Vec<String>>, AudioHealthError> {
+        let unique = dedupe_ids(
+            &release_group_mbids
+                .iter()
+                .map(|group| group.trim().to_ascii_lowercase())
+                .collect::<Vec<_>>(),
+        );
+        if unique.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        self.db
+            .read("library.audio_health_album_ids_by_groups", move |conn| {
+                let mut albums: BTreeMap<String, Vec<String>> = BTreeMap::new();
+                for chunk in unique.chunks(200) {
+                    let mut stmt =
+                        conn.prepare(&sql::album_ids_by_groups(ListLen::new(chunk.len())))?;
+                    let rows = stmt.query_map(
+                        rusqlite::params_from_iter(chunk),
+                        sql::AlbumIdByGroupRow::read,
+                    )?;
+                    for row in rows {
+                        let row = row?;
+                        albums
+                            .entry(row.group_mbid)
+                            .or_default()
+                            .push(row.local_album_id);
+                    }
+                }
+                Ok::<_, AudioHealthError>(albums)
+            })
+            .await
+    }
+}
+
+fn dedupe_ids(ids: &[String]) -> Vec<String> {
+    let mut unique = Vec::new();
+    let mut seen = HashSet::new();
+    for id in ids {
+        let trimmed = id.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_owned()) {
+            unique.push(trimmed.to_owned());
+        }
+    }
+    unique
+}
+
+fn non_empty(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn album_identities(
+    conn: &rusqlite::Connection,
+    album_ids: &[String],
+) -> Result<HashMap<String, sql::AlbumIdentityRow>, AudioHealthError> {
+    let mut identities = HashMap::new();
+    for chunk in album_ids.chunks(200) {
+        let mut stmt = conn.prepare(&sql::album_identities_by_ids(ListLen::new(chunk.len())))?;
+        let rows = stmt.query_map(
+            rusqlite::params_from_iter(chunk),
+            sql::AlbumIdentityRow::read,
+        )?;
+        for row in rows {
+            let row = row?;
+            identities.insert(row.local_album_id.clone(), row);
+        }
+    }
+    Ok(identities)
+}
+
+fn track_replace_meta(
+    conn: &rusqlite::Connection,
+    track_ids: &[String],
+) -> Result<HashMap<String, sql::TrackReplaceMetaRow>, AudioHealthError> {
+    let mut meta = HashMap::new();
+    for chunk in track_ids.chunks(200) {
+        let mut stmt = conn.prepare(&sql::track_replace_meta_by_ids(ListLen::new(chunk.len())))?;
+        let rows = stmt.query_map(
+            rusqlite::params_from_iter(chunk),
+            sql::TrackReplaceMetaRow::read,
+        )?;
+        for row in rows {
+            let row = row?;
+            meta.insert(row.id.clone(), row);
+        }
+    }
+    Ok(meta)
+}
+
+#[allow(clippy::type_complexity)]
+fn evaluate_replaceability(
+    identity: Option<&sql::AlbumIdentityRow>,
+    meta: Option<&sql::TrackReplaceMetaRow>,
+) -> (
+    Option<ReplaceBlockReason>,
+    Option<u32>,
+    Option<u32>,
+    Option<String>,
+    Option<String>,
+) {
+    let Some(identity) = identity else {
+        return (
+            Some(ReplaceBlockReason::UnmatchedAlbum),
+            None,
+            None,
+            None,
+            None,
+        );
+    };
+    if identity.release_group_mbid.trim().is_empty() || identity.is_named_group_differs != 0 {
+        return (
+            Some(ReplaceBlockReason::UnmatchedAlbum),
+            None,
+            None,
+            None,
+            None,
+        );
+    }
+    if identity.has_custom_edition != 0
+        || identity
+            .release_mbid
+            .as_deref()
+            .is_none_or(|release| release.trim().is_empty())
+    {
+        return (
+            Some(ReplaceBlockReason::MissingEdition),
+            None,
+            None,
+            None,
+            None,
+        );
+    }
+    if identity.is_chosen_edition_unfitted != 0 {
+        return (
+            Some(ReplaceBlockReason::UnplacedTrack),
+            None,
+            None,
+            None,
+            None,
+        );
+    }
+    let Some(meta) = meta else {
+        return (
+            Some(ReplaceBlockReason::UnplacedTrack),
+            None,
+            None,
+            None,
+            None,
+        );
+    };
+    let release_track_mbid = meta
+        .release_track_mbid
+        .as_deref()
+        .and_then(non_empty)
+        .or_else(|| {
+            meta.embedded_release_track_mbid
+                .as_deref()
+                .and_then(non_empty)
+        });
+    let recording_mbid = meta.recording_mbid.as_deref().and_then(non_empty);
+    // Track-identity positions belong to the release that wrote them; a stale
+    // edition's position must never poison the album's chosen `album_wanted`.
+    let chosen_release = identity.release_mbid.as_deref().map(str::trim);
+    let positions_match_release = meta
+        .track_release_mbid
+        .as_deref()
+        .map(str::trim)
+        .filter(|release| !release.is_empty())
+        .is_some_and(|release| {
+            chosen_release.is_some_and(|chosen| chosen.eq_ignore_ascii_case(release))
+        });
+    let disc_number = if positions_match_release {
+        meta.medium_position.unwrap_or(meta.local_disc_number)
+    } else {
+        meta.local_disc_number
+    };
+    let track_number = if positions_match_release {
+        meta.release_track_position
+            .unwrap_or(meta.local_track_number)
+    } else {
+        meta.local_track_number
+    };
+    if disc_number < 1
+        || track_number < 1
+        || (release_track_mbid.is_none() && recording_mbid.is_none())
+    {
+        return (
+            Some(ReplaceBlockReason::UnplacedTrack),
+            None,
+            None,
+            release_track_mbid,
+            recording_mbid,
+        );
+    }
+    let (Ok(disc), Ok(track)) = (u32::try_from(disc_number), u32::try_from(track_number)) else {
+        return (
+            Some(ReplaceBlockReason::UnplacedTrack),
+            None,
+            None,
+            release_track_mbid,
+            recording_mbid,
+        );
+    };
+    (
+        None,
+        Some(disc),
+        Some(track),
+        release_track_mbid,
+        recording_mbid,
+    )
+}
+
+fn enrich_replaceability(
+    conn: &rusqlite::Connection,
+    items: &mut [AudioHealthItem],
+) -> Result<(), AudioHealthError> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let mut album_ids: Vec<String> = Vec::new();
+    let mut seen_albums = HashSet::new();
+    let mut track_ids: Vec<String> = Vec::new();
+    let mut seen_tracks = HashSet::new();
+    for item in items.iter() {
+        if seen_albums.insert(item.album_id.clone()) {
+            album_ids.push(item.album_id.clone());
+        }
+        if seen_tracks.insert(item.track_id.clone()) {
+            track_ids.push(item.track_id.clone());
+        }
+    }
+    let identities = album_identities(conn, &album_ids)?;
+    let meta = track_replace_meta(conn, &track_ids)?;
+    for item in items {
+        let identity = identities.get(&item.album_id);
+        item.release_group_mbid =
+            identity.and_then(|identity| non_empty(identity.release_group_mbid.as_str()));
+        item.release_mbid = identity
+            .and_then(|identity| identity.release_mbid.as_deref())
+            .and_then(non_empty);
+        let (block_reason, _, _, _, _) =
+            evaluate_replaceability(identity, meta.get(&item.track_id));
+        item.replaceable = block_reason.is_none();
+        item.replace_block_reason = block_reason;
+    }
+    Ok(())
 }
 
 fn group_by_album(items: &[AudioHealthItem]) -> Vec<AudioHealthAlbumGroup> {
@@ -460,6 +811,18 @@ fn group_by_album(items: &[AudioHealthItem]) -> Vec<AudioHealthAlbumGroup> {
                 .collect();
             confs.sort_by(f64::total_cmp);
             let median_confidence = median_f64(&confs).map(|v| (v * 100.0).round() / 100.0);
+            let replaceable_track_count =
+                tracks.iter().filter(|track| track.replaceable).count() as u64;
+            let replaceable = replaceable_track_count > 0;
+            let replace_block_reason = if replaceable {
+                None
+            } else {
+                tracks.iter().find_map(|track| track.replace_block_reason)
+            };
+            let release_group_mbid = tracks
+                .iter()
+                .find_map(|track| track.release_group_mbid.clone());
+            let release_mbid = tracks.iter().find_map(|track| track.release_mbid.clone());
             AudioHealthAlbumGroup {
                 album_id,
                 album_title: first.album_title.clone(),
@@ -469,6 +832,11 @@ fn group_by_album(items: &[AudioHealthItem]) -> Vec<AudioHealthAlbumGroup> {
                 median_cutoff_hz,
                 median_confidence,
                 latest_event_at,
+                replaceable,
+                replaceable_track_count,
+                replace_block_reason,
+                release_group_mbid,
+                release_mbid,
                 tracks,
             }
         })
@@ -639,6 +1007,10 @@ fn fetch_category(
             dr_score: row.dr_score.map(|v| (v * 100.0).round() / 100.0),
             playback_fail_count: (category == AudioHealthCategory::PlaybackFailed)
                 .then(|| u64::try_from(row.playback_fail_count).unwrap_or(0)),
+            replaceable: false,
+            replace_block_reason: None,
+            release_group_mbid: None,
+            release_mbid: None,
         })
         .collect())
 }

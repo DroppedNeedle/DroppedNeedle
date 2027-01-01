@@ -5060,7 +5060,19 @@ impl ReleaseSource for CountedReleases {
 }
 
 async fn join_rig(releases: Vec<Release>) -> JoinRig {
-    let rig = LandingRig::new().await;
+    join_rig_from(LandingRig::new().await, releases).await
+}
+
+/// [`join_rig`] with AcoustID hearing `recording` in every landed file.
+async fn join_rig_hearing(releases: Vec<Release>, recording: String) -> JoinRig {
+    let rig = LandingRig::builder()
+        .fingerprints(Arc::new(Hears(Some(recording))))
+        .build()
+        .await;
+    join_rig_from(rig, releases).await
+}
+
+async fn join_rig_from(rig: LandingRig, releases: Vec<Release>) -> JoinRig {
     let listed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let (acquire, fixed) = rig.serving(Arc::new(CountedReleases {
         inner: Releases(releases.clone()),
@@ -5402,6 +5414,65 @@ impl JoinRig {
              row_revision FROM local_album_external_identities WHERE local_album_id = ?1",
             rusqlite::params![album],
         )
+    }
+
+    /// A queued health-replace task for `release`'s album `album_id`,
+    /// targeting `targets` (`local_track_id`, disc, track, release track index).
+    async fn ask_health_replace(
+        &self,
+        task_id: &str,
+        group: &str,
+        release: &Release,
+        album_id: &str,
+        targets: &[(String, u32, u32, usize)],
+    ) {
+        let task = NewTask {
+            album_title: release.title.clone(),
+            origin: "edition".to_owned(),
+            ..new_task(task_id, group)
+        };
+        let details = droppedneedle_acquire::downloads::store::TaskDetails {
+            release_mbid: Some(release.id.clone()),
+            ..Default::default()
+        };
+        let plan: TaskPlan = serde_json::from_value(serde_json::json!({
+            "release_mbid": release.id,
+            "album_wanted": targets
+                .iter()
+                .map(|(_, disc, track, _)| serde_json::json!({"disc": disc, "track": track}))
+                .collect::<Vec<_>>(),
+            "planned_album": {
+                "album_id": album_id,
+                "release_mbid": release.id,
+                "replace": [],
+            },
+            "health_replace": {
+                "targets": targets
+                    .iter()
+                    .map(|(track_id, disc, track, index)| {
+                        let on = &release.tracks[*index];
+                        serde_json::json!({
+                            "local_track_id": track_id,
+                            "disc": disc,
+                            "track": track,
+                            "release_track_mbid": on.id,
+                            "recording_mbid": on.recording_id,
+                        })
+                    })
+                    .collect::<Vec<_>>(),
+            },
+        }))
+        .expect("health replace plan");
+        let id = task_id.to_owned();
+        self.acquire
+            .journal
+            .run("test.seed_health", move |store| {
+                store.insert_task(&task, 1.0)?;
+                store.set_task_details(&id, &details, 1.0)?;
+                store.set_task_plan(&id, &plan, 1.0)
+            })
+            .await
+            .expect("task");
     }
 
     /// Where u-ada's play and star of `track` point: (play track, play
@@ -9563,6 +9634,7 @@ impl IntakeCase {
                 join,
                 require_tag_write: false,
                 read_only_tag_reason: None,
+                health_replace_ids: std::collections::HashSet::new(),
             },
             origin: if row.gate == Gate::PersonChoseAlbum {
                 intake::Origin::Upload { drop_item_id: 1 }
@@ -9571,6 +9643,7 @@ impl IntakeCase {
                     task_id: "t-intake".to_owned(),
                     upgrade: row.upgrade,
                     picked_by_person: false,
+                    strict_forensics: false,
                     staging: None,
                     downloads_folders: None,
                     held_dir: None,
@@ -16936,4 +17009,561 @@ async fn resolve_mbid_resolves_release_and_bare_uuid_and_enforces_curator_and_va
         "held resolve-mbid includes edition formats: {body}"
     );
     assert_eq!(body["year"], 1994, "{body}");
+}
+
+/// A health replacement replaces an equal-tier damaged target without
+/// touching healthy siblings, and never imports unowned tracks on the release.
+#[tokio::test]
+async fn health_replace_replaces_equal_tier_target_without_touching_healthy_siblings_or_unowned() {
+    let lengths = fixture_lengths();
+    let e = editions(40, &lengths);
+    let rig = join_rig(vec![e.old.clone(), e.new2.clone()]).await;
+
+    // A copy with both tracks owned on NEW2; track 1 is flagged suspect.
+    rig.plant(&copy_rel(40, MYSTERONS), 0, &e.old);
+    rig.plant(&copy_rel(40, SOUR_TIMES), 1, &e.old);
+    rig.scan().await;
+    let old_target = rig.track_at(&copy_rel(40, MYSTERONS));
+    let old_sibling = rig.track_at(&copy_rel(40, SOUR_TIMES));
+    let album = rig.album_of(&old_target);
+    rig.set_edition(&album, &e.group, &e.new2.id, "manual");
+    rig.place(&old_target, &e.new2, 0, "manual");
+    rig.place(&old_sibling, &e.new2, 1, "manual");
+    rig.sql(&format!(
+        "INSERT OR REPLACE INTO library_loudness_measurements \
+         (local_track_id, stat_revision, outcome, peak, blocks, measure_version, \
+          measured_at, flac_md5_status, transcode_verdict, spectral_cutoff_hz, \
+          transcode_confidence, bit_depth_padded, effective_bit_depth) \
+         SELECT id, stat_revision, 'measured', 0.9, X'01', 3, 1700000000000, \
+          'pass', 'suspect', 16000, 0.92, 0, 16 FROM local_tracks WHERE id = '{old_target}'"
+    ));
+    let old_bytes = std::fs::read(rig.music.join(copy_rel(40, MYSTERONS))).expect("old bytes");
+    rig.ask_health_replace(
+        "t-health-sibling",
+        &e.group,
+        &e.new2,
+        &album,
+        &[(old_target.clone(), 1, 1, 0)],
+    )
+    .await;
+    let row = rig.task("t-health-sibling").await;
+    let file = rig.landed("t-health-sibling", &e.new2, 0, FIXTURES[0]);
+    let report = rig
+        .acquire
+        .landing
+        .land(
+            &row,
+            None,
+            Landed {
+                files: vec![Reported::path(file)],
+                mounts: vec![rig.downloads.clone().into()],
+            },
+            false,
+        )
+        .await;
+    assert_eq!(
+        report.result,
+        LandingResult::Imported { complete: true },
+        "{report:?}"
+    );
+    let new_target = rig.track_at(&copy_rel(40, MYSTERONS));
+    assert_eq!(rig.identity(&new_target), Some(placed_on(&e.new2, 0)));
+    assert_ne!(
+        std::fs::read(rig.music.join(copy_rel(40, MYSTERONS))).expect("new bytes"),
+        old_bytes,
+        "equal-tier target file is replaced"
+    );
+    assert!(
+        files_under(&rig.music.join(".recycle"), "flac")
+            .iter()
+            .any(|path| path
+                .file_name()
+                .is_some_and(|name| name == "0101 Mysterons.flac")),
+        "old target copy moves to the recycle bin"
+    );
+    assert_eq!(
+        rig.track_at(&copy_rel(40, SOUR_TIMES)),
+        old_sibling,
+        "healthy sibling is untouched"
+    );
+    assert!(rig.music.join(copy_rel(40, SOUR_TIMES)).is_file());
+
+    // Only track 1 owned on a fresh album: landing both tracks imports the
+    // target and leaves the unowned sibling out.
+    let e2 = editions(41, &lengths);
+    let rig2 = join_rig(vec![e2.old.clone(), e2.new2.clone()]).await;
+    rig2.plant(&copy_rel(41, MYSTERONS), 0, &e2.old);
+    rig2.scan().await;
+    let owned = rig2.track_at(&copy_rel(41, MYSTERONS));
+    let album2 = rig2.album_of(&owned);
+    rig2.set_edition(&album2, &e2.group, &e2.new2.id, "manual");
+    rig2.place(&owned, &e2.new2, 0, "manual");
+    let old_bytes2 = std::fs::read(rig2.music.join(copy_rel(41, MYSTERONS))).expect("old bytes");
+    rig2.ask_health_replace(
+        "t-health-unowned",
+        &e2.group,
+        &e2.new2,
+        &album2,
+        &[(owned.clone(), 1, 1, 0)],
+    )
+    .await;
+    let row2 = rig2.task("t-health-unowned").await;
+    let target_file = rig2.landed("t-health-unowned", &e2.new2, 0, FIXTURES[0]);
+    let sibling_file = rig2.landed("t-health-unowned", &e2.new2, 1, FIXTURES[1]);
+    let report2 = rig2
+        .acquire
+        .landing
+        .land(
+            &row2,
+            None,
+            Landed {
+                files: vec![Reported::path(target_file), Reported::path(sibling_file)],
+                mounts: vec![rig2.downloads.clone().into()],
+            },
+            false,
+        )
+        .await;
+    assert_eq!(
+        report2.result,
+        LandingResult::Imported { complete: true },
+        "{report2:?}"
+    );
+    assert_ne!(
+        std::fs::read(rig2.music.join(copy_rel(41, MYSTERONS))).expect("new bytes"),
+        old_bytes2,
+        "owned target replaced"
+    );
+    assert!(
+        files_under(&rig2.music.join(".recycle"), "flac")
+            .iter()
+            .any(|path| path
+                .file_name()
+                .is_some_and(|name| name == "0101 Mysterons.flac")),
+        "owned target copy moves to the recycle bin"
+    );
+    let siblings: i64 = rig2.scalar(&format!(
+        "SELECT COUNT(*) FROM local_tracks WHERE local_album_id = '{album2}' \
+         AND title = 'Sour Times' AND availability = 'indexed'"
+    ));
+    assert_eq!(siblings, 0, "unowned track is not imported automatically");
+}
+
+/// A partial health landing prunes its completed target from the task plan,
+/// an auto-merged planned album still replaces, and ordinary upgrades still
+/// reject equal-tier healthy FLACs.
+#[tokio::test]
+async fn health_replace_partial_landing_prunes_completed_targets_and_auto_merged_planned_album_still_replaces()
+ {
+    let lengths = fixture_lengths();
+    let e = editions(42, &lengths);
+    let rig = join_rig(vec![e.old.clone(), e.new2.clone()]).await;
+
+    rig.plant(&copy_rel(42, MYSTERONS), 0, &e.old);
+    rig.plant(&copy_rel(42, SOUR_TIMES), 1, &e.old);
+    rig.scan().await;
+    let target = rig.track_at(&copy_rel(42, MYSTERONS));
+    let sibling = rig.track_at(&copy_rel(42, SOUR_TIMES));
+    let album = rig.album_of(&target);
+    rig.set_edition(&album, &e.group, &e.new2.id, "manual");
+    rig.place(&target, &e.new2, 0, "manual");
+    rig.place(&sibling, &e.new2, 1, "manual");
+    rig.ask_health_replace(
+        "t-health-partial",
+        &e.group,
+        &e.new2,
+        &album,
+        &[(target.clone(), 1, 1, 0), (sibling.clone(), 1, 2, 1)],
+    )
+    .await;
+    let row = rig.task("t-health-partial").await;
+    let file = rig.landed("t-health-partial", &e.new2, 0, FIXTURES[0]);
+    let report = rig
+        .acquire
+        .landing
+        .land(
+            &row,
+            None,
+            Landed {
+                files: vec![Reported::path(file)],
+                mounts: vec![rig.downloads.clone().into()],
+            },
+            false,
+        )
+        .await;
+    assert_eq!(
+        report.result,
+        LandingResult::Imported { complete: false },
+        "{report:?}"
+    );
+    let plan = rig.plan("t-health-partial").await;
+    let plan_json = serde_json::to_value(&plan).expect("plan json");
+    let targets = plan_json["health_replace"]["targets"]
+        .as_array()
+        .expect("health plan remains");
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0]["local_track_id"], sibling);
+    assert_eq!(
+        plan.album_wanted,
+        vec![droppedneedle_acquire::downloads::TrackPosition { disc: 1, track: 2 }]
+    );
+
+    // Auto-merged planned album still replaces its moved track.
+    let e2 = editions(43, &lengths);
+    let rig2 = join_rig(vec![e2.old.clone(), e2.new2.clone()]).await;
+    rig2.plant(&copy_rel(43, MYSTERONS), 0, &e2.old);
+    rig2.plant(&copy_rel(43, SOUR_TIMES), 1, &e2.old);
+    rig2.scan().await;
+    let old = rig2.track_at(&copy_rel(43, MYSTERONS));
+    let old_sibling = rig2.track_at(&copy_rel(43, SOUR_TIMES));
+    let album_a = rig2.album_of(&old);
+    rig2.set_edition(&album_a, &e2.group, &e2.new2.id, "manual");
+    rig2.place(&old, &e2.new2, 0, "manual");
+    rig2.place(&old_sibling, &e2.new2, 1, "manual");
+    // A second copy album B to merge A into, holding only track 2.
+    let e3 = editions(44, &lengths);
+    let other = copy_rel(44, SOUR_TIMES);
+    rig2.plant(&other, 1, &e3.old);
+    rig2.scan().await;
+    let other_track = rig2.track_at(&other);
+    let album_b = rig2.album_of(&other_track);
+    assert_ne!(album_a, album_b);
+    rig2.set_edition(&album_b, &e2.group, &e2.new2.id, "manual");
+    rig2.place(&other_track, &e2.new2, 1, "manual");
+    rig2.sql(&format!(
+        "UPDATE local_tracks SET local_album_id = '{album_b}' WHERE local_album_id = '{album_a}'; \
+         UPDATE local_albums SET retired_into_album_id = '{album_b}' WHERE id = '{album_a}';"
+    ));
+    rig2.ask_health_replace(
+        "t-health-merged",
+        &e2.group,
+        &e2.new2,
+        &album_a,
+        &[(old.clone(), 1, 1, 0)],
+    )
+    .await;
+    let row2 = rig2.task("t-health-merged").await;
+    let file2 = rig2.landed("t-health-merged", &e2.new2, 0, FIXTURES[0]);
+    let report2 = rig2
+        .acquire
+        .landing
+        .land(
+            &row2,
+            None,
+            Landed {
+                files: vec![Reported::path(file2)],
+                mounts: vec![rig2.downloads.clone().into()],
+            },
+            false,
+        )
+        .await;
+    assert_eq!(
+        report2.result,
+        LandingResult::Imported { complete: true },
+        "{report2:?}"
+    );
+    let merged_track: String = rig2.acquire.db.db().one(
+        "SELECT id FROM local_tracks WHERE local_album_id = ?1 AND title = 'Mysterons' \
+         AND availability = 'indexed'",
+        rusqlite::params![&album_b],
+    );
+    let merged_album: String = rig2.acquire.db.db().one(
+        "SELECT local_album_id FROM local_tracks WHERE id = ?1",
+        rusqlite::params![&merged_track],
+    );
+    assert_eq!(merged_album, album_b);
+    assert_eq!(rig2.identity(&merged_track), Some(placed_on(&e2.new2, 0)));
+    assert!(
+        files_under(&rig2.music.join(".recycle"), "flac")
+            .iter()
+            .any(|path| path
+                .file_name()
+                .is_some_and(|name| name == "0101 Mysterons.flac")),
+        "merged planned album target is replaced"
+    );
+    let _ = old;
+
+    // Ordinary upgrade still rejects an equal-tier healthy FLAC.
+    let e3 = editions(45, &lengths);
+    let rig3 = join_rig(vec![e3.old.clone(), e3.new2.clone()]).await;
+    rig3.plant(&copy_rel(45, MYSTERONS), 0, &e3.old);
+    rig3.scan().await;
+    let healthy = rig3.track_at(&copy_rel(45, MYSTERONS));
+    let album3 = rig3.album_of(&healthy);
+    rig3.set_edition(&album3, &e3.group, &e3.new2.id, "manual");
+    rig3.place(&healthy, &e3.new2, 0, "manual");
+    rig3.ask(
+        "t-upgrade-equal",
+        &e3.group,
+        &e3.new2.title,
+        "upgrade",
+        None,
+        None,
+        &[],
+    )
+    .await;
+    rig3.land(vec![rig3.landed(
+        "t-upgrade-equal",
+        &e3.new2,
+        0,
+        FIXTURES[0],
+    )])
+    .await;
+    assert_eq!(rig3.track_at(&copy_rel(45, MYSTERONS)), healthy);
+    assert_eq!(
+        decisions(&rig3.acquire, "t-upgrade-equal"),
+        vec![("rejected".to_owned(), Some("not_an_upgrade".to_owned()))]
+    );
+}
+
+/// A health replacement asking for a position absent from the release
+/// tracklist never settles as completed: the unfulfilled requested position
+/// keeps the landing partial.
+#[tokio::test]
+async fn health_replace_requested_position_absent_from_release_is_partial_not_completed() {
+    let lengths = fixture_lengths();
+    let e = editions(47, &lengths);
+    let rig = join_rig(vec![e.old.clone(), e.new2.clone()]).await;
+
+    rig.plant(&copy_rel(47, MYSTERONS), 0, &e.old);
+    rig.scan().await;
+    let target = rig.track_at(&copy_rel(47, MYSTERONS));
+    let album = rig.album_of(&target);
+    rig.set_edition(&album, &e.group, &e.new2.id, "manual");
+    rig.place(&target, &e.new2, 0, "manual");
+    rig.ask_health_replace(
+        "t-health-absent",
+        &e.group,
+        &e.new2,
+        &album,
+        &[
+            (target.clone(), 1, 1, 0),
+            ("ghost-track".to_owned(), 2, 5, 1),
+        ],
+    )
+    .await;
+    let row = rig.task("t-health-absent").await;
+    let file = rig.landed("t-health-absent", &e.new2, 0, FIXTURES[0]);
+    let report = rig
+        .acquire
+        .landing
+        .land(
+            &row,
+            None,
+            Landed {
+                files: vec![Reported::path(file)],
+                mounts: vec![rig.downloads.clone().into()],
+            },
+            false,
+        )
+        .await;
+    assert_eq!(
+        report.result,
+        LandingResult::Imported { complete: false },
+        "{report:?}"
+    );
+    assert_eq!(
+        decisions(&rig.acquire, "t-health-absent"),
+        vec![("partial".to_owned(), Some("tracks_missing".to_owned()))]
+    );
+    let plan = rig.plan("t-health-absent").await;
+    assert_eq!(
+        plan.album_wanted,
+        vec![droppedneedle_acquire::downloads::TrackPosition { disc: 2, track: 5 }]
+    );
+}
+
+/// Held-file Import & Match on a health replacement keep the target ids and
+/// strict forensics: Match holds a corrupt file under global Off, Match
+/// replaces a clean equal-tier target, and Import accepts a held equal-tier
+/// replacement instead of re-holding it as no better.
+#[tokio::test]
+async fn health_replace_held_import_and_match_preserve_health_replace_and_strict_forensics() {
+    let lengths = fixture_lengths();
+    let e = editions(46, &lengths);
+    let rig = join_rig_hearing(
+        vec![e.old.clone(), e.new2.clone()],
+        e.new2.tracks[0].recording_id.clone(),
+    )
+    .await;
+    rig.plant(&copy_rel(46, MYSTERONS), 0, &e.old);
+    rig.scan().await;
+    let owned = rig.track_at(&copy_rel(46, MYSTERONS));
+    let album = rig.album_of(&owned);
+    rig.set_edition(&album, &e.group, &e.new2.id, "manual");
+    rig.place(&owned, &e.new2, 0, "manual");
+    let held_dir = rig.acquire.held.folders().held.clone();
+    std::fs::create_dir_all(&held_dir).expect("held dir");
+
+    let seed_held = |task_id: &str, name: &str, held_dir: &Path| {
+        let src = rig.landed(task_id, &e.new2, 0, FIXTURES[0]);
+        std::fs::copy(&src, held_dir.join(name)).expect("copy held");
+    };
+    let viewer = HeldViewer {
+        user_id: "u-ada".to_owned(),
+        admin: true,
+    };
+    let release_id = e.new2.id.clone();
+    let release_track_id = e.new2.tracks[0].id.clone();
+    let recording_id = e.new2.tracks[0].recording_id.clone();
+    let insert_held = |task_id: String,
+                       group: String,
+                       name: String,
+                       reason: &'static str,
+                       release: String,
+                       release_track: String,
+                       recording: String| {
+        let db = rig.acquire.db.clone();
+        async move {
+            db.write("test.seed_health_held", move |tx| {
+                let key = format!("task:{task_id}");
+                tx.execute(
+                    "INSERT INTO acquire_held_entries (user_id, origin, group_key, \
+                     release_group_mbid, state, created_at, expires_at) \
+                     VALUES ('u-ada', 'download', ?1, ?2, 'held', 1, 9999999999)",
+                    rusqlite::params![key, group],
+                )?;
+                let entry = tx.last_insert_rowid();
+                tx.execute(
+                    "INSERT INTO acquire_held_files (entry_id, root, path, original_name, \
+                     release_mbid, release_track_mbid, recording_mbid, track_number, \
+                     disc_number, reason, source, source_task_id, state, created_at) \
+                     VALUES (?1, 'held', ?2, ?2, ?3, ?4, ?5, 1, 1, ?6, 'soulseek', ?7, \
+                     'held', 1)",
+                    rusqlite::params![
+                        entry,
+                        name,
+                        release,
+                        release_track,
+                        recording,
+                        reason,
+                        task_id
+                    ],
+                )?;
+                Ok::<_, DbError>((entry, tx.last_insert_rowid()))
+            })
+            .await
+            .expect("seed held")
+        }
+    };
+
+    // 1. Match a corrupt held replacement: strict forensics holds it.
+    rig.ask_health_replace(
+        "t-held-match-corrupt",
+        &e.group,
+        &e.new2,
+        &album,
+        &[(owned.clone(), 1, 1, 0)],
+    )
+    .await;
+    rig.sql("UPDATE download_tasks SET status = 'failed' WHERE id = 't-held-match-corrupt'");
+    seed_held(
+        "t-held-match-corrupt",
+        "health-match-corrupt.flac",
+        &held_dir,
+    );
+    {
+        let path = held_dir.join("health-match-corrupt.flac");
+        let mut raw = std::fs::read(&path).expect("read held flac");
+        raw[26] ^= 0xFF;
+        std::fs::write(&path, raw).expect("write corrupt held flac");
+    }
+    let (corrupt_entry, _) = insert_held(
+        "t-held-match-corrupt".to_owned(),
+        e.group.clone(),
+        "health-match-corrupt.flac".to_owned(),
+        "no_album_match",
+        release_id.clone(),
+        release_track_id.clone(),
+        recording_id.clone(),
+    )
+    .await;
+    let matched = rig
+        .acquire
+        .held
+        .match_album(&viewer, corrupt_entry, &e.group, None, "u-ada")
+        .await
+        .expect("match corrupt runs");
+    assert_eq!(matched.imported, 0);
+    assert_eq!(matched.held, vec![Reason::Corrupt]);
+    assert_eq!(rig.track_at(&copy_rel(46, MYSTERONS)), owned);
+
+    // 2. Match a clean equal-tier held replacement: target ids replace it.
+    rig.ask_health_replace(
+        "t-held-match-clean",
+        &e.group,
+        &e.new2,
+        &album,
+        &[(owned.clone(), 1, 1, 0)],
+    )
+    .await;
+    rig.sql("UPDATE download_tasks SET status = 'failed' WHERE id = 't-held-match-clean'");
+    seed_held("t-held-match-clean", "health-match-clean.flac", &held_dir);
+    let (clean_entry, _) = insert_held(
+        "t-held-match-clean".to_owned(),
+        e.group.clone(),
+        "health-match-clean.flac".to_owned(),
+        "no_album_match",
+        release_id.clone(),
+        release_track_id.clone(),
+        recording_id.clone(),
+    )
+    .await;
+    let before_clean =
+        std::fs::read(rig.music.join(copy_rel(46, MYSTERONS))).expect("before clean");
+    let matched_clean = rig
+        .acquire
+        .held
+        .match_album(&viewer, clean_entry, &e.group, None, "u-ada")
+        .await
+        .expect("match clean runs");
+    assert_eq!(matched_clean.imported, 1, "{matched_clean:?}");
+    assert_ne!(
+        std::fs::read(rig.music.join(copy_rel(46, MYSTERONS))).expect("after clean"),
+        before_clean,
+        "clean match replaces equal-tier target"
+    );
+    let replaced = rig.track_at(&copy_rel(46, MYSTERONS));
+
+    // 3. Import a held equal-tier replacement flagged suspect: target ids let
+    //    the person's import replace it rather than re-hold as no better.
+    rig.ask_health_replace(
+        "t-held-import",
+        &e.group,
+        &e.new2,
+        &album,
+        &[(replaced.clone(), 1, 1, 0)],
+    )
+    .await;
+    rig.sql("UPDATE download_tasks SET status = 'failed' WHERE id = 't-held-import'");
+    seed_held("t-held-import", "health-import.flac", &held_dir);
+    {
+        let path = held_dir.join("health-import.flac");
+        let mut raw = std::fs::read(&path).expect("read held import flac");
+        raw[26] ^= 0xFF;
+        std::fs::write(&path, raw).expect("write held import flac");
+    }
+    let (import_entry, import_file) = insert_held(
+        "t-held-import".to_owned(),
+        e.group.clone(),
+        "health-import.flac".to_owned(),
+        "suspect_transcode",
+        release_id,
+        release_track_id,
+        recording_id,
+    )
+    .await;
+    let before_import =
+        std::fs::read(rig.music.join(copy_rel(46, MYSTERONS))).expect("before import");
+    let imported = rig
+        .acquire
+        .held
+        .import(&viewer, import_entry, Some(vec![import_file]), "u-ada")
+        .await
+        .expect("held import runs");
+    assert_eq!(imported.imported, 1, "{imported:?}");
+    assert_ne!(
+        std::fs::read(rig.music.join(copy_rel(46, MYSTERONS))).expect("after import"),
+        before_import,
+        "held import replaces equal-tier health target"
+    );
 }

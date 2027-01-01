@@ -402,6 +402,7 @@ impl DownloadStore<'_> {
             plan.redirected_from = None;
             plan.planned_album = None;
             plan.album_wanted.clear();
+            plan.health_replace = None;
             plan.edition_mode = Some(EditionMode::AnyOfGroup);
             plan.release_preferred = true;
         }
