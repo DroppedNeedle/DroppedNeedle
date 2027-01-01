@@ -74,9 +74,11 @@
 //! snapshot and no first-management baseline: the files' first library
 //! state is the one the import wrote.
 
+mod artwork;
 pub mod naming;
 pub(crate) mod sql;
 
+use self::artwork::apply_standard_embedded_cover;
 use crate::identity::ReleaseIdentity;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -101,7 +103,7 @@ use super::publish::publisher::{JoinedAlbum, copy_folder, joined_album};
 use super::publish::remove::{self, Probe, Refusal, Target};
 use super::publish::snapshots::sha256_hex;
 use super::publish::snapshots::{BlobOwner, SnapshotStore};
-use super::publish::{GeneratedOutput, OutputKind, PictureRef, PublishError, TagUpdates};
+use super::publish::{GeneratedOutput, OutputKind, PublishError, TagUpdates};
 use super::removal::TargetFault;
 use super::scan::models::{Availability, EffectivePolicy};
 use super::scan::roots::{LibraryRoot, RootRegistry};
@@ -2440,73 +2442,6 @@ impl Imports {
                 "single-pass managed state not recorded; automatic queue will settle the album"
             );
         }
-    }
-}
-
-/// Apply `import_embed_artwork` to standard (non-auto-managed) placements
-/// without altering text tags when `import_write_tags` is false.
-fn apply_standard_embedded_cover(
-    cover: &super::management::enrich::Cover,
-    open_source: &dyn Fn(&Path) -> std::io::Result<std::fs::File>,
-    placements: &mut [Placement],
-) {
-    use droppedneedle_kernel::runtime_config::sections::ArtworkOutputFormat;
-    let Some(rendered) =
-        super::management::enrich::render_cover(&cover.bytes, 0, ArtworkOutputFormat::Original)
-    else {
-        return;
-    };
-    let cover_sha = sha256_hex(&rendered.bytes);
-    let front = PictureRef::new(3, rendered.mime, "", cover_sha.clone(), None);
-    if !front.recordable() {
-        return;
-    }
-    for placement in placements {
-        if !super::tags::save::writable(placement.format) {
-            continue;
-        }
-        let existing_doc = open_source(&placement.source)
-            .ok()
-            .and_then(|file| super::tags::save::inspect_opened(&placement.source, file, false).ok())
-            .and_then(|inspected| inspected.field_document().ok())
-            .map(super::publish::staging::document_from_fields);
-        let Some(doc) = existing_doc else {
-            continue;
-        };
-        let Some(existing) = doc.pictures else {
-            continue;
-        };
-        if !existing.iter().all(PictureRef::recordable) {
-            continue;
-        }
-        if existing
-            .iter()
-            .find(|pic| pic.kind == 3)
-            .is_some_and(|pic| pic.sha256 == cover_sha)
-        {
-            continue;
-        }
-        let mut pictures = vec![front.clone()];
-        let front_at = existing.iter().position(|pic| pic.kind == 3);
-        let mut blobs = vec![(cover_sha.clone(), rendered.bytes.clone())];
-        let mut missing_bytes = false;
-        for (idx, pic) in existing.into_iter().enumerate() {
-            if Some(idx) == front_at {
-                continue;
-            }
-            if let Some(bytes) = doc.picture_bytes.get(&pic.sha256) {
-                blobs.push((pic.sha256.clone(), bytes.as_ref().to_vec()));
-                pictures.push(pic);
-            } else {
-                missing_bytes = true;
-                break;
-            }
-        }
-        if missing_bytes {
-            continue;
-        }
-        placement.tags.set_pictures(pictures);
-        placement.embedded_blobs = blobs;
     }
 }
 
