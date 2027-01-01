@@ -84,6 +84,7 @@ impl AlbumResolver {
             uncached.extend(missing);
         }
 
+        type UrlOutcome = (String, Option<String>, Option<(String, GroupKind)>);
         for chunk in uncached.chunks(MAX_URL_BATCH) {
             if cancel.is_cancelled() {
                 return Ok(None);
@@ -110,8 +111,7 @@ impl AlbumResolver {
                     by_id.entry(id).or_default().extend(entry.relations);
                 }
             }
-            let mut outcomes: Vec<(String, Option<String>, Option<(String, GroupKind)>)> =
-                Vec::with_capacity(chunk.len());
+            let mut outcomes: Vec<UrlOutcome> = Vec::with_capacity(chunk.len());
             for id in chunk {
                 let relations = by_id.get(id).map(Vec::as_slice).unwrap_or(&[]);
                 let mut group_ids: BTreeSet<String> = BTreeSet::new();

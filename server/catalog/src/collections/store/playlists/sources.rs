@@ -7,9 +7,9 @@ use super::super::super::models::{AlbumPick, FiledKind};
 use super::super::super::sql;
 use super::helpers::{owns, source_songs};
 use super::models::{
-    EditablePlaylists, EntrySourceAlbum, KeptEntry, ManualAlbumOutcome, ManualAlbumWritten,
-    MatchEntry, MatchScope, MovedSong, OpenSourceSong, OwnedPlaylists, PlaylistStore, SourceAlbum,
-    StrayPlaylists, VisiblePlaylists,
+    EditablePlaylists, EntrySourceAlbum, KeptEntry, ManualAlbumMatch, ManualAlbumOutcome,
+    ManualAlbumWritten, MatchEntry, MatchScope, MovedSong, OpenSourceSong, OwnedPlaylists,
+    PlaylistStore, SourceAlbum, StrayPlaylists, VisiblePlaylists,
 };
 use droppedneedle_auth::users::roles::Admin;
 use droppedneedle_kernel::entry_cover::entry_cover;
@@ -528,9 +528,7 @@ impl PlaylistStore {
         user_id: &str,
         playlist_id: &str,
         entry_id: &str,
-        group: &str,
-        album_title: &str,
-        scope: MatchScope,
+        choice: ManualAlbumMatch<'_>,
         on_written: F,
     ) -> Result<ManualAlbumOutcome, StoreError>
     where
@@ -543,8 +541,9 @@ impl PlaylistStore {
             playlist_id.to_owned(),
             entry_id.to_owned(),
         );
-        let group = group.to_ascii_lowercase();
-        let album_title = album_title.to_owned();
+        let group = choice.group.to_ascii_lowercase();
+        let album_title = choice.album_title.to_owned();
+        let scope = choice.scope;
         let now = self.db.now_ms();
         self.db
             .write("playlists.match_manual_album", move |tx| {

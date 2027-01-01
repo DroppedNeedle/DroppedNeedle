@@ -29,7 +29,7 @@ use droppedneedle_library::tags::forensics::spectrogram::SpectrogramCache;
 
 use super::HeldFolders;
 use super::bulk_job::HeldBulkTracker;
-use super::store::{Entry, EntryOrigin, HeldFile, HeldRows};
+use super::store::{Entry, EntryOrigin, HeldFile, HeldRows, ListPageQuery};
 use crate::db::AcquireDb;
 use crate::downloads::journal::Journal;
 use crate::downloads::queue_rows::Viewer;
@@ -396,31 +396,19 @@ impl HeldService {
     }
 
     /// One page of open entries with their held files, newest first, plus the
-    /// total matching open entry count. `entry_id` narrows to one open entry
-    /// without loosening the owner/admin visibility guard.
+    /// total matching open entry count. `query.entry_id` narrows to one open
+    /// entry without loosening the owner/admin visibility guard.
     pub async fn list_page(
         &self,
         viewer: &Viewer,
-        release_group_mbid: Option<String>,
-        task_id: Option<String>,
-        entry_id: Option<i64>,
         all: bool,
-        after: Option<(i64, i64)>,
-        limit: usize,
+        query: ListPageQuery,
     ) -> Result<(Vec<Entry>, u64), HeldError> {
         let owner = (!(all && viewer.admin)).then(|| viewer.user_id.clone());
         let admin = viewer.admin;
         self.read("held.list_page", move |rows| {
             // One WAL snapshot so the page rows and total count agree.
-            rows.list_page(
-                owner.as_deref(),
-                admin,
-                release_group_mbid.as_deref(),
-                task_id.as_deref(),
-                entry_id,
-                after,
-                limit,
-            )
+            rows.list_page(owner.as_deref(), admin, &query)
         })
         .await
     }

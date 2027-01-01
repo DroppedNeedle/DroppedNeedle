@@ -22,7 +22,7 @@ use super::service::{
     Acted, BULK_ACTION_LIMIT, BULK_SYNC_IMPORT_LIMIT, BulkAction, HeldError, HeldService,
     ResolvedMatchTarget, imports_in_bulk, is_retry, rechecks, retries_by_itself,
 };
-use super::store::{Entry, EntryOrigin, EntryState, HeldFile, HeldRoot};
+use super::store::{Entry, EntryOrigin, EntryState, HeldFile, HeldRoot, ListPageQuery};
 use super::types::HeldForensicSummary;
 use crate::downloads::queue_rows::Viewer;
 use crate::reason::{Reason, ReasonKind};
@@ -672,12 +672,14 @@ pub async fn list_handler(
     let (entries, total) = service
         .list_page(
             &viewer(&principal),
-            query.release_group_mbid.filter(|mbid| !mbid.is_empty()),
-            query.task_id.filter(|id| !id.is_empty()),
-            query.entry_id,
             query.all,
-            paging.after,
-            paging.limit.saturating_add(1),
+            ListPageQuery {
+                release_group_mbid: query.release_group_mbid.filter(|mbid| !mbid.is_empty()),
+                task_id: query.task_id.filter(|id| !id.is_empty()),
+                entry_id: query.entry_id,
+                after: paging.after,
+                limit: paging.limit.saturating_add(1),
+            },
         )
         .await?;
     let page =

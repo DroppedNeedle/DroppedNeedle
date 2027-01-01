@@ -130,9 +130,7 @@ fn musicbrainz_artist_url_id(url: &str) -> Option<String> {
     let marker = "musicbrainz.org/artist/";
     let start = lower.find(marker)? + marker.len();
     let rest = &url[start..];
-    let end = rest
-        .find(|ch: char| matches!(ch, '/' | '?' | '#' | ' '))
-        .unwrap_or(rest.len());
+    let end = rest.find(['/', '?', '#', ' ']).unwrap_or(rest.len());
     normalize_mbid(&rest[..end])
 }
 

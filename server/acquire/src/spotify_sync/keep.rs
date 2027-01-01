@@ -17,7 +17,7 @@ use utoipa::ToSchema;
 use droppedneedle_auth::Principal;
 use droppedneedle_catalog::collections::models::{AlbumPick, FiledKind, SourceAlbumKind};
 use droppedneedle_catalog::collections::store::playlists::{
-    ManualAlbumOutcome, ManualAlbumWritten, MatchEntry, MatchScope,
+    ManualAlbumMatch, ManualAlbumOutcome, ManualAlbumWritten, MatchEntry, MatchScope,
 };
 use droppedneedle_catalog::local::view::LibraryView;
 use droppedneedle_catalog::metadata::error::CatalogError;
@@ -195,9 +195,11 @@ impl SpotifySync {
                 caller.user_id(),
                 playlist_id,
                 entry_id,
-                &group,
-                &album_title,
-                scope,
+                ManualAlbumMatch {
+                    group: &group,
+                    album_title: &album_title,
+                    scope,
+                },
                 move |tx, written| {
                     if let Some(spotify_album_id) = override_album_id(written, scope) {
                         overrides.upsert_in_tx(

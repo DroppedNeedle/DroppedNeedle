@@ -114,6 +114,21 @@ pub struct RemovedAlbumClaim {
     pub in_use: usize,
 }
 
+/// Filter and cursor window for [`HeldRows::list_page`].
+#[derive(Debug, Clone)]
+pub struct ListPageQuery {
+    /// Narrow to entries for this release-group MBID.
+    pub release_group_mbid: Option<String>,
+    /// Narrow to entries for this download task id.
+    pub task_id: Option<String>,
+    /// Narrow to one open entry id.
+    pub entry_id: Option<i64>,
+    /// Keyset cursor `(created_at, id)` to read strictly after.
+    pub after: Option<(i64, i64)>,
+    /// Maximum number of entries to return.
+    pub limit: usize,
+}
+
 impl<'c> HeldRows<'c> {
     pub fn new(conn: &'c Connection) -> Self {
         Self { conn }
@@ -434,25 +449,24 @@ impl<'c> HeldRows<'c> {
     }
 
     /// One page of open entries with their held files, newest first, plus the
-    /// total number of matching open entries. `entry_id` narrows to one open
-    /// entry by primary key (still subject to the owner/admin filters). Reads
-    /// up to `limit` rows strictly after `after` (`(created_at, id)`).
+    /// total number of matching open entries. `query.entry_id` narrows to one
+    /// open entry by primary key (still subject to the owner/admin filters).
+    /// Reads up to `query.limit` rows strictly after `query.after`
+    /// (`(created_at, id)`).
     pub fn list_page(
         &self,
         owner: Option<&str>,
         admin: bool,
-        release_group_mbid: Option<&str>,
-        task_id: Option<&str>,
-        entry_id: Option<i64>,
-        after: Option<(i64, i64)>,
-        limit: usize,
+        query: &ListPageQuery,
     ) -> rusqlite::Result<(Vec<Entry>, u64)> {
-        let (after_created_at, after_id) = match after {
+        let release_group_mbid = query.release_group_mbid.as_deref();
+        let task_id = query.task_id.as_deref();
+        let (after_created_at, after_id) = match query.after {
             Some((created_at, id)) => (Some(created_at), Some(id)),
             None => (None, None),
         };
-        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        let (total, entries) = if let Some(entry_id) = entry_id {
+        let limit = i64::try_from(query.limit).unwrap_or(i64::MAX);
+        let (total, entries) = if let Some(entry_id) = query.entry_id {
             let total: i64 = self.conn.query_row(
                 sql::COUNT_ENTRY_BY_ID.text(),
                 params![entry_id, owner, admin, release_group_mbid, task_id],

@@ -223,6 +223,17 @@ pub enum MatchScope {
     Entry,
 }
 
+/// The target release group and scope for a manual album match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ManualAlbumMatch<'a> {
+    /// Release-group MBID.
+    pub group: &'a str,
+    /// Release-group title from MusicBrainz.
+    pub album_title: &'a str,
+    /// Whether sibling entries on the same source album follow.
+    pub scope: MatchScope,
+}
+
 /// What a manual album match or clear wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManualAlbumWritten {

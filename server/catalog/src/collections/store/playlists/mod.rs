@@ -31,8 +31,8 @@ mod views;
 pub(in crate::collections) use helpers::{insert_entries, insert_playlist};
 pub use models::{
     CoverImage, EditablePlaylists, EntryNames, EntrySourceAlbum, KeptEntry, Listed,
-    ManualAlbumOutcome, ManualAlbumWritten, MatchEntry, MatchScope, MovedSong, NewEntry,
-    OpenSourceSong, OwnedPlaylists, PlaylistRow, PlaylistStore, RotationMark,
+    ManualAlbumMatch, ManualAlbumOutcome, ManualAlbumWritten, MatchEntry, MatchScope, MovedSong,
+    NewEntry, OpenSourceSong, OwnedPlaylists, PlaylistRow, PlaylistStore, RotationMark,
     SPOTIFY_LIKED_SOURCE_REF, SavedPlaylist, SourceAlbum, SourceEntry, SourcePlace, SourceTaken,
     StrayPlaylists, VisiblePlaylists, Written,
 };

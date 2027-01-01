@@ -723,18 +723,17 @@ pub fn pick_own_group_unproven(
     pick_own_group_inner(album, hits, true)
 }
 
+type FilingGroups<'a> = BTreeMap<String, (&'a ReleaseGroupRef, GroupKind)>;
+
 /// The release groups the song's ISRC hits list under `album`'s title, exact
 /// matches and loose matches separately, each with how MusicBrainz files it.
 fn filing_groups<'a>(
     album: &SpotifyAlbum,
     hits: &'a [RecordingSearchHit],
-) -> (
-    BTreeMap<String, (&'a ReleaseGroupRef, GroupKind)>,
-    BTreeMap<String, (&'a ReleaseGroupRef, GroupKind)>,
-) {
+) -> (FilingGroups<'a>, FilingGroups<'a>) {
     let matcher = AlbumTitleMatcher::new(album);
-    let mut exact: BTreeMap<String, (&'a ReleaseGroupRef, GroupKind)> = BTreeMap::new();
-    let mut loose: BTreeMap<String, (&'a ReleaseGroupRef, GroupKind)> = BTreeMap::new();
+    let mut exact: FilingGroups<'a> = BTreeMap::new();
+    let mut loose: FilingGroups<'a> = BTreeMap::new();
     if matcher.is_empty() {
         return (exact, loose);
     }

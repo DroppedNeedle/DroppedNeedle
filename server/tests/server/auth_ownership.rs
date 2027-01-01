@@ -262,6 +262,20 @@ const PATH_ID_ROWS: &[(Owned, &str, &str, u16, u16)] = &[
     ),
     (
         Owned::Playlist,
+        "PUT",
+        "/api/v3/playlists/{playlist_id}/tracks/{track_id}/album-match",
+        404,
+        404,
+    ),
+    (
+        Owned::Playlist,
+        "DELETE",
+        "/api/v3/playlists/{playlist_id}/tracks/{track_id}/album-match",
+        404,
+        404,
+    ),
+    (
+        Owned::Playlist,
         "POST",
         "/api/v3/playlists/{playlist_id}/tracks",
         404,
@@ -1344,6 +1358,10 @@ fn body(method: &str, template: &str, ids: &Ids) -> Option<Value> {
         ("PATCH", "/api/v3/playlists/{playlist_id}/tracks/{track_id}") => {
             Some(json!({"source_type": "local"}))
         }
+        ("PUT", "/api/v3/playlists/{playlist_id}/tracks/{track_id}/album-match") => Some(json!({
+            "release_group_mbid": "not-an-mbid",
+            "scope": "entry",
+        })),
         ("PUT", "/api/v3/playlists/{playlist_id}/members") => Some(json!({"user_ids": []})),
         ("PUT", "/api/v3/playlists/{playlist_id}/folder") => Some(json!({"folder_id": null})),
         ("POST", "/api/v3/sonos/sessions/{session_id}/command") => {
