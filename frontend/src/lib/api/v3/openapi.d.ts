@@ -37978,6 +37978,10 @@ export interface components {
             op: components["schemas"]["MembershipOperator"];
         } | {
             /** @enum {string} */
+            field: "artist_taste";
+            op: components["schemas"]["MembershipOperator"];
+        } | {
+            /** @enum {string} */
             field: "genre";
             op: components["schemas"]["MembershipOperator"];
             value: string;

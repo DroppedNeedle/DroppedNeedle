@@ -327,6 +327,7 @@ pub(crate) fn validate_track_rule(rule: TrackRule, index: usize) -> Result<Track
             value: validate_rating(op, value, slot)?,
         }),
         TrackRule::Favorite { value } => Ok(TrackRule::Favorite { value }),
+        TrackRule::ArtistTaste { op } => Ok(TrackRule::ArtistTaste { op }),
         TrackRule::Artist { op, artist_id } => {
             let artist_id = checked_text("artist_id", &artist_id, MAX_ARTIST_ID_BYTES, slot)?;
             Ok(TrackRule::Artist { op, artist_id })

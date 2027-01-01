@@ -182,6 +182,11 @@ const NO_VIEW: &[(&[&str], &str)] = &[
         "a rule's artist is resolved by id",
     ),
     (
+        &["droppedneedle_catalog::local::rules::sql::TASTE_ARTISTS"],
+        "a taste rule's artists are resolved to ids; the songs they lead to are read in the \
+         reader's view",
+    ),
+    (
         &[
             "droppedneedle_catalog::local::rules::sql::TRACK_SEED_PROBE",
             "droppedneedle_catalog::local::rules::albums::sql::ALBUM_SEED_PROBE",

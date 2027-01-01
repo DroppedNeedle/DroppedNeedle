@@ -54,6 +54,7 @@ droppedneedle_kernel::sql_choice! {
         Favorite,
         Rating,
         Artist,
+        Artists,
         Genre,
         Year,
         Plays,
@@ -200,6 +201,25 @@ droppedneedle_kernel::sql! {
     FROM resolved r \
     LEFT JOIN local_artists a ON a.id = r.live_id";
 
+    /// The library artists in viewer `?1`'s taste: the artists Discover
+    /// counts as theirs (its seeds) and each seed's ten closest neighbours,
+    /// minus any marked "Not this artist". Live rows only, by id.
+    pub TASTE_ARTISTS = "WITH mine(mbid) AS ( \
+        SELECT artist_mbid_lower FROM catalog_taste_artists \
+        WHERE user_id = ?1 AND is_seed = 1 \
+    ), near(mbid) AS ( \
+        SELECT mbid FROM mine \
+        UNION \
+        SELECT lower(n.neighbour_mbid) FROM mine \
+        CROSS JOIN catalog_artist_neighbours n ON n.artist_mbid = mine.mbid AND n.rank < 10 \
+    ) \
+    SELECT a.id FROM near \
+    CROSS JOIN local_artists a ON a.converged_mbid = near.mbid \
+    WHERE a.retired_into_artist_id IS NULL \
+      AND NOT EXISTS (SELECT 1 FROM catalog_discover_feedback f \
+          WHERE f.user_id = ?1 AND f.target = 'artist' AND f.target_mbid_lower = near.mbid) \
+    ORDER BY a.id";
+
     /// Resolved artist row returned by [`CURRENT_ARTISTS`].
     pub row ResolvedArtist for [CURRENT_ARTISTS] {
         asked_id: String,
@@ -210,6 +230,17 @@ droppedneedle_kernel::sql! {
     /// Covering-index probes (`LIMIT 5001`) deciding whether a positive rule
     /// arm qualifies for `Seeded` (`<= 5,000`) or falls back to `Catalog`.
     family TRACK_SEED_PROBE = track_seed_probe;
+
+    /// The songs by the artists an `artist_in` residual lists, read once
+    /// from the artists so each song's test is one lookup however long the
+    /// list is. Every `artist_in` rule of a query lists the same artists,
+    /// the viewer's taste. Ends a `WITH` after `residual_rules`.
+    pub fragment TASTE_TRACKS = "taste_tracks(track_id) AS MATERIALIZED ( \
+            SELECT ta_t.local_track_id FROM residual_rules rt \
+            CROSS JOIN json_each(CASE WHEN rt.k = 'artist_in' THEN rt.s ELSE '[]' END) tj \
+            CROSS JOIN local_track_artists ta_t INDEXED BY idx_local_track_artists_reverse \
+                ON ta_t.local_artist_id = tj.value \
+        ) ";
 
     /// Seeded track CTE (positive arms for favourite, rating, artist, genre,
     /// year, play count, recent play, added, and album artist) plus
@@ -364,7 +395,7 @@ droppedneedle_kernel::sql! {
                 json_extract(value, '$.s') \
             FROM json_each(?) \
         ), \
-        residual_clauses(g) AS MATERIALIZED (SELECT DISTINCT g FROM residual_rules) ";
+        residual_clauses(g) AS MATERIALIZED (SELECT DISTINCT g FROM residual_rules), " + TASTE_TRACKS;
 
     /// Catalog CTE: materializes `residual_rules` once per query without a
     /// seed CTE. Binds: `residual` JSON.
@@ -379,7 +410,7 @@ droppedneedle_kernel::sql! {
                 json_extract(value, '$.s') \
             FROM json_each(?) \
         ), \
-        residual_clauses(g) AS MATERIALIZED (SELECT DISTINCT g FROM residual_rules) ";
+        residual_clauses(g) AS MATERIALIZED (SELECT DISTINCT g FROM residual_rules), " + TASTE_TRACKS;
 
     /// Optional effective-favourites predicate for `Catalog` queries that do
     /// not already join `FAVORITE_TRACKS`. Binds `user_id` twice or NULL twice.

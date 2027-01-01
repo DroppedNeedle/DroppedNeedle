@@ -30,6 +30,14 @@ pub fn track_seed_probe(probe: TrackSeedProbe) -> String {
             LIMIT 5001 \
         )"
         .to_owned(),
+        TrackSeedProbe::Artists => "SELECT COUNT(*) FROM ( \
+            SELECT DISTINCT ta.local_track_id \
+            FROM json_each(?) ar \
+            CROSS JOIN local_track_artists ta INDEXED BY idx_local_track_artists_reverse \
+                ON ta.local_artist_id = ar.value \
+            LIMIT 5001 \
+        )"
+        .to_owned(),
         TrackSeedProbe::Genre => "SELECT COUNT(*) FROM ( \
             SELECT g.local_track_id \
             FROM local_track_genres g INDEXED BY idx_local_track_genres_folded \
@@ -176,6 +184,7 @@ pub(super) fn track_rule_pred() -> &'static str {
             SELECT 1 FROM local_track_artists ta_r \
             WHERE ta_r.local_track_id = t.id AND ta_r.local_artist_id = r.s \
         ) = r.n1) \
+        WHEN 'artist_in' THEN ((t.id IN (SELECT track_id FROM taste_tracks)) = r.n1) \
         WHEN 'album_artist' THEN ((EXISTS ( \
             SELECT 1 FROM local_albums aa_r \
             WHERE aa_r.id = t.local_album_id AND aa_r.album_artist_id = r.s \

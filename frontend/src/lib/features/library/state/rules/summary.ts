@@ -66,6 +66,8 @@ export function formatRule(
 			if (rule.op === 'in_last') return `Added in the last ${d} ${unit}`;
 			return `Added more than ${d} ${unit} ago`;
 		}
+		case 'artist_taste':
+			return rule.op === 'is_not' ? 'Artist not in my taste' : 'Artist in my taste';
 		case 'album_artist': {
 			const name = artistNames?.[rule.artist_id]?.trim() || rule.artist_id;
 			return rule.op === 'is_not' ? `Album artist is not ${name}` : `Album artist is ${name}`;

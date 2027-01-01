@@ -11133,22 +11133,22 @@ async fn smart_track_rules_plans_seed_narrow_and_cap_broad_rules() {
             (
                 "smart_playlist_summary_seeded",
                 &seeded,
-                "01896cecf8b60642038a834aecebac27b6e81f55a994edb2564612d19ce2359e",
+                "7f891d9c79b3186d77672113a5ffbdda4b083a37f8002f573f56c95b7f45d6e5",
             ),
             (
                 "smart_playlist_summary_seeded_limited",
                 &seeded_limit,
-                "60ac8a63df1fa5a6c41173240fc1194ed26944e44c778c98f2346a3d3c09b137",
+                "0f370f329f538998bd960be21a36f86c9d96b814cb3ce1bf96b77a0c84715931",
             ),
             (
                 "smart_playlist_catalog_count",
                 &count,
-                "ff57cc912f706dc3804bf1545ff2758409d20d5fd5f078cf3a0b7efa3e69e22d",
+                "9279f3bf9d40487f57afe54bcbe495f121ee657200353e2ebadc8bd5c26dc219",
             ),
             (
                 "smart_playlist_catalog_covers",
                 &covers,
-                "e63542c9e42afeef4e382339dea59a4e5f05ccdc45ed8767b14249a4906fd33b",
+                "b3903b16d71d14448c2524fcf473461d1634642d9311cc2115155c27df83a368",
             ),
             (
                 "SMART_RATING_SUMMARY",

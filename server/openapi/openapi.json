@@ -107959,6 +107959,25 @@
           },
           {
             "type": "object",
+            "description": "Filter by whether a credited track artist is in the viewer's taste:\nthe artists Discover counts as theirs and their close artists the\nlibrary holds, read for whoever views the list.",
+            "required": [
+              "op",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "artist_taste"
+                ]
+              },
+              "op": {
+                "$ref": "#/components/schemas/MembershipOperator"
+              }
+            }
+          },
+          {
+            "type": "object",
             "description": "Filter by track genre tag (`local_track_genres.folded_name`).",
             "required": [
               "op",

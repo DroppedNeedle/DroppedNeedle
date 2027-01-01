@@ -38,19 +38,49 @@ const TRACK_YEAR_UNBOUNDED_MAX: i64 = 9999;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SeedArm {
     Favorite,
-    Rating { low: u8, high: u8 },
+    Rating {
+        low: u8,
+        high: u8,
+    },
     Artist(String),
+    /// Any of these artists: the viewer's taste, resolved once per plan.
+    Artists(Vec<String>),
     Genre(String),
-    Year { low: i64, high: i64 },
-    PlayCount { low: i64, high: i64 },
-    RecentPlay { cutoff_ms: i64 },
-    Added { cutoff_ms: i64 },
+    Year {
+        low: i64,
+        high: i64,
+    },
+    PlayCount {
+        low: i64,
+        high: i64,
+    },
+    RecentPlay {
+        cutoff_ms: i64,
+    },
+    Added {
+        cutoff_ms: i64,
+    },
     AlbumArtist(String),
-    SoundTag { version: i64, slug: String },
-    DynamicRange { low_x10: i64, high_x10: i64 },
-    LoudnessRange { low_x10: i64, high_x10: i64 },
-    TruePeak { low_x10: i64, high_x10: i64 },
-    Plr { low_x10: i64, high_x10: i64 },
+    SoundTag {
+        version: i64,
+        slug: String,
+    },
+    DynamicRange {
+        low_x10: i64,
+        high_x10: i64,
+    },
+    LoudnessRange {
+        low_x10: i64,
+        high_x10: i64,
+    },
+    TruePeak {
+        low_x10: i64,
+        high_x10: i64,
+    },
+    Plr {
+        low_x10: i64,
+        high_x10: i64,
+    },
     CorruptMd5,
     SuspectTranscode,
     PaddedBitDepth,
@@ -96,6 +126,13 @@ impl SeedBinds {
             SeedArm::Artist(id) => {
                 if !self.artists.contains(&id) {
                     self.artists.push(id);
+                }
+            }
+            SeedArm::Artists(ids) => {
+                for id in ids {
+                    if !self.artists.contains(&id) {
+                        self.artists.push(id);
+                    }
                 }
             }
             SeedArm::Genre(folded) => {
@@ -233,6 +270,8 @@ enum CompiledRule {
     RatingUnrated,
     Favorite(bool),
     Artist(bool, String),
+    /// A credited artist is (or is not) among these.
+    ArtistIn(bool, Vec<String>),
     AlbumArtist(bool, String),
     Genre(bool, String),
     Year(i64, i64),
@@ -261,6 +300,7 @@ impl CompiledRule {
                 high: *high,
             }),
             Self::Artist(true, id) => Some(SeedArm::Artist(id.clone())),
+            Self::ArtistIn(true, ids) => Some(SeedArm::Artists(ids.clone())),
             Self::AlbumArtist(true, id) => Some(SeedArm::AlbumArtist(id.clone())),
             Self::Genre(true, folded) => Some(SeedArm::Genre(folded.clone())),
             Self::Year(low, high) => Some(SeedArm::Year {
@@ -313,6 +353,7 @@ impl CompiledRule {
             Self::RatingUnrated
             | Self::Favorite(false)
             | Self::Artist(false, _)
+            | Self::ArtistIn(false, _)
             | Self::AlbumArtist(false, _)
             | Self::Genre(false, _)
             | Self::PlayCount(_, _)
@@ -333,6 +374,7 @@ impl CompiledRule {
             Self::Favorite(false) => Some(SeedArm::Favorite),
             Self::RatingUnrated => Some(SeedArm::Rating { low: 1, high: 5 }),
             Self::Artist(false, id) => Some(SeedArm::Artist(id.clone())),
+            Self::ArtistIn(false, ids) => Some(SeedArm::Artists(ids.clone())),
             Self::AlbumArtist(false, id) => Some(SeedArm::AlbumArtist(id.clone())),
             Self::Genre(false, folded) => Some(SeedArm::Genre(folded.clone())),
             Self::PlayCount(0, 0) | Self::LastPlayedNever => Some(SeedArm::PlayCount {
@@ -372,6 +414,14 @@ impl CompiledRule {
             Self::Artist(m, id) => {
                 ResidualRuleJson::new(g, "artist", "is", i64::from(*m), 0, id.clone())
             }
+            Self::ArtistIn(m, ids) => ResidualRuleJson::new(
+                g,
+                "artist_in",
+                "is",
+                i64::from(*m),
+                0,
+                serde_json::to_string(ids).unwrap_or_else(|_| "[]".to_owned()),
+            ),
             Self::AlbumArtist(m, id) => {
                 ResidualRuleJson::new(g, "album_artist", "is", i64::from(*m), 0, id.clone())
             }
@@ -527,6 +577,7 @@ fn resolve_artist_ids(
 fn compile_rule(
     rule: &TrackRule,
     artist_map: &HashMap<String, String>,
+    taste: &[String],
     now_ms: i64,
     serving_version: i64,
 ) -> CompiledRule {
@@ -548,6 +599,9 @@ fn compile_rule(
                 .cloned()
                 .unwrap_or_else(|| artist_id.clone()),
         ),
+        TrackRule::ArtistTaste { op } => {
+            CompiledRule::ArtistIn(*op == MembershipOperator::Is, taste.to_vec())
+        }
         TrackRule::AlbumArtist { op, artist_id } => CompiledRule::AlbumArtist(
             *op == MembershipOperator::Is,
             artist_map
@@ -728,24 +782,30 @@ fn compile_tenths_range(
 fn compile_clauses(
     group: &TrackRuleGroup,
     artist_map: &HashMap<String, String>,
+    taste: &[String],
     now_ms: i64,
     serving_version: i64,
 ) -> Vec<Vec<CompiledRule>> {
+    let compile = |rule| compile_rule(rule, artist_map, taste, now_ms, serving_version);
     let mut clauses: Vec<Vec<CompiledRule>> = group
         .rules()
         .iter()
-        .map(|rule| vec![compile_rule(rule, artist_map, now_ms, serving_version)])
+        .map(|rule| vec![compile(rule)])
         .collect();
     for subgroup in group.groups() {
-        clauses.push(
-            subgroup
-                .rules()
-                .iter()
-                .map(|rule| compile_rule(rule, artist_map, now_ms, serving_version))
-                .collect(),
-        );
+        clauses.push(subgroup.rules().iter().map(compile).collect());
     }
     clauses
+}
+
+/// The library artists in `user_id`'s taste ([`sql::TASTE_ARTISTS`]).
+fn taste_artists_on(conn: &Connection, user_id: &str) -> rusqlite::Result<Vec<String>> {
+    rows(
+        conn,
+        sql::TASTE_ARTISTS.text(),
+        &[Value::Text(user_id.to_owned())],
+        |row| row.get(0),
+    )
 }
 
 pub fn probe_arm(conn: &Connection, user_id: &str, arm: &SeedArm) -> rusqlite::Result<u64> {
@@ -765,6 +825,12 @@ pub fn probe_arm(conn: &Connection, user_id: &str, arm: &SeedArm) -> rusqlite::R
         SeedArm::Artist(id) => (
             sql::track_seed_probe(TrackSeedProbe::Artist),
             vec![Value::Text(id.clone())],
+        ),
+        SeedArm::Artists(ids) => (
+            sql::track_seed_probe(TrackSeedProbe::Artists),
+            vec![Value::Text(
+                serde_json::to_string(ids).unwrap_or_else(|_| "[]".to_owned()),
+            )],
         ),
         SeedArm::Genre(folded) => (
             sql::track_seed_probe(TrackSeedProbe::Genre),
@@ -882,7 +948,12 @@ pub fn plan_track_rules_with_artists(
     } else {
         0
     };
-    let clauses = compile_clauses(group, artist_map, now_ms, serving_version);
+    let taste = if group.uses_taste() {
+        taste_artists_on(conn, user_id)?
+    } else {
+        Vec::new()
+    };
+    let clauses = compile_clauses(group, artist_map, &taste, now_ms, serving_version);
     let mut probes = HashMap::new();
     match group.mode() {
         RuleMatch::All => plan_all(conn, user_id, clauses, effective_favorites, &mut probes),

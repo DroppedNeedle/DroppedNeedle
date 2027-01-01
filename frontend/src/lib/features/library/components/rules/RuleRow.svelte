@@ -84,6 +84,7 @@
 		last_played: 'Last played',
 		date_added: 'Date added',
 		album_artist: 'Album artist',
+		artist_taste: 'Artist in my taste',
 		duration: 'Duration',
 		lossless: 'Lossless',
 		sound_tag: 'Sound tag',
@@ -108,6 +109,7 @@
 		}
 		if (entity === 'tracks') {
 			base.push(
+				{ value: 'artist_taste', label: 'Artist in my taste' },
 				{ value: 'play_count', label: 'My plays' },
 				{ value: 'last_played', label: 'Last played' },
 				{ value: 'sound_tag', label: 'Sound tag' },
@@ -308,6 +310,10 @@
 
 	function handleFavoriteChange(raw: 'yes' | 'no') {
 		onchange({ field: 'favorite', value: raw === 'yes' });
+	}
+
+	function handleTasteChange(raw: 'yes' | 'no') {
+		onchange({ field: 'artist_taste', op: raw === 'yes' ? 'is' : 'is_not' });
 	}
 
 	function handleArtistOpChange(op: MembershipOperator) {
@@ -596,7 +602,7 @@
 						() => (row.rule.field === 'duration' ? row.rule.op : 'at_least'), handleDurationOpChange
 					}
 				/>
-			{:else if row.rule.field === 'lossless'}
+			{:else if row.rule.field === 'lossless' || row.rule.field === 'artist_taste'}
 				<div class="flex min-h-8 items-center px-2 text-sm text-muted">is</div>
 			{:else if row.rule.field === 'sound_tag'}
 				<SelectField
@@ -645,6 +651,18 @@
 						}
 					/>
 				{/if}
+			{:else if row.rule.field === 'artist_taste'}
+				<SelectField
+					label="{ruleLabel} in my taste value"
+					bare
+					size="sm"
+					class="w-full"
+					options={favoriteValueOptions}
+					bind:value={
+						() => (row.rule.field === 'artist_taste' && row.rule.op === 'is_not' ? 'no' : 'yes'),
+						handleTasteChange
+					}
+				/>
 			{:else if row.rule.field === 'favorite'}
 				<SelectField
 					label="{ruleLabel} favourite value"
