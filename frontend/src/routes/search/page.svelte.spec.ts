@@ -189,7 +189,7 @@ describe('search empty landing', () => {
 			.toHaveAttribute('href', '/playlists');
 
 		const searchInput = page.getByRole('searchbox', {
-			name: 'Search artists, albums, songs, MBID, or link'
+			name: 'Search artists, albums, songs, labels, MBID, or link'
 		});
 		await expect.element(searchInput).not.toHaveFocus();
 		window.dispatchEvent(
@@ -204,7 +204,7 @@ describe('search empty landing', () => {
 		await renderWithQuery(SearchPage, { data: { query: '' } });
 
 		const searchInput = page.getByRole('searchbox', {
-			name: 'Search artists, albums, songs, MBID, or link'
+			name: 'Search artists, albums, songs, labels, MBID, or link'
 		});
 		await searchInput.fill('Broadcast');
 		await page.getByRole('button', { name: 'Search', exact: true }).click();

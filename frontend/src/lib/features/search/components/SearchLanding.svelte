@@ -35,7 +35,7 @@
 	} from '$lib/utils/keyboard';
 
 	interface Props {
-		bucket?: 'all' | 'artists' | 'albums' | 'tracks';
+		bucket?: 'all' | 'artists' | 'albums' | 'tracks' | 'labels';
 	}
 
 	let { bucket = 'all' }: Props = $props();
@@ -50,9 +50,9 @@
 		{
 			id: 'catalog',
 			icon: Disc3,
-			title: 'Artists, albums and songs',
+			title: 'Artists, albums, songs and labels',
 			detail: 'Search your library and MusicBrainz together.',
-			placeholder: 'Type an artist, album, or song title'
+			placeholder: 'Type an artist, album, song or label'
 		},
 		{
 			id: 'mbid',
@@ -99,7 +99,7 @@
 
 	const currentPlaceholder = $derived(
 		acceptedEntries.find((entry) => entry.id === activeHint)?.placeholder ??
-			'Search artists, albums, songs, MBID, or paste a link'
+			'Search artists, albums, songs, labels, MBID, or paste a link'
 	);
 
 	function targetHref(term: string): string {
@@ -170,7 +170,7 @@
 					bind:value={query}
 					type="search"
 					icon={Search}
-					label="Search artists, albums, songs, MBID, or link"
+					label="Search artists, albums, songs, labels, MBID, or link"
 					placeholder={currentPlaceholder}
 					autocomplete="off"
 					spellcheck="false"
