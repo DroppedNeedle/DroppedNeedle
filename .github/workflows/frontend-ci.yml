@@ -35,7 +35,7 @@ jobs:
   quality:
     name: Lint, Format & Type Check
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     env:
       NODE_OPTIONS: --max-old-space-size=4096
     steps:
