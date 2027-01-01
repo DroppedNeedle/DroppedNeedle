@@ -2775,6 +2775,25 @@ async fn mutations_persist() {
         )
         .await;
     assert_ok(&saved, "savePlayQueueByIndex");
+    // The spot never refuses a save: an empty one is the start, as the spec
+    // says, and one kept in floating point is rounded to the millisecond.
+    for (endpoint, at, position, kept) in [
+        ("savePlayQueue", ("current", airbag.as_str()), "", "0"),
+        (
+            "savePlayQueue",
+            ("current", airbag.as_str()),
+            "1234.6",
+            "1235",
+        ),
+        ("savePlayQueueByIndex", ("currentIndex", "0"), "2.4", "2"),
+    ] {
+        let saved = client
+            .get(endpoint, &[("id", &airbag), at, ("position", position)])
+            .await;
+        assert_ok(&saved, &format!("{endpoint} at {position:?}"));
+        let text = client.get("getPlayQueue", &[]).await.text();
+        assert!(text.contains(&format!("position=\"{kept}\"")), "{text}");
+    }
     // A song the library no longer holds never refuses the save: reads leave
     // it out, and when it was current the next song plays from its start.
     let saved = client

@@ -411,6 +411,22 @@ pub async fn queue_entries(
     Ok((queue, tracks, current_index))
 }
 
+/// The spot a queue save sends, milliseconds. An empty one is the start,
+/// as the spec says, and one a client keeps in floating point is rounded,
+/// so neither refuses the whole queue.
+fn queue_position(ctx: &Ctx<'_>) -> Result<i64, SubsonicError> {
+    if ctx.p("position")?.is_some_and(|raw| raw.is_empty()) {
+        return Ok(0);
+    }
+    let position = ctx.pfloat(
+        "position",
+        Some(0.0),
+        Some(0.0),
+        Some(MAX_MEDIA_POSITION_MS as f64),
+    )?;
+    Ok(position.unwrap_or(0.0).round() as i64)
+}
+
 /// Saved queue (current is a song id; position only when non-empty).
 pub async fn get_play_queue(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
     let (queue, tracks, current_index) = queue_entries(ctx).await?;
@@ -436,10 +452,7 @@ pub async fn get_play_queue(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
 pub async fn save_play_queue(ctx: &Ctx<'_>) -> Result<Outcome, SubsonicError> {
     let file_ids = validated_queue_ids(ctx).await?;
     let current = ctx.p("current")?;
-    let position = ctx
-        .pint("position", Some(0), Some(0), Some(MAX_MEDIA_POSITION_MS))?
-        .unwrap_or(0)
-        .max(0);
+    let position = queue_position(ctx)?;
     let mut current_index = None;
     if !file_ids.is_empty() {
         let Some(current) = current else {
@@ -502,10 +515,7 @@ pub async fn save_play_queue_by_index(ctx: &Ctx<'_>) -> Result<Outcome, Subsonic
         Some(0),
         Some(MAX_QUEUE_ITEMS as i64 - 1),
     )?;
-    let position = ctx
-        .pint("position", Some(0), Some(0), Some(MAX_MEDIA_POSITION_MS))?
-        .unwrap_or(0)
-        .max(0);
+    let position = queue_position(ctx)?;
     if !file_ids.is_empty() && current_index.is_none() {
         return Err(SubsonicError::new(
             10,
