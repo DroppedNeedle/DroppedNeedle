@@ -10,7 +10,7 @@
 	import { withBasePath } from '$lib/utils/basePath';
 	import { isLinkQuery } from './searchStatus';
 
-	type Tab = 'all' | 'artists' | 'albums' | 'tracks';
+	type Tab = 'all' | 'artists' | 'albums' | 'tracks' | 'labels';
 
 	interface Props {
 		query: string;
@@ -23,7 +23,8 @@
 		{ id: 'all', label: 'All', path: '/search' },
 		{ id: 'artists', label: 'Artists', path: '/search/artists' },
 		{ id: 'albums', label: 'Albums', path: '/search/albums' },
-		{ id: 'tracks', label: 'Songs', path: '/search/tracks' }
+		{ id: 'tracks', label: 'Songs', path: '/search/tracks' },
+		{ id: 'labels', label: 'Labels', path: '/search/labels' }
 	];
 
 	const hasQuery = $derived(query.length > 0);

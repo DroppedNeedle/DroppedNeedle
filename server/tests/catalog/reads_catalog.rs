@@ -569,6 +569,117 @@ fn titles(items: &Value) -> Vec<&str> {
         .collect()
 }
 
+// Label names are display only. Catalogue pages keep exact release identities,
+// co-labels and opaque pagination; only the held edition can be bulk-added.
+#[tokio::test]
+async fn labels_keep_identity_pages_cache_and_exact_holdings() {
+    const LABEL: &str = "11111111-1111-4111-8111-111111111111";
+    let mut listing: Value =
+        serde_json::from_str(include_str!("../fixtures/catalog/mb_label_releases.json")).unwrap();
+    listing["releases"][0]["id"] = json!(RELEASE_CD);
+    let mut second = listing.clone();
+    second["release-offset"] = json!(1);
+    second["releases"][0]["id"] = json!("44444444-4444-4444-8444-444444444444");
+    let fixtures = Fixtures::start_with(vec![
+        Route {
+            path: "/ws/2/label".to_owned(),
+            param: None,
+            status: 200,
+            body: include_str!("../fixtures/catalog/mb_label_search.json").to_owned(),
+        },
+        Route {
+            path: format!("/ws/2/label/{LABEL}"),
+            param: None,
+            status: 200,
+            body: json!({"id": LABEL, "name": "Example Records"}).to_string(),
+        },
+        Route {
+            path: "/ws/2/release".to_owned(),
+            param: Some(("offset", "0")),
+            status: 200,
+            body: listing.to_string(),
+        },
+        Route {
+            path: "/ws/2/release".to_owned(),
+            param: Some(("offset", "1")),
+            status: 200,
+            body: second.to_string(),
+        },
+    ])
+    .await;
+    let (app, _auth) = app(&fixtures).await;
+    let uri = "/api/v3/labels?q=Example&limit=100";
+    let (found, _) = tokio::join!(get(&app, uri), get(&app, uri));
+    assert_eq!(found["items"].as_array().unwrap().len(), 2);
+    assert_ne!(found["items"][0]["id"], found["items"][1]["id"]);
+    assert_eq!(found["items"][0]["name"], found["items"][1]["name"]);
+    get(&app, uri).await;
+    assert_eq!(
+        fixtures.hits("/ws/2/label"),
+        1,
+        "search reads the shared cache"
+    );
+    let identity = get(&app, &format!("/api/v3/labels/{LABEL}")).await;
+    assert_eq!(identity["id"], LABEL);
+    let uri = format!("/api/v3/labels/{LABEL}/releases?limit=1");
+    let page = get(&app, &uri).await;
+    assert_eq!(page["total"], 2);
+    assert_eq!(page["items"][0]["local_album_id"], "album-okc");
+    assert_eq!(page["items"][0]["place"], "yours");
+    assert_eq!(page["items"][0]["labels"].as_array().unwrap().len(), 2);
+    assert_eq!(page["items"][0]["labels"][0]["catalog_number"], "EX001");
+    get(&app, &uri).await;
+    assert_eq!(fixtures.hits("/ws/2/release"), 1);
+    let next = get(
+        &app,
+        &format!("{uri}&cursor={}", page["next_cursor"].as_str().unwrap()),
+    )
+    .await;
+    assert_eq!(next["next_cursor"], Value::Null);
+    assert_eq!(
+        next["items"][0]["place"], "not_held",
+        "another edition in the same group is not held"
+    );
+    assert_eq!(next["items"][0]["local_album_id"], Value::Null);
+    for uri in [
+        "/api/v3/labels?q=Example",
+        "/api/v3/labels/11111111-1111-4111-8111-111111111111/releases",
+    ] {
+        assert_eq!(
+            call(&app, Method::GET, uri, None).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    let before = fixtures.hits("/ws/2/release");
+    assert_eq!(
+        call(
+            &app,
+            Method::GET,
+            &format!("{uri}&cursor=invalid"),
+            Some(TOKEN)
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        call(
+            &app,
+            Method::GET,
+            "/api/v3/labels/not-an-id/releases",
+            Some(TOKEN)
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        fixtures.hits("/ws/2/release"),
+        before,
+        "bad inputs never dial out"
+    );
+}
+
 #[tokio::test]
 async fn artist_header_reads_musicbrainz_once_and_flags_the_library() {
     let fixtures = Fixtures::start().await;
@@ -1243,6 +1354,12 @@ async fn album_page_shows_the_owned_edition_and_where_to_buy() {
     assert_eq!(tracks["tracks"][0]["length"], 284_000);
     assert_eq!(tracks["total_length"], 667_000);
     assert_eq!(tracks["label"], "Parlophone");
+    assert_eq!(tracks["labels"][0]["name"], "Parlophone");
+    assert!(
+        tracks["labels"][0]["id"]
+            .as_str()
+            .is_some_and(|id| id.len() == 36)
+    );
     let by_local = get(&app, "/api/v3/albums/album-okc/basic").await;
     assert_eq!(
         by_local["musicbrainz_id"], OK_COMPUTER,

@@ -1,6 +1,7 @@
 // Catalog, local library, edition, places, favorites, ratings, playback,
 // recycle bin, repairs, reviews, contributions, and artist/album facts.
 import { key, userScope } from '$lib/queries/keys';
+import { LabelQueryKeyFactory } from '$lib/features/labels/queries/LabelQueryKeyFactory';
 import { AlbumQueryKeyFactory } from '$lib/features/album/queries/AlbumQueryKeyFactory';
 import { ArtistQueryKeyFactory } from '$lib/features/artist/queries/ArtistQueryKeyFactory';
 import { AuthQueryKeyFactory } from '$lib/features/auth/queries/AuthQueryKeyFactory';
@@ -49,11 +50,13 @@ const placesOf = (userId: UserId): Sweep[] => [
 		SoundQueryKeyFactory.feature
 	].map((feature): Sweep => ({ key: key(userScope(userId), feature) })),
 	{ key: SearchQueryKeyFactory.v3.root(userId) },
+	{ key: LabelQueryKeyFactory.releaseRoot(userId) },
 	...cardReads(userId, LIBRARY_CARD_READS)
 ];
 
 /** Files went into the library: its pages, the local lists and Home. */
 const libraryChanged = (): Sweep[] => [
+	{ everyScope: [LabelQueryKeyFactory.feature, 'releases'] },
 	{ everyScope: [LibraryQueryKeyFactory.feature] },
 	{ everyScope: [LOCAL_KEYS.feature] },
 	{ everyScope: [GenreQueryKeyFactory.feature] },

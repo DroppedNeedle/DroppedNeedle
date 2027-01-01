@@ -176,6 +176,14 @@ function routes(): FakeApi {
 				title,
 				length
 			})),
+			labels: [
+				{
+					id: '11111111-1111-4111-8111-111111111111',
+					name: 'Example Records',
+					catalog_number: 'EX001'
+				},
+				{ id: '22222222-2222-4222-8222-222222222222', name: 'Second Label', catalog_number: null }
+			],
 			total_tracks: 4,
 			total_length: 736326,
 			selected_release_mbid: 'release-remaster'
@@ -346,6 +354,12 @@ beforeEach(async () => {
 describe('album detail page remote match', () => {
 	it('sends the album title and artist so Navidrome can match by name', async () => {
 		await renderPage();
+		await expect
+			.element(page.getByRole('link', { name: 'Example Records', exact: true }).first())
+			.toHaveAttribute('href', '/labels/11111111-1111-4111-8111-111111111111');
+		await expect
+			.element(page.getByRole('link', { name: 'Second Label', exact: true }).first())
+			.toHaveAttribute('href', '/labels/22222222-2222-4222-8222-222222222222');
 		const matchRoute = 'GET /api/v3/remotes/{source}/match' as const;
 		await vi.waitFor(() => expect(api.calls(matchRoute).length).toBeGreaterThan(0));
 		const query = api.calls(matchRoute)[0].url.searchParams;

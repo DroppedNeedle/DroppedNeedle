@@ -126,4 +126,5 @@ pub fn routes() -> Routes<LibraryDeps> {
         .admin(routes!(admin_library::add_to_libraries_from_view))
         .admin(routes!(admin_library::album_people))
         .user(routes!(admin_library::add_my_library_from_view))
+        .user(routes!(admin_library::add_my_held_albums))
 }

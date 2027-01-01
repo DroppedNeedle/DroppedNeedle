@@ -44,6 +44,7 @@ const PLACES: Sweep[] = [
 		(feature) => key(U, feature)
 	),
 	key(U, 'search'),
+	key(U, 'labels', 'releases'),
 	...cardRead(...LIBRARY_CARD_READS)
 ];
 
@@ -59,6 +60,7 @@ const ADMIN_LIBRARY: Sweep[] = [
 // a mutation or a server event.
 const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	catalogChanged: [
+		every('labels', 'releases'),
 		every('library'),
 		every('local'),
 		every('genre'),
@@ -290,6 +292,7 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	anyRequestChanged: [every('requests')],
 	albumStatusChanged: [key(U, 'library', 'album', 'job')],
 	libraryChanged: [
+		every('labels', 'releases'),
 		every('library'),
 		every('local'),
 		every('genre'),

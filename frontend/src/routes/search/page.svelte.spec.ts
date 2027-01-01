@@ -100,7 +100,10 @@ const withAlbums: SearchResponse = {
 
 describe('search page album covers', () => {
 	it('asks for no cover the server says is missing and shows the placeholder', async () => {
-		fakeApi({ 'GET /api/v3/search': withAlbums });
+		fakeApi({
+			'GET /api/v3/search': withAlbums,
+			'GET /api/v3/labels': { items: [], next_cursor: null, total: 0 }
+		});
 		// The cover has no file here, so its image can fail and leave the page
 		// before a locator sees it: note each image as it arrives.
 		const asked: string[] = [];

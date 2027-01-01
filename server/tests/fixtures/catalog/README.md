@@ -39,3 +39,7 @@ absence without decoding the body.
 export's month files, zipped by the scoring test, and `lastfm_top_artists.json`
 is a Last.fm `user.getTopArtists` answer in the shape the replay reads for a
 Last.fm-only person. No artist, id or count in them is real.
+
+`mb_label_search.json` and `mb_label_releases.json` are synthetic label identity
+fixtures. They deliberately include two same-name labels, a co-labelled edition,
+and a catalogue number, without depending on live network metadata.

@@ -794,6 +794,7 @@ pub(super) fn tracks_info_from_release(
         total_length: (release.total_length > 0).then_some(release.total_length),
         tracks: release.tracks,
         label: release.label,
+        labels: release.labels,
         barcode: release.barcode,
         country: release.country,
         selected_release_mbid: Some(release_mbid),

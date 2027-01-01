@@ -339,7 +339,14 @@
 
 	const facts = $derived.by(() => {
 		const list: AlbumFact[] = [];
-		if (tracksInfo?.label) list.push({ label: 'Label', value: tracksInfo.label });
+		if (tracksInfo?.labels?.length) {
+			const unique = [...new Map(tracksInfo.labels.map((label) => [label.id, label])).values()];
+			list.push({
+				label: 'Label',
+				value: unique.map((label) => label.name).join(' / '),
+				links: unique.map((label) => ({ text: label.name, href: `/labels/${label.id}` }))
+			});
+		} else if (tracksInfo?.label) list.push({ label: 'Label', value: tracksInfo.label });
 		if (tracksInfo?.country) list.push({ label: 'Country', value: tracksInfo.country });
 		if (album.release_date) list.push({ label: 'Released', value: album.release_date });
 		if (tracksInfo?.barcode) list.push({ label: 'Barcode', value: tracksInfo.barcode });

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
+	import LabelSearchResults from '$lib/features/labels/components/LabelSearchResults.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 	import SearchAlbumCard from '$lib/features/search/components/SearchAlbumCard.svelte';
 	import SearchArtistCard from '$lib/features/search/components/SearchArtistCard.svelte';
@@ -322,6 +323,7 @@
 					{/if}
 				</section>
 			{/if}
+			{#if !linkQuery}<LabelSearchResults query={normalizedQuery} compact />{/if}
 		</div>
 	{:else}
 		<SearchLanding />
