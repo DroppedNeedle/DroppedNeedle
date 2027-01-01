@@ -582,25 +582,25 @@ async fn labels_keep_identity_pages_cache_and_exact_holdings() {
     second["releases"][0]["id"] = json!("44444444-4444-4444-8444-444444444444");
     let fixtures = Fixtures::start_with(vec![
         Route {
-            path: "/ws/2/label".to_owned(),
+            path: "/mb/ws/2/label".to_owned(),
             param: None,
             status: 200,
             body: include_str!("../fixtures/catalog/mb_label_search.json").to_owned(),
         },
         Route {
-            path: format!("/ws/2/label/{LABEL}"),
+            path: format!("/mb/ws/2/label/{LABEL}"),
             param: None,
             status: 200,
             body: json!({"id": LABEL, "name": "Example Records"}).to_string(),
         },
         Route {
-            path: "/ws/2/release".to_owned(),
+            path: "/mb/ws/2/release".to_owned(),
             param: Some(("offset", "0")),
             status: 200,
             body: listing.to_string(),
         },
         Route {
-            path: "/ws/2/release".to_owned(),
+            path: "/mb/ws/2/release".to_owned(),
             param: Some(("offset", "1")),
             status: 200,
             body: second.to_string(),
@@ -615,7 +615,7 @@ async fn labels_keep_identity_pages_cache_and_exact_holdings() {
     assert_eq!(found["items"][0]["name"], found["items"][1]["name"]);
     get(&app, uri).await;
     assert_eq!(
-        fixtures.hits("/ws/2/label"),
+        fixtures.hits("/mb/ws/2/label"),
         1,
         "search reads the shared cache"
     );
@@ -629,7 +629,7 @@ async fn labels_keep_identity_pages_cache_and_exact_holdings() {
     assert_eq!(page["items"][0]["labels"].as_array().unwrap().len(), 2);
     assert_eq!(page["items"][0]["labels"][0]["catalog_number"], "EX001");
     get(&app, &uri).await;
-    assert_eq!(fixtures.hits("/ws/2/release"), 1);
+    assert_eq!(fixtures.hits("/mb/ws/2/release"), 1);
     let next = get(
         &app,
         &format!("{uri}&cursor={}", page["next_cursor"].as_str().unwrap()),
@@ -650,7 +650,7 @@ async fn labels_keep_identity_pages_cache_and_exact_holdings() {
             StatusCode::UNAUTHORIZED
         );
     }
-    let before = fixtures.hits("/ws/2/release");
+    let before = fixtures.hits("/mb/ws/2/release");
     assert_eq!(
         call(
             &app,
@@ -674,7 +674,7 @@ async fn labels_keep_identity_pages_cache_and_exact_holdings() {
         StatusCode::BAD_REQUEST
     );
     assert_eq!(
-        fixtures.hits("/ws/2/release"),
+        fixtures.hits("/mb/ws/2/release"),
         before,
         "bad inputs never dial out"
     );
