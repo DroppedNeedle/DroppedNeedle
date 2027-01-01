@@ -1,3 +1,4 @@
+import { QueryClient } from '@tanstack/svelte-query';
 import { tick } from 'svelte';
 import { page, userEvent } from 'vitest/browser';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -9,6 +10,9 @@ vi.mock('$app/navigation', async () => ({
 
 import { CURATED_SOUND_TAGS } from '$lib/features/library/state/rules/types';
 import { playerStore } from '$lib/features/player/state/player.svelte';
+import { SoundQueryKeyFactory } from '$lib/queries/featureKeys';
+import { watchAnswers } from '$lib/queries/watchAnswers';
+import { authStore } from '$lib/stores/authStore.svelte';
 import { fakeApi, type RouteData } from '$lib/test/api';
 import { signInAs } from '$lib/test/fixtures';
 import { testGoto, testPage } from '$lib/test/page.svelte';
@@ -448,6 +452,44 @@ describe('SoundHub', () => {
 		expect(testPage.url.searchParams.get('tab')).toBeNull();
 		await expect.poll(() => seenMapViews.includes('server')).toBe(true);
 		await expect.element(page.getByRole('application', { name: /2D Sound Map/i })).toBeVisible();
+	});
+
+	it('opens the map and bench tabs when the sound status is already cached', async () => {
+		signInAs('user');
+		fakeApi({
+			'GET /api/v3/sound/status': READY_STATUS,
+			'GET /api/v3/sound/map': MAP_DATA,
+			'GET /api/v3/discover': {
+				generated_at: 1735000000,
+				refreshing: false,
+				section_states: [],
+				sections: [],
+				service_prompts: [],
+				weekly_set_enabled: true
+			}
+		});
+
+		for (const url of ['http://localhost/sound', 'http://localhost/sound?tab=bench']) {
+			const client = new QueryClient({
+				defaultOptions: {
+					queries: { retry: false, refetchOnWindowFocus: false },
+					mutations: { retry: false }
+				}
+			});
+			watchAnswers(client.getQueryCache());
+			client.setQueryData(SoundQueryKeyFactory.status(authStore.user?.id), READY_STATUS);
+
+			testPage.url = new URL(url);
+			const view = await renderWithQuery(SoundHub, {}, { client });
+			if (url.endsWith('bench')) {
+				await expect.element(page.getByRole('heading', { name: 'By ear' })).toBeVisible();
+			} else {
+				await expect
+					.element(page.getByRole('application', { name: /2D Sound Map/i }))
+					.toBeVisible();
+			}
+			view.unmount();
+		}
 	});
 
 	it('renders a stable retry state without looping when a tab chunk fails and recovers on retry', async () => {

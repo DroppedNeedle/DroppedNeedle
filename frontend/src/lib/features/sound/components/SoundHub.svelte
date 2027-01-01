@@ -73,18 +73,6 @@
 
 	let { tabLoaders }: Props = $props();
 
-	const integrations = useIntegrationStatus();
-	const statusQuery = getSoundStatusQuery();
-	const discoverQuery = createQuery(() => ({
-		...getDiscoverHomeV3QueryOptions(authStore.user?.id),
-		enabled:
-			statusQuery.data?.enabled === true &&
-			(statusQuery.data?.analysed_count ?? 0) > 0 &&
-			activeTab === 'bench' &&
-			!seedParam &&
-			Boolean(authStore.user?.id)
-	}));
-
 	// URL-driven hub state.
 	const activeTab = $derived.by<SoundHubTab>(() => {
 		const raw = page.url.searchParams.get('tab');
@@ -117,6 +105,18 @@
 			})
 			.slice(0, 3);
 	});
+
+	const integrations = useIntegrationStatus();
+	const statusQuery = getSoundStatusQuery();
+	const discoverQuery = createQuery(() => ({
+		...getDiscoverHomeV3QueryOptions(authStore.user?.id),
+		enabled:
+			statusQuery.data?.enabled === true &&
+			(statusQuery.data?.analysed_count ?? 0) > 0 &&
+			activeTab === 'bench' &&
+			!seedParam &&
+			Boolean(authStore.user?.id)
+	}));
 
 	function tabHref(tab: SoundHubTab): string {
 		const parts: string[] = [];
