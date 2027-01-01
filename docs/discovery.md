@@ -421,3 +421,30 @@ Spotify links need Spotify set up by an admin under Settings > Services > Spotif
 Each new link pasted costs one call to its service and one MusicBrainz search, or two when the ISRC finds nothing. A Spotify short link adds the short-link lookup and at most one redirect hop before the Spotify Web API track read, cached for a day like other links. Spotify also hands out a token, which is reused until it expires, about an hour. A YouTube link is read through YouTube's embed information, which spends none of the daily YouTube quota. Both answers are kept for a day, so pasting the same link again asks nothing.
 
 On an iPhone, a shortcut puts DroppedNeedle in the share sheet. In the Shortcuts app, make a shortcut, turn on Show in Share Sheet and let it receive URLs and text. Add three actions: URL Encode with the Shortcut Input, a Text action holding your server's address, then `/search?q=`, then the encoded text, and Open URLs with that text.
+
+## Record labels
+
+Search has a Labels tab alongside artists, albums and songs. Label results
+show country and disambiguation where known. Click a result, or any label
+credited on a release page, to open the same label catalogue.
+
+The catalogue lists exact release editions across artists, including EPs,
+singles and compilations. Multiple labels and catalogue numbers remain
+separate. Two labels with the same name stay distinct by MusicBrainz ID.
+Metadata coverage depends on the selected MusicBrainz source.
+
+**Add all available to library** loads the remaining catalogue pages and
+previews how many matching local albums can be added. Confirm to add those
+already held on the server, in batches of 100. Already-added albums and pending
+approvals are skipped. Restricted users still need administrator approval.
+Missing audio stays outside the library; this action does not request or
+download recordings. Library status matches the exact edition, so a copy on
+another label does not count. Removing an added album uses the normal library
+Remove action and does not delete its files.
+
+Catalogue pages share the provider cache for seven days; label searches for
+one hour. Concurrent identical requests share one fetch. A cold search needs
+one metadata call; browsing a label needs one identity lookup plus one call
+per 100 editions. There is no label background polling. Switching metadata
+source changes the cache namespace. Provider failures remain errors, never
+proof that the label has no releases.

@@ -2233,6 +2233,41 @@ mod views {
         assert_eq!(after_not_mine["total"], 1);
         assert_eq!(after_not_mine["items"][0]["id"], excluded_mine);
 
+        // A named local-only bulk add skips absent IDs and never asks for missing audio.
+        let named = serde_json::json!({"album_ids": [excluded_mine.clone(), excluded_mine.clone(), "absent-album"]});
+        let (status, body) =
+            post(none_user(), "/api/v3/me/library/albums/held", named.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["added"], 1);
+        assert_eq!(body["waiting"], 0);
+        let (status, body) = post(none_user(), "/api/v3/me/library/albums/held", named).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["added"], 0, "named adds are idempotent");
+        let restricted_named = read(
+            ask(Role::User)(),
+            "/api/v3/library/albums?view=not_mine&formats=mp3&limit=1",
+        )
+        .await;
+        let named = serde_json::json!({"album_ids": [restricted_named["items"][0]["id"].clone()]});
+        let (status, body) = post(
+            ask(Role::User)(),
+            "/api/v3/me/library/albums/held",
+            named.clone(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["added"], 0);
+        assert_eq!(body["waiting"], 1, "restricted adds still require approval");
+        let (_, body) = post(ask(Role::User)(), "/api/v3/me/library/albums/held", named).await;
+        assert_eq!(body["waiting"], 0);
+        let (status, _) = post(
+            none_user(),
+            "/api/v3/me/library/albums/held",
+            serde_json::json!({"album_ids": []}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
         // Restricted own-library user bulk-asks matching albums: lands as waiting, idempotent re-run.
         let restricted_user = ask(Role::User);
         let restricted_page = read(

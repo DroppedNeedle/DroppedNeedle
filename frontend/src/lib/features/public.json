@@ -323,5 +323,10 @@
 	],
 	"upgrade": [],
 	"year": ["components/YearHomeTicket.svelte", "components/YearReviewCard.svelte"],
-	"youtube": ["components/AlbumYouTubeBar.svelte", "queries/types.ts", "queries/youtube.svelte.ts"]
+	"youtube": ["components/AlbumYouTubeBar.svelte", "queries/types.ts", "queries/youtube.svelte.ts"],
+	"labels": [
+		"components/LabelPage.svelte",
+		"components/LabelSearchResults.svelte",
+		"queries/LabelQueryKeyFactory.ts"
+	]
 }

@@ -22,7 +22,8 @@ pub struct RedirectHop {
 }
 
 /// Entities whose lookup redirects persist.
-const REDIRECT_ENTITY_KINDS: [&str; 4] = ["artist", "release", "release-group", "recording"];
+const REDIRECT_ENTITY_KINDS: [&str; 5] =
+    ["artist", "release", "release-group", "recording", "label"];
 
 /// Validate one followed hop as an entity/from/to triple. Only
 /// lookup-shaped paths persist: exactly two segments, an allowlisted entity
@@ -137,13 +138,14 @@ pub fn official_redirect_hop(
 pub const BRAINZMASH_HOST: &str = "api.brainzmash.cc";
 
 /// Entity paths the application uses on BrainzMash.
-const BRAINZMASH_ENTITY_PATHS: [&str; 6] = [
+const BRAINZMASH_ENTITY_PATHS: [&str; 7] = [
     "artist",
     "release-group",
     "release",
     "recording",
     "isrc",
     "url",
+    "label",
 ];
 
 /// Allow only the MusicBrainz WS/2 entity paths this application uses:

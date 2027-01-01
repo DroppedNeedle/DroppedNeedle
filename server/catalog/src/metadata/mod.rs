@@ -23,6 +23,7 @@ pub mod artist;
 pub mod discovery;
 pub mod error;
 pub mod handlers;
+pub mod labels;
 pub mod library;
 pub mod mapping;
 pub mod models;
@@ -701,6 +702,9 @@ pub fn routes() -> Routes<CatalogDeps> {
     use handlers::*;
 
     Routes::new()
+        .user(routes!(labels::search_labels))
+        .user(routes!(labels::label))
+        .user(routes!(labels::label_releases))
         .user(routes!(artist))
         .user(routes!(artist_extended))
         .user(routes!(artist_releases))

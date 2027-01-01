@@ -100,7 +100,10 @@ const withAlbums: SearchResponse = {
 
 describe('search page album covers', () => {
 	it('asks for no cover the server says is missing and shows the placeholder', async () => {
-		fakeApi({ 'GET /api/v3/search': withAlbums });
+		fakeApi({
+			'GET /api/v3/search': withAlbums,
+			'GET /api/v3/labels': { items: [], next_cursor: null, total: 0 }
+		});
 		// The cover has no file here, so its image can fail and leave the page
 		// before a locator sees it: note each image as it arrives.
 		const asked: string[] = [];
@@ -186,7 +189,7 @@ describe('search empty landing', () => {
 			.toHaveAttribute('href', '/playlists');
 
 		const searchInput = page.getByRole('searchbox', {
-			name: 'Search artists, albums, songs, MBID, or link'
+			name: 'Search artists, albums, songs, labels, MBID, or link'
 		});
 		await expect.element(searchInput).not.toHaveFocus();
 		window.dispatchEvent(
@@ -201,7 +204,7 @@ describe('search empty landing', () => {
 		await renderWithQuery(SearchPage, { data: { query: '' } });
 
 		const searchInput = page.getByRole('searchbox', {
-			name: 'Search artists, albums, songs, MBID, or link'
+			name: 'Search artists, albums, songs, labels, MBID, or link'
 		});
 		await searchInput.fill('Broadcast');
 		await page.getByRole('button', { name: 'Search', exact: true }).click();

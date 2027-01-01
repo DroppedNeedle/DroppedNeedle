@@ -11,11 +11,13 @@
 	export interface AlbumFact {
 		label: string;
 		value: string;
+		links?: { text: string; href: string }[];
 	}
 </script>
 
 <script lang="ts">
 	import type { Snippet } from 'svelte';
+	import { withBasePath } from '$lib/utils/basePath';
 	import BarcodeOrnament from '$lib/ui/BarcodeOrnament.svelte';
 	import VinylSleeve from '$lib/ui/VinylSleeve.svelte';
 
@@ -56,6 +58,20 @@
 	const titleSize = $derived(title.length > 48 ? 'long' : title.length > 22 ? 'mid' : 'short');
 </script>
 
+{#snippet factValue(fact: AlbumFact)}
+	{#if fact.links?.length}
+		{#each fact.links as link, index (`${link.href}:${index}`)}
+			{#if index > 0}<span aria-hidden="true"> / </span>{/if}
+			<a
+				class="inline-flex min-h-11 items-center underline decoration-dotted underline-offset-4 hover:decoration-solid"
+				href={withBasePath(link.href)}
+			>
+				{link.text}
+			</a>
+		{/each}
+	{:else}{fact.value}{/if}
+{/snippet}
+
 <section class="dn-album-hero" aria-labelledby="album-hero-title">
 	<div class="dn-decor dn-album-hero__wash" aria-hidden="true"></div>
 
@@ -87,7 +103,7 @@
 					<p class="dn-album-hero__facts-line">
 						{#each facts as fact, index (fact.label)}
 							{#if index > 0}<span aria-hidden="true" class="mx-1.5">·</span>{/if}<span>
-								<span class="sr-only">{fact.label}: </span>{fact.value}
+								<span class="sr-only">{fact.label}: </span>{@render factValue(fact)}
 							</span>
 						{/each}
 					</p>
@@ -107,7 +123,7 @@
 						{#each facts as fact (fact.label)}
 							<div>
 								<dt>{fact.label}</dt>
-								<dd>{fact.value}</dd>
+								<dd>{@render factValue(fact)}</dd>
 							</div>
 						{/each}
 					</dl>

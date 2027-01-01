@@ -4447,6 +4447,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/labels": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Search record label names and aliases. */
+        get: operations["search_labels"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/labels/{label_mbid}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one label's identity. */
+        get: operations["label"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/labels/{label_mbid}/releases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Browse the exact editions issued by a label. */
+        get: operations["label_releases"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/library/activity": {
         parameters: {
             query?: never;
@@ -8432,6 +8483,23 @@ export interface paths {
          *     an administrator.
          */
         post: operations["add_my_library_from_view"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/me/library/albums/held": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Add only files already held on the server. Missing songs never start requests. */
+        post: operations["add_my_held_albums"];
         delete?: never;
         options?: never;
         head?: never;
@@ -15248,6 +15316,8 @@ export interface components {
             country?: string | null;
             /** @description First label. */
             label?: string | null;
+            /** @description All labels credited on the selected edition, with navigable identities. */
+            labels?: components["schemas"]["ReleaseLabel"][];
             /**
              * @description Why that edition: `chosen` (by a person), `owned` (the best fit for
              *     the library's files), `file_count` or `preferred` (the edition
@@ -24116,6 +24186,22 @@ export interface components {
          * @enum {string}
          */
         KeptWhy: "changed" | "not_in_bin" | "not_plain_file" | "unreadable";
+        /**
+         * @description One edition in the label's catalogue. Library matches use its release ID,
+         *     never another edition of the same group issued by a different label.
+         */
+        LabelRelease: {
+            artist_name: string;
+            country?: string | null;
+            date?: string | null;
+            labels: components["schemas"]["ReleaseLabel"][];
+            local_album_id?: string | null;
+            place: components["schemas"]["LibraryPlace"];
+            release_group_mbid?: string | null;
+            release_mbid: string;
+            release_type?: string | null;
+            title: string;
+        };
         /** @description Confirmation that credentials were stored. */
         LastFmConfiguredResponse: {
             /** @description Always true when this response is returned. */
@@ -28778,6 +28864,28 @@ export interface components {
             total: number | null;
         };
         /** @description One page of a list. */
+        Page_LabelRelease: {
+            items: {
+                artist_name: string;
+                country?: string | null;
+                date?: string | null;
+                labels: components["schemas"]["ReleaseLabel"][];
+                local_album_id?: string | null;
+                place: components["schemas"]["LibraryPlace"];
+                release_group_mbid?: string | null;
+                release_mbid: string;
+                release_type?: string | null;
+                title: string;
+            }[];
+            /** @description Pass back as `cursor` for the next page; null on the last. */
+            next_cursor: string | null;
+            /**
+             * Format: int64
+             * @description Rows in the whole list, for lists that count them.
+             */
+            total: number | null;
+        };
+        /** @description One page of a list. */
         Page_LaterAlbum: {
             items: {
                 /**
@@ -29090,6 +29198,22 @@ export interface components {
                 source: string;
                 /** @description Soulseek peer, absent for other sources. */
                 username?: string | null;
+            }[];
+            /** @description Pass back as `cursor` for the next page; null on the last. */
+            next_cursor: string | null;
+            /**
+             * Format: int64
+             * @description Rows in the whole list, for lists that count them.
+             */
+            total: number | null;
+        };
+        /** @description One page of a list. */
+        Page_RecordLabel: {
+            items: {
+                country?: string | null;
+                disambiguation?: string | null;
+                id: string;
+                name: string;
             }[];
             /** @description Pass back as `cursor` for the next page; null on the last. */
             next_cursor: string | null;
@@ -32161,6 +32285,13 @@ export interface components {
          * @enum {string}
          */
         RecipeQuality: "below_192" | "192_255" | "256_319" | "320_plus" | "cd" | "24_48" | "24_96" | "24_192" | "hi_res" | "custom";
+        /** @description One record label; its MBID, rather than its name, owns the route. */
+        RecordLabel: {
+            country?: string | null;
+            disambiguation?: string | null;
+            id: string;
+            name: string;
+        };
         /** @description One recording's ListenBrainz counts. */
         RecordingPopularity: {
             /**
@@ -32425,6 +32556,12 @@ export interface components {
              * @description First release year.
              */
             year?: number | null;
+        };
+        /** @description A label credited on an exact release; co-labels remain separate. */
+        ReleaseLabel: {
+            catalog_number?: string | null;
+            id: string;
+            name: string;
         };
         ReleaseMediumDraft: {
             format: components["schemas"]["ReleaseTextField"];
@@ -51329,6 +51466,128 @@ export interface operations {
             };
         };
     };
+    search_labels: {
+        parameters: {
+            query: {
+                q: string;
+                limit?: number;
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_RecordLabel"];
+                };
+            };
+            /** @description Invalid search or cursor */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    label: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                label_mbid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordLabel"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unknown label */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    label_releases: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                label_mbid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_LabelRelease"];
+                };
+            };
+            /** @description Invalid label or cursor */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     library_activity: {
         parameters: {
             query?: never;
@@ -64450,6 +64709,38 @@ export interface operations {
                 };
             };
             /** @description Invalid filter or exclusion count (INVALID_INPUT) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    add_my_held_albums: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LibraryAlbumIds"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MyLibraryBulkAddResponse"];
+                };
+            };
+            /** @description Name between 1 and 100 local albums */
             400: {
                 headers: {
                     [name: string]: unknown;

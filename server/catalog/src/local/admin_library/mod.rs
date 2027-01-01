@@ -149,6 +149,37 @@ pub async fn add_my_library_from_view(
         .map_err(ApiError::from)
 }
 
+/// Add only files already held on the server. Missing songs never start requests.
+#[utoipa::path(
+    post, tag = "library", path = "/api/v3/me/library/albums/held",
+    request_body = super::models::LibraryAlbumIds,
+    responses((status = 200, body = MyLibraryBulkAddResponse),
+        (status = 400, description = "Name between 1 and 100 local albums"))
+)]
+pub async fn add_my_held_albums(
+    State(deps): State<LibraryDeps>,
+    User(caller): User,
+    ValidJson(body): ValidJson<super::models::LibraryAlbumIds>,
+) -> Result<Json<MyLibraryBulkAddResponse>, ApiError> {
+    add_named_held(&deps, &caller, &body.album_ids)
+        .await
+        .map(Json)
+        .map_err(Into::into)
+}
+
+async fn add_named_held(
+    deps: &LibraryDeps,
+    caller: &Principal,
+    ids: &[String],
+) -> Result<MyLibraryBulkAddResponse, LibraryFailure> {
+    check_count(ids, "albums", MAX_LIBRARY_ALBUMS)?;
+    let resolved = deps.catalog.resolve_albums(&unique(ids)).await?;
+    let mut albums: Vec<String> = resolved.into_values().collect();
+    albums.sort_unstable();
+    albums.dedup();
+    my_add_held(deps, caller, albums).await
+}
+
 /// Every account with where one album stands in its library, for the
 /// "Add to someone's library" picker. With `on_server`, a whole library
 /// removed the album and an own one never added it.
@@ -567,6 +598,14 @@ async fn my_add_from_view(
         .map_err(|_| LibraryFailure::Forbidden("Unable to open server library view.".to_owned()))?;
     let albums =
         resolve_view_album_ids(deps, &view, body.filter.as_ref(), &body.exclude_ids).await?;
+    my_add_held(deps, caller, albums).await
+}
+
+async fn my_add_held(
+    deps: &LibraryDeps,
+    caller: &Principal,
+    albums: Vec<String>,
+) -> Result<MyLibraryBulkAddResponse, LibraryFailure> {
     if albums.is_empty() {
         return Ok(MyLibraryBulkAddResponse {
             added: 0,

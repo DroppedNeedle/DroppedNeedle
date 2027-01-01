@@ -15397,6 +15397,216 @@
         ]
       }
     },
+    "/api/v3/labels": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Search record label names and aliases.",
+        "operationId": "search_labels",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_RecordLabel"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid search or cursor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/labels/{label_mbid}": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Read one label's identity.",
+        "operationId": "label",
+        "parameters": [
+          {
+            "name": "label_mbid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordLabel"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown label",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/labels/{label_mbid}/releases": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Browse the exact editions issued by a label.",
+        "operationId": "label_releases",
+        "parameters": [
+          {
+            "name": "label_mbid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_LabelRelease"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid label or cursor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/library/activity": {
       "get": {
         "tags": [
@@ -34525,6 +34735,54 @@
           },
           "400": {
             "description": "Invalid filter or exclusion count (INVALID_INPUT)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/me/library/albums/held": {
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Add only files already held on the server. Missing songs never start requests.",
+        "operationId": "add_my_held_albums",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LibraryAlbumIds"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyLibraryBulkAddResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Name between 1 and 100 local albums",
             "content": {
               "application/json": {
                 "schema": {
@@ -56885,6 +57143,13 @@
             ],
             "description": "First label."
           },
+          "labels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReleaseLabel"
+            },
+            "description": "All labels credited on the selected edition, with navigable identities."
+          },
           "pick_basis": {
             "type": [
               "string",
@@ -76757,6 +77022,67 @@
           "unreadable"
         ]
       },
+      "LabelRelease": {
+        "type": "object",
+        "description": "One edition in the label's catalogue. Library matches use its release ID,\nnever another edition of the same group issued by a different label.",
+        "required": [
+          "release_mbid",
+          "title",
+          "artist_name",
+          "labels",
+          "place"
+        ],
+        "properties": {
+          "artist_name": {
+            "type": "string"
+          },
+          "country": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "date": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReleaseLabel"
+            }
+          },
+          "local_album_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "place": {
+            "$ref": "#/components/schemas/LibraryPlace"
+          },
+          "release_group_mbid": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "release_mbid": {
+            "type": "string"
+          },
+          "release_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
       "LastFmConfiguredResponse": {
         "type": "object",
         "description": "Confirmation that credentials were stored.",
@@ -87058,6 +87384,97 @@
           }
         }
       },
+      "Page_LabelRelease": {
+        "type": "object",
+        "description": "One page of a list.",
+        "required": [
+          "items",
+          "next_cursor",
+          "total"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "One edition in the label's catalogue. Library matches use its release ID,\nnever another edition of the same group issued by a different label.",
+              "required": [
+                "release_mbid",
+                "title",
+                "artist_name",
+                "labels",
+                "place"
+              ],
+              "properties": {
+                "artist_name": {
+                  "type": "string"
+                },
+                "country": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "date": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "labels": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ReleaseLabel"
+                  }
+                },
+                "local_album_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "place": {
+                  "$ref": "#/components/schemas/LibraryPlace"
+                },
+                "release_group_mbid": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "release_mbid": {
+                  "type": "string"
+                },
+                "release_type": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "title": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass back as `cursor` for the next page; null on the last."
+          },
+          "total": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Rows in the whole list, for lists that count them.",
+            "minimum": 0
+          }
+        }
+      },
       "Page_LaterAlbum": {
         "type": "object",
         "description": "One page of a list.",
@@ -87988,6 +88405,64 @@
                     "null"
                   ],
                   "description": "Soulseek peer, absent for other sources."
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass back as `cursor` for the next page; null on the last."
+          },
+          "total": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Rows in the whole list, for lists that count them.",
+            "minimum": 0
+          }
+        }
+      },
+      "Page_RecordLabel": {
+        "type": "object",
+        "description": "One page of a list.",
+        "required": [
+          "items",
+          "next_cursor",
+          "total"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "One record label; its MBID, rather than its name, owns the route.",
+              "required": [
+                "id",
+                "name"
+              ],
+              "properties": {
+                "country": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "disambiguation": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
                 }
               }
             }
@@ -94579,6 +95054,34 @@
           "custom"
         ]
       },
+      "RecordLabel": {
+        "type": "object",
+        "description": "One record label; its MBID, rather than its name, owns the route.",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "country": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "disambiguation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
       "RecordingPopularity": {
         "type": "object",
         "description": "One recording's ListenBrainz counts.",
@@ -95141,6 +95644,28 @@
             ],
             "format": "int32",
             "description": "First release year."
+          }
+        }
+      },
+      "ReleaseLabel": {
+        "type": "object",
+        "description": "A label credited on an exact release; co-labels remain separate.",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "catalog_number": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
           }
         }
       },

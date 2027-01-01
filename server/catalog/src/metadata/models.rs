@@ -699,6 +699,9 @@ pub struct AlbumTracksInfo {
     pub total_length: Option<u64>,
     /// First label.
     pub label: Option<String>,
+    /// All labels credited on the selected edition, with navigable identities.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<super::labels::ReleaseLabel>,
     /// Barcode.
     pub barcode: Option<String>,
     /// Release country.

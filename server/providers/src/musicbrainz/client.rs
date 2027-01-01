@@ -9,6 +9,8 @@
 //! with the providers. Callers read through a [`MusicBrainzView`], which
 //! names the source and the priority every request of the view uses.
 
+mod labels;
+
 use std::time::Duration;
 
 use droppedneedle_kernel::runtime_config::{Live, sections::MusicBrainzSettings};

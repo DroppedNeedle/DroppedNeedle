@@ -957,6 +957,10 @@ const BODY_ID_OPERATIONS: &[(&str, &str)] = &[
 const EXEMPT_READS: &[(&str, &str)] = &[
     ("/api/v3/albums/", "shared catalog albums"),
     ("/api/v3/artists/", "shared catalog artists"),
+    (
+        "/api/v3/labels/",
+        "shared label catalogue with caller-specific holdings",
+    ),
     ("/api/v3/covers/", "shared cover art"),
     (
         "/api/v3/download/local/",
@@ -2398,8 +2402,20 @@ async fn caller_keyed_state_stays_with_its_caller() {
     ];
     expected.sort();
     assert_eq!(holders, expected, "A's Remove leaves B's row alone");
-    let (status, body) = call(&app, &ada, "POST", path, Some(albums)).await;
-    ok(status, &body, "A adds the album again");
+    let (status, body) = call(
+        &app,
+        &ada,
+        "POST",
+        "/api/v3/me/library/albums/held",
+        Some(albums),
+    )
+    .await;
+    ok(
+        status,
+        &body,
+        "A adds held files again without changing B's library",
+    );
+    assert_eq!(body["waiting"], 0);
     for (kind, id, list) in [
         ("artist", "own-artist", "artists"),
         ("album", "own-album", "albums"),

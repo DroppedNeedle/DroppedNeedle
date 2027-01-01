@@ -1015,3 +1015,28 @@ pub struct ReleaseBrowseItem {
     #[serde(rename = "release-group", default)]
     pub release_group: Option<ReleaseGroupRef>,
 }
+
+/// Label identity used by both search and lookup. Names are never identity keys.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MbLabel {
+    /// Required provider identity.
+    pub id: String,
+    /// Printed name.
+    pub name: String,
+    /// Country, when recorded.
+    #[serde(default)]
+    pub country: Option<String>,
+    /// Distinguishes labels with the same name.
+    #[serde(default)]
+    pub disambiguation: Option<String>,
+}
+
+/// A page of a label's release editions, not release groups.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LabelBrowsePage {
+    /// Total editions at the provider.
+    #[serde(rename = "release-count")]
+    pub count: u64,
+    /// Exact editions, including label identities and catalogue numbers.
+    pub releases: Vec<MbRelease>,
+}

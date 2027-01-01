@@ -198,6 +198,9 @@ pub struct ReleaseDetail {
     pub total_length: u64,
     /// First label.
     pub label: Option<String>,
+    /// Exact-edition label identities.
+    #[serde(default)]
+    pub labels: Vec<super::labels::ReleaseLabel>,
     /// Barcode.
     pub barcode: Option<String>,
     /// Country.
@@ -213,6 +216,7 @@ impl ReleaseDetail {
         collect_links(&release.relations, &mut store_links);
         Self {
             label: mapping::first_label(&release),
+            labels: super::labels::release_labels(&release),
             barcode: release.barcode.clone().filter(|code| !code.is_empty()),
             country: release.country.clone(),
             tracks,
