@@ -95,6 +95,26 @@ fn rate_limit_budgets() {
     assert!(!ratelimit::is_artwork_request("/jellyfin/Items/abc"));
     // So are the share page's fonts, so a visit costs one public token.
     assert!(ratelimit::skips_buckets("/share/fonts/inter.woff2"));
+    // Of the Subsonic methods only media, pictures and the reads a library
+    // sync makes once per album or song are.
+    let mut exempt: Vec<&str> = subsonic::ENDPOINTS
+        .iter()
+        .map(|endpoint| endpoint.name)
+        .filter(|name| ratelimit::skips_buckets(&format!("/subsonic/rest/{name}")))
+        .collect();
+    exempt.sort_unstable();
+    assert_eq!(
+        exempt,
+        [
+            "download",
+            "getalbum",
+            "getalbuminfo2",
+            "getavatar",
+            "getcoverart",
+            "getlyricsbysongid",
+            "stream",
+        ]
+    );
     assert!(ratelimit::is_mutation_request(
         "POST",
         "/subsonic/rest/star.view"

@@ -3,7 +3,7 @@
 //! Before routing, [`preflight`] answers preflights pre-auth and
 //! [`canonicalize_case`] fixes path case. [`stamp_cors`] adds the compat
 //! CORS headers (`*`, creds off) to every answer. Inside the routers, the
-//! rate limits run: media and artwork are exempt, a public-IP bucket covers
+//! rate limits run: media, artwork and sync reads are exempt, a public-IP bucket covers
 //! unauthenticated routes, principal buckets cover signed-in callers, and
 //! auth-failure backoff applies. Auth itself lives inside the protocol paths
 //! (the Subsonic handler, the Jellyfin sign-in layer), never in the `/api`
@@ -275,7 +275,7 @@ pub fn speaker_server_error_response(
 /// auth-failure lockout pre-check (no `/share/` page takes a password, so
 /// wrong app passwords on the same address do not close them;
 /// `stream`/`download` still take it so they are not a brute-force bypass
-/// around backoff). Media and artwork then skip the token buckets, and
+/// around backoff). Media, artwork and sync reads then skip the token buckets, and
 /// `/share/jam/` skips the layer's public-IP bucket because its own `gate`
 /// verifies the link signature first and then charges at most one bucket
 /// from the dedicated guest table. The public-IP bucket applies only to

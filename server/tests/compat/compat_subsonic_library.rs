@@ -2965,9 +2965,9 @@ async fn form_posts_take_the_budget_of_their_endpoint() {
     let rig = CompatApp::start("compat-sub-form-budget").await;
     let client = Client::player(&rig);
     let ids = Ids::read(&client).await;
-    let album = ids.album("OK Computer");
+    let (album, song) = (ids.album("OK Computer"), ids.song("Airbag"));
     for read in 0..40 {
-        let answer = client.form("getAlbum.view", &[("id", &album)]).await;
+        let answer = client.form("getSong.view", &[("id", &song)]).await;
         assert_ok(&answer, &format!("read {read}"));
     }
     // The write budget refills five a second, so the burst may run past 20
@@ -2985,6 +2985,52 @@ async fn form_posts_take_the_budget_of_their_endpoint() {
         limited.first().is_some_and(|first| *first >= 20),
         "{limited:?}"
     );
+    rig.stop().await;
+}
+
+/// A first Music Assistant sync pages the songs and opens every album with
+/// `getAlbum` then `getAlbumInfo2`, and one refusal ends it. So both are
+/// answered even with the browse budget spent, which other reads still
+/// share, and sent as a form post too. Without sign-in they stay refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_library_sync_outlasts_the_browse_budget() {
+    let rig = CompatApp::start("compat-sub-sync-budget").await;
+    let client = Client::player(&rig);
+    let ids = Ids::read(&client).await;
+    let album = ids.album("OK Computer");
+    let page = client
+        .get("search3", &[("query", ""), ("songCount", "200")])
+        .await;
+    assert_ok(&page, "song page");
+    // The budget refills 30 a second, so the pings go out 40 at a time to
+    // outrun it on a slow host too.
+    let mut limited = false;
+    for _ in 0..50 {
+        let pings = (0..40).map(|_| client.get("ping", &[]));
+        for answer in futures_util::future::join_all(pings).await {
+            if answer.text().contains("Rate limit exceeded") {
+                limited = true;
+            } else {
+                assert_ok(&answer, "ping");
+            }
+        }
+        if limited {
+            break;
+        }
+    }
+    assert!(limited, "the browse budget never ran out");
+    for opened in 0..200 {
+        for read in ["getAlbum.view", "getAlbumInfo2.view"] {
+            let answer = client.get(read, &[("id", &album)]).await;
+            assert_ok(&answer, &format!("{read} of album {opened}"));
+        }
+        let answer = client.form("getAlbum.view", &[("id", &album)]).await;
+        assert_ok(&answer, &format!("form post of album {opened}"));
+    }
+    for read in ["getAlbum", "getAlbumInfo2"] {
+        let answer = unsigned(&rig, "GET", read, &[("id", &album)]).await;
+        assert_code(&answer, 10, &format!("{read} without sign-in"));
+    }
     rig.stop().await;
 }
 

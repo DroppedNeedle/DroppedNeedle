@@ -10,11 +10,12 @@
 //! device sending the same wrong password does not lock its address out,
 //! while every new guess still counts. Those repeats take a bucket of
 //! their own per address (5/s, burst 20) before they are checked again,
-//! so they stay cheap without the lockout. Media, artwork, Subsonic
-//! lyrics and the share page's fonts skip the buckets (a cover grid is
-//! dozens of requests at once, a library sync one lyrics call per track);
-//! every 429 carries `Retry-After`. Jam guest pages (`/share/jam/`) skip
-//! this layer and hold their own locked tables inside `jam_guests`.
+//! so they stay cheap without the lockout. Media, artwork, the Subsonic
+//! album and lyrics reads of a library sync and the share page's fonts
+//! skip the buckets (a cover grid is dozens of requests at once, a sync
+//! some per album and per track); every 429 carries `Retry-After`. Jam
+//! guest pages (`/share/jam/`) skip this layer and hold their own locked
+//! tables inside `jam_guests`.
 //! Buckets and the bounded TTL maps are the native limiter's
 //! ([`droppedneedle_auth::session::rate_limit`]).
 //!
@@ -286,13 +287,18 @@ fn is_artwork_request_lower(low: &str) -> bool {
     super::auth::is_image_route(low)
 }
 
-/// Subsonic `getLyricsBySongId` skips the token buckets as well. Music
-/// Assistant asks it once per track whenever it syncs, close to the browse
-/// rate, and one refusal ends its sync; metering it would also throttle
-/// the person's other apps. Its online lookups have their own cap in the
-/// lyrics service. It still needs a signed-in caller.
-fn is_lyrics_sync_request_lower(low: &str) -> bool {
-    subsonic_endpoint(low) == Some("getlyricsbysongid")
+/// The Subsonic reads a library sync makes once per album or track skip
+/// the token buckets as well. Music Assistant asks `getAlbum` then
+/// `getAlbumInfo2` for each album (2.10 also `getLyricsBySongId` for each
+/// track) with no pause between them, and one refusal ends its sync;
+/// metering them would also throttle the person's other apps. The album
+/// reads answer from the database alone, and the lyrics' online lookups
+/// have their own cap in the lyrics service. All need a signed-in caller.
+fn is_library_sync_read_lower(low: &str) -> bool {
+    matches!(
+        subsonic_endpoint(low),
+        Some("getalbum" | "getalbuminfo2" | "getlyricsbysongid")
+    )
 }
 
 /// Media paths skip the token buckets: Subsonic
@@ -317,12 +323,12 @@ pub fn is_artwork_request(path: &str) -> bool {
 pub(crate) fn skips_buckets_lower(low: &str) -> bool {
     is_media_request_lower(low)
         || is_artwork_request_lower(low)
-        || is_lyrics_sync_request_lower(low)
+        || is_library_sync_read_lower(low)
         || low.starts_with("/share/fonts/")
 }
 
-/// Whether `path` skips the token buckets: media, artwork, the lyrics an
-/// app syncs and the share page's fonts.
+/// Whether `path` skips the token buckets: media, artwork, the albums and
+/// lyrics an app syncs and the share page's fonts.
 pub fn skips_buckets(path: &str) -> bool {
     skips_buckets_lower(&path.to_lowercase())
 }
