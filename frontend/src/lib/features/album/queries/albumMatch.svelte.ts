@@ -6,7 +6,6 @@ import { remoteQuery } from '$lib/queries/remotes/params';
 import { createQuery } from '@tanstack/svelte-query';
 import type { Getter } from 'runed';
 import { api } from '$lib/api/client';
-import { ApiError } from '$lib/api/errors';
 import { v3 } from '$lib/api/v3/endpoint';
 import type { LocalAlbumMatch, LocalTrackInfo } from '$lib/features/album/queries/types';
 import type { components } from '$lib/api/v3/openapi';
@@ -64,25 +63,18 @@ export async function fetchLocalAlbumMatch(
 	mbid: string,
 	signal?: AbortSignal
 ): Promise<LocalAlbumMatch> {
-	try {
-		const page = await api.v3.GET(localMatchUrl(mbid), {
-			signal
-		});
-		const tracks = page.items.map(toLocalTrack);
-		return {
-			found: tracks.length > 0,
-			musicbrainz_id: mbid,
-			tracks,
-			total_size_bytes: tracks.reduce((sum, track) => sum + track.size_bytes, 0),
-			primary_format: mostCommonFormat(tracks),
-			verified_track_ids: page.verified_track_ids
-		};
-	} catch (error) {
-		if (error instanceof ApiError && error.status === 404) {
-			return { found: false, musicbrainz_id: mbid, tracks: [], total_size_bytes: 0 };
-		}
-		throw error;
-	}
+	const page = await api.v3.GET(localMatchUrl(mbid), { signal });
+	// The library holds no such album: 204.
+	if (!page) return { found: false, musicbrainz_id: mbid, tracks: [], total_size_bytes: 0 };
+	const tracks = page.items.map(toLocalTrack);
+	return {
+		found: tracks.length > 0,
+		musicbrainz_id: mbid,
+		tracks,
+		total_size_bytes: tracks.reduce((sum, track) => sum + track.size_bytes, 0),
+		primary_format: mostCommonFormat(tracks),
+		verified_track_ids: page.verified_track_ids
+	};
 }
 
 /** A remote source's copy of the album. Jellyfin matches on the MusicBrainz id alone. */

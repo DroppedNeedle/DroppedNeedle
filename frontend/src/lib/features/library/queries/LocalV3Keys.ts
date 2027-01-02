@@ -31,6 +31,6 @@ export const LOCAL_KEYS = {
 	search: (userId: UserId, term: string) => key(userScope(userId), 'local', 'search', term),
 	decades: (userId: UserId) => key(userScope(userId), 'local', 'decades'),
 	stats: (userId: UserId) => key(userScope(userId), 'local', 'stats'),
-	albumMatch: (userId: UserId, albumId: string, page: LocalV3PageParams) =>
-		key(userScope(userId), 'local', 'album-match', albumId, page)
+	albumTracks: (userId: UserId, albumId: string, page: LocalV3PageParams) =>
+		key(userScope(userId), 'local', 'album-tracks', albumId, page)
 };

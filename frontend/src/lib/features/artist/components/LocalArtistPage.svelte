@@ -123,122 +123,126 @@
 			</div>
 		{/snippet}
 		{#snippet children(loadedArtist)}
-			<ArtistHero
-				name={loadedArtist.name}
-				mbid={loadedArtist.artist_mbid}
-				localId={loadedArtist.id}
-				artMissing={loadedArtist.art_missing}
-				{facts}
-				{stats}
-				{back}
-			>
-				{#snippet actions()}
-					<FavoriteHeart
-						size="md"
-						favorite={loadedArtist.favorite ?? false}
-						onchange={(favorited) =>
-							heart.mutate({ kind: 'artist', itemId: loadedArtist.id, favorited })}
-					/>
-					<RatingStars
-						size="md"
-						value={ratingOf(ratingsQuery.data, 'artist', loadedArtist.id)}
-						label={loadedArtist.name}
-						onchange={(rating) => rate.mutate({ kind: 'artist', itemId: loadedArtist.id, rating })}
-					/>
-					{#if loadedArtist.artist_mbid}
-						<Button
-							variant="outline"
-							icon={ExternalLink}
-							iconPosition="end"
-							href={`https://musicbrainz.org/artist/${loadedArtist.artist_mbid}`}
-							target="_blank"
-							rel="noreferrer"
+			<!-- The library no longer holds it: the route shows its other page. -->
+			{#if loadedArtist}
+				<ArtistHero
+					name={loadedArtist.name}
+					mbid={loadedArtist.artist_mbid}
+					localId={loadedArtist.id}
+					artMissing={loadedArtist.art_missing}
+					{facts}
+					{stats}
+					{back}
+				>
+					{#snippet actions()}
+						<FavoriteHeart
+							size="md"
+							favorite={loadedArtist.favorite ?? false}
+							onchange={(favorited) =>
+								heart.mutate({ kind: 'artist', itemId: loadedArtist.id, favorited })}
+						/>
+						<RatingStars
+							size="md"
+							value={ratingOf(ratingsQuery.data, 'artist', loadedArtist.id)}
+							label={loadedArtist.name}
+							onchange={(rating) =>
+								rate.mutate({ kind: 'artist', itemId: loadedArtist.id, rating })}
+						/>
+						{#if loadedArtist.artist_mbid}
+							<Button
+								variant="outline"
+								icon={ExternalLink}
+								iconPosition="end"
+								href={`https://musicbrainz.org/artist/${loadedArtist.artist_mbid}`}
+								target="_blank"
+								rel="noreferrer"
+							>
+								Open in MusicBrainz
+							</Button>
+						{/if}
+						{#if contributing && loadedArtist.identity_state === 'local_only'}
+							<Button variant="outline" icon={FileSearch} href="#musicbrainz-albums">
+								Find existing MusicBrainz artist
+							</Button>
+						{/if}
+						{#if authStore.isAdmin}<ArtistMergeDialog artist={loadedArtist} />{/if}
+					{/snippet}
+					{#snippet below()}
+						<LocalIdentityBadge
+							state={loadedArtist.identity_state}
+							subject="artist"
+							showDescription
+							className="max-w-xl"
+						/>
+						<ArtistMusicBrainzLink artistId={loadedArtist.id} />
+					{/snippet}
+				</ArtistHero>
+
+				<JumpTabs {sections} label="Artist page sections" />
+
+				<div class="dn-artist-page space-y-10">
+					<ArtistLibraryAlbums libraryArtistId={loadedArtist.id} />
+
+					{#if loadedArtist.appearance_track_count > 0}
+						<ArtistAppearancesSection artistId={loadedArtist.id} />
+					{/if}
+
+					{#if contributing}
+						<Card
+							as="section"
+							variant="bordered"
+							padding="none"
+							id="musicbrainz-albums"
+							class="scroll-mt-32 overflow-hidden"
+							aria-label="Contribute through an album"
 						>
-							Open in MusicBrainz
-						</Button>
-					{/if}
-					{#if contributing && loadedArtist.identity_state === 'local_only'}
-						<Button variant="outline" icon={FileSearch} href="#musicbrainz-albums">
-							Find existing MusicBrainz artist
-						</Button>
-					{/if}
-					{#if authStore.isAdmin}<ArtistMergeDialog artist={loadedArtist} />{/if}
-				{/snippet}
-				{#snippet below()}
-					<LocalIdentityBadge
-						state={loadedArtist.identity_state}
-						subject="artist"
-						showDescription
-						className="max-w-xl"
-					/>
-					<ArtistMusicBrainzLink artistId={loadedArtist.id} />
-				{/snippet}
-			</ArtistHero>
-
-			<JumpTabs {sections} label="Artist page sections" />
-
-			<div class="dn-artist-page space-y-10">
-				<ArtistLibraryAlbums libraryArtistId={loadedArtist.id} />
-
-				{#if loadedArtist.appearance_track_count > 0}
-					<ArtistAppearancesSection artistId={loadedArtist.id} />
-				{/if}
-
-				{#if contributing}
-					<Card
-						as="section"
-						variant="bordered"
-						padding="none"
-						id="musicbrainz-albums"
-						class="scroll-mt-32 overflow-hidden"
-						aria-label="Contribute through an album"
-					>
-						<div class="border-b border-line p-5 sm:p-6">
-							<div class="flex items-start gap-3">
-								<FileUp class="mt-1 size-5 shrink-0 text-title" aria-hidden="true" />
-								<div>
-									<h2 class="dn-artist-card-title">Contribute through an album</h2>
-									<p class="mt-2 max-w-3xl text-sm text-muted">
-										Use one of this artist's local albums to check MusicBrainz. If the album
-										matches, DroppedNeedle can also verify and link this artist.
-									</p>
-								</div>
-							</div>
-						</div>
-						<ul class="divide-y divide-line">
-							{#each contributionAlbums as album (album.id)}
-								<li
-									class="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between sm:px-6"
-								>
-									<div class="min-w-0">
-										<a
-											class="font-semibold hover:underline"
-											href={withBasePath(`/album/${album.id}`)}
-										>
-											{album.title}
-										</a>
-										<p class="mt-0.5 font-mono text-xs text-muted">
-											{album.year ?? 'Year unknown'}<span aria-hidden="true">
-												&nbsp;·&nbsp;
-											</span>{contributionLabel(album.contribution_state)}
+							<div class="border-b border-line p-5 sm:p-6">
+								<div class="flex items-start gap-3">
+									<FileUp class="mt-1 size-5 shrink-0 text-title" aria-hidden="true" />
+									<div>
+										<h2 class="dn-artist-card-title">Contribute through an album</h2>
+										<p class="mt-2 max-w-3xl text-sm text-muted">
+											Use one of this artist's local albums to check MusicBrainz. If the album
+											matches, DroppedNeedle can also verify and link this artist.
 										</p>
 									</div>
-									<Button
-										variant="outline"
-										size="sm"
-										icon={FileSearch}
-										class="shrink-0 sm:self-center"
-										disabled={contributionMutation.isPending}
-										onclick={() => openContribution(album)}
+								</div>
+							</div>
+							<ul class="divide-y divide-line">
+								{#each contributionAlbums as album (album.id)}
+									<li
+										class="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between sm:px-6"
 									>
-										{album.contribution_id ? 'Resume' : 'Start with this album'}
-									</Button>
-								</li>
-							{/each}
-						</ul>
-					</Card>
-				{/if}
-			</div>
+										<div class="min-w-0">
+											<a
+												class="font-semibold hover:underline"
+												href={withBasePath(`/album/${album.id}`)}
+											>
+												{album.title}
+											</a>
+											<p class="mt-0.5 font-mono text-xs text-muted">
+												{album.year ?? 'Year unknown'}<span aria-hidden="true">
+													&nbsp;·&nbsp;
+												</span>{contributionLabel(album.contribution_state)}
+											</p>
+										</div>
+										<Button
+											variant="outline"
+											size="sm"
+											icon={FileSearch}
+											class="shrink-0 sm:self-center"
+											disabled={contributionMutation.isPending}
+											onclick={() => openContribution(album)}
+										>
+											{album.contribution_id ? 'Resume' : 'Start with this album'}
+										</Button>
+									</li>
+								{/each}
+							</ul>
+						</Card>
+					{/if}
+				</div>
+			{/if}
 		{/snippet}
 	</QueryBoundary>
 </div>

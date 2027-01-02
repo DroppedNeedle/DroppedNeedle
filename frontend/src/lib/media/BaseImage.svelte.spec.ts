@@ -6,7 +6,7 @@ import {
 	clearCoverRefresh
 } from '$lib/media/coverRefresh.svelte';
 import { COVER_VISUAL_SETTLE_MS } from '$lib/media/coverWarmCoordinator';
-import { fakeApi } from '$lib/test/api';
+import { binaryReply, fakeApi, textReply } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 
 import BaseImage from './BaseImage.svelte';
@@ -373,5 +373,50 @@ describe('BaseImage', () => {
 				'data-src',
 				expect.stringContaining('https://cdn.example.invalid/offscreen.jpg')
 			);
+	});
+
+	// Safari does not say how an <img> was answered, so the page asks once itself.
+	it.each([
+		{ then: 'there is no art', found: false, asks: 1 },
+		{ then: 'the cover arrives', found: true, asks: 2 }
+	])('asks again at the same address until $then', async ({ found, asks }) => {
+		const gif = Uint8Array.from(
+			atob('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'),
+			(char) => char.charCodeAt(0)
+		);
+		const COVER = 'GET /api/v3/covers/release-group/{release_group_id}';
+		const server = fakeApi({
+			[COVER]: () => {
+				if (!found) return undefined;
+				return server.calls(COVER).length < asks
+					? textReply(202, '')
+					: binaryReply(new Blob([gif], { type: 'image/gif' }));
+			}
+		});
+		await renderWithQuery(BaseImage, {
+			mbid: RELEASE_GROUP,
+			alt: 'Asked Cover',
+			imageType: 'album',
+			lazy: false
+		});
+		const img = page.getByRole('img', { name: 'Asked Cover' });
+		await vi.waitFor(() =>
+			expect((img.element() as HTMLImageElement).currentSrc).toContain('/api/v3/covers/')
+		);
+		const address = new URL((img.element() as HTMLImageElement).currentSrc);
+
+		vi.useFakeTimers();
+		onTestFinished(() => void vi.useRealTimers());
+		img.element().dispatchEvent(new Event('error'));
+		await vi.advanceTimersByTimeAsync(60_000);
+
+		expect(server.calls(COVER).map(({ url }) => url.href)).toEqual(
+			Array.from({ length: asks }, () => address.href)
+		);
+		if (found) {
+			await expect.element(img).toHaveAttribute('data-src', expect.stringMatching(/^blob:/));
+		} else {
+			await expect.element(img).not.toBeInTheDocument();
+		}
 	});
 });

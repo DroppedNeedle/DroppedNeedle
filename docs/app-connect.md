@@ -90,7 +90,11 @@ For scripts and manually issued device tokens, see [Tokens for scripts](accounts
 
 ## Album covers for v3 apps
 
-Use `GET /api/v3/covers/album/{album_id}?size=500` with the local library album ID and your usual device bearer session. DroppedNeedle chooses between the album's own artwork and the online cover according to Settings > Metadata > Local covers first. Pass the album's `cover_version` as `v` when you have it: local covers cache briefly (revalidating when `v` is older than the current local art), and remote archive covers cache for a day. A 202 response means the cover is still loading; retry with backoff. A 404 means no cover is available. Clients that support older servers can check the server's OpenAPI document for this route or keep their existing artwork paths for those versions. The `/api/v3/library/albums/{id}/artwork` route serves the local file or embedded picture directly.
+Use `GET /api/v3/covers/album/{album_id}?size=500` with the local library album ID and your usual device bearer session. DroppedNeedle chooses between the album's own artwork and the online cover according to Settings > Metadata > Local covers first. Pass the album's `cover_version` as `v` when you have it: local covers cache briefly (revalidating when `v` is older than the current local art), and remote archive covers cache for a day. A 202 response means the cover is still loading; retry with backoff. A 204 means no cover is available; servers before this change answer 404 instead, so treat both the same way. Clients that support older servers can check the server's OpenAPI document for this route or keep their existing artwork paths for those versions. The `/api/v3/library/albums/{id}/artwork` route serves the local file or embedded picture directly.
+
+## Looking things up in the library
+
+These v3 routes answer 204 with no body when there is nothing to find: `GET /api/v3/library/artists/{id}` and `GET /api/v3/library/albums/match/{mbid}` when the library holds no such artist or album, and `GET /api/v3/library/tracks/{id}/lyrics` when the track has no lyrics. Servers before this change answer 404 instead, so treat both the same way. A track id the library doesn't know is still a 404.
 
 ## Device authorization
 

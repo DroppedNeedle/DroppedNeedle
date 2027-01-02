@@ -53,7 +53,7 @@ fn known_missing(deps: &LibraryDeps) -> KnownMissing<'_> {
     deps.covers.known_missing()
 }
 
-/// The albums, by id, whose cover the web UI would ask for and get a 404:
+/// The albums, by id, whose cover the web UI would ask for in vain:
 /// no art of their own, and either no release group, or one whose cover
 /// the cover cache knows is missing and that no live copy with art of its
 /// own is identified as. Each album is `(id, own art, release group)`.
@@ -139,8 +139,8 @@ pub(super) async fn track_albums_missing_art(
     .await
 }
 
-/// The artists, by id, whose picture the web UI would ask for and get a
-/// 404: a linked artist whose picture the cover cache knows is missing, or
+/// The artists, by id, whose picture the web UI would ask for in vain:
+/// a linked artist whose picture the cover cache knows is missing, or
 /// an unlinked one with no album art for the library artist route to draw.
 pub(crate) async fn artists_missing_art(
     deps: &LibraryDeps,
@@ -788,27 +788,31 @@ pub(super) async fn resolve_artist_id(
     deps: &LibraryDeps,
     id: &str,
 ) -> Result<String, LibraryFailure> {
-    if let Some(current) = deps.catalog.current_artist(id).await? {
-        return Ok(current);
-    }
-    deps.catalog
-        .artist_for_mbid(id)
+    find_artist_id(deps, id)
         .await?
         .ok_or(LibraryFailure::NotFound)
 }
 
+/// [`resolve_artist_id`], with `None` for an unknown id.
+async fn find_artist_id(deps: &LibraryDeps, id: &str) -> Result<Option<String>, LibraryFailure> {
+    if let Some(current) = deps.catalog.current_artist(id).await? {
+        return Ok(Some(current));
+    }
+    Ok(deps.catalog.artist_for_mbid(id).await?)
+}
+
 /// The catalog artist an id names now, as [`album_record`] does for albums,
 /// or the artist linked to it when the id is a MusicBrainz artist id, so a
-/// provider artist page can ask by the id it holds. Unknown ids are 404.
-/// Its counts are the view's.
+/// provider artist page can ask by the id it holds. Unknown ids are `None`:
+/// asking whether the library holds an artist is no fault. Its counts are
+/// the view's.
 pub(super) async fn artist_record(
     deps: &LibraryDeps,
     view: &LibraryView,
     id: &str,
-) -> Result<ArtistRecord, LibraryFailure> {
-    let current = resolve_artist_id(deps, id).await?;
-    deps.catalog
-        .get_artist(view, &current)
-        .await?
-        .ok_or(LibraryFailure::NotFound)
+) -> Result<Option<ArtistRecord>, LibraryFailure> {
+    let Some(current) = find_artist_id(deps, id).await? else {
+        return Ok(None);
+    };
+    Ok(deps.catalog.get_artist(view, &current).await?)
 }

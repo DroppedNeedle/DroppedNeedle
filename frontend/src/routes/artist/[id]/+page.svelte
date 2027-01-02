@@ -20,7 +20,7 @@
 
 	let { data }: Props = $props();
 	const localQuery = getLibraryArtistDetailQuery(() => data.artistId);
-	const localArtist = $derived(localQuery.data);
+	const localArtist = $derived(localQuery.data ?? undefined);
 	const providerArtistId = $derived(localArtist?.artist_mbid ?? null);
 	$effect(() => {
 		if (localArtist && localArtist.id === data.artistId && providerArtistId !== data.artistId) {

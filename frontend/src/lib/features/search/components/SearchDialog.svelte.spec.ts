@@ -114,7 +114,7 @@ function setupDefaultApi() {
 			],
 			status: 'ok'
 		},
-		'GET /api/v3/library/albums/match/{mbid}': {
+		'GET /api/v3/library/albums/{id}/tracks': {
 			items: [sampleTrack],
 			total: 1,
 			limit: 1000,

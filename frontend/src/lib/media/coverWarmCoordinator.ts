@@ -27,10 +27,6 @@ interface WarmEntry {
 
 const entries = new Map<string, WarmEntry>();
 
-function retryUrl(url: string, generation: number): string {
-	return `${url}${url.includes('?') ? '&' : '?'}_r=${generation}`;
-}
-
 function notify(entry: WarmEntry, update: CoverWarmUpdate) {
 	entry.state = update;
 	for (const listener of entry.listeners) listener(update);
@@ -57,11 +53,11 @@ async function poll(key: string, entry: WarmEntry) {
 	entry.timer = null;
 	if (entries.get(key) !== entry || entry.listeners.size === 0) return;
 
-	const generation = ++entry.retryIndex;
+	entry.retryIndex += 1;
 	entry.controller = new AbortController();
 
 	try {
-		const response = await api.raw(retryUrl(entry.url, generation), {
+		const response = await api.raw(entry.url, {
 			cache: 'no-store',
 			signal: entry.controller.signal,
 			timeoutMs: REQUEST_TIMEOUT_MS
@@ -72,7 +68,8 @@ async function poll(key: string, entry: WarmEntry) {
 			return;
 		}
 
-		if (response.ok) {
+		// 204 is the server's word that there is no art.
+		if (response.ok && response.status !== 204) {
 			const objectUrl = URL.createObjectURL(await response.blob());
 			notify(entry, { status: 'ready', url: objectUrl });
 			return;
@@ -95,22 +92,25 @@ async function poll(key: string, entry: WarmEntry) {
 
 // The browser keeps 250 resource timing entries by default and then drops new
 // ones; the app's own scripts and a long grid pass that, which would turn the
-// 404 check below off. Raised once, when this module loads.
+// status check below off. Raised once, when this module loads.
 const RESOURCE_TIMING_ENTRIES = 1000;
 if (typeof performance !== 'undefined') {
 	performance.setResourceTimingBufferSize?.(RESOURCE_TIMING_ENTRIES);
 }
 
 /**
- * True when the browser saw `url` answer 404: the server's word that there is
- * no art, so polling would only ask again. Browsers without the status in
- * their resource timing entries report false and keep polling.
+ * True when the browser saw `url` answer that there is no art (204) or refuse
+ * it (a 4xx, such as a proxy's block page), so polling would only ask again.
+ * Safari does not put the status in its resource timing entries: this reports
+ * false there, and the first poll finds out.
  */
-export function coverAnsweredMissing(url: string): boolean {
+export function coverAnswerSettled(url: string): boolean {
 	if (typeof performance === 'undefined' || !url) return false;
 	const entries = performance.getEntriesByName(url, 'resource');
 	const last = entries[entries.length - 1];
-	return Boolean(last && 'responseStatus' in last && last.responseStatus === 404);
+	if (!last || !('responseStatus' in last)) return false;
+	const status = Number(last.responseStatus);
+	return status === 204 || (status >= 400 && status < 500 && status !== 429);
 }
 
 export function watchWarmingCover(url: string, listener: Listener): () => void {

@@ -339,6 +339,10 @@ pub(crate) async fn get(app: Router, path: &str) -> (StatusCode, Value) {
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("body reads");
+    if status == StatusCode::NO_CONTENT {
+        assert!(bytes.is_empty(), "a 204 has no body");
+        return (status, Value::Null);
+    }
     let json: Value = serde_json::from_slice(&bytes).expect("body is json");
     (status, json)
 }
@@ -1304,12 +1308,34 @@ async fn the_seeded_catalog_reads_back() {
 /// The album and artist pages over the seeded catalog: an album page
 /// carries its row revision (what a stale Apply is refused by) and its
 /// pending review, appearances answer by MusicBrainz id as by library id,
-/// and albums tell how many tracks their edition has.
+/// and albums tell how many tracks their edition has. Asking whether the
+/// library holds something is no fault, so "no" is a 204.
 #[tokio::test]
 async fn album_and_artist_pages_answer_the_seeded_catalog() {
     let fixture = sqlite_fixture().await;
     let beside = AuthRig::new("reads-library").await;
-    let deps = deps(&beside, fixture.runtime.db(), None);
+    let deps = deps(
+        &beside,
+        fixture.runtime.db(),
+        Some(Arc::new(scripted_lyrics())),
+    );
+
+    // A run of 404s gets a person banned by CrowdSec, so only an id that has
+    // to exist answers one.
+    for (path, want) in [
+        ("artists/M3", StatusCode::OK),
+        ("artists/no-such-artist", StatusCode::NO_CONTENT),
+        ("albums/match/rg1", StatusCode::OK),
+        ("albums/match/no-such-album", StatusCode::NO_CONTENT),
+        ("tracks/t1/lyrics", StatusCode::OK),
+        ("tracks/t2/lyrics", StatusCode::NO_CONTENT),
+        ("tracks/no-such-track/lyrics", StatusCode::NOT_FOUND),
+        ("albums/no-such-album/tracks", StatusCode::NOT_FOUND),
+    ] {
+        let path = format!("/api/v3/library/{path}");
+        let (status, body) = get(app(deps.clone(), Some(ADA)), &path).await;
+        assert_eq!(status, want, "{path}: {body}");
+    }
 
     // Appearances by MusicBrainz id as by library id.
     let (status, by_id) = get(

@@ -572,19 +572,20 @@ fn map_lyric_line(
     }
 }
 
-/// Stored lyrics for one track. Unknown tracks, unstreamable tracks, and
-/// tracks without stored lyrics are all 404.
-pub async fn lyrics(deps: &LibraryDeps, track_id: &str) -> Result<LyricsView, LibraryFailure> {
+/// Stored lyrics for one track, `None` when it has none. Unknown and
+/// unstreamable tracks are 404.
+pub async fn lyrics(
+    deps: &LibraryDeps,
+    track_id: &str,
+) -> Result<Option<LyricsView>, LibraryFailure> {
     let track = deps
         .catalog
         .get_track(track_id)
         .await?
         .ok_or(LibraryFailure::NotFound)?;
-    let doc = deps
-        .lyrics
-        .get(&track.id)
-        .await?
-        .ok_or(LibraryFailure::NotFound)?;
+    let Some(doc) = deps.lyrics.get(&track.id).await? else {
+        return Ok(None);
+    };
     let main = &doc.main;
     let agent_count = main.agents().len();
     let lines: Vec<LyricLine> = main
@@ -630,7 +631,7 @@ pub async fn lyrics(deps: &LibraryDeps, track_id: &str) -> Result<LyricsView, Li
             })
         })
         .collect();
-    Ok(LyricsView {
+    Ok(Some(LyricsView {
         text: main
             .lines()
             .iter()
@@ -641,7 +642,7 @@ pub async fn lyrics(deps: &LibraryDeps, track_id: &str) -> Result<LyricsView, Li
         lines,
         agents,
         layers,
-    })
+    }))
 }
 
 /// Most album ids one membership check accepts.

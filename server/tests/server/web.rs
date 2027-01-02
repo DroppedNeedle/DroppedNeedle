@@ -120,7 +120,7 @@ async fn root_spa_and_api_cache_headers() {
             None,
         )
         .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(status, StatusCode::NO_CONTENT);
     assert_eq!(text(&headers, "x-cover-state"), Some("missing"));
     assert_eq!(text(&headers, "cache-control"), Some("no-store"));
 

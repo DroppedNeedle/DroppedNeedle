@@ -196,25 +196,24 @@ pub async fn album_tracks(
 
 /// One page of an album's streamable tracks by release-group mbid or
 /// local album id, for browse cards that only carry the mbid. Unknown
-/// mbids and ids are 404. A local id or alias answers for the album it
-/// names now; a group answers with the copy playback opens: one with
-/// files, then one a person chose, then the oldest.
+/// mbids and ids are `None`: asking whether the library holds an album is
+/// no fault. A local id or alias answers for the album it names now; a
+/// group answers with the copy playback opens: one with files, then one a
+/// person chose, then the oldest.
 pub async fn album_match(
     deps: &LibraryDeps,
     view: &LibraryView,
     mbid: &str,
     query: &PageQuery,
-) -> Result<TrackPage, LibraryFailure> {
+) -> Result<Option<TrackPage>, LibraryFailure> {
     let id = if let Some(current) = deps.catalog.current_album(mbid).await? {
         current
+    } else if let Some(record) = deps.catalog.get_album_by_release_group(mbid).await? {
+        record.id
     } else {
-        deps.catalog
-            .get_album_by_release_group(mbid)
-            .await?
-            .map(|record| record.id)
-            .ok_or(LibraryFailure::NotFound)?
+        return Ok(None);
     };
-    album_tracks(deps, view, &id, query).await
+    album_tracks(deps, view, &id, query).await.map(Some)
 }
 
 /// Other local albums sharing the album's release group. Unknown albums
@@ -394,13 +393,15 @@ pub async fn list_artists(
 }
 
 /// One catalog artist, answered for the artist the id names now. Unknown
-/// ids are 404.
+/// ids are `None`.
 pub async fn get_artist(
     deps: &LibraryDeps,
     view: &LibraryView,
     id: &str,
-) -> Result<ArtistView, LibraryFailure> {
-    let record = artist_record(deps, view, id).await?;
+) -> Result<Option<ArtistView>, LibraryFailure> {
+    let Some(record) = artist_record(deps, view, id).await? else {
+        return Ok(None);
+    };
     let favorites = favorites_for(
         deps,
         view.user_id(),
@@ -412,7 +413,7 @@ pub async fn get_artist(
     let art_missing = artists_missing_art(deps, std::slice::from_ref(&record))
         .await?
         .contains(&record.id);
-    Ok(ArtistView::from((record, favorite, art_missing)))
+    Ok(Some(ArtistView::from((record, favorite, art_missing))))
 }
 
 /// One page of albums led by the artist. Unknown artists are 404.

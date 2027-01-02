@@ -152,7 +152,7 @@ fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
 
 /// A release group's cover: a hit serves its bytes and revalidates against
 /// a strong, weak, listed or `*` tag, and a tag that does not match gets
-/// the bytes again; a miss is a bare 404 and a warming cover a 202, both
+/// the bytes again; a miss is a bare 204 and a warming cover a 202, both
 /// `no-store`.
 #[tokio::test]
 async fn release_group_cover_answers() {
@@ -202,7 +202,7 @@ async fn release_group_cover_answers() {
     assert_eq!(body, PNG_BYTES, "a tag that does not match");
 
     let (status, headers, body) = get(app(), "/api/v3/covers/release-group/unknown", &[]).await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "miss");
+    assert_eq!(status, StatusCode::NO_CONTENT, "miss");
     assert_eq!(header(&headers, "content-type"), None, "miss");
     assert_eq!(header(&headers, "cache-control"), Some("no-store"), "miss");
     assert!(body.is_empty(), "miss");

@@ -6,6 +6,8 @@
 use axum::{
     Json,
     extract::{Path, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
 };
 use droppedneedle_auth::{Admin, Principal, User};
 use droppedneedle_kernel::error::ApiError;
@@ -23,6 +25,16 @@ use super::models::{
 };
 use super::services;
 use super::view::LibraryView;
+
+/// A lookup's answer, or 204 when there is nothing to find. Not a 404: a page
+/// asks these about music the library may not hold, and intrusion tools such
+/// as CrowdSec ban a client for a run of 404s.
+fn found_or_empty<T: serde::Serialize>(found: Option<T>) -> Response {
+    match found {
+        Some(found) => Json(found).into_response(),
+        None => StatusCode::NO_CONTENT.into_response(),
+    }
+}
 
 fn server_plays_access(caller: &Principal, requested: bool) -> Result<Option<Admin>, ApiError> {
     requested
@@ -334,7 +346,7 @@ pub async fn artist_letters(
         .map_err(ApiError::from)
 }
 
-/// One catalog artist.
+/// One catalog artist. 204 when the library holds no artist by the id.
 #[utoipa::path(
     get,
     tag = "library",
@@ -342,18 +354,18 @@ pub async fn artist_letters(
     params(("id" = String, Path, description = "Local artist id or linked MusicBrainz artist id")),
     responses(
         (status = 200, description = "Artist", body = ArtistView),
+        (status = 204, description = "No library artist has the id"),
         (status = 401, description = "Not authenticated"),
-        (status = 404, description = "Unknown artist id"),
     )
 )]
 pub async fn get_artist(
     State(deps): State<LibraryDeps>,
     User(caller): User,
     Path(id): Path<String>,
-) -> Result<Json<ArtistView>, ApiError> {
+) -> Result<Response, ApiError> {
     services::get_artist(&deps, &LibraryView::mine(&caller), &id)
         .await
-        .map(Json)
+        .map(found_or_empty)
         .map_err(ApiError::from)
 }
 
@@ -505,7 +517,7 @@ pub async fn track_letters(
         .map_err(ApiError::from)
 }
 
-/// Stored lyrics for one track.
+/// Stored lyrics for one track. 204 when it has none.
 #[utoipa::path(
     get,
     tag = "library",
@@ -513,6 +525,7 @@ pub async fn track_letters(
     params(("id" = String, Path, description = "Local track id")),
     responses(
         (status = 200, description = "Lyrics", body = LyricsView),
+        (status = 204, description = "The track has no lyrics"),
         (status = 401, description = "Not authenticated"),
         (status = 404, description = "Unknown track id"),
     )
@@ -521,10 +534,10 @@ pub async fn get_lyrics(
     State(deps): State<LibraryDeps>,
     _caller: User,
     Path(id): Path<String>,
-) -> Result<Json<LyricsView>, ApiError> {
+) -> Result<Response, ApiError> {
     services::lyrics(&deps, &id)
         .await
-        .map(Json)
+        .map(found_or_empty)
         .map_err(ApiError::from)
 }
 
@@ -622,7 +635,7 @@ pub async fn list_decades(
 }
 
 /// One page of an album's streamable tracks by release-group mbid or
-/// local album id.
+/// local album id. 204 when the library holds no such album.
 #[utoipa::path(
     get,
     tag = "library",
@@ -633,9 +646,9 @@ pub async fn list_decades(
     ),
     responses(
         (status = 200, description = "Track page", body = TrackPage),
+        (status = 204, description = "No library album has the mbid or id"),
         (status = 400, description = "Bad query string"),
         (status = 401, description = "Not authenticated"),
-        (status = 404, description = "Unknown mbid or album id"),
     )
 )]
 pub async fn match_album(
@@ -643,10 +656,10 @@ pub async fn match_album(
     User(caller): User,
     Path(mbid): Path<String>,
     ValidQuery(query): ValidQuery<PageQuery>,
-) -> Result<Json<TrackPage>, ApiError> {
+) -> Result<Response, ApiError> {
     services::album_match(&deps, &LibraryView::mine(&caller), &mbid, &query)
         .await
-        .map(Json)
+        .map(found_or_empty)
         .map_err(ApiError::from)
 }
 

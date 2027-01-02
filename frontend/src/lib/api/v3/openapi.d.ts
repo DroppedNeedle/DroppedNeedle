@@ -4536,7 +4536,7 @@ export interface paths {
         };
         /**
          * One page of an album's streamable tracks by release-group mbid or
-         *     local album id.
+         *     local album id. 204 when the library holds no such album.
          */
         get: operations["match_album"];
         put?: never;
@@ -5566,7 +5566,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** One catalog artist. */
+        /** One catalog artist. 204 when the library holds no artist by the id. */
         get: operations["get_artist"];
         put?: never;
         post?: never;
@@ -7777,7 +7777,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Stored lyrics for one track. */
+        /** Stored lyrics for one track. 204 when it has none. */
         get: operations["get_lyrics"];
         put?: never;
         post?: never;
@@ -15286,7 +15286,7 @@ export interface components {
         AlbumView: {
             /**
              * @description True when the server knows the cover routes the web UI would ask
-             *     answer 404: no art of its own, and no release group, or one whose
+             *     have nothing: no art of its own, and no release group, or one whose
              *     cover is known missing with no other copy's art standing in. False
              *     means ask.
              */
@@ -16123,7 +16123,7 @@ export interface components {
         ArtistGapAlbum: {
             /**
              * @description True when the cover cache already knows the release-group cover route
-             *     would answer 404.
+             *     has no art to answer with.
              */
             art_missing: boolean;
             /** @description Credited artist name. */
@@ -16590,7 +16590,7 @@ export interface components {
             appearance_track_count: number;
             /**
              * @description True when the server knows the picture route the web UI would ask
-             *     answers 404: a linked artist's picture is known missing, or an
+             *     has nothing: a linked artist's picture is known missing, or an
              *     unlinked artist has no album art to draw from. False means ask.
              */
             art_missing: boolean;
@@ -29393,7 +29393,7 @@ export interface components {
                 album_title: string;
                 /**
                  * @description The owning album's `art_missing`: true when the server knows its
-                 *     cover routes answer 404. False means ask.
+                 *     cover routes have no art. False means ask.
                  */
                 art_missing: boolean;
                 /** @description Local track-artist id, when credited. */
@@ -37241,7 +37241,7 @@ export interface components {
             album_title: string;
             /**
              * @description The owning album's `art_missing`: true when the server knows its
-             *     cover routes answer 404. False means ask.
+             *     cover routes have no art. False means ask.
              */
             art_missing: boolean;
             /** @description Local track-artist id, when credited. */
@@ -38267,7 +38267,7 @@ export interface components {
             album_title: string;
             /**
              * @description The owning album's `art_missing`: true when the server knows its
-             *     cover routes answer 404. False means ask.
+             *     cover routes have no art. False means ask.
              */
             art_missing: boolean;
             /** @description Local track-artist id, when credited. */
@@ -45862,6 +45862,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description No art for this album */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Cover unchanged */
             304: {
                 headers: {
@@ -45886,13 +45893,6 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
-            };
-            /** @description No art for this album */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
             };
             /** @description Album lookup failed */
             500: {
@@ -45943,6 +45943,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description No image for this artist */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Image unchanged */
             304: {
                 headers: {
@@ -45967,13 +45974,6 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
-            };
-            /** @description No image for this artist */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
             };
         };
     };
@@ -46107,6 +46107,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description No art for this release group */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Cover unchanged */
             304: {
                 headers: {
@@ -46131,13 +46138,6 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
-            };
-            /** @description No art for this release group */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
             };
         };
     };
@@ -46170,6 +46170,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description No art for this release */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Cover unchanged */
             304: {
                 headers: {
@@ -46194,13 +46201,6 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
-            };
-            /** @description No art for this release */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
             };
         };
     };
@@ -51678,6 +51678,13 @@ export interface operations {
                     "application/json": components["schemas"]["TrackPage"];
                 };
             };
+            /** @description No library album has the mbid or id */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Bad query string */
             400: {
                 headers: {
@@ -51689,15 +51696,6 @@ export interface operations {
             };
             /** @description Not authenticated */
             401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Unknown mbid or album id */
-            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -54085,6 +54083,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description The album has no local art */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Image unchanged */
             304: {
                 headers: {
@@ -54109,13 +54114,6 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
-            };
-            /** @description The album has no local art */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
             };
         };
     };
@@ -55380,17 +55378,15 @@ export interface operations {
                     "application/json": components["schemas"]["ArtistView"];
                 };
             };
-            /** @description Not authenticated */
-            401: {
+            /** @description No library artist has the id */
+            204: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
+                content?: never;
             };
-            /** @description Unknown artist id */
-            404: {
+            /** @description Not authenticated */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -55532,6 +55528,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description None of the artist's albums has art */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Image unchanged */
             304: {
                 headers: {
@@ -55556,13 +55559,6 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
-            };
-            /** @description None of the artist's albums has art */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
             };
         };
     };
@@ -62646,6 +62642,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["LyricsView"];
                 };
+            };
+            /** @description The track has no lyrics */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Not authenticated */
             401: {

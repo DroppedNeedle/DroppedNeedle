@@ -537,6 +537,11 @@ describe('validateOpenPath', () => {
 });
 
 describe('getCardReadQueryOptions', () => {
+	it("tells a card that an artist the library doesn't hold is unavailable", () => {
+		const read = getCardReadQueryOptions('library.artist', { id: 'gone' }, 'u1');
+		expect(() => read?.select?.(null)).toThrow(expect.objectContaining({ code: 'unavailable' }));
+	});
+
 	it('reuses canonical feature keys with scope prefix and keeps card-only reads scoped by feed id', () => {
 		expect(getCardReadQueryOptions('library.stats', {}, 'u1')?.queryKey).toEqual([
 			'user:u1',

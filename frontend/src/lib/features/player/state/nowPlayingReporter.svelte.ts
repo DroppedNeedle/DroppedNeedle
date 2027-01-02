@@ -1,5 +1,6 @@
 import { untrack } from 'svelte';
 import { api } from '$lib/api/client';
+import { ApiError } from '$lib/api/errors';
 import { v3 } from '$lib/api/v3/endpoint';
 import type { PlaybackState } from '$lib/features/player/playback/types';
 import { playerStore } from '$lib/features/player/state/player.svelte';
@@ -18,6 +19,12 @@ const PAUSED_HOLD_MS = 5 * 60_000;
 // A hung server must not be left holding a connection per beat: a browser
 // has six to a host over HTTP/1.1, and then nothing else gets out.
 const LIMIT = { timeoutMs: HEARTBEAT_MS };
+// While beats fail, the wait between them doubles up to one of these. A server
+// that is down is asked often, as an answered beat is what reopens the event
+// stream. One that refuses is left alone: a page that keeps its pace looks like
+// an attack to a tool that reads the proxy's log, and stays banned.
+const LONGEST_WAIT_MS = 30_000;
+const LONGEST_REFUSED_WAIT_MS = 5 * 60_000;
 
 function isPausedState(state: PlaybackState): boolean {
 	return state === 'paused' || state === 'ended';
@@ -34,11 +41,14 @@ export function createNowPlayingReporter() {
 	// A restored song this tab has not played says nothing: it would show the
 	// person as paused, and fight the beats of the tab that is playing.
 	let played = false;
-	// The last beat failed.
-	let away = false;
+	// Beats failed in a row, and when the next one may go out.
+	let failures = 0;
+	let nextBeatAt = 0;
 	// Wall-clock start of the current paused hold window, and whether it expired.
 	let pausedSince: number | null = null;
 	let pausedCapped = false;
+	// When a beat was last due, sent or held back: the paused schedule counts
+	// from it, and would spin if a beat held back did not count.
 	let lastBeatAt = 0;
 
 	function reportable(): boolean {
@@ -72,11 +82,12 @@ export function createNowPlayingReporter() {
 	async function report(): Promise<void> {
 		const np = playerStore.nowPlaying;
 		if (!np || np.isPreview || np.sourceType === 'preview') return;
+		const sentAt = Date.now();
+		lastBeatAt = sentAt;
+		if (sentAt < nextBeatAt) return;
 		const state = playerStore.playbackState;
 		// Set first: a beat that runs out of time may still have been taken.
 		cleared = false;
-		const sentAt = Date.now();
-		lastBeatAt = sentAt;
 		try {
 			const newest = await api.v3.POST(
 				v3('/api/v3/now-playing'),
@@ -95,11 +106,14 @@ export function createNowPlayingReporter() {
 			);
 			heardServerTime(newest.now_ms, sentAt);
 			muxEventStream.heartbeatAnswered(newest);
-			if (away) muxEventStream.serverBack();
-			away = false;
-		} catch {
+			if (failures > 0) muxEventStream.serverBack();
+			failures = nextBeatAt = 0;
+		} catch (error) {
 			// presence is best-effort; a dropped heartbeat just lets the entry TTL out
-			away = true;
+			const refused = error instanceof ApiError && error.status >= 400 && error.status < 500;
+			const longest = refused ? LONGEST_REFUSED_WAIT_MS : LONGEST_WAIT_MS;
+			nextBeatAt = sentAt + Math.min(HEARTBEAT_MS * 2 ** failures, longest);
+			failures += 1;
 		}
 	}
 
@@ -198,6 +212,7 @@ export function createNowPlayingReporter() {
 		if (stopRoot) return;
 		cleared = true;
 		played = false;
+		failures = nextBeatAt = 0;
 		resetPauseWindow();
 		window.addEventListener('pagehide', clear);
 		if (typeof document !== 'undefined') {

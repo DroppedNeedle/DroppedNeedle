@@ -3,7 +3,7 @@ import { userEvent } from 'vitest/browser';
 
 import type { QueueItem } from '$lib/features/player/playback/types';
 import { queryClient } from '$lib/queries/QueryClient';
-import { fakeApi, type FakeApi } from '$lib/test/api';
+import { apiError, fakeApi, type FakeApi } from '$lib/test/api';
 import { fakeAudio } from '$lib/test/audio';
 import { nowPlayingReporter } from './nowPlayingReporter.svelte';
 import { playerStore } from './player.svelte';
@@ -25,7 +25,7 @@ function localItem(id: string): QueueItem {
 	};
 }
 
-describe('nowPlayingReporter paused presence backoff', () => {
+describe('nowPlayingReporter pace', () => {
 	let server: FakeApi;
 	let visibility: DocumentVisibilityState = 'visible';
 
@@ -110,6 +110,39 @@ describe('nowPlayingReporter paused presence backoff', () => {
 		const atResume = resumed.length;
 		await vi.advanceTimersByTimeAsync(5_000);
 		expect(server.calls('POST /api/v3/now-playing').length).toBe(atResume + 1);
+	});
+
+	// A refused page that keeps its pace gets its address banned by tools like CrowdSec.
+	it.each([
+		{ status: 403, inFiveMinutes: 6 },
+		{ status: 502, inFiveMinutes: 12 }
+	])('spaces its beats out while they fail with $status', async ({ status, inFiveMinutes }) => {
+		const BEAT = 'POST /api/v3/now-playing';
+		server.use({ [BEAT]: apiError(status, 'REFUSED') });
+		const beats = () => server.calls(BEAT).length;
+		await startPlayingTrack();
+		await vi.advanceTimersByTimeAsync(59 * 5_000);
+		expect(beats()).toBe(inFiveMinutes);
+
+		server.use({ [BEAT]: () => ({ epoch: 'e1', seq: 1, now_ms: Date.now() }) });
+		await vi.advanceTimersByTimeAsync(5 * 60_000);
+		const answered = beats();
+		await vi.advanceTimersByTimeAsync(4 * 5_000);
+		expect(beats()).toBe(answered + 4);
+	});
+
+	it('keeps the paused pace while a refused server is left alone', async () => {
+		await startPlayingTrack();
+		server.use({ 'POST /api/v3/now-playing': apiError(403, 'FORBIDDEN') });
+		await vi.advanceTimersByTimeAsync(2 * 60_000);
+		playerStore.pause();
+		await vi.advanceTimersByTimeAsync(10);
+		const timers = vi.spyOn(window, 'setTimeout');
+		const beats = server.calls('POST /api/v3/now-playing').length;
+
+		await vi.advanceTimersByTimeAsync(4 * 60_000);
+		expect(server.calls('POST /api/v3/now-playing').length - beats).toBeLessThanOrEqual(2);
+		expect(timers.mock.calls.length).toBeLessThan(50);
 	});
 
 	it('stops paused heartbeats immediately when the tab is hidden', async () => {
