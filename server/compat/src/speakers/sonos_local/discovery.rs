@@ -84,7 +84,7 @@ pub async fn discover_rooms(
         let Ok(soap_xml) = soap.get_zone_group_state(ip).await else {
             continue;
         };
-        let Some(inner_xml) = extract_xml_element_text(&soap_xml, "CurrentZoneGroupState") else {
+        let Some(inner_xml) = extract_xml_element_text(&soap_xml, "ZoneGroupState") else {
             continue;
         };
         let parsed = parse_zone_group_state(&inner_xml, soap.policy().as_ref());
@@ -184,7 +184,7 @@ pub fn extract_ssdp_location_ip(packet: &str, policy: &dyn TargetPolicy) -> Opti
     None
 }
 
-/// Parse the inner XML of `CurrentZoneGroupState` into visible [`SpeakerRoom`]s.
+/// Parse the inner XML of `ZoneGroupState` into visible [`SpeakerRoom`]s.
 ///
 /// Filters out `Invisible="1"` satellites (Subs, surround speakers, bonded
 /// stereo right channels) and rejects any member whose `Location` does not

@@ -279,7 +279,7 @@ async fn mock_topology(
     let xml = format!(
         "<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\">\
          <s:Body><u:GetZoneGroupStateResponse xmlns:u=\"urn:schemas-upnp-org:service:ZoneGroupTopology:1\">\
-         <CurrentZoneGroupState>{escaped}</CurrentZoneGroupState>\
+         <ZoneGroupState>{escaped}</ZoneGroupState>\
          </u:GetZoneGroupStateResponse></s:Body></s:Envelope>"
     );
     (StatusCode::OK, [("content-type", "text/xml")], xml)

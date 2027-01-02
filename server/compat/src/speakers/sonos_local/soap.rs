@@ -800,8 +800,8 @@ mod tests {
 
     #[test]
     fn extract_xml_element_text_unescapes_inner_zone_group_state() {
-        let soap = r#"<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:GetZoneGroupStateResponse xmlns:u="urn:schemas-upnp-org:service:ZoneGroupTopology:1"><CurrentZoneGroupState>&lt;ZoneGroupState&gt;&lt;ZoneGroups&gt;&lt;/ZoneGroups&gt;&lt;/ZoneGroupState&gt;</CurrentZoneGroupState></u:GetZoneGroupStateResponse></s:Body></s:Envelope>"#;
-        let inner = extract_xml_element_text(soap, "CurrentZoneGroupState").expect("found");
+        let soap = r#"<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:GetZoneGroupStateResponse xmlns:u="urn:schemas-upnp-org:service:ZoneGroupTopology:1"><ZoneGroupState>&lt;ZoneGroupState&gt;&lt;ZoneGroups&gt;&lt;/ZoneGroups&gt;&lt;/ZoneGroupState&gt;</ZoneGroupState></u:GetZoneGroupStateResponse></s:Body></s:Envelope>"#;
+        let inner = extract_xml_element_text(soap, "ZoneGroupState").expect("found");
         assert_eq!(
             inner,
             "<ZoneGroupState><ZoneGroups></ZoneGroups></ZoneGroupState>"
